@@ -81,6 +81,28 @@ export function publicBaseForLocalGateway(url: string): string {
 }
 
 /**
+ * 这条地址是不是**本机网关**——包括「本机原始地址」和「它的公网入口」两种写法。
+ *
+ * 🔴 为什么必须两种都认（2026-11-30 用户报障）：quota-flow 是**多账号池**，额度按账号算。
+ * 用户习惯直接把公网入口填进渠道（`https://…/qf`），而旧判定只认 `127.0.0.1:17800`，
+ * 于是画布把「某个号额度用完」当成「这个模型今天报废」，锁到次日 0 点，
+ * 网关明明还有 7 个号能用，请求却根本发不出去 —— 用户就只会反复看到
+ * 「Seedance 2.0 Fast 今日额度已用完，已自动暂停使用」。
+ *
+ * 判定口径：host 命中本机网关表，**或** 规范化后的 origin+path 是某个公网 base 的前缀。
+ */
+export function isLocalGatewayUrl(url: string): boolean {
+    const target = parse(url);
+    if (!target) return false;
+    if (entryForLocalHost(target.host)) return true;
+    const normalized = `${target.origin}${target.pathname}`.replace(/\/+$/, "").toLowerCase();
+    return LOCAL_GATEWAY_PUBLIC_BASES.some((entry) => {
+        const base = entry.base.replace(/\/+$/, "").toLowerCase();
+        return normalized === base || normalized.startsWith(`${base}/`);
+    });
+}
+
+/**
  * 把本机网关 URL 换成公网入口，**保留路径与查询串**：
  * `http://127.0.0.1:17800/v1/images/generations` → `https://…/qf/v1/images/generations`。
  *

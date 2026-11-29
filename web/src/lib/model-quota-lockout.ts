@@ -19,7 +19,7 @@ import axios from "axios";
 
 import i18n from "@/i18n";
 import { isLocalNetworkUrl } from "@/lib/api-proxy";
-import { publicBaseForLocalGateway } from "@/lib/local-gateway";
+import { isLocalGatewayUrl } from "@/lib/local-gateway";
 import { resolveModelRequestConfig, modelOptionName, type AiConfig } from "@/stores/use-config-store";
 
 const LOCK_STORAGE_KEY = "infinite-atelier:model-quota-lockout:v1";
@@ -86,10 +86,43 @@ export function isDailyQuotaMessage(message: string): boolean {
     return DAILY_QUOTA_RE.test(text);
 }
 
-/** 这条渠道是不是「本机网关」（qf / WorkBuddy2API 这类按日发额度的）。给文案用，不参与判定。 */
+/** 这条渠道是不是「本机网关」（qf / WorkBuddy2API 这类按日发额度、且**多账号池**的）。 */
 export function isLocalGatewayChannel(baseUrl: string): boolean {
     if (!baseUrl) return false;
-    return isLocalNetworkUrl(baseUrl) || Boolean(publicBaseForLocalGateway(baseUrl));
+    return isLocalNetworkUrl(baseUrl) || isLocalGatewayUrl(baseUrl);
+}
+
+/**
+ * 🔴 本机网关**不能**按模型锁到次日 0 点（2026-11-30 用户第 27 条）。
+ *
+ * qf 的额度是**账号级**的：某个豆包号今天的 Seedance 2.0 Fast 用完了，网关会自动换下一个号
+ * （`local-api.ts` 的 `handleQuotaExhausted` 只拉黑那一个号）。画布这边看到一次「今日额度用完」
+ * 就把整个模型锁一天，等于**在客户端把换号这条路封死** —— 实测当时池子里 16 个号、
+ * 9 个启用、只有 2 个被拉黑，画布却一直弹「已自动暂停使用，约 22 小时 25 分钟后恢复」。
+ *
+ * 所以：本地网关渠道一律不锁，把「还能不能用」交给网关回答（全号耗尽时它会秒回失败）。
+ * 真正的第三方直连 key 仍然是单 key 单额度，继续按原逻辑锁到次日 0 点。
+ */
+function locksToNextDayFor(baseUrl: string): boolean {
+    return !isLocalGatewayChannel(baseUrl);
+}
+
+/**
+ * 清掉「本机网关」名下已经落盘的锁。
+ *
+ * 存量迁移：改判定之前被锁到次日 0 点的记录还在 localStorage 里，
+ * 不清掉的话用户刷新页面照样被拦。读取时顺手删除，幂等。
+ */
+function dropLocalGatewayLocks(store: LockStore): boolean {
+    let changed = false;
+    for (const key of Object.keys(store)) {
+        const [baseUrl = ""] = key.split("\u0000");
+        if (isLocalGatewayChannel(baseUrl)) {
+            delete store[key];
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 function readStore(): LockStore {
@@ -177,6 +210,8 @@ export function getQuotaLock(config: AiConfig, encodedModel: string): ModelQuota
     const { key, model, baseUrl } = quotaLockKey(config, encodedModel);
     if (!model) return null;
     const store = readStore();
+    // 存量清理：本机网关的旧锁一律作废（多账号池，锁模型是错的）
+    if (dropLocalGatewayLocks(store)) writeStore(store);
     const entry = store[key];
     if (!entry) return null;
     if (!entry.until || entry.until <= Date.now()) {
@@ -189,8 +224,9 @@ export function getQuotaLock(config: AiConfig, encodedModel: string): ModelQuota
 
 export function listQuotaLocks(): ModelQuotaLock[] {
     const store = readStore();
+    const dropped = dropLocalGatewayLocks(store);
     const { changed } = purgeExpired(store);
-    if (changed) writeStore(store);
+    if (changed || dropped) writeStore(store);
     return Object.entries(store)
         .filter(([, entry]) => entry && entry.until > Date.now())
         .map(([key, entry]) => {
@@ -212,6 +248,12 @@ export function subscribeQuotaLocks(listener: () => void): () => void {
 export function lockModelQuota(config: AiConfig, encodedModel: string, reason: string): ModelQuotaLock | null {
     const { key, model, baseUrl } = quotaLockKey(config, encodedModel);
     if (!model) return null;
+    // 🔴 本机网关是多账号池：这一条失败只代表**某个号**今天没了，网关会换号。
+    // 在这里锁模型 = 把换号这条路封死，用户只会反复看到「已自动暂停使用」。见 locksToNextDayFor。
+    if (!locksToNextDayFor(baseUrl)) {
+        console.info("[quota-lockout] 本机网关渠道不锁模型（额度按账号算，网关会自动换号）|", model, "|", String(reason || "").slice(0, 120));
+        return null;
+    }
     const store = readStore();
     purgeExpired(store);
     const existing = store[key];
