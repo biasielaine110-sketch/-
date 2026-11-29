@@ -27,7 +27,7 @@ import { defaultConfig, encodeChannelModel, modelOptionLabel, resolveModelForCap
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl } from "@/services/image-storage";
-import { getMediaBlob, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
 import { captureVideoFrameDataUrl, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
@@ -2940,21 +2940,19 @@ function AtelierCanvasPage() {
                     }
                     const storageKey = source.metadata?.storageKey;
                     const url = String(source.metadata?.content || "") || (storageKey ? await resolveMediaUrl(storageKey, "") : "");
-                    const stored = storageKey ? await getMediaBlob(storageKey) : null;
-                    const blob =
-                        stored ??
-                        (url
-                            ? await fetch(url)
-                                  .then((response) => response.blob())
-                                  .catch(() => null)
-                            : null);
+                    /**
+                     * 剪映草稿导出同样只能走 `loadVideoBlob`（与合并渲染同一条取字节链）。
+                     * 裸 `fetch(url)` 遇到 qf 那种 `127.0.0.1:17800` 成片时会被 LNA 直接拒掉，
+                     * 这一段就会被静默丢进 `materials/` 之外，草稿里凭空少片。见 2026-11-30 报障。
+                     */
+                    const blob = url || storageKey ? await loadVideoBlob(url, storageKey).catch(() => null) : null;
                     if (!blob) {
                         skipped += 1;
                         continue;
                     }
-                    // 探测（时长 / 像素尺寸 / 封面）都要一个能播放的地址；没有就给 blob 临时开一个。
-                    const probeUrl = url || URL.createObjectURL(blob);
-                    if (probeUrl !== url) createdUrls.push(probeUrl);
+                    // 探测（时长 / 像素尺寸 / 封面）都从**本地字节**开一个 blob URL：不再回网络。
+                    const probeUrl = URL.createObjectURL(blob);
+                    createdUrls.push(probeUrl);
                     if (!coverBlob && coverAttempts < 2) {
                         coverAttempts += 1;
                         coverBlob = await captureMergeCover(probeUrl, clip.kind);
@@ -3105,22 +3103,30 @@ function AtelierCanvasPage() {
                     }
                     const storageKey = source.metadata?.storageKey;
                     const url = String(source.metadata?.content || "") || (storageKey ? await resolveMediaUrl(storageKey, "") : "");
-                    const stored = storageKey ? await getMediaBlob(storageKey) : null;
-                    const blob =
-                        stored ??
-                        (url
-                            ? await fetch(url)
-                                  .then((response) => response.blob())
-                                  .catch(() => null)
-                            : null);
-                    if (!blob) {
+                    /**
+                     * 🔴 取字节只走 `loadVideoBlob(url, storageKey)`，**绝不裸 `fetch(url)`**
+                     * （2026-11-30 用户报「合并视频节点无法播放读取 qf 成片」）。
+                     *
+                     * qf 渠道的成片地址是 `http://127.0.0.1:17800/v1/files/…`。公网页面直连 loopback
+                     * 在 Chrome 里要 LNA 授权，没授权时裸 `fetch` 直接抛 → `blob` 为 null → 这一段被
+                     * 当成「源节点已删除或内容为空」跳过，导出直接报「没有可渲染的片段」；
+                     * 而同一份字节经内置的「本机网关 → 公网入口」映射是取得回来的。
+                     * `loadVideoBlob` 的候选链已经包含 IndexedDB 副本 / 站点代理 / `portableMediaUrls`，
+                     * 而且对 blocked 的 loopback 会先走公开入口 —— 别再在这里手写第二条取字节路径。
+                     */
+                    const blob = url || storageKey ? await loadVideoBlob(url, storageKey).catch(() => null) : null;
+                    if (!blob || !blob.size) {
                         skipped += 1;
                         continue;
                     }
                     // 画布尺寸要真实像素：original 画幅跟随第一段，所以顺手探一次。
                     if (clip.kind === "video") {
-                        const probeUrl = url || URL.createObjectURL(blob);
-                        if (probeUrl !== url) createdUrls.push(probeUrl);
+                        /**
+                         * 元数据也从**本地字节**探（blob: + `probeVideoMeta`）：走网络会再遇一次
+                         * loopback / Funnel 选路，慢不说，取不到时画幅会退回节点显示尺寸。
+                         */
+                        const probeUrl = URL.createObjectURL(blob);
+                        createdUrls.push(probeUrl);
                         const meta = await probeVideoMeta(probeUrl);
                         clipSizes.push({ width: meta.width || source.width, height: meta.height || source.height });
                     } else {

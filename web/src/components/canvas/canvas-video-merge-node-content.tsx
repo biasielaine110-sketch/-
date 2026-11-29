@@ -192,7 +192,7 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
     useEffect(() => {
         if (!probeKey) return;
         let cancelled = false;
-        void Promise.all(probeTargets.map(async (item) => ({ nodeId: item.clip.nodeId, seconds: await probeMediaDuration(item.url) }))).then((results) => {
+        void Promise.all(probeTargets.map(async (item) => ({ nodeId: item.clip.nodeId, seconds: await probeMediaDuration(preferPublicMediaUrl(item.url)) }))).then((results) => {
             if (cancelled) return;
             const known = results.filter((item) => item.seconds > 0);
             if (!known.length) return;

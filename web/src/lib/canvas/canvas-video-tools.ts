@@ -9,8 +9,9 @@ import {
     type ConversionOptions,
 } from "mediabunny";
 
-import { proxyMediaUrl } from "@/lib/api-proxy";
-import { portableMediaUrls } from "@/lib/media-portable";
+import { isLocalNetworkUrl, proxyMediaUrl } from "@/lib/api-proxy";
+import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
+import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { getMediaBlob } from "@/services/file-storage";
 
 export const VIDEO_UPSCALE_RESOLUTIONS = [
@@ -97,12 +98,24 @@ export async function loadVideoBlob(url: string, storageKey?: string): Promise<B
      * 存量节点里的本机网关成片（`127.0.0.1:17800/v1/files/x.mp4`）：直连打不通时按渠道公开地址
      * 再试一轮 —— 同一份字节经 Funnel 取得到，合并 / 超分 / 转录这些「读字节」的入口才不会因为
      * 地址不可移植而把老成片判死。候选见 `lib/media-portable.ts`。
+     *
+     * 🔴 两条硬约束（2026-11-30 用户报「合并视频节点无法播放读取 qf 成片」）：
+     *   ① **loopback 未授权时不要先打它** —— Chrome 的 LNA 会让这条请求静默失败或挂住，
+     *      合并导出要遍历十几段，每段挂几秒就是「卡死」。首选地址统一交给
+     *      `preferPublicMediaUrl()`（授权正常回 loopback、未授权回公开入口），别在这里再定一套。
+     *   ② **每一跳都要有超时** —— 原实现裸 `fetch(target)` 没有 signal，遇到黑洞地址
+     *      整个导出流程就永远停在这一段。
      */
-    const targets = Array.from(new Set([proxyMediaUrl(url), url, ...portableMediaUrls(url)].filter(Boolean)));
+    const portable = portableMediaUrls(url).filter((item) => !isLocalNetworkUrl(item) || canUseLocalNetworkDirectly(item));
+    const targets = Array.from(new Set([proxyMediaUrl(url), preferPublicMediaUrl(url), ...portable, url].filter(Boolean)));
     let lastError = "";
     for (const target of targets) {
+        const controller = new AbortController();
+        // 本机直连要么 10 ms 回来，要么永远不回来；公开入口要过 DERP 中继，放宽到 120 s。
+        const budget = isLocalNetworkUrl(target) ? 15_000 : 120_000;
+        const timer = setTimeout(() => controller.abort(), budget);
         try {
-            const response = await fetch(target);
+            const response = await fetch(target, { signal: controller.signal });
             if (!response.ok) {
                 lastError = `HTTP ${response.status}`;
                 continue;
@@ -111,7 +124,14 @@ export async function loadVideoBlob(url: string, storageKey?: string): Promise<B
             if (blob.size) return blob;
             lastError = "返回 0 字节";
         } catch (error) {
-            lastError = error instanceof Error ? error.message : String(error);
+            lastError =
+                error instanceof Error && error.name === "AbortError"
+                    ? `超时（${Math.round(budget / 1000)}s）`
+                    : error instanceof Error
+                      ? error.message
+                      : String(error);
+        } finally {
+            clearTimeout(timer);
         }
     }
     throw new Error(`读不到视频数据（${lastError || "所有地址都没取到字节"}）`);
