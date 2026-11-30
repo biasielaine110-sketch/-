@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Segmented, Tooltip } from "antd";
 import { Combine, Download, Film, ImagePlus, LoaderCircle, Pause, Play, Scissors, Trash2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -24,7 +24,8 @@ import {
     VIDEO_MERGE_ASPECTS,
     type ResolvedVideoMergeClip,
 } from "@/lib/canvas/video-merge";
-import { preferPublicMediaUrl } from "@/lib/media-portable";
+import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
+import { getMediaBlob } from "@/services/file-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, CanvasNodeMetadata, CanvasVideoMergeClip } from "@/types/canvas";
 
@@ -42,6 +43,57 @@ type CanvasVideoMergeNodeContentProps = {
     onExport: (nodeId: string) => void;
     onRender: (nodeId: string) => void;
 };
+
+/**
+ * 合并节点预览的播放地址（本地副本 → 首选地址 → 候选表，失败自动换下一跳）。
+ *
+ * 🔴 为什么必须有这条链（2026-11-30 用户第八次报障：源节点能播、合并节点黑在 0:00）。
+ *
+ * 这里以前直接 `src={preferPublicMediaUrl(clip.url)}` —— **只有一条地址、没有 onError、没有重试**。
+ * 那条地址是 Tailscale Funnel 中继时，中继一抖 `<video>` 就永远停在 0:00（Chrome 原生控件显示
+ * 「0:00 / 0:00」、画面全黑），既不会自己恢复，也不会像源节点那样换源；用户看到的就是
+ * 「合并视频节点读不到 qf 成片」，而明明左边那个视频节点的同一段片子播得好好的。
+ *
+ * 取址顺序与 `loadVideoBlob`（导出用）保持同一口径：
+ *   ① `storageKey` 有本地副本就用 blob:（零网络，最快也最稳）；
+ *   ② 首选地址 `preferPublicMediaUrl`（授权正常时它就是 loopback）；
+ *   ③ 播不动时按 `portableMediaUrls` 候选逐个换（含「公开入口 → loopback」降级）。
+ */
+function useMergeStageSrc(url: string, storageKey?: string) {
+    /** 候选表按「当前这条片」算一次，src 与 onError 共用，避免两边各算一套导致顺序不一致。 */
+    const candidates = useMemo(() => Array.from(new Set([preferPublicMediaUrl(url), ...portableMediaUrls(url)].filter(Boolean))), [url]);
+    const [src, setSrc] = useState(() => candidates[0] || "");
+    const triedRef = useRef<Set<string>>(new Set());
+
+    useEffect(() => {
+        const first = candidates[0] || "";
+        // 首帧地址算「已试过」：onError 是换源用的，不能把正在失败的这条再试一遍。
+        triedRef.current = new Set(first ? [first] : []);
+        setSrc(first);
+        let cancelled = false;
+        let objectUrl = "";
+        void (async () => {
+            const stored = storageKey ? await getMediaBlob(storageKey).catch(() => null) : null;
+            if (cancelled || !stored || !stored.size) return;
+            objectUrl = URL.createObjectURL(stored);
+            setSrc(objectUrl);
+        })();
+        return () => {
+            cancelled = true;
+            // 只在确实建过 blob URL 时回收，避免把下面换源用的地址误撤销。
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [candidates, storageKey]);
+
+    const onError = useCallback(() => {
+        const next = candidates.find((item) => !triedRef.current.has(item));
+        if (!next) return;
+        triedRef.current.add(next);
+        setSrc(next);
+    }, [candidates]);
+
+    return { src, onError };
+}
 
 export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRendering, renderProgress, onConfigChange, onDetachClips, onExport, onRender }: CanvasVideoMergeNodeContentProps) {
     const { t } = useTranslation();
@@ -82,6 +134,12 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
     const { spans, totalSec: playTotalSec } = useMemo(() => resolveMergeSpans(rawClips), [rawClips]);
     const playIndexSafe = Math.min(Math.max(0, playIndex), Math.max(0, clips.length - 1));
     const playClip = clips[playIndexSafe];
+    /**
+     * 预览播放器只养**一条**取址链：整条模式跟 `playClip` 走、单条模式跟 `selected` 走。
+     * 别写成两个 hook 实例 —— 那会把两段片子的字节同时拽进内存（成片动辄几十 MB）。
+     */
+    const stageClip = playAll ? playClip : selected;
+    const stage = useMergeStageSrc(stageClip?.url || "", stageClip?.storageKey);
     const playSpan = spans[playIndexSafe];
 
     /** 播放头写两处：state 给渲染，ref 给定时器 / 事件回调读最新值（不进依赖，免得反复重启）。 */
@@ -461,7 +519,9 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                                                     /* 换段就换 key：旧的立刻卸载停声，新的从「段内偏移」接着演 */
                                                     key={`play-all-${playIndexSafe}-${playClip.clip.nodeId}`}
                                                     ref={playStageRef}
-                                                    src={preferPublicMediaUrl(playClip.url)}
+                                                    src={stage.src || undefined}
+                                                    /* 一条地址播不动就换下一条（本地副本 / loopback / 公网），别让整条模式黑在第一段 */
+                                                    onError={stage.onError}
                                                     className="h-full w-full object-contain"
                                                     playsInline
                                                     preload="auto"
@@ -498,7 +558,7 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                                             </div>
                                         )
                                     ) : selected.clip.kind === "video" && selected.url ? (
-                                        <video ref={videoRef} key={`${selected.clip.nodeId}-preview`} src={preferPublicMediaUrl(selected.url)} className="h-full w-full object-contain" controls playsInline preload="metadata" />
+                                        <video ref={videoRef} key={`${selected.clip.nodeId}-preview`} src={stage.src || undefined} onError={stage.onError} className="h-full w-full object-contain" controls playsInline preload="metadata" />
                                     ) : selected.url ? (
                                         <img src={selected.url} alt={selected.clip.title} className="h-full w-full object-contain" />
                                     ) : (
