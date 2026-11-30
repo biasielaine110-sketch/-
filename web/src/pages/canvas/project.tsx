@@ -37,6 +37,8 @@ import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, mergeDataUrls, resizeDataUrlByPercent, splitDataUrl, upscaleDataUrl, adjustDataUrl, type ImageAdjustParams } from "@/lib/canvas/canvas-image-data";
 import { loadVideoBlob, scaleVideoBlob, VIDEO_SCALE_SHORTCUT_PERCENT } from "@/lib/canvas/canvas-video-tools";
+import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
+import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { fitNodeSize, nodeSizeFromRatio, sizeFromDisplayScalePercent } from "@/lib/canvas/canvas-node-size";
 import { collectReplacePrimaryCandidates, type ReplacePrimaryCandidate } from "@/lib/canvas/canvas-replace-primary";
 import { App, Button, Modal } from "antd";
@@ -3139,7 +3141,22 @@ function AtelierCanvasPage() {
                 if (!renderClips.length) {
                     // 提前 return 也要把 loading 关掉，否则「渲染中」会一直挂在屏幕上。
                     hide();
-                    message.error(t("canvas.videoMerge.renderEmpty"));
+                    /**
+                     * 🔴 全失败时必须说清「为什么」并给一个能点的动作（2026-11-30 用户反复报障）。
+                     * 本机网关直连没授权、公网入口（Tailscale Funnel）又不通时，用户只看到
+                     * 「时间线里还没有可渲染的素材」，完全不知道该去点顶部「允许直连」。
+                     */
+                    const needsGrant = clips.some((clip) => {
+                        const content = String(sources.get(clip.nodeId)?.metadata?.content || "");
+                        if (!isLocalGatewayPublicUrl(content)) return false;
+                        const local = downgradePublicGatewayUrl(content);
+                        return !local || !canUseLocalNetworkDirectly(local);
+                    });
+                    message.error(
+                        needsGrant
+                            ? `${t("canvas.videoMerge.renderEmpty")}：这些成片在本机网关里，但浏览器还没授权直连本机，公网入口（Tailscale）当前也不通。请点画布顶部「允许直连」并在浏览器弹窗里选允许，刷新后再试。`
+                            : t("canvas.videoMerge.renderEmpty"),
+                    );
                     return;
                 }
 
