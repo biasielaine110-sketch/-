@@ -10,7 +10,8 @@ import {
 } from "mediabunny";
 
 import { isLocalNetworkUrl, proxyMediaUrl } from "@/lib/api-proxy";
-import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
+import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
+import { awaitLoopbackReachability, canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { getMediaBlob } from "@/services/file-storage";
 
@@ -108,8 +109,29 @@ export async function loadVideoBlob(url: string, storageKey?: string): Promise<B
      */
     const portable = portableMediaUrls(url).filter((item) => !isLocalNetworkUrl(item) || canUseLocalNetworkDirectly(item));
     const targets = Array.from(new Set([proxyMediaUrl(url), preferPublicMediaUrl(url), ...portable, url].filter(Boolean)));
+    /**
+     * 🔴 节点里存的是「本网关的公网入口」时，先花一秒问清楚 loopback 通不通（2026-11-30 第七次报障）。
+     *
+     * `preferPublicMediaUrl()` 是同步的：页面刚加载时可达性结论还是 `unknown`，它会原样返回公网地址。
+     * 而 Funnel 要走 DERP 中继 —— 本机连不上任何 DERP 时，那条路的症状是「TCP 通、TLS 通、一个字节不回」，
+     * 于是每段片子白等 120 s，合并节点表现就是「读不到 qf 成片」（同一份字节直连只要几十毫秒）。
+     * 探到能直连就把它排到最前；探不到（LNA 没授权）就老实走公网，但下面会给公网入口加熔断。
+     */
+    if (isLocalGatewayPublicUrl(url)) {
+        const local = downgradePublicGatewayUrl(url);
+        if (local && local !== url) {
+            const reach = await awaitLoopbackReachability(local, 1200);
+            if (reach === "reachable") targets.unshift(local);
+        }
+    }
     let lastError = "";
+    /** 本网关公网入口已确认「连得上但不回包」时，本轮剩下的片段别再各等 120 s（十几段就是一小时）。 */
+    let localGatewayRelayDead = false;
     for (const target of targets) {
+        if (localGatewayRelayDead && isLocalGatewayPublicUrl(target)) {
+            lastError = "公网入口无响应（后续片段已跳过重试）";
+            continue;
+        }
         const controller = new AbortController();
         // 本机直连要么 10 ms 回来，要么永远不回来；公开入口要过 DERP 中继，放宽到 120 s。
         const budget = isLocalNetworkUrl(target) ? 15_000 : 120_000;
@@ -124,12 +146,13 @@ export async function loadVideoBlob(url: string, storageKey?: string): Promise<B
             if (blob.size) return blob;
             lastError = "返回 0 字节";
         } catch (error) {
-            lastError =
-                error instanceof Error && error.name === "AbortError"
-                    ? `超时（${Math.round(budget / 1000)}s）`
-                    : error instanceof Error
-                      ? error.message
-                      : String(error);
+            const aborted = error instanceof Error && error.name === "AbortError";
+            lastError = aborted
+                ? `超时（${Math.round(budget / 1000)}s）`
+                : error instanceof Error
+                  ? error.message
+                  : String(error);
+            if (aborted && isLocalGatewayPublicUrl(target)) localGatewayRelayDead = true;
         } finally {
             clearTimeout(timer);
         }
