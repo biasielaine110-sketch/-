@@ -355,10 +355,14 @@ export function markRestoringMedia(nodes: CanvasNodeData[]): CanvasNodeData[] {
         const contentDead = isDeadBlobUrl(meta.content);
         const thumbDead = isDeadBlobUrl(meta.thumbnailContent);
         const imagesDead = images.some((image) => isDeadBlobUrl(image.content) || isDeadBlobUrl(image.thumbnailContent));
-        if (!contentDead && !thumbDead && !imagesDead) return node;
+        // 落盘 scrub 后 content 已是空串（不是 blob:），也必须进恢复态，否则视频节点会带着
+        // success + 空 content 跳过标记，hydrate 稍慢时用户直接看到「丢了」。
+        const contentMissing = !usableDisplayUrl(meta.content) && !isRemoteHttpUrl(meta.content);
+        const thumbMissing = !usableDisplayUrl(meta.thumbnailContent) && !isRemoteHttpUrl(meta.thumbnailContent);
+        if (!contentDead && !thumbDead && !imagesDead && !(hasLocalKeys && contentMissing && thumbMissing)) return node;
 
-        const content = contentDead ? "" : meta.content;
-        const thumbnailContent = thumbDead ? "" : meta.thumbnailContent;
+        const content = contentDead || (hasLocalKeys && contentMissing) ? "" : meta.content;
+        const thumbnailContent = thumbDead || (hasLocalKeys && thumbMissing) ? "" : meta.thumbnailContent;
         // 已有远程 https 可显示时：只清死 blob，不要进入「正在读取本地文件」。
         // 生成结果兼容刷新靠的就是这条（2026-12-01 用户：生成完的图刷新又报缺失）。
         const hasRemoteDisplay =
@@ -555,9 +559,17 @@ export function applyHydratedMedia(nodes: CanvasNodeData[], hydrated: CanvasNode
                       };
                   })
                 : node.metadata?.images;
-        const mergedContent = nextMeta.content || node.metadata?.content || "";
-        const mergedThumb = nextMeta.thumbnailContent || node.metadata?.thumbnailContent;
-        const visibleAfter = Boolean(mergedContent || mergedThumb) || Boolean(mergedImages?.some((image) => image.content || image.thumbnailContent));
+        // 死 blob: 不能当「已有内容」——否则 hydrate 读失败时会把旧 blob 留下，视频看起来像丢失。
+        const liveNext = usableDisplayUrl(nextMeta.content) || (isRemoteHttpUrl(nextMeta.content) ? String(nextMeta.content).trim() : "");
+        const livePrev = usableDisplayUrl(node.metadata?.content) || (isRemoteHttpUrl(node.metadata?.content) ? String(node.metadata?.content).trim() : "");
+        const mergedContent = liveNext || livePrev || "";
+        const mergedThumb =
+            usableDisplayUrl(nextMeta.thumbnailContent) ||
+            usableDisplayUrl(node.metadata?.thumbnailContent) ||
+            (isRemoteHttpUrl(nextMeta.thumbnailContent) ? String(nextMeta.thumbnailContent).trim() : "") ||
+            (isRemoteHttpUrl(node.metadata?.thumbnailContent) ? String(node.metadata?.thumbnailContent).trim() : "") ||
+            undefined;
+        const visibleAfter = Boolean(mergedContent || mergedThumb) || Boolean(mergedImages?.some((image) => usableDisplayUrl(image.content) || usableDisplayUrl(image.thumbnailContent) || isRemoteHttpUrl(image.content)));
         const mergedStatus = nextMeta.status || node.metadata?.status;
         return {
             ...node,
@@ -794,8 +806,12 @@ export function sourceNodeReferenceImages(node: CanvasNodeData | null) {
  * 表现就是「一次选了三个音频，只进去一个」。MIME 命中就不再看扩展名。
  */
 export function isAudioFile(file: File) {
-    if (file.type.startsWith("audio/")) return true;
-    return /\.(mp3|wav|m4a|m4b|aac|flac|ogg|oga|opus|weba|webm|wma|aif|aiff|amr)$/i.test(file.name);
+    const type = (file.type || "").toLowerCase();
+    // video/*（含 video/webm）绝不是音频；.webm 也可能是视频，交给视频分流。
+    if (type.startsWith("video/")) return false;
+    if (type.startsWith("audio/")) return true;
+    // .weba 才是音频 WebM；.webm 默认按视频，避免拖入视频被建成音频节点后刷新「丢失」。
+    return /\.(mp3|wav|m4a|m4b|aac|flac|ogg|oga|opus|weba|wma|aif|aiff|amr)$/i.test(file.name || "");
 }
 
 export function buildAngleLabel(params: CanvasImageAngleParams) {

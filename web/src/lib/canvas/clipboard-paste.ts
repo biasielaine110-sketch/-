@@ -84,8 +84,11 @@ export function extractClipboardRemoteImage(html: string): string {
  */
 export function resolveClipboardMediaKind(file: File): "document" | "audio" | "video" | "image" {
     if (isDocumentFile(file)) return "document";
-    if (isAudioFile(file) || /\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|wma|amr)$/i.test(file.name || "")) return "audio";
-    if ((file.type || "").toLowerCase().startsWith("video/") || /\.(mp4|mov|webm|mkv|m4v|avi|mpe?g|ts)$/i.test(file.name || "")) return "video";
+    const type = (file.type || "").toLowerCase();
+    const name = file.name || "";
+    // 先视频后音频：.webm / video/* 不能被音频扩展名兜底抢走。
+    if (type.startsWith("video/") || /\.(mp4|mov|webm|mkv|m4v|avi|mpe?g|ts)$/i.test(name)) return "video";
+    if (isAudioFile(file) || /\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|wma|amr|weba)$/i.test(name)) return "audio";
     return "image";
 }
 

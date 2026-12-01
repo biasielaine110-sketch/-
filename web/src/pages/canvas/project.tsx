@@ -5849,9 +5849,11 @@ function AtelierCanvasPage() {
             const durableFiles = await Promise.all(files.map((file) => materializeLocalFile(file)));
 
             const createByFile = async (file: File, position: Position) => {
-                if (isDocumentFile(file)) await createDocumentTextNode(file, position);
-                else if (isAudioFile(file)) await createAudioFileNode(file, position);
-                else if (file.type.startsWith("video/")) await createVideoFileNode(file, position);
+                // 与拖入共用 resolveClipboardMediaKind：避免 .webm 被 isAudioFile 抢成音频。
+                const kind = resolveClipboardMediaKind(file);
+                if (kind === "document") await createDocumentTextNode(file, position);
+                else if (kind === "audio") await createAudioFileNode(file, position);
+                else if (kind === "video") await createVideoFileNode(file, position);
                 else await createImageFileNode(file, position);
             };
 
@@ -5860,10 +5862,11 @@ function AtelierCanvasPage() {
                 const [first, ...rest] = durableFiles;
                 const targetNode = nodesRef.current.find((node) => node.id === target.nodeId);
 
-                if (isDocumentFile(first)) {
+                const firstKind = resolveClipboardMediaKind(first);
+                if (firstKind === "document") {
                     if (targetNode?.type === CanvasNodeType.Text) await applyDocumentToTextNode(target.nodeId, first);
                     else await createDocumentTextNode(first, basePosition);
-                } else if (isAudioFile(first)) {
+                } else if (firstKind === "audio") {
                     const audio = await uploadMediaFile(first, "audio");
                     const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
                     await commitNodesNow(
@@ -5883,7 +5886,7 @@ function AtelierCanvasPage() {
                     );
                     setSelectedNodeIds(new Set([target.nodeId]));
                     setSelectedConnectionId(null);
-                } else if (first.type.startsWith("video/")) {
+                } else if (firstKind === "video") {
                     const video = await uploadMediaFile(first, "video");
                     const nextSize = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                     await commitNodesNow(
@@ -9659,7 +9662,10 @@ function AtelierCanvasPage() {
     // 两者的差别只在「摆哪儿、连不连、记到哪」。返回项已带好宽高。
     const buildAssetItems = useCallback(
         async (files: File[]): Promise<Array<{ node: CanvasNodeData; width: number; height: number }>> => {
-            const media = files.filter((file) => file.type.startsWith("image/") || file.type.startsWith("video/") || isAudioFile(file));
+            const media = files.filter((file) => {
+                const kind = resolveClipboardMediaKind(file);
+                return kind === "image" || kind === "video" || kind === "audio";
+            });
             if (!media.length) {
                 message.warning(t("canvas.scriptNode.assetUnsupported"));
                 return [];
@@ -9667,12 +9673,13 @@ function AtelierCanvasPage() {
             const items: Array<{ node: CanvasNodeData; width: number; height: number }> = [];
             for (const file of media) {
                 try {
-                    if (isAudioFile(file)) {
+                    const kind = resolveClipboardMediaKind(file);
+                    if (kind === "audio") {
                         const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
                         const audio = await uploadMediaFile(file, "audio");
                         const node = createCanvasNode(CanvasNodeType.Audio, { x: 0, y: 0 }, { ...audioMetadata(audio), prompt: file.name });
                         items.push({ node: { ...node, title: file.name || t("canvas.scriptNode.assetAudioTitle") }, width: spec.width, height: spec.height });
-                    } else if (file.type.startsWith("video/")) {
+                    } else if (kind === "video") {
                         const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
                         const video = await uploadMediaFile(file, "video");
                         const node = createCanvasNode(CanvasNodeType.Video, { x: 0, y: 0 }, { ...videoMetadata(video), prompt: file.name });
