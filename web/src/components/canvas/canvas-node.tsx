@@ -656,6 +656,13 @@ export const CanvasNode = React.memo(function CanvasNode({
     );
 });
 
+function nodeHasLocalMediaKey(node: CanvasNodeData) {
+    const meta = node.metadata;
+    if (!meta) return false;
+    if (meta.storageKey || meta.thumbnailStorageKey) return true;
+    return Boolean(meta.images?.some((image) => image.storageKey || image.thumbnailStorageKey));
+}
+
 function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Merge && props.renderNodeContent) return props.renderNodeContent(props.node);
@@ -667,7 +674,23 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.isBatchRoot || ((props.node.type === CanvasNodeType.Image || props.node.type === CanvasNodeType.Video) && (props.node.metadata?.images?.length || 0) > 0)) {
         return props.node.type === CanvasNodeType.Video ? <VideoBatchContent {...props} /> : <ImageNodeContent {...props} />;
     }
-    if (props.node.metadata?.status === "loading") {
+
+    const meta = props.node.metadata;
+    const hasLocalKey = nodeHasLocalMediaKey(props.node);
+    const isMediaNode =
+        props.node.type === CanvasNodeType.Image ||
+        props.node.type === CanvasNodeType.Video ||
+        props.node.type === CanvasNodeType.Audio ||
+        props.node.type === CanvasNodeType.Annotate;
+    // 刷新恢复中 / 被误判「本地文件缺失」时：只要还有 storageKey，就挂真实媒体组件让它自愈。
+    // 🔴 以前 loading/error 直接短路到转圈或 ErrorContent，VideoNodeContent 根本进不去，
+    // 播放器无法 resolveMediaUrl —— 用户截图里的「本地文件缺失」就是这条死路。
+    const preferMediaSelfHeal =
+        isMediaNode &&
+        hasLocalKey &&
+        (Boolean(meta?.mediaRestoring) || (meta?.status === "error" && needsMediaRecovery(props.node)));
+
+    if (meta?.status === "loading" && !preferMediaSelfHeal) {
         return (
             <LoadingContent
                 theme={props.theme}
@@ -677,7 +700,9 @@ function NodeContent(props: NodeContentRendererProps) {
             />
         );
     }
-    if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} onRecoverMedia={props.onRecoverMedia} />;
+    if (meta?.status === "error" && !preferMediaSelfHeal) {
+        return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} onRecoverMedia={props.onRecoverMedia} />;
+    }
 
     const Renderer = nodeContentRenderers[props.node.type as CanvasNodeType];
     if (Renderer) return <Renderer {...props} />;
@@ -940,6 +965,13 @@ function ErrorContent({ node, theme, onRetry, onRecoverMedia }: Pick<NodeContent
     // 🔴 「媒体缺失」不是「生成失败」：本地库里可能还有字节，只是 object URL 死了。
     // 这时候主按钮必须是「找回本地文件」（只读、免费），「重新生成」退成次要按钮并明确标价。
     const recoverable = needsMediaRecovery(node);
+    // 进错误态就自动再读一次本地库，别让用户必须先点按钮才发现其实能找回。
+    useEffect(() => {
+        if (!recoverable || !onRecoverMedia) return;
+        void onRecoverMedia(node);
+        // 只在挂载时尝试一次；node/onRecoverMedia 引用变化不重复打。
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [node.id, recoverable]);
     const stop = (event: React.MouseEvent) => {
         event.stopPropagation();
     };

@@ -207,25 +207,30 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
                 const primary = images.find((image) => image.id === primaryId && image.content) || images.find((image) => image.content);
                 const nextContent = await resolveLiveMediaUrl("video", node.metadata?.storageKey, content);
                 const resolved = nextContent || primary?.content || "";
+                const storageKey = node.metadata?.storageKey || primary?.storageKey;
                 // 🔴 视频 / 音频分支以前只贴 `content`、完全不动状态：`markRestoringMedia` 打的
                 // `loading` + `mediaRestoring` 会一路留到合并阶段，只要合并没认定「可见」，节点顶部
                 // 就永久挂「正在读取本地文件」（2026-11-20 反馈，2/3 个版本的老视频最典型）。
                 // 字节已经读出来了就必须当场翻 success；读不出则立刻 error，别继续转圈。
+                // 再补一条：仍有 storageKey 时不要过早打 error —— 播放器还能按 key 自愈；
+                // 过早 error 会被 NodeContent 截成 ErrorContent，用户只看到「本地文件缺失」。
                 const wasRestoring = Boolean(node.metadata?.mediaRestoring);
                 return {
                     ...node,
                     metadata: {
                         ...node.metadata,
                         content: resolved,
-                        storageKey: node.metadata?.storageKey || primary?.storageKey,
+                        storageKey,
                         images,
                         ...(resolved
-                            ? wasRestoring || node.metadata?.status === "loading"
+                            ? wasRestoring || node.metadata?.status === "loading" || node.metadata?.status === "error"
                                 ? { status: "success" as const, mediaRestoring: undefined, errorDetails: undefined }
                                 : {}
-                            : wasRestoring || (node.metadata?.storageKey && node.metadata?.status !== "error")
+                            : wasRestoring && !storageKey
                               ? { status: "error" as const, mediaRestoring: undefined, errorDetails: node.metadata?.errorDetails || missingDetail }
-                              : {}),
+                              : wasRestoring || node.metadata?.status === "loading"
+                                ? { status: "loading" as const, mediaRestoring: true as const }
+                                : {}),
                     },
                 };
             }

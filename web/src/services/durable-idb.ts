@@ -54,16 +54,31 @@ export function registerLegacyMediaStore(kind: "image" | "media", store: LegacyL
     legacyReaders.set(kind, store);
 }
 
+/**
+ * 写入前先拷成独立 Blob：不要把可能挂磁盘路径的 File 直接丢进 IDB。
+ * 新写入优先存 Blob（Chrome IDB 原生支持，刷新回读稳）；旧的 DurableBlobRecord 仍可读。
+ */
 export async function putDurableMediaBlob(storageKey: string, blob: Blob) {
-    const record = await encodeDurableBlob(blob);
+    const buffer = await blob.arrayBuffer();
+    if (!buffer.byteLength) throw new Error(`[durable-idb] empty blob for ${storageKey}`);
+    const durableBlob = new Blob([buffer], { type: blob.type || "application/octet-stream" });
     const db = await openDb();
-    await idbRequest(db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).put(record, storageKey));
-    const verify = await idbRequest<DurableBlobRecord | undefined>(
+    await idbRequest(db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).put(durableBlob, storageKey));
+    const verify = await idbRequest<DurableBlobRecord | Blob | undefined>(
         db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(storageKey),
     );
-    const decoded = decodeDurableBlob(verify);
-    if (!decoded || decoded.size !== blob.size) {
-        throw new Error(`[durable-idb] verify failed for ${storageKey}`);
+    const decoded = verify instanceof Blob && verify.size > 0 ? verify : decodeDurableBlob(verify);
+    if (!decoded || decoded.size !== durableBlob.size) {
+        // Blob 回读异常时再落一份字节记录兜底（兼容偶发 structured-clone 问题）。
+        const record = await encodeDurableBlob(durableBlob);
+        await idbRequest(db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).put(record, storageKey));
+        const again = decodeDurableBlob(
+            await idbRequest<DurableBlobRecord | Blob | undefined>(db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(storageKey)),
+        );
+        if (!again || again.size !== durableBlob.size) {
+            throw new Error(`[durable-idb] verify failed for ${storageKey}`);
+        }
+        return again;
     }
     return decoded;
 }
@@ -74,6 +89,7 @@ export async function getDurableMediaBlob(storageKey: string): Promise<Blob | nu
         const record = await idbRequest<DurableBlobRecord | Blob | undefined>(
             db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(storageKey),
         );
+        if (record instanceof Blob && record.size > 0) return record;
         const decoded = decodeDurableBlob(record);
         if (decoded?.size) return decoded;
     } catch (error) {
