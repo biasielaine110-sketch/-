@@ -349,21 +349,14 @@ export function anyLoopbackBlocked(): boolean {
 /**
  * 画布要不要给出「允许直连」入口（顶部横幅 / 左下角按钮共用）。
  *
- * 比 `localNetworkIsRelayed()` 更宽：公网页面上 Chrome 常把权限问成 `unsupported`，
- * 或探测还停在 blocked —— 这时生图 / 生视频也会静默挂起，必须给用户可点入口。
- * 本机打开的页面、以及已经 granted / 探测已通的，一律不打扰。
+ * 公网页面上只要还没拿到明确 `granted`，就一直给入口。
+ * 以前用 no-cors 探测「reachable」来隐藏按钮：Chrome 上媒体探测可能通、cors API 却挂起，
+ * 结果按钮被藏掉、生图还在无限读秒。授权成功后按钮自行消失。
  */
 export function shouldOfferLocalNetworkGrant(): boolean {
     if (typeof window === "undefined") return false;
     if (pageIsOnLocalNetwork()) return false;
-    if (state === "granted") return false;
-    if (state === "prompt" || state === "denied") return true;
-    if (anyLoopbackBlocked()) return true;
-    if (state === "unsupported" || state === "unknown") {
-        const reach = loopbackReachability("http://127.0.0.1:17800");
-        return reach !== "reachable";
-    }
-    return false;
+    return state !== "granted";
 }
 
 function queryDescriptor(name: string): PermissionDescriptor {

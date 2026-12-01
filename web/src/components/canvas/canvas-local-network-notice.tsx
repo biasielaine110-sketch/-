@@ -24,13 +24,8 @@ export function CanvasLocalNetworkNotice() {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const [offer, setOffer] = useState(() => shouldOfferLocalNetworkGrant());
-    const [dismissed, setDismissed] = useState(() => {
-        try {
-            return sessionStorage.getItem(DISMISS_KEY) === "1";
-        } catch {
-            return false;
-        }
-    });
+    // 以前关掉后整会话不再出现；用户反馈找不到入口后，改为每次进画布都再提示一次。
+    const [dismissed, setDismissed] = useState(false);
     const [checking, setChecking] = useState(false);
 
     useEffect(() => subscribeLocalNetworkAccess(() => setOffer(shouldOfferLocalNetworkGrant())), []);
@@ -73,9 +68,9 @@ export function CanvasLocalNetworkNotice() {
     const handleDismiss = useCallback(() => {
         setDismissed(true);
         try {
-            sessionStorage.setItem(DISMISS_KEY, "1");
+            sessionStorage.removeItem(DISMISS_KEY);
         } catch {
-            // 隐私模式禁用 sessionStorage：本会话忽略即可
+            // ignore
         }
     }, []);
 

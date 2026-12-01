@@ -7,7 +7,7 @@
 // Users can switch to "direct" in preferences when the provider allows CORS.
 
 import { upgradeLocalGatewayUrl } from "@/lib/local-gateway";
-import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
+import { localNetworkAccessState } from "@/lib/local-network-access";
 import { CONFIG_STORE_KEY, buildApiUrl, type ApiTransport } from "@/stores/use-config-store";
 
 /**
@@ -150,20 +150,13 @@ export function proxyApiUrl(directUrl: string, transport?: ApiTransport | null):
         const target = new URL(normalized);
         if (typeof window !== "undefined" && target.origin === window.location.origin) return normalized;
         if (target.protocol !== "http:" && target.protocol !== "https:") return normalized;
-        // 🔴 本机网关：**先看 loopback 能不能直连，能就连，不能才绕公网入口**。
-        //
-        // 2026-11-26 之前这里无条件升级公网入口，是因为 Chrome 142+ 的 LNA 未授权时
-        // fetch 会静默挂起（「一直读秒」比绕路更难查）。但现在有了真实探测
-        // （`probeLoopbackReachability`：no-cors 打本机 `/v1/health`，拿到响应就算通），
-        // 「能不能直连」是可判定的，而不是只能一刀切绕路。
-        //
-        // 🔴 为什么必须直连（2026-11-28 qf 图生视频实测）：Funnel 那一跳对**大请求体**
-        // 极不稳定 —— 648 KB 的图生视频提交呢，一次 40s 走完、下一次 60s 连 body 都没读完
-        // （网关日志 `body-lost content_length:647984`），客户端 60s 超时、任务压根没建。
-        // 同一个请求走 loopback 是毫秒级。所以「有公开入口」不再等于「必须用公开入口」。
+        // 🔴 本机网关：只有 LNA `granted` 时 `upgradeLocalGatewayUrl` 才会保留 loopback；
+        // 否则升到公网入口。绝不能再用 no-cors 探测结果把地址抢回 127.0.0.1 ——
+        // 那会让未授权的 Chrome cors 请求静默挂起（「无限读秒」）。
+        // 大请求体仍应点「允许直连」走 loopback；未授权时先保证请求能回来，而不是挂死。
         const publicUrl = upgradeLocalGatewayUrl(normalized);
         if (publicUrl !== normalized) {
-            if (isLocalNetworkHost(target.host) && canUseLocalNetworkDirectly(normalized)) return normalized;
+            if (isLocalNetworkHost(target.host) && localNetworkAccessState() === "granted") return normalized;
             return publicUrl;
         }
         // 没登记过公开入口的本机/内网地址：必须浏览器直连。塞进 `/api/proxy` 只会得到 403

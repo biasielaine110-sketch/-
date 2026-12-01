@@ -20,7 +20,7 @@
 // 🔴 换 tailnet 域名 / 换网关端口只改这张表。`host` 匹配含端口的 host，
 // `local` 是反查（公网入口不通时回退直连）用的本机根。
 
-import { shouldDetourLocalNetwork } from "@/lib/local-network-access";
+import { localNetworkAccessState } from "@/lib/local-network-access";
 
 type LocalGatewayEntry = {
     /** 本机 host（含端口），用于识别。 */
@@ -113,10 +113,14 @@ export function upgradeLocalGatewayUrl(url: string): string {
     const target = parse(raw);
     if (!target) return raw;
     if (pageRunsLocally()) return raw;
-    // 🔴 只有在 Chrome 明确拒绝了本地网络访问时才绕公网：那一跳要过 Funnel，
-    // 中间反代常把慢模型掐成 504（用户看到「120 秒代理读取超时」）。
-    // 授权正常（granted / 未知 / 非 Chromium）时一律直连本机 —— 最快，也最不容易坏。
-    if (!shouldDetourLocalNetwork()) return raw;
+    // 🔴 只有 Permissions API 明确 `granted` 时才允许 API 打 loopback。
+    //
+    // 旧逻辑只在 `denied` 时绕公网，`prompt` / `unsupported` 仍直连 127.0.0.1。
+    // Chrome LNA 未授权时 cors fetch **既不 resolve 也不 reject**，画布就是「无限读秒」。
+    // no-cors 的 `/v1/health` 探测还可能误报 reachable（媒体标签能通 ≠ Authorization 的 API 能通），
+    // 不能拿来给 API 放行。未授权时先走公网入口，避免挂死；用户点「允许直连」拿到
+    // granted 后下一跳立刻回到 loopback（大图提交仍以直连为准）。
+    if (localNetworkAccessState() === "granted") return raw;
     const entry = entryForLocalHost(target.host);
     if (!entry) return raw;
     const suffix = target.pathname === "/" ? "" : target.pathname.replace(/\/+$/, "");

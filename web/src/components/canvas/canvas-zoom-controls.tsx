@@ -72,20 +72,35 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
     return (
         <div className="absolute bottom-5 left-5 z-50" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
             {offerDirect ? (
-                <div className="mb-2 flex max-w-[320px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-2.5 py-2 text-amber-900 shadow-lg backdrop-blur dark:border-amber-500/40 dark:bg-amber-950/90 dark:text-amber-100">
+                <div className="mb-2 flex max-w-[360px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-2 text-amber-950 shadow-lg dark:border-amber-500/40 dark:bg-amber-950 dark:text-amber-100">
                     <Cable className="size-4 shrink-0" />
                     <div className="min-w-0 flex-1 text-[11px] leading-snug">{t("canvas.localNetworkDockHint")}</div>
                     <button
                         type="button"
                         disabled={granting}
                         onClick={() => void handleAllowDirect()}
-                        className="shrink-0 rounded-md bg-amber-500 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-amber-600 disabled:opacity-60"
+                        className="shrink-0 rounded-md bg-amber-500 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-amber-600 disabled:opacity-60"
                     >
                         {granting ? t("canvas.localNetworkGranting") : t("canvas.localNetworkGrant")}
                     </button>
                 </div>
             ) : null}
             <div className="flex h-14 items-center gap-1 rounded-xl border px-2 shadow-lg backdrop-blur" style={dockStyle}>
+                {offerDirect ? (
+                    <Tooltip title={t("canvas.localNetworkGrant")}>
+                        <Button
+                            type="text"
+                            className="!h-8 !min-w-0 !px-2"
+                            style={{ background: "#f59e0b", color: "#fff" }}
+                            icon={<Cable className="size-4" />}
+                            disabled={granting}
+                            onClick={() => void handleAllowDirect()}
+                            aria-label={t("canvas.localNetworkGrant")}
+                        >
+                            <span className="text-xs font-semibold">{t("canvas.localNetworkGrant")}</span>
+                        </Button>
+                    </Tooltip>
+                ) : null}
                 <Tooltip title={isMiniMapOpen ? t("canvas.miniMapClose") : t("canvas.miniMapOpen")}>
                     <Button
                         type="text"
