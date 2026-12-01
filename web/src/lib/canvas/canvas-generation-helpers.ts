@@ -97,11 +97,11 @@ function recoverableMediaDetail(permissionLost: boolean) {
 
 /** After refresh, dead blob: URLs + missing IndexedDB leave empty content — mark as error instead of fake "generating". */
 function markMissingMedia<T extends { status?: CanvasNodeImage["status"]; mediaRestoring?: boolean; content?: string; thumbnailContent?: string; storageKey?: string; thumbnailStorageKey?: string; errorDetails?: string }>(image: T, detail: string): T {
-    // 远程 https 一律算可见：不要因为 storageKey 读不到就把好好的生成结果打成「本地文件缺失」。
-    const content = isRemoteHttpUrl(image.content) ? String(image.content).trim() : usableDisplayUrl(image.content);
-    const thumbnailContent = isRemoteHttpUrl(image.thumbnailContent)
-        ? String(image.thumbnailContent).trim()
-        : usableDisplayUrl(image.thumbnailContent);
+    // 调用点都在 hydrate 读库之后：这里拿到的 `blob:` 是刚 createObjectURL 的活地址，不是落盘里的死 URL。
+    // 🔴 以前用 usableDisplayUrl 把 blob: 一律剥掉 → 视频/大图恢复成功后又被打成「本地文件缺失」。
+    // 远程 https / dataURL / 活 blob: 都算可见；空串才是真缺。
+    const content = String(image.content || "").trim();
+    const thumbnailContent = String(image.thumbnailContent || "").trim();
     const visible = Boolean(content || thumbnailContent);
     if (visible) {
         const staleError = image.status === "error" && isRecoverableMediaError(image.errorDetails);
@@ -393,8 +393,8 @@ export function markRestoringMedia(nodes: CanvasNodeData[]): CanvasNodeData[] {
                 ...node,
                 metadata: {
                     ...meta,
-                    ...(contentDead ? { content } : {}),
-                    ...(thumbDead ? { thumbnailContent } : {}),
+                    ...(contentDead || (hasLocalKeys && contentMissing) ? { content } : {}),
+                    ...(thumbDead || (hasLocalKeys && thumbMissing) ? { thumbnailContent } : {}),
                     ...(imagesDead ? { images: nextImages } : {}),
                     status: "success" as const,
                     mediaRestoring: undefined,
@@ -407,8 +407,9 @@ export function markRestoringMedia(nodes: CanvasNodeData[]): CanvasNodeData[] {
             ...node,
             metadata: {
                 ...meta,
-                ...(contentDead ? { content } : {}),
-                ...(thumbDead ? { thumbnailContent } : {}),
+                // scrub 后 content 已是 ""（不是 blob:），也要显式写回，避免带着脏字段进恢复。
+                ...(contentDead || (hasLocalKeys && contentMissing) ? { content } : {}),
+                ...(thumbDead || (hasLocalKeys && thumbMissing) ? { thumbnailContent } : {}),
                 ...(imagesDead ? { images: nextImages } : {}),
                 // 有 key 但读不出可见内容 = 正在恢复；没有 key 的老数据保持原状态。
                 // 🔴 同时打 `mediaRestoring`：这是「从本地库读字节」，不是「在跑生成任务」，
