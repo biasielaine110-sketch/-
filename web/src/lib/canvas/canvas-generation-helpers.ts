@@ -165,15 +165,19 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
         if (!key) return durable;
         // 本地读取**不要**把 https 当 fallback 传进 resolve：否则空本地文件造出的假 blob: 会被当成成功，
         // https 回落永远走不到（刷新丢图的直接原因）。
-        // 启动瞬间媒体库可能还在 open：失败就短重试，避免误报「本地文件缺失」。
+        // 🔴 从 IDB/OPFS 读出后 createObjectURL 得到的也是 `blob:` —— 这是活的，绝不能当成
+        // 「持久化里的死 blob:」丢掉。图片靠 dataURL 内联还能蒙混过关；视频没有内联，
+        // 以前这里一刀切 `isDeadBlobUrl` 直接把刚读出来的片子判死 → 刷新必丢本地视频。
+        const staleBlob = isDeadBlobUrl(current) ? String(current).trim() : "";
         for (let attempt = 0; attempt < 3; attempt += 1) {
             const first = await (kind === "video" ? resolveMediaUrl(key, "") : resolveImageUrl(key, "")).catch(() => "");
-            if (first && !isDeadBlobUrl(first)) return first;
+            if (first && (!isDeadBlobUrl(first) || first !== staleBlob)) return first;
             const refreshed =
                 kind === "video"
                     ? await refreshMediaUrl(key, "").catch(() => "")
                     : await refreshImageUrl(key, "").catch(() => "");
-            if (refreshed && !isDeadBlobUrl(refreshed)) return refreshed;
+            // refresh* 重建的 object URL 一律视为可读；空串才是真没字节。
+            if (refreshed) return refreshed;
             if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 120 * (attempt + 1)));
         }
         return durable;
