@@ -239,11 +239,17 @@ export async function removeIndexedDbMedia(keys: Iterable<string>) {
  * sit on the critical path after ComfyUI has already finished.
  */
 /**
- * 与 image-storage 同口径：关键路径只 await IndexedDB；本地文件夹后台镜像。
+ * 与 image-storage 同口径：IndexedDB 必须写成功并校验；本地文件夹后台镜像。
  * 绝不在这里 requestPermission——出图/落盘时手势已过，会把「生成中」拖死。
  */
 async function persistMediaBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
     await store.setItem(storageKey, blob);
+    const verify = await store.getItem<Blob>(storageKey);
+    if (!verify || verify.size <= 0) {
+        await store.setItem(storageKey, blob);
+        const again = await store.getItem<Blob>(storageKey);
+        if (!again || again.size <= 0) throw new Error("[file-storage] IndexedDB write verify failed");
+    }
     void (async () => {
         try {
             if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);

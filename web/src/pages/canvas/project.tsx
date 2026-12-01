@@ -6249,7 +6249,14 @@ function AtelierCanvasPage() {
                             throw error;
                         }
                         const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
-                        const durableContent = remoteHttps || uploaded.url || previewUrl || "";
+                        // 持久化友好：优先 https；其次 data:；绝不把 blob: 当成「可刷新地址」
+                        // （blob 刷新即死；项目 JSON 落盘时也会被 scrub 掉）。
+                        const uploadedUrl = String(uploaded.url || "").trim();
+                        const durableContent =
+                            remoteHttps ||
+                            (/^https?:\/\//i.test(uploadedUrl) || /^data:image\//i.test(uploadedUrl) ? uploadedUrl : "") ||
+                            (previewUrl && (/^https?:\/\//i.test(previewUrl) || /^data:image\//i.test(previewUrl)) ? previewUrl : "") ||
+                            uploadedUrl;
                         const item = canvasNodeImageFromUpload(imageId, uploaded, {
                             midjourneyTaskId: image.midjourneyTaskId,
                             midjourneyIndex: image.midjourneyIndex,

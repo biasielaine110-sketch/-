@@ -514,23 +514,25 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
 /**
  * Persist a blob to IndexedDB *and*（后台）镜像到本地文件夹。
  *
- * 🔴 出图关键路径**只 await IndexedDB**。本地库写入 / requestPermission 一律后台：
- * 上次在 persist 里 await 授权，生成结束时用户手势已过，Chrome 会挂起权限框，
- * 画布就永久「生成中」（2026-12-01 用户：改本地库又卡生成）。
- * 授权应在点「生成」那一刻（见 warmLocalMediaLibraryAccess）或横幅「立即恢复」完成。
+ * 🔴 IndexedDB **必须写成功**：刷新后画布只认 storageKey → IndexedDB / 本地库。
+ * 以前为了不卡「生成中」给 setItem 加了超时并直接 skip，结果 storageKey 在、字节没有，
+ * 刷新就「本地文件缺失」（2026-12-01）。出图 UI 已先乐观上屏，这里可以老实 await 写盘。
+ * 本地文件夹仍只后台镜像，绝不 requestPermission。
  */
 async function persistImageBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    // IndexedDB 偶发卡死也不能拖死「生成中」；失败时仍有内存 blob URL + 可能的 https。
-    try {
-        await promiseWithTimeout(store.setItem(storageKey, blob), 8_000, "indexeddb-write");
-    } catch (error) {
-        console.warn("[image-storage] IndexedDB write skipped so the canvas can show the image", error);
+    await store.setItem(storageKey, blob);
+    // 读回校验：个别环境下 setItem 看似成功但值没落上，刷新一样丢图。
+    const verify = await store.getItem<Blob>(storageKey);
+    if (!verify || verify.size <= 0) {
+        await store.setItem(storageKey, blob);
+        const again = await store.getItem<Blob>(storageKey);
+        if (!again || again.size <= 0) throw new Error("[image-storage] IndexedDB write verify failed");
     }
     void (async () => {
         try {
             if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
         } catch {
-            // 后台镜像失败不影响当轮出图（IndexedDB 已落盘或已跳过）。
+            // 后台镜像失败不影响刷新（IndexedDB 已校验落盘）。
         }
     })();
 }

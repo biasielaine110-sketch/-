@@ -3,6 +3,7 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
+import { scrubProjectsBlobUrls } from "@/lib/canvas/scrub-blob-urls";
 import { localForageStorage } from "@/lib/localforage-storage";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
@@ -64,8 +65,16 @@ const canvasStorage: PersistStorage<CanvasStore> = {
             saveTimer = null;
             // 写盘是**同步 JSON.stringify 整个 projects 数组**，库大时会直接卡主线程（拖节点一顿一顿的）。
             // 超过 150ms 打一条，方便判断要不要把存储改成「按项目分 key」。
+            // 🔴 落盘前清掉 blob:：刷新后必失效；只留 https/data + storageKey，字节在 image_files。
             const startedAt = Date.now();
-            const payload = JSON.stringify(value);
+            const scrubbed = {
+                ...value,
+                state: {
+                    ...(value.state as PersistedCanvasState),
+                    projects: scrubProjectsBlobUrls((value.state as PersistedCanvasState).projects),
+                },
+            };
+            const payload = JSON.stringify(scrubbed);
             const cost = Date.now() - startedAt;
             if (cost > 150) console.warn(`[canvas] 本地库写盘 ${(payload.length / 1048576).toFixed(2)}MB 耗时 ${cost}ms`);
             void localForageStorage.setItem(name, payload);
