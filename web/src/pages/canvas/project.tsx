@@ -417,7 +417,7 @@ const EPISODE_ASSET_LAUNCH_GAP_MS = 600;
  * 25 秒：IndexedDB 读几十 MB 通常也就一两秒，超过这个时间基本就是本地真没字节了。
  * 收成 error 也不可怕 —— 错误态有「找回本地文件」（只读、免费），用户点一下就能再确认一次。
  */
-const PROJECT_MEDIA_RESTORE_SETTLE_MS = 25_000;
+const PROJECT_MEDIA_RESTORE_SETTLE_MS = 8_000;
 
 /**
  * 浮层（弹窗 / 下拉 / 选择器）里的 mousedown 是否应该放行给浮层自己处理。
@@ -573,11 +573,14 @@ function dataUrlToClipboardFile(dataUrl: string): File | null {
 }
 
 async function uploadGeneratedImage(image: Pick<GeneratedImageResult, "dataUrl" | "fallbackUrls">) {
-    const candidates = [...new Set([image.dataUrl, ...(image.fallbackUrls || [])].filter(Boolean))];
+    const candidates = [...new Set([image.dataUrl, ...(image.fallbackUrls || [])].filter(Boolean).map((value) => String(value).trim()))];
+    // 无论最终是靠 https / dataURL / blob 入库，节点 content 都尽量保留远程 https，刷新才能兼容。
+    const remoteUrl = candidates.find((value) => /^https?:\/\//i.test(value));
     let lastError: unknown;
     for (const candidate of candidates) {
         try {
-            return await uploadImage(candidate);
+            const uploaded = await uploadImage(candidate);
+            return remoteUrl ? { ...uploaded, url: remoteUrl } : uploaded;
         } catch (error) {
             lastError = error;
         }
@@ -6213,6 +6216,8 @@ function AtelierCanvasPage() {
                         const item = canvasNodeImageFromUpload(imageId, uploaded, {
                             midjourneyTaskId: image.midjourneyTaskId,
                             midjourneyIndex: image.midjourneyIndex,
+                            // 入库后仍优先显示远程 https（blob 刷新即死；本地库权限也可能 lapse）。
+                            ...(remotePreview ? { content: remotePreview } : {}),
                         });
                         setNodes((prev) =>
                             prev.map((node) => {
@@ -6228,7 +6233,7 @@ function AtelierCanvasPage() {
                                     ...imageSize,
                                     metadata: {
                                         ...node.metadata,
-                                        content: item.content,
+                                        content: remotePreview || item.content,
                                         storageKey: item.storageKey,
                                         thumbnailContent: item.thumbnailContent,
                                         thumbnailStorageKey: item.thumbnailStorageKey,

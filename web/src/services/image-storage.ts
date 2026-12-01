@@ -416,9 +416,7 @@ function paintImageDataUrl(src: string) {
 }
 
 async function ensureLocalLibraryAccess() {
-    if (await isLocalMediaLibraryReady()) return;
-    if (!(await getLocalMediaLibraryDirectory())) return;
-    await requestLocalMediaLibraryAccess();
+    await ensureLocalLibraryAccessForWrite();
 }
 
 function uniqueStrings(values: Array<string | undefined>) {
@@ -509,12 +507,16 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
  * IndexedDB is what refresh 后 hydrate 先读的；本地文件夹是额外镜像。
  * 以前先写本地文件夹：大图在 File System Access 上偶发卡死，画布就一直「生成中」。
  * `deferLocalMirror` 时先 await IndexedDB（刷新不丢），文件夹后台写。
+ *
+ * 绑定了本地库但权限 lapse 时：生成点击属于用户手势，这里会尝试 `requestPermission`，
+ * 否则 `isLocalMediaLibraryReady()` 一直 false，用户以为「设了本地库却根本没保存」。
  */
 async function persistImageBlob(storageKey: string, blob: Blob, options?: { deferLocalMirror?: boolean }) {
+    const libraryReady = await ensureLocalLibraryAccessForWrite();
     if (options?.deferLocalMirror) {
         void (async () => {
             try {
-                if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
+                if (libraryReady || (await isLocalMediaLibraryReady())) await writeLocalMediaBlob(storageKey, blob);
             } catch {
                 // 后台镜像失败不影响当轮出图 / 刷新（有 IndexedDB）。
             }
@@ -524,7 +526,7 @@ async function persistImageBlob(storageKey: string, blob: Blob, options?: { defe
     }
     let wroteLocal = false;
     try {
-        wroteLocal = (await isLocalMediaLibraryReady()) && (await writeLocalMediaBlob(storageKey, blob));
+        wroteLocal = (libraryReady || (await isLocalMediaLibraryReady())) && (await writeLocalMediaBlob(storageKey, blob));
     } catch {
         wroteLocal = false;
     }
@@ -534,6 +536,13 @@ async function persistImageBlob(storageKey: string, blob: Blob, options?: { defe
         // IndexedDB quota exhausted — the local folder still holds a durable copy, so keep going.
         if (!wroteLocal) throw error;
     }
+}
+
+/** 已绑定文件夹时，在用户手势路径上尽量重新拿到 readwrite，否则写入会被静默跳过。 */
+async function ensureLocalLibraryAccessForWrite() {
+    if (await isLocalMediaLibraryReady()) return true;
+    if (!(await getLocalMediaLibraryDirectory())) return false;
+    return requestLocalMediaLibraryAccess();
 }
 
 /** Blob object URLs die after refresh/import; never treat them as a usable fallback. */

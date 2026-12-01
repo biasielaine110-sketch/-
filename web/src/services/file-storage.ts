@@ -3,7 +3,7 @@ import { nanoid } from "nanoid";
 
 import { proxyMediaUrl } from "@/lib/api-proxy";
 import { describeVideoContainer, readVideoContainer, videoMimeForContainer, type VideoContainerInfo } from "@/lib/media-container";
-import { deleteLocalMediaBlob, isLocalMediaLibraryReady, readLocalMediaBlob, writeLocalMediaBlob } from "@/services/local-media-library";
+import { deleteLocalMediaBlob, getLocalMediaLibraryDirectory, isLocalMediaLibraryReady, readLocalMediaBlob, requestLocalMediaLibraryAccess, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
@@ -239,10 +239,12 @@ export async function removeIndexedDbMedia(keys: Iterable<string>) {
  * sit on the critical path after ComfyUI has already finished.
  */
 async function persistMediaBlob(storageKey: string, blob: Blob, options?: { deferLocalMirror?: boolean }) {
+    // 拖入/生成视频同属用户手势：已绑定本地库时先尝试重新授权，否则写入会被静默跳过。
+    const libraryReady = await ensureLocalLibraryAccessForWrite();
     if (options?.deferLocalMirror) {
         void (async () => {
             try {
-                if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
+                if (libraryReady || (await isLocalMediaLibraryReady())) await writeLocalMediaBlob(storageKey, blob);
             } catch {
                 // Best-effort mirror only.
             }
@@ -255,13 +257,19 @@ async function persistMediaBlob(storageKey: string, blob: Blob, options?: { defe
         }
         return;
     }
-    const wroteLocal = (await isLocalMediaLibraryReady()) && (await writeLocalMediaBlob(storageKey, blob));
+    const wroteLocal = (libraryReady || (await isLocalMediaLibraryReady())) && (await writeLocalMediaBlob(storageKey, blob));
     try {
         await store.setItem(storageKey, blob);
     } catch (error) {
         // IndexedDB quota exhausted — the local folder still holds a durable copy, so keep going.
         if (!wroteLocal) throw error;
     }
+}
+
+async function ensureLocalLibraryAccessForWrite() {
+    if (await isLocalMediaLibraryReady()) return true;
+    if (!(await getLocalMediaLibraryDirectory())) return false;
+    return requestLocalMediaLibraryAccess();
 }
 
 function readVideoMeta(url: string) {

@@ -22,13 +22,17 @@ export function CanvasMediaLibraryNotice() {
 
     useEffect(() => {
         let cancelled = false;
-        void (async () => {
+        const check = async () => {
             const [meta, permissionLost] = await Promise.all([getLocalMediaLibraryMeta(), isLocalMediaLibraryPermissionLost()]);
             if (cancelled) return;
             setFolderName(permissionLost && meta?.hasDirectory ? meta.folderName || "" : "");
-        })();
+        };
+        void check();
+        // 打开画布后权限探测偶发慢半拍；再扫一次，避免横幅迟迟不出现用户却一直「读取本地文件」。
+        const timer = window.setTimeout(() => void check(), 1200);
         return () => {
             cancelled = true;
+            window.clearTimeout(timer);
         };
     }, []);
 

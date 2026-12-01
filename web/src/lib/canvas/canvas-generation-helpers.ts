@@ -105,7 +105,7 @@ function markMissingMedia<T extends { status?: CanvasNodeImage["status"]; mediaR
     const visible = Boolean(content || thumbnailContent);
     if (visible) {
         const staleError = image.status === "error" && isRecoverableMediaError(image.errorDetails);
-        const wasRestoring = image.status === "loading" && Boolean(image.mediaRestoring);
+        const wasRestoring = Boolean(image.mediaRestoring) || (image.status === "loading" && Boolean(image.storageKey || image.thumbnailStorageKey));
         if (staleError || wasRestoring || content !== image.content || thumbnailContent !== image.thumbnailContent) {
             return {
                 ...image,
@@ -118,6 +118,19 @@ function markMissingMedia<T extends { status?: CanvasNodeImage["status"]; mediaR
         }
         return image;
     }
+    // 刷新恢复链路：已经尝试读过本地/远程仍无字节 → 立刻 error，绝不能继续挂「正在读取本地文件」。
+    // 以前对 `status === "loading"` 直接 return，结果 mediaRestoring 永不清，节点永久转圈。
+    if (image.mediaRestoring) {
+        return {
+            ...image,
+            content: "",
+            thumbnailContent: "",
+            status: "error" as const,
+            mediaRestoring: undefined,
+            errorDetails: image.errorDetails || detail,
+        };
+    }
+    // 真在生成的任务槽（loading 且无 mediaRestoring）绝不能误伤。
     if (image.status === "loading" || image.status === "error") return image;
     if (!image.storageKey && !image.thumbnailStorageKey && image.status !== "success") return image;
     return {
@@ -125,6 +138,7 @@ function markMissingMedia<T extends { status?: CanvasNodeImage["status"]; mediaR
         content: "",
         thumbnailContent: "",
         status: "error" as const,
+        mediaRestoring: undefined,
         errorDetails: image.errorDetails || detail,
     };
 }
@@ -187,7 +201,8 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
                 // 🔴 视频 / 音频分支以前只贴 `content`、完全不动状态：`markRestoringMedia` 打的
                 // `loading` + `mediaRestoring` 会一路留到合并阶段，只要合并没认定「可见」，节点顶部
                 // 就永久挂「正在读取本地文件」（2026-11-20 反馈，2/3 个版本的老视频最典型）。
-                // 字节已经读出来了就必须当场翻 success，别指望下游某个合并顺带清掉。
+                // 字节已经读出来了就必须当场翻 success；读不出则立刻 error，别继续转圈。
+                const wasRestoring = Boolean(node.metadata?.mediaRestoring);
                 return {
                     ...node,
                     metadata: {
@@ -195,9 +210,13 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
                         content: resolved,
                         storageKey: node.metadata?.storageKey || primary?.storageKey,
                         images,
-                        ...(resolved && (node.metadata?.mediaRestoring || node.metadata?.status === "loading")
-                            ? { status: "success" as const, mediaRestoring: undefined, errorDetails: undefined }
-                            : {}),
+                        ...(resolved
+                            ? wasRestoring || node.metadata?.status === "loading"
+                                ? { status: "success" as const, mediaRestoring: undefined, errorDetails: undefined }
+                                : {}
+                            : wasRestoring || (node.metadata?.storageKey && node.metadata?.status !== "error")
+                              ? { status: "error" as const, mediaRestoring: undefined, errorDetails: node.metadata?.errorDetails || missingDetail }
+                              : {}),
                     },
                 };
             }
@@ -235,6 +254,7 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
                 const nextMeta = markMissingMedia(
                     {
                         status: node.metadata.status || "success",
+                        mediaRestoring: node.metadata.mediaRestoring,
                         content: fullContent,
                         storageKey: node.metadata.storageKey,
                         thumbnailContent,
@@ -250,6 +270,7 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
                         content: nextMeta.content,
                         thumbnailContent: nextMeta.thumbnailContent,
                         status: nextMeta.status,
+                        mediaRestoring: nextMeta.mediaRestoring,
                         errorDetails: nextMeta.errorDetails,
                         images,
                     },

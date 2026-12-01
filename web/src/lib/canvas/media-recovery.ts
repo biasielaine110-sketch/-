@@ -2,6 +2,7 @@ import i18n from "@/i18n";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { listIndexedDbImageEntries, refreshImageUrl } from "@/services/image-storage";
 import { listIndexedDbMediaEntries, refreshMediaUrl } from "@/services/file-storage";
+import { getLocalMediaLibraryDirectory, isLocalMediaLibraryReady, requestLocalMediaLibraryAccess } from "@/services/local-media-library";
 
 /**
  * 「本地文件缺失」的**找回**通道 —— 只读本地库，绝不发起任何生成请求。
@@ -23,8 +24,9 @@ export function isMediaMissingDetail(detail: string | undefined) {
     const text = String(detail || "");
     if (!text) return false;
     const missing = i18n.t("canvas.generation.mediaMissing");
-    if (text === missing) return true;
-    return /媒体丢失|本地文件缺失|图片缓存已失效|media .*missing|Image cache is missing/i.test(text);
+    const permission = i18n.t("canvas.generation.mediaPermissionRequired");
+    if (text === missing || text === permission) return true;
+    return /媒体丢失|本地文件缺失|需要重新授权|图片缓存已失效|media .*missing|Image cache is missing|re-authoriz/i.test(text);
 }
 
 /** 节点是不是「一个能显示的媒体都没有」。 */
@@ -48,6 +50,10 @@ export function needsMediaRecovery(node: CanvasNodeData) {
 export async function recoverNodeMedia(node: CanvasNodeData): Promise<CanvasNodeData | null> {
     const meta = node.metadata;
     if (!meta) return null;
+    // 「找回」按钮是用户手势：本地库权限 lapse 时先要一次授权，否则文件夹里明明有文件也读不到。
+    if (!(await isLocalMediaLibraryReady()) && (await getLocalMediaLibraryDirectory())) {
+        await requestLocalMediaLibraryAccess();
+    }
 
     if (IMAGE_TYPES.has(node.type)) {
         let content = "";
@@ -139,6 +145,10 @@ export async function recoverMissingMedia(nodes: CanvasNodeData[]) {
     let recovered = 0;
     const missingIds: string[] = [];
     let changed = false;
+    // 批量找回前先统一要一次本地库权限（用户手势链路里调用时才有效）。
+    if (!(await isLocalMediaLibraryReady()) && (await getLocalMediaLibraryDirectory())) {
+        await requestLocalMediaLibraryAccess();
+    }
     const next = await Promise.all(
         nodes.map(async (node) => {
             if (!needsMediaRecovery(node)) return node;
