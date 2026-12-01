@@ -6274,39 +6274,34 @@ function AtelierCanvasPage() {
                             if (previewUrl) {
                                 console.warn("[canvas] image persist failed after preview; retrying in background", error);
                                 void uploadGeneratedImage(image)
-                                    .then((retryUploaded) => {
+                                    .then(async (retryUploaded) => {
                                         const retryContent = remoteHttps || retryUploaded.url;
-                                        setNodes((prev) =>
-                                            prev.map((node) => {
-                                                if (node.id !== rootId) return node;
-                                                const images =
-                                                    node.metadata?.images?.map((current) =>
-                                                        current.id === imageId
-                                                            ? {
-                                                                  ...current,
-                                                                  ...canvasNodeImageFromUpload(imageId, retryUploaded, {
-                                                                      midjourneyTaskId: image.midjourneyTaskId,
-                                                                      midjourneyIndex: image.midjourneyIndex,
-                                                                      content: retryContent,
-                                                                  }),
-                                                              }
-                                                            : current,
-                                                    ) || [];
-                                                return {
-                                                    ...node,
-                                                    metadata: {
-                                                        ...node.metadata,
-                                                        content: retryContent,
-                                                        storageKey: retryUploaded.storageKey,
-                                                        thumbnailContent: retryUploaded.thumbnailUrl,
-                                                        thumbnailStorageKey: retryUploaded.thumbnailStorageKey,
-                                                        images,
-                                                        primaryImageId: imageId,
-                                                        status: NODE_STATUS_SUCCESS,
-                                                    },
-                                                };
-                                            }),
-                                        );
+                                        const retryItem = canvasNodeImageFromUpload(imageId, retryUploaded, {
+                                            midjourneyTaskId: image.midjourneyTaskId,
+                                            midjourneyIndex: image.midjourneyIndex,
+                                            content: retryContent,
+                                        });
+                                        const retryNodes = nodesRef.current.map((node) => {
+                                            if (node.id !== rootId) return node;
+                                            const images = node.metadata?.images?.map((current) => (current.id === imageId ? retryItem : current)) || [];
+                                            return {
+                                                ...node,
+                                                metadata: {
+                                                    ...node.metadata,
+                                                    content: retryContent,
+                                                    storageKey: retryUploaded.storageKey,
+                                                    thumbnailContent: retryUploaded.thumbnailUrl,
+                                                    thumbnailStorageKey: retryUploaded.thumbnailStorageKey,
+                                                    images,
+                                                    primaryImageId: imageId,
+                                                    status: NODE_STATUS_SUCCESS,
+                                                },
+                                            };
+                                        });
+                                        nodesRef.current = retryNodes;
+                                        setNodes(retryNodes);
+                                        updateProject(projectId, { nodes: retryNodes });
+                                        await flushCanvasStorePersist();
                                     })
                                     .catch((retryError) => console.warn("[canvas] image persist retry failed", retryError));
                                 return;
