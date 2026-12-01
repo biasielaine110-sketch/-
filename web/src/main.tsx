@@ -8,8 +8,13 @@ import { RouterProvider } from "react-router-dom";
 import { AccessGate } from "@/components/layout/access-gate";
 import { AppProviders } from "@/components/layout/app-providers";
 import "@/i18n";
+import { installLoopbackNetworkPatches } from "@/lib/install-loopback-network-patches";
 import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
+
+// Chrome LNA：给所有打向 127.0.0.1 的 fetch/axios 自动带上 targetAddressSpace。
+// 必须在任何业务请求之前安装，否则授权成功后生图仍会静默挂起。
+installLoopbackNetworkPatches();
 
 // Chrome 142+ 的本地网络授权：启动时预热一次。
 // `prompt` 状态下会主动打一条 loopback 请求，把「允许访问本地网络」的气泡顶出来 ——

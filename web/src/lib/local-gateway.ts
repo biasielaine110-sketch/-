@@ -108,6 +108,14 @@ export function isLocalGatewayUrl(url: string): boolean {
  *
  * 页面本身跑在本机时原样返回。不认识的端口原样返回（绝不猜）。
  */
+function rewriteToPublicEntry(raw: string, target: URL): string {
+    const entry = entryForLocalHost(target.host);
+    if (!entry) return raw;
+    const suffix = target.pathname === "/" ? "" : target.pathname.replace(/\/+$/, "");
+    const next = `${entry.base.replace(/\/+$/, "")}${suffix}${target.search}`;
+    return next === raw ? raw : next;
+}
+
 export function upgradeLocalGatewayUrl(url: string): string {
     const raw = String(url || "").trim();
     const target = parse(raw);
@@ -119,11 +127,18 @@ export function upgradeLocalGatewayUrl(url: string): string {
     const access = localNetworkAccessState();
     if (access === "granted") return raw;
     if (access === "unsupported" && canUseLocalNetworkDirectly(raw)) return raw;
-    const entry = entryForLocalHost(target.host);
-    if (!entry) return raw;
-    const suffix = target.pathname === "/" ? "" : target.pathname.replace(/\/+$/, "");
-    const next = `${entry.base.replace(/\/+$/, "")}${suffix}${target.search}`;
-    return next === raw ? raw : next;
+    return rewriteToPublicEntry(raw, target);
+}
+
+/**
+ * 无视 LNA 状态，强制把本机网关地址换成公网入口。
+ * 给「loopback 已授权但这一跳传输层失败」做一次兜底，避免生图卡死在读秒。
+ */
+export function forceUpgradeLocalGatewayUrl(url: string): string {
+    const raw = String(url || "").trim();
+    const target = parse(raw);
+    if (!target) return raw;
+    return rewriteToPublicEntry(raw, target);
 }
 
 /**
