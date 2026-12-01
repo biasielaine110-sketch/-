@@ -1,10 +1,17 @@
 import type { ReactNode } from "react";
-import { Compass, Focus, HelpCircle } from "lucide-react";
-import { useState } from "react";
-import { Button, Modal, Tooltip } from "antd";
+import { Cable, Compass, Focus, HelpCircle } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { App, Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import {
+    primeLocalNetworkAccess,
+    requestLocalNetworkAccess,
+    shouldOfferLocalNetworkGrant,
+    subscribeLocalNetworkAccess,
+    subscribeLoopbackReachability,
+} from "@/lib/local-network-access";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 type CanvasZoomControlsProps = {
@@ -17,14 +24,67 @@ type CanvasZoomControlsProps = {
 
 export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpen, onToggleMiniMap }: CanvasZoomControlsProps) {
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
+    const [offerDirect, setOfferDirect] = useState(() => shouldOfferLocalNetworkGrant());
+    const [granting, setGranting] = useState(false);
     const { t } = useTranslation();
+    const { message } = App.useApp();
     const colorTheme = useThemeStore((state) => state.theme);
     const theme = canvasThemes[colorTheme];
     const dockStyle = { background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item, boxShadow: colorTheme === "dark" ? "0 18px 45px rgba(0,0,0,.32)" : "0 16px 40px rgba(28,25,23,.12)" };
     const activeStyle = { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
 
+    useEffect(() => subscribeLocalNetworkAccess(() => setOfferDirect(shouldOfferLocalNetworkGrant())), []);
+    useEffect(() => subscribeLoopbackReachability(() => setOfferDirect(shouldOfferLocalNetworkGrant())), []);
+    useEffect(() => {
+        void primeLocalNetworkAccess().then(() => setOfferDirect(shouldOfferLocalNetworkGrant()));
+    }, []);
+
+    const handleAllowDirect = useCallback(async () => {
+        setGranting(true);
+        try {
+            const next = await requestLocalNetworkAccess();
+            if (next === "granted") {
+                setOfferDirect(false);
+                message.success({
+                    content: (
+                        <span className="flex items-center gap-2">
+                            {t("canvas.localNetworkGrantedReload")}
+                            <button
+                                type="button"
+                                onClick={() => window.location.reload()}
+                                className="rounded-md bg-emerald-500 px-2 py-0.5 text-xs font-medium text-white transition-colors hover:bg-emerald-600"
+                            >
+                                {t("canvas.localNetworkReload")}
+                            </button>
+                        </span>
+                    ),
+                    duration: 30,
+                });
+                return;
+            }
+            setOfferDirect(shouldOfferLocalNetworkGrant());
+            message.warning({ content: t("canvas.localNetworkStillBlocked"), duration: 15 });
+        } finally {
+            setGranting(false);
+        }
+    }, [message, t]);
+
     return (
         <div className="absolute bottom-5 left-5 z-50" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+            {offerDirect ? (
+                <div className="mb-2 flex max-w-[320px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-2.5 py-2 text-amber-900 shadow-lg backdrop-blur dark:border-amber-500/40 dark:bg-amber-950/90 dark:text-amber-100">
+                    <Cable className="size-4 shrink-0" />
+                    <div className="min-w-0 flex-1 text-[11px] leading-snug">{t("canvas.localNetworkDockHint")}</div>
+                    <button
+                        type="button"
+                        disabled={granting}
+                        onClick={() => void handleAllowDirect()}
+                        className="shrink-0 rounded-md bg-amber-500 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-amber-600 disabled:opacity-60"
+                    >
+                        {granting ? t("canvas.localNetworkGranting") : t("canvas.localNetworkGrant")}
+                    </button>
+                </div>
+            ) : null}
             <div className="flex h-14 items-center gap-1 rounded-xl border px-2 shadow-lg backdrop-blur" style={dockStyle}>
                 <Tooltip title={isMiniMapOpen ? t("canvas.miniMapClose") : t("canvas.miniMapOpen")}>
                     <Button
