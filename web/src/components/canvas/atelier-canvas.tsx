@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -21,6 +21,32 @@ type AtelierCanvasProps = {
     children: React.ReactNode;
 };
 
+function applyWorldTransform(worldEl: HTMLDivElement | null, transform: ViewportTransform, promote = false) {
+    if (!worldEl) return;
+    worldEl.style.transform = `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`;
+    worldEl.style.willChange = promote ? "transform" : "";
+}
+
+function applyGridTransform(
+    gridEl: HTMLDivElement | null,
+    transform: ViewportTransform,
+    mode: CanvasBackgroundMode,
+    themeDot: string,
+    themeLine: string,
+) {
+    if (!gridEl || mode === "blank") return;
+    const gridSize = 48 * transform.k;
+    const x = transform.x % gridSize;
+    const y = transform.y % gridSize;
+    const dotSize = transform.k < 0.12 ? 0.8 : 1.15;
+    gridEl.style.backgroundSize = `${gridSize}px ${gridSize}px`;
+    gridEl.style.backgroundPosition = `${x}px ${y}px`;
+    gridEl.style.backgroundImage =
+        mode === "dots"
+            ? `radial-gradient(circle, ${themeDot} ${dotSize}px, transparent ${dotSize + 0.2}px)`
+            : `linear-gradient(${themeLine} 1px, transparent 1px), linear-gradient(90deg, ${themeLine} 1px, transparent 1px)`;
+}
+
 export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "lines", onViewportChange, onCanvasMouseDown, onCanvasDeselect, onCanvasDoubleClick, onContextMenu, onDrop, onUserInteract, children }: AtelierCanvasProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const panState = useRef({
@@ -37,25 +63,37 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
     const onViewportChangeRef = useRef(onViewportChange);
     const onUserInteractRef = useRef(onUserInteract);
     const frameRef = useRef<number | null>(null);
+    const panFrameRef = useRef<number | null>(null);
     const nextViewportRef = useRef<ViewportTransform | null>(null);
+    const worldLayerRef = useRef<HTMLDivElement | null>(null);
+    const gridLayerRef = useRef<HTMLDivElement | null>(null);
+    const backgroundModeRef = useRef(backgroundMode);
+    const themeCanvasRef = useRef(theme.canvas);
     const [isSpacePressed, setIsSpacePressed] = useState(false);
     const [isControlPressed, setIsControlPressed] = useState(false);
     const [isPanning, setIsPanning] = useState(false);
-    // Pan offset applied locally during a drag so the parent (and every canvas node) is NOT
-    // re-rendered on each pointermove. The final viewport is committed once on pointerup.
-    const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
-    // Same idea for wheel zoom: mirror the pending viewport into local state so the shell's
-    // transform (and the grid) track the gesture instantly, while `children` keeps its element
-    // identity — React skips the whole node/connection subtree until the viewport is committed.
-    const [liveTransform, setLiveTransform] = useState<ViewportTransform | null>(null);
     const zoomCommitTimerRef = useRef<number | null>(null);
 
-    useEffect(() => {
-        scaleRef.current = viewport.k;
-        viewportLiveRef.current = viewport;
-        // The parent accepted our committed viewport — drop the local mirror.
-        setLiveTransform(null);
-    }, [viewport]);
+    backgroundModeRef.current = backgroundMode;
+    themeCanvasRef.current = theme.canvas;
+
+    const paintTransform = (transform: ViewportTransform, promote = false) => {
+        applyWorldTransform(worldLayerRef.current, transform, promote);
+        applyGridTransform(gridLayerRef.current, transform, backgroundModeRef.current, themeCanvasRef.current.dot, themeCanvasRef.current.line);
+    };
+
+    // Own transform on the DOM. Any React re-render (cursor, theme, parent) would otherwise
+    // rewrite style from the committed `viewport` prop and snap mid-pan/zoom back.
+    useLayoutEffect(() => {
+        const gesturing = panState.current.isPanning || Boolean(nextViewportRef.current) || Boolean(zoomCommitTimerRef.current);
+        // Adopt the parent viewport only when we are not mid-gesture; otherwise keep the live ref.
+        if (!gesturing) {
+            scaleRef.current = viewport.k;
+            viewportLiveRef.current = viewport;
+        }
+        paintTransform(viewportLiveRef.current, gesturing);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- re-paint after every render that touches shell/grid
+    }, [viewport, backgroundMode, theme.canvas.dot, theme.canvas.line, theme.canvas.background, isPanning, isSpacePressed, isControlPressed]);
 
     useEffect(() => {
         onViewportChangeRef.current = onViewportChange;
@@ -70,9 +108,8 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
         const next = nextViewportRef.current;
         if (!next) return;
         nextViewportRef.current = null;
-        // Debounce the actual parent commit: a rapid wheel burst re-renders only this shell
-        // (children keep their element identity). The parent re-renders nodes exactly once
-        // after the gesture settles — the same contract the pan gesture already has.
+        // Debounce the actual parent commit: a rapid wheel burst only mutates this shell's DOM.
+        // The parent re-renders nodes exactly once after the gesture settles.
         if (zoomCommitTimerRef.current) window.clearTimeout(zoomCommitTimerRef.current);
         zoomCommitTimerRef.current = window.setTimeout(() => {
             zoomCommitTimerRef.current = null;
@@ -97,8 +134,8 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
         nextViewportRef.current = next;
         viewportLiveRef.current = next;
         scaleRef.current = next.k;
-        // Instant local mirror — this re-render only touches the shell + grid.
-        setLiveTransform(next);
+        // Direct DOM paint — no React setState on the pan/zoom hot path.
+        paintTransform(next, true);
         if (frameRef.current) return;
         frameRef.current = requestAnimationFrame(flushViewport);
     };
@@ -106,6 +143,7 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
     useEffect(
         () => () => {
             if (frameRef.current) cancelAnimationFrame(frameRef.current);
+            if (panFrameRef.current) cancelAnimationFrame(panFrameRef.current);
             if (zoomCommitTimerRef.current) window.clearTimeout(zoomCommitTimerRef.current);
         },
         [],
@@ -136,6 +174,7 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
             panState.current.isPanning = false;
             setIsPanning(false);
             document.body.style.cursor = "";
+            applyWorldTransform(worldLayerRef.current, viewportLiveRef.current, false);
         };
 
         window.addEventListener("keydown", handleKeyDown);
@@ -207,8 +246,8 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
                 hasMoved: false,
                 startedOnBackground: isBackgroundClick,
             };
-            setPanOffset({ x: 0, y: 0 });
             setIsPanning(true);
+            applyWorldTransform(worldLayerRef.current, live, true);
             document.body.style.cursor = "grabbing";
             return;
         }
@@ -238,15 +277,20 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
                 panState.current.hasMoved = true;
             }
 
-            // Local-only offset: re-renders just this canvas shell (transform), not the
-            // parent project page nor any node/connection. Keeps panning GPU-composited
-            // and avoids the per-frame visibleNodes/visibleConnections re-filter.
-            setPanOffset({ x: dx, y: dy });
-            viewportLiveRef.current = {
+            const next = {
                 x: panState.current.initialX + dx,
                 y: panState.current.initialY + dy,
                 k: scaleRef.current,
             };
+            viewportLiveRef.current = next;
+
+            // Coalesce to one paint per frame and mutate CSS transform directly — no React
+            // setState, so the shell/grid/children subtree is not reconciled while panning.
+            if (panFrameRef.current) return;
+            panFrameRef.current = requestAnimationFrame(() => {
+                panFrameRef.current = null;
+                paintTransform(viewportLiveRef.current, true);
+            });
         };
 
         const handlePointerUp = () => {
@@ -255,11 +299,15 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
             if (!panState.current.hasMoved && panState.current.startedOnBackground) {
                 onCanvasDeselect?.();
             }
+            if (panFrameRef.current) {
+                cancelAnimationFrame(panFrameRef.current);
+                panFrameRef.current = null;
+            }
             const finalViewport = viewportLiveRef.current;
             panState.current.isPanning = false;
-            setPanOffset({ x: 0, y: 0 });
             setIsPanning(false);
             document.body.style.cursor = "";
+            paintTransform(finalViewport, false);
             // Commit the final viewport exactly once; the parent then re-renders nodes once.
             onViewportChangeRef.current(finalViewport);
         };
@@ -273,6 +321,7 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
             window.removeEventListener("pointercancel", handlePointerUp);
             document.body.style.cursor = "";
         };
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- paintTransform reads refs
     }, [onCanvasDeselect]);
 
     useEffect(() => {
@@ -294,11 +343,6 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
     const activeTool = temporaryTool ? (tool === "select" ? "pan" : "select") : tool;
     const cursor = isPanning ? "grabbing" : activeTool === "pan" ? "grab" : undefined;
 
-    // What the shell actually shows: a pending (debounced) zoom transform wins, otherwise the
-    // committed viewport plus the live pan offset.
-    const displayTransform = liveTransform
-        ? { x: liveTransform.x + panOffset.x, y: liveTransform.y + panOffset.y, k: liveTransform.k }
-        : { x: viewport.x + panOffset.x, y: viewport.y + panOffset.y, k: viewport.k };
     const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
         // Drops create nodes at a world position — commit any pending zoom first.
         flushPendingViewport();
@@ -317,11 +361,12 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
             onDragOver={(event) => event.preventDefault()}
             onDrop={handleDrop}
         >
-            <CanvasGrid viewport={displayTransform} mode={backgroundMode} />
+            <CanvasGrid ref={gridLayerRef} viewport={viewport} mode={backgroundMode} />
             <div
+                ref={worldLayerRef}
                 className="absolute origin-top-left"
                 style={{
-                    transform: `translate(${displayTransform.x}px, ${displayTransform.y}px) scale(${displayTransform.k})`,
+                    transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.k})`,
                 }}
             >
                 {children}
@@ -330,7 +375,7 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
     );
 }
 
-function CanvasGrid({ viewport, mode }: { viewport: ViewportTransform; mode: CanvasBackgroundMode }) {
+const CanvasGrid = React.forwardRef<HTMLDivElement, { viewport: ViewportTransform; mode: CanvasBackgroundMode }>(function CanvasGrid({ viewport, mode }, ref) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     if (mode === "blank") return null;
 
@@ -343,6 +388,7 @@ function CanvasGrid({ viewport, mode }: { viewport: ViewportTransform; mode: Can
 
     return (
         <div
+            ref={ref}
             className="pointer-events-none absolute inset-0 opacity-40"
             style={{
                 backgroundImage,
@@ -351,4 +397,4 @@ function CanvasGrid({ viewport, mode }: { viewport: ViewportTransform; mode: Can
             }}
         />
     );
-}
+});

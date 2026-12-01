@@ -3531,13 +3531,16 @@ function AtelierCanvasPage() {
                     const initial = initialPositions.find((item) => item.id === node.id);
                     return initial ? { ...node, position: { x: initial.x + dx, y: initial.y + dy } } : node;
                 });
-                setDropTargetGroupId(findGroupDropTarget(movedIds, previewNodes)?.id || null);
+                const nextDropTargetId = findGroupDropTarget(movedIds, previewNodes)?.id || null;
 
-                // Preview drag with transform offset only âcommit positions once on mouseup.
+                // Preview drag with transform offset only — commit positions once on mouseup.
+                // Keep drop-target updates inside the same rAF tick and skip identical ids so a
+                // single parent render covers both dragPreview + drop highlight.
                 if (rafRef.current) cancelAnimationFrame(rafRef.current);
                 rafRef.current = requestAnimationFrame(() => {
                     const ids = dragRef.current.initialSelectedNodes.map((item) => item.id);
                     setDragPreview({ dx, dy, ids });
+                    setDropTargetGroupId((current) => (current === nextDropTargetId ? current : nextDropTargetId));
                     rafRef.current = null;
                 });
                 return;
