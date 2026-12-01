@@ -47,11 +47,10 @@ export async function uploadImage(input: string | Blob): Promise<UploadedImage> 
     const url = URL.createObjectURL(blob);
     try {
         const meta = await readStrictImageMeta(url);
-        // 🔴 写盘必须 await 成功。2026-12-01 曾把 persist 改成超时后只留内存 blob，
-        // 画布当轮能显示，一刷新 storageKey 对不上字节 →「本地文件缺失」。
-        // 缩略图可以后台/超时跳过；持久化不行。
-        await persistImageBlob(storageKey, blob);
         objectUrls.set(storageKey, url);
+        // IndexedDB 必须写成功（刷新靠它）；本地文件夹镜像走后台，避免大图卡在
+        // File System Access 上把「生成中」挂几分钟（对齐 file-storage 大视频策略）。
+        await persistImageBlob(storageKey, blob, { deferLocalMirror: blob.size > 1_000_000 });
 
         let thumb: { url: string; storageKey: string } | null = null;
         try {
@@ -504,16 +503,30 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
 }
 
 /**
- * Persist a blob to the bound local folder *and* IndexedDB.
+ * Persist a blob to IndexedDB *and* the bound local folder.
  *
- * The local folder is the primary copy, but its `readwrite` permission lapses when the browser
- * restarts — and removing the IndexedDB copy at that point left the blob unreadable in both
- * places, which surfaced as images silently disappearing from the canvas. Keeping the IndexedDB
- * copy as a fallback costs browser space; "Clean IndexedDB" in settings stays the explicit way to
- * reclaim it, and only ever deletes keys that are already present in the local folder.
+ * IndexedDB is what refresh 后 hydrate 先读的；本地文件夹是额外镜像。
+ * 以前先写本地文件夹：大图在 File System Access 上偶发卡死，画布就一直「生成中」。
+ * `deferLocalMirror` 时先 await IndexedDB（刷新不丢），文件夹后台写。
  */
-async function persistImageBlob(storageKey: string, blob: Blob) {
-    const wroteLocal = (await isLocalMediaLibraryReady()) && (await writeLocalMediaBlob(storageKey, blob));
+async function persistImageBlob(storageKey: string, blob: Blob, options?: { deferLocalMirror?: boolean }) {
+    if (options?.deferLocalMirror) {
+        void (async () => {
+            try {
+                if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
+            } catch {
+                // 后台镜像失败不影响当轮出图 / 刷新（有 IndexedDB）。
+            }
+        })();
+        await store.setItem(storageKey, blob);
+        return;
+    }
+    let wroteLocal = false;
+    try {
+        wroteLocal = (await isLocalMediaLibraryReady()) && (await writeLocalMediaBlob(storageKey, blob));
+    } catch {
+        wroteLocal = false;
+    }
     try {
         await store.setItem(storageKey, blob);
     } catch (error) {

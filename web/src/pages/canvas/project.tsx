@@ -6162,7 +6162,53 @@ function AtelierCanvasPage() {
                     const aspectMismatches: string[] = [];
                     const newImageIdSet = new Set(imageIds);
                     const applyGeneratedSlot = async (imageId: string, image: GeneratedImageResult) => {
-                        const uploaded = await uploadGeneratedImage(image);
+                        // 乐观显示：上游已给出 https 图址时先贴上并结束「生成中」，再后台入库。
+                        // 否则下载/写盘再慢，用户也会以为还在生图（2026-12-01 反复报障）。
+                        const remotePreview = [...new Set([image.dataUrl, ...(image.fallbackUrls || [])])]
+                            .map((value) => String(value || "").trim())
+                            .find((value) => /^https?:\/\//i.test(value));
+                        if (remotePreview) {
+                            hasSuccess = true;
+                            setNodes((prev) =>
+                                prev.map((node) => {
+                                    if (node.id !== rootId) return node;
+                                    const images =
+                                        node.metadata?.images?.map((current) =>
+                                            current.id === imageId
+                                                ? {
+                                                      ...current,
+                                                      status: NODE_STATUS_SUCCESS,
+                                                      content: remotePreview,
+                                                      errorDetails: undefined,
+                                                  }
+                                                : current,
+                                        ) || [];
+                                    return {
+                                        ...node,
+                                        metadata: {
+                                            ...node.metadata,
+                                            content: remotePreview,
+                                            images,
+                                            primaryImageId: imageId,
+                                            status: NODE_STATUS_SUCCESS,
+                                            errorDetails: undefined,
+                                        },
+                                    };
+                                }),
+                            );
+                            if (isConfigNode) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)));
+                        }
+                        let uploaded: Awaited<ReturnType<typeof uploadGeneratedImage>>;
+                        try {
+                            uploaded = await uploadGeneratedImage(image);
+                        } catch (error) {
+                            // 远程预览已贴上时，入库失败不要把节点打回错误态（刷新仍可走 https）。
+                            if (remotePreview) {
+                                console.warn("[canvas] image persist failed after preview", error);
+                                return;
+                            }
+                            throw error;
+                        }
                         const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
                         const item = canvasNodeImageFromUpload(imageId, uploaded, {
                             midjourneyTaskId: image.midjourneyTaskId,
