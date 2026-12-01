@@ -559,17 +559,22 @@ export function applyHydratedMedia(nodes: CanvasNodeData[], hydrated: CanvasNode
                       };
                   })
                 : node.metadata?.images;
-        // 死 blob: 不能当「已有内容」——否则 hydrate 读失败时会把旧 blob 留下，视频看起来像丢失。
-        const liveNext = usableDisplayUrl(nextMeta.content) || (isRemoteHttpUrl(nextMeta.content) ? String(nextMeta.content).trim() : "");
+        // hydrate 从 IDB/OPFS 重建的 object URL 也是 `blob:` —— 这是活的，必须原样贴回。
+        // 🔴 以前这里用 usableDisplayUrl 把 next 的 blob: 一律判死，视频字节明明读出来了，
+        // 合并阶段又被清成空串 → 刷新后「空视频节点 / success + content:""」（图片靠 dataURL 幸存）。
+        // 持久化里的死 blob: 只清 prev；next 信任 hydrate 结果（失败时它自己会回 ""）。
+        const liveNext = String(nextMeta.content || "").trim();
         const livePrev = usableDisplayUrl(node.metadata?.content) || (isRemoteHttpUrl(node.metadata?.content) ? String(node.metadata?.content).trim() : "");
         const mergedContent = liveNext || livePrev || "";
+        const nextThumb = String(nextMeta.thumbnailContent || "").trim();
         const mergedThumb =
-            usableDisplayUrl(nextMeta.thumbnailContent) ||
+            nextThumb ||
             usableDisplayUrl(node.metadata?.thumbnailContent) ||
-            (isRemoteHttpUrl(nextMeta.thumbnailContent) ? String(nextMeta.thumbnailContent).trim() : "") ||
             (isRemoteHttpUrl(node.metadata?.thumbnailContent) ? String(node.metadata?.thumbnailContent).trim() : "") ||
             undefined;
-        const visibleAfter = Boolean(mergedContent || mergedThumb) || Boolean(mergedImages?.some((image) => usableDisplayUrl(image.content) || usableDisplayUrl(image.thumbnailContent) || isRemoteHttpUrl(image.content)));
+        const visibleAfter =
+            Boolean(mergedContent || mergedThumb) ||
+            Boolean(mergedImages?.some((image) => Boolean(image.content || image.thumbnailContent)));
         const mergedStatus = nextMeta.status || node.metadata?.status;
         return {
             ...node,
