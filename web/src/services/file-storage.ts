@@ -40,8 +40,15 @@ async function assertNotTextPayload(blob: Blob) {
     }
 }
 
+/** 拖入的 File 在事件结束后可能被清空；落盘前拷成独立 Blob（与 image-storage 同口径）。 */
+async function durableBlobCopy(input: Blob): Promise<Blob> {
+    const buffer = await input.arrayBuffer();
+    if (!buffer.byteLength) throw new Error("Empty media file");
+    return new Blob([buffer], { type: input.type || "application/octet-stream" });
+}
+
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
-    const raw = typeof input === "string" ? await (await fetch(proxyRemoteMediaUrl(input))).blob() : input;
+    const raw = typeof input === "string" ? await (await fetch(proxyRemoteMediaUrl(input))).blob() : await durableBlobCopy(input);
     if (prefix === "video" || prefix === "audio") await assertNotTextPayload(raw);
     /**
      * 视频：**按字节认容器**，不信 content-type、也不信文件名。

@@ -3801,18 +3801,24 @@ function AtelierCanvasPage() {
     const createNodesFromFiles = useCallback(
         (files: File[], basePosition: Position) => {
             const STAGGER = 40;
-            files.forEach((file, index) => {
-                const position = { x: basePosition.x + index * STAGGER, y: basePosition.y + index * STAGGER };
-                const kind = resolveClipboardMediaKind(file);
-                if (kind === "document") void createDocumentTextNode(file, position);
-                else if (kind === "audio") void createAudioFileNode(file, position);
-                else if (kind === "video") void createVideoFileNode(file, position);
-                else
-                    void createImageFileNode(file, position).catch((error) => {
+            // 必须串行：并行时多个 commitNodesNow 会互相覆盖 nodesRef，刷新只剩最后一张。
+            // 且每个 File 要在各自入库路径里先 arrayBuffer 拷贝，避免 drop 结束后字节被清空。
+            void (async () => {
+                for (let index = 0; index < files.length; index += 1) {
+                    const file = files[index]!;
+                    const position = { x: basePosition.x + index * STAGGER, y: basePosition.y + index * STAGGER };
+                    const kind = resolveClipboardMediaKind(file);
+                    try {
+                        if (kind === "document") await createDocumentTextNode(file, position);
+                        else if (kind === "audio") await createAudioFileNode(file, position);
+                        else if (kind === "video") await createVideoFileNode(file, position);
+                        else await createImageFileNode(file, position);
+                    } catch (error) {
                         console.error("[canvas] file node failed", error);
                         message.error(t("canvas.projectPage.clipboardImageFailed"));
-                    });
-            });
+                    }
+                }
+            })();
         },
         [createAudioFileNode, createDocumentTextNode, createImageFileNode, createVideoFileNode, message, t],
     );
@@ -5840,11 +5846,11 @@ function AtelierCanvasPage() {
             const basePosition = target?.position || screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
             const STAGGER = 40; // Offset between multiple imported files.
 
-            const createByFile = (file: File, position: Position) => {
-                if (isDocumentFile(file)) void createDocumentTextNode(file, position);
-                else if (isAudioFile(file)) void createAudioFileNode(file, position);
-                else if (file.type.startsWith("video/")) void createVideoFileNode(file, position);
-                else void createImageFileNode(file, position);
+            const createByFile = async (file: File, position: Position) => {
+                if (isDocumentFile(file)) await createDocumentTextNode(file, position);
+                else if (isAudioFile(file)) await createAudioFileNode(file, position);
+                else if (file.type.startsWith("video/")) await createVideoFileNode(file, position);
+                else await createImageFileNode(file, position);
             };
 
             // When replacing a target node, use the first file as the replacement and create the rest nearby.
@@ -5931,14 +5937,14 @@ function AtelierCanvasPage() {
                     if (keepAnnotate) setAnnotateNodeId(target.nodeId);
                 }
 
-                // Create the remaining files near the target node.
+                // Create the remaining files near the target node（串行，避免互相覆盖落盘）。
                 for (let i = 0; i < rest.length; i++) {
-                    createByFile(rest[i], { x: basePosition.x + (i + 1) * STAGGER, y: basePosition.y + (i + 1) * STAGGER });
+                    await createByFile(rest[i]!, { x: basePosition.x + (i + 1) * STAGGER, y: basePosition.y + (i + 1) * STAGGER });
                 }
             } else {
                 // Without a replacement target, create all files near the canvas center.
                 for (let i = 0; i < files.length; i++) {
-                    createByFile(files[i], { x: basePosition.x + i * STAGGER, y: basePosition.y + i * STAGGER });
+                    await createByFile(files[i]!, { x: basePosition.x + i * STAGGER, y: basePosition.y + i * STAGGER });
                 }
             }
 

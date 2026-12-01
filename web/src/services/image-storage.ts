@@ -40,9 +40,20 @@ function promiseWithTimeout<T>(promise: Promise<T>, ms: number, label: string): 
     });
 }
 
+/**
+ * 拖入 / input[type=file] 的 File 在 drop 事件结束后可能被 Chrome 抽空字节。
+ * 生成图走 fetch 得到的 Blob 没这个问题，所以只有「本地拖入刷新丢失」。
+ * 落盘前先 arrayBuffer 拷成独立 Blob，再进 IndexedDB。
+ */
+async function durableBlobCopy(input: Blob): Promise<Blob> {
+    const buffer = await input.arrayBuffer();
+    if (!buffer.byteLength) throw new Error(i18n.t("common.imageReadFailed"));
+    return new Blob([buffer], { type: input.type || "application/octet-stream" });
+}
+
 export async function uploadImage(input: string | Blob): Promise<UploadedImage> {
     const remoteFallback = typeof input === "string" && /^https?:\/\//i.test(input.trim()) ? input.trim() : "";
-    const blob = typeof input === "string" ? await fetchImageBlob(input) : input;
+    const blob = typeof input === "string" ? await fetchImageBlob(input) : await durableBlobCopy(input);
     const storageKey = `image:${nanoid()}`;
     const url = URL.createObjectURL(blob);
     try {
