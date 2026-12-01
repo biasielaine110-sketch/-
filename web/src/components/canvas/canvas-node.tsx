@@ -225,9 +225,13 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [isEditingContent, setIsEditingContent] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState(data.title || "");
-    const hasImageContent = (data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Annotate) && Boolean(data.metadata?.content);
-    const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
-    const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
+    // 刷新后 content 会被 scrub 成空串，但 storageKey 仍在 —— 有 key 就算「有媒体」，
+    // 交给播放器/图片组件从 IndexedDB 自愈，别先渲染成空节点。
+    const hasImageContent =
+        (data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Annotate) &&
+        Boolean(data.metadata?.content || data.metadata?.storageKey || data.metadata?.thumbnailStorageKey || data.metadata?.thumbnailContent);
+    const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content || data.metadata?.storageKey);
+    const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content || data.metadata?.storageKey);
     const isGroup = data.type === CanvasNodeType.Group;
     const batchCount = data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video ? data.metadata?.images?.length || 0 : 0;
     const isBatchRoot = batchCount > 1;
@@ -1269,7 +1273,12 @@ function VideoBatchContent(props: NodeContentRendererProps) {
 }
 
 function ImageNodeContent(props: NodeContentRendererProps) {
-    if (!props.node.metadata?.content && !props.isBatchRoot && !(props.node.metadata?.images?.length || 0)) return <EmptyImageContent {...props} />;
+    const meta = props.node.metadata;
+    const hasLocalOrRemote =
+        Boolean(meta?.content || meta?.storageKey || meta?.thumbnailContent || meta?.thumbnailStorageKey) ||
+        Boolean(meta?.images?.length) ||
+        props.isBatchRoot;
+    if (!hasLocalOrRemote) return <EmptyImageContent {...props} />;
 
     return (
         <ImageContent
@@ -2146,7 +2155,11 @@ function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, me
 
 function VideoNodeContent({ node, theme, onDeleteBatchImage }: NodeContentRendererProps) {
     const { t } = useTranslation();
-    if (!node.metadata?.content)
+    const content = String(node.metadata?.content || "").trim();
+    const storageKey = String(node.metadata?.storageKey || "").trim();
+    // 🔴 刷新后 content 被 scrub 成空，但 storageKey 还在。以前这里直接画「空视频」，
+    // 播放器根本挂不上，也就无法从 IndexedDB 自愈 —— 用户看到的就是「导入视频刷新丢失」。
+    if (!content && !storageKey)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
                 <Video className="size-7 opacity-35" />
@@ -2156,7 +2169,7 @@ function VideoNodeContent({ node, theme, onDeleteBatchImage }: NodeContentRender
     return (
         <div className="relative h-full w-full overflow-hidden rounded-[inherit]">
             <CanvasLazyMedia>
-                <CanvasNodeVideoPlayer src={node.metadata.content} posterSrc={node.metadata?.thumbnailContent} storageKey={node.metadata?.storageKey} mimeType={node.metadata?.mimeType} model={node.metadata?.model} memoryKey={node.id} />
+                <CanvasNodeVideoPlayer src={content} posterSrc={node.metadata?.thumbnailContent} storageKey={storageKey || undefined} mimeType={node.metadata?.mimeType} model={node.metadata?.model} memoryKey={node.id} />
             </CanvasLazyMedia>
             <button
                 type="button"
@@ -2178,6 +2191,9 @@ function VideoNodeContent({ node, theme, onDeleteBatchImage }: NodeContentRender
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const audioRef = useRef<HTMLAudioElement>(null);
+    const content = String(node.metadata?.content || "").trim();
+    const storageKey = String(node.metadata?.storageKey || "").trim();
+    const [playableSrc, setPlayableSrc] = useState(content);
 
     // Register for the global Space shortcut keyed by node id. The shortcut handler resolves the
     // single selected audio node and toggles it; the native controls still handle their own
@@ -2194,11 +2210,38 @@ function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
         });
     }, [node.id]);
 
-    if (!node.metadata?.content)
+    useEffect(() => {
+        if (content) {
+            setPlayableSrc(content);
+            return;
+        }
+        if (!storageKey) {
+            setPlayableSrc("");
+            return;
+        }
+        let cancelled = false;
+        void resolveMediaUrl(storageKey)
+            .then((url) => {
+                if (!cancelled && url) setPlayableSrc(url);
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+    }, [content, storageKey]);
+
+    if (!playableSrc && !storageKey)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2" style={{ color: theme.node.placeholder }}>
                 <Music2 className="size-7 opacity-35" />
                 <span className="text-sm">{t("canvas.node.emptyAudio")}</span>
+            </div>
+        );
+    if (!playableSrc)
+        return (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2" style={{ color: theme.node.placeholder }}>
+                <Music2 className="size-7 opacity-35" />
+                <span className="text-sm">{t("canvas.mediaRecover.restoring")}</span>
             </div>
         );
     return (
@@ -2207,7 +2250,7 @@ function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
                 <Music2 className="size-4 shrink-0" />
                 <span className="truncate">{t("canvas.node.audio")}</span>
             </div>
-            <audio ref={audioRef} src={node.metadata.content} controls className="w-full" data-canvas-no-zoom />
+            <audio ref={audioRef} src={playableSrc} controls className="w-full" data-canvas-no-zoom />
         </div>
     );
 }
@@ -2245,6 +2288,10 @@ function ImageContent({
     const primaryThumb = primaryImage?.thumbnailContent || node.metadata?.thumbnailContent;
     // After refresh, full blob may fail to hydrate while thumb still resolves — prefer any visible source.
     const displaySrc = primaryContent || primaryThumb || "";
+    const primaryStorageKey = primaryImage?.storageKey || node.metadata?.storageKey || "";
+    const primaryThumbKey = primaryImage?.thumbnailStorageKey || node.metadata?.thumbnailStorageKey || "";
+    // 有本地 key 也要挂载播放器/图片：刷新后 content 常被 scrub 成空，靠组件内 resolve 自愈。
+    const canMountMedia = Boolean(displaySrc || primaryStorageKey || primaryThumbKey);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     // 🔴 `loading` 在本项目有两种含义：真在跑生成任务 / 刷新后从本地库读字节。
     // 历史版本（`images[]`）里单张死 blob 也会被标成 loading —— 那种带 `mediaRestoring`，
@@ -2260,6 +2307,7 @@ function ImageContent({
     const restoring =
         !hasVisibleMedia &&
         (Boolean(node.metadata?.mediaRestoring) ||
+            Boolean(primaryStorageKey || primaryThumbKey) ||
             (!nodeLoading && !imagesGenerating && images.some((image) => image.status === "loading" && !image.content && !image.thumbnailContent)));
     const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
     const queueLabel = useNativeVideoQueueLabel(node.id, node.metadata);
@@ -2308,10 +2356,10 @@ function ImageContent({
                       ))
                 : null}
             <div className="relative h-full w-full overflow-hidden rounded-3xl">
-                {displaySrc ? (
+                {canMountMedia ? (
                     isVideo ? (
                         <CanvasLazyMedia>
-                            <CanvasNodeVideoPlayer src={displaySrc} posterSrc={primaryThumb} storageKey={primaryImage?.storageKey || node.metadata?.storageKey} mimeType={primaryImage?.mimeType || node.metadata?.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${primaryImageId || "primary"}`} />
+                            <CanvasNodeVideoPlayer src={displaySrc} posterSrc={primaryThumb} storageKey={primaryStorageKey || undefined} mimeType={primaryImage?.mimeType || node.metadata?.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${primaryImageId || "primary"}`} />
                         </CanvasLazyMedia>
                     ) : (
                         <>
@@ -2319,8 +2367,8 @@ function ImageContent({
                                 <CanvasDisplayImage
                                     src={displaySrc}
                                     previewSrc={primaryThumb}
-                                    storageKey={primaryImage?.storageKey || node.metadata?.storageKey}
-                                    previewStorageKey={primaryImage?.thumbnailStorageKey || node.metadata?.thumbnailStorageKey}
+                                    storageKey={primaryStorageKey || undefined}
+                                    previewStorageKey={primaryThumbKey || undefined}
                                     alt={node.title}
                                     maxEdge={CANVAS_DISPLAY_MAX_EDGE}
                                     onDragStart={(event) => event.preventDefault()}
@@ -2366,9 +2414,10 @@ function ImageContent({
                             primaryImage || {
                                 id: "__missing__",
                                 status: node.metadata?.status === "loading" ? "loading" : "error",
-                                mediaRestoring: node.metadata?.mediaRestoring,
+                                mediaRestoring: node.metadata?.mediaRestoring || Boolean(primaryStorageKey || primaryThumbKey),
                                 content: "",
-                                storageKey: "",
+                                storageKey: primaryStorageKey,
+                                thumbnailStorageKey: primaryThumbKey || undefined,
                                 naturalWidth: 0,
                                 naturalHeight: 0,
                                 bytes: 0,
@@ -2520,7 +2569,7 @@ function ExpandedImageCard({
                 onView();
             }}
         >
-            {image.content || image.thumbnailContent ? (
+            {image.content || image.thumbnailContent || image.storageKey || image.thumbnailStorageKey ? (
                 isVideo ? (
                     <CanvasLazyMedia className="h-full w-full">
                         <CanvasNodeVideoPlayer src={image.content || image.thumbnailContent || ""} posterSrc={image.thumbnailContent} storageKey={image.storageKey} mimeType={image.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${image.id}`} />
@@ -2541,7 +2590,7 @@ function ExpandedImageCard({
             ) : (
                 <ImageSlotStatus nodeId={node.id} metadata={node.metadata} image={image} onCancel={onCancel} />
             )}
-            {image.content || image.thumbnailContent ? (
+            {image.content || image.thumbnailContent || image.storageKey || image.thumbnailStorageKey ? (
                 <div className="absolute inset-x-2 top-2 z-30 flex items-center gap-1">
                     <button
                         type="button"

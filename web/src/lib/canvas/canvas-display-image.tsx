@@ -207,6 +207,23 @@ export function CanvasDisplayImage({ src = "", previewSrc, maxEdge, className, a
         setAttempt(0);
     }, [candidatesKey]);
 
+    // 刷新后 content 被 scrub 成空：candidates 为空但 storageKey 还在，主动从库重建，
+    // 别等 onError（根本没 <img> 可触发）。
+    useEffect(() => {
+        if (candidates.length) return;
+        if (!storageKey && !previewStorageKey) return;
+        let cancelled = false;
+        void (async () => {
+            const rebuilt = (await Promise.all([refreshImageUrl(previewStorageKey), refreshImageUrl(storageKey)])).filter((url): url is string => Boolean(url));
+            if (cancelled || !rebuilt.length) return;
+            setRevived(rebuilt);
+            setAttempt(0);
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [candidates.length, candidatesKey, previewStorageKey, storageKey]);
+
     useEffect(() => {
         let cancelled = false;
         if (!current) {
