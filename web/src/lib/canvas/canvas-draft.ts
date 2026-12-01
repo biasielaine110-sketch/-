@@ -72,9 +72,11 @@ export async function clearCanvasDraft(projectId: string) {
     await draftStore.removeItem(draftKey(projectId));
 }
 
-async function ensureWritePermission(handle: FileSystemFileHandle | FileSystemDirectoryHandle) {
+async function ensureWritePermission(handle: FileSystemFileHandle | FileSystemDirectoryHandle, options?: { prompt?: boolean }) {
     const permission = await handle.queryPermission({ mode: "readwrite" });
     if (permission === "granted") return true;
+    // 自动保存没有用户手势：绝不能 requestPermission，否则 Chrome 会挂起，「正在保存草稿」永久转圈。
+    if (options?.prompt === false) return false;
     const next = await handle.requestPermission({ mode: "readwrite" });
     return next === "granted";
 }
@@ -103,8 +105,8 @@ export async function pickCanvasDraftFile(suggestedName: string) {
     });
 }
 
-export async function writeBlobToFileHandle(handle: FileSystemFileHandle, blob: Blob) {
-    const allowed = await ensureWritePermission(handle);
+export async function writeBlobToFileHandle(handle: FileSystemFileHandle, blob: Blob, options?: { promptPermission?: boolean }) {
+    const allowed = await ensureWritePermission(handle, { prompt: options?.promptPermission !== false });
     if (!allowed) throw new Error("FILE_PERMISSION_DENIED");
     // keepExistingData:false truncates first so each save fully replaces the previous draft.
     const writable = await handle.createWritable({ keepExistingData: false });
@@ -132,7 +134,7 @@ export async function saveCanvasDraftToDirectory(project: CanvasProject, directo
     if (!allowed) throw new Error("FILE_PERMISSION_DENIED");
     const fileName = safeDraftFileName(draftName || project.title);
     const handle = await directory.getFileHandle(fileName, { create: true });
-    const zip = await buildCanvasProjectsZip([project]);
+    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: true });
     await writeBlobToFileHandle(handle, zip);
     const meta: StoredDraft = {
         projectId: project.id,
@@ -155,9 +157,14 @@ export async function saveCanvasDraftToDirectory(project: CanvasProject, directo
     };
 }
 
-export async function saveCanvasDraftToHandle(project: CanvasProject, handle: FileSystemFileHandle, directory?: FileSystemDirectoryHandle | null) {
-    const zip = await buildCanvasProjectsZip([project]);
-    await writeBlobToFileHandle(handle, zip);
+export async function saveCanvasDraftToHandle(
+    project: CanvasProject,
+    handle: FileSystemFileHandle,
+    directory?: FileSystemDirectoryHandle | null,
+    options?: { promptPermission?: boolean; promptLocalLibrary?: boolean },
+) {
+    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: options?.promptLocalLibrary !== false });
+    await writeBlobToFileHandle(handle, zip, { promptPermission: options?.promptPermission !== false });
     const directoryHandle = directory || undefined;
     const meta: StoredDraft = {
         projectId: project.id,
@@ -181,7 +188,7 @@ export async function saveCanvasDraftToHandle(project: CanvasProject, handle: Fi
 }
 
 export async function saveCanvasDraftFallbackDownload(project: CanvasProject, fileName: string) {
-    const zip = await buildCanvasProjectsZip([project]);
+    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: true });
     const name = safeDraftFileName(fileName || project.title);
     saveAs(zip, name);
     const meta: StoredDraft = {
@@ -194,11 +201,16 @@ export async function saveCanvasDraftFallbackDownload(project: CanvasProject, fi
 }
 
 /** Overwrite the bound draft file in place. Never downloads a new file. */
-export async function overwriteCanvasDraft(project: CanvasProject) {
+export async function overwriteCanvasDraft(project: CanvasProject, options?: { quiet?: boolean }) {
     const stored = await draftStore.getItem<StoredDraft>(draftKey(project.id));
     if (!stored?.handle) return null;
+    const quiet = Boolean(options?.quiet);
     try {
-        return await saveCanvasDraftToHandle(project, stored.handle, stored.directoryHandle);
+        // quiet=自动保存：禁止弹权限框（无手势会挂死「正在保存草稿」）。
+        return await saveCanvasDraftToHandle(project, stored.handle, stored.directoryHandle, {
+            promptPermission: !quiet,
+            promptLocalLibrary: !quiet,
+        });
     } catch (error) {
         if (error instanceof Error && error.message === "FILE_PERMISSION_DENIED") throw error;
         // Handle may be stale after browser restart; drop it so the user must rebind the same file.

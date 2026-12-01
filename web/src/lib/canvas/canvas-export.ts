@@ -9,10 +9,9 @@ import type { CanvasExportAsset, CanvasExportFile } from "@/types/canvas-export"
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
-export async function buildCanvasProjectsZip(projects: CanvasProject[]) {
-    // Draft/export is always user-triggered — re-acquire local media library permission so blobs
-    // migrated out of IndexedDB can still be packed into the zip for another computer.
-    if (await getLocalMediaLibraryMeta()) {
+export async function buildCanvasProjectsZip(projects: CanvasProject[], options?: { promptLocalLibrary?: boolean }) {
+    // 仅手动保存/导出时弹本地库授权。自动保存若在这里 await requestPermission，无手势会永久挂起。
+    if (options?.promptLocalLibrary !== false && (await getLocalMediaLibraryMeta())) {
         try {
             await requestLocalMediaLibraryAccess();
         } catch {
@@ -80,14 +79,35 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
     saveAs(zip, `${safeFileName(fileName)}.zip`);
 }
 
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+    let timer = 0;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<null>((resolve) => {
+                timer = window.setTimeout(() => resolve(null), ms);
+            }),
+        ]);
+    } finally {
+        if (timer) window.clearTimeout(timer);
+    }
+}
+
 async function resolveExportBlob(storageKey: string, contentUrl?: string) {
-    const fromStore = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
+    // 单文件打包超时：大视频 / 卡死的远程拉取不能拖死整份草稿保存。
+    const fromStore = await withTimeout(
+        storageKey.startsWith("image:") ? getImageBlob(storageKey) : getMediaBlob(storageKey),
+        12_000,
+    );
     if (fromStore) return fromStore;
     const url = String(contentUrl || "").trim();
     if (!url) return null;
     if (url.startsWith("blob:") || url.startsWith("data:") || url.startsWith("http:") || url.startsWith("https:")) {
         try {
-            return await (await fetch(url)).blob();
+            return await withTimeout(
+                fetch(url).then((response) => response.blob()),
+                12_000,
+            );
         } catch {
             return null;
         }

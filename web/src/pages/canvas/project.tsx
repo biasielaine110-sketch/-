@@ -2536,10 +2536,19 @@ function AtelierCanvasPage() {
                 return false;
             }
             if (draftSavingRef.current) return false;
+            draftSavingRef.current = true;
             setDraftSaving(true);
+            // 手动保存也显示进度；自动保存静默，但两边都必须有总超时，避免「正在保存草稿」永久转圈。
             const hide = quiet ? null : message.loading(t("canvas.draft.saving"), 0);
+            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 45_000 : 90_000;
+            let timer = 0;
             try {
-                const meta = await overwriteCanvasDraft(project);
+                const meta = await Promise.race([
+                    overwriteCanvasDraft(project, { quiet }),
+                    new Promise<null>((_, reject) => {
+                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), DRAFT_SAVE_TIMEOUT_MS);
+                    }),
+                ]);
                 if (!meta) {
                     // Autosave must never download a new file; ask the user to rebind when they save manually.
                     if (!quiet) setDraftDialogOpen(true);
@@ -2553,10 +2562,14 @@ function AtelierCanvasPage() {
                 console.error(error);
                 const code = error instanceof Error ? error.message : "";
                 if (quiet) {
+                    // 超时 / 权限失效：只摘掉 hasHandle，别一直占着 saving 锁。
                     setDraftMeta((current) => (current ? { ...current, hasHandle: false } : current));
                     return false;
                 }
-                if (code === "FILE_PERMISSION_DENIED") {
+                if (code === "DRAFT_SAVE_TIMEOUT") {
+                    message.error(t("canvas.draft.saveFailed"));
+                    setDraftDialogOpen(true);
+                } else if (code === "FILE_PERMISSION_DENIED") {
                     message.warning(t("canvas.draft.permissionDenied"));
                     setDraftDialogOpen(true);
                 } else {
@@ -2565,7 +2578,9 @@ function AtelierCanvasPage() {
                 }
                 return false;
             } finally {
+                if (timer) window.clearTimeout(timer);
                 hide?.();
+                draftSavingRef.current = false;
                 setDraftSaving(false);
             }
         },
@@ -2601,22 +2616,34 @@ function AtelierCanvasPage() {
                 return;
             }
             if (draftSavingRef.current) return;
+            draftSavingRef.current = true;
             setDraftSaving(true);
             const hide = message.loading(t("canvas.draft.saving"), 0);
+            let timer = 0;
             try {
                 let meta: CanvasDraftMeta;
-                if (supportsDirectoryPicker() || draftPickerDirectory) {
-                    const directory = draftPickerDirectory || (await pickCanvasDraftDirectory());
-                    meta = await saveCanvasDraftToDirectory(project, directory, draftName || project.title);
-                    setDraftPickerDirectory(directory);
-                    setDraftPickerHandle(null);
-                } else if (supportsFileSystemAccess()) {
-                    const handle = draftPickerHandle || (await pickCanvasDraftFile(draftName || project.title));
-                    meta = await saveCanvasDraftToHandle(project, handle);
-                    setDraftPickerHandle(handle);
-                } else {
-                    meta = await saveCanvasDraftFallbackDownload(project, draftName || project.title);
-                }
+                const saveWork = async () => {
+                    if (supportsDirectoryPicker() || draftPickerDirectory) {
+                        const directory = draftPickerDirectory || (await pickCanvasDraftDirectory());
+                        const next = await saveCanvasDraftToDirectory(project, directory, draftName || project.title);
+                        setDraftPickerDirectory(directory);
+                        setDraftPickerHandle(null);
+                        return next;
+                    }
+                    if (supportsFileSystemAccess()) {
+                        const handle = draftPickerHandle || (await pickCanvasDraftFile(draftName || project.title));
+                        const next = await saveCanvasDraftToHandle(project, handle);
+                        setDraftPickerHandle(handle);
+                        return next;
+                    }
+                    return saveCanvasDraftFallbackDownload(project, draftName || project.title);
+                };
+                meta = await Promise.race([
+                    saveWork(),
+                    new Promise<never>((_, reject) => {
+                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), 90_000);
+                    }),
+                ]);
                 setDraftMeta(meta);
                 setDraftDialogOpen(false);
                 message.success(t("canvas.draft.bound", { name: meta.folderName ? `${meta.folderName}/${meta.fileName}` : meta.fileName }));
@@ -2638,7 +2665,9 @@ function AtelierCanvasPage() {
                 if (code === "FILE_PERMISSION_DENIED") message.warning(t("canvas.draft.permissionDenied"));
                 else message.error(error instanceof Error ? error.message : t("canvas.draft.saveFailed"));
             } finally {
+                if (timer) window.clearTimeout(timer);
                 hide();
+                draftSavingRef.current = false;
                 setDraftSaving(false);
             }
         },
