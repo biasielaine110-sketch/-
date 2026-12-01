@@ -103,11 +103,11 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
  * those elements too. Revoking an already-dead URL is a no-op, so skipping is always safe.
  * Returns "" when the blob itself is gone.
  */
-export async function refreshMediaUrl(storageKey?: string) {
-    if (!storageKey) return "";
+export async function refreshMediaUrl(storageKey?: string, fallback = "") {
+    if (!storageKey) return usableMediaFallback(fallback);
     const cached = objectUrls.get(storageKey);
     if (cached) objectUrls.delete(storageKey);
-    return resolveMediaUrl(storageKey, "");
+    return resolveMediaUrl(storageKey, fallback);
 }
 
 /** Blob object URLs die on refresh; never treat them as a usable fallback. */

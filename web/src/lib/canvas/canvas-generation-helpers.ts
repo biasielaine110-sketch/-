@@ -73,6 +73,17 @@ function isDeadBlobUrl(url?: string) {
     return Boolean(url?.startsWith("blob:"));
 }
 
+/** 远程图床 / 网关地址：本地字节丢了也能直接显示，刷新不应报「本地文件缺失」。 */
+function isRemoteHttpUrl(url?: string) {
+    return /^https?:\/\//i.test(String(url || "").trim());
+}
+
+function usableDisplayUrl(url?: string) {
+    const value = String(url || "").trim();
+    if (!value || isDeadBlobUrl(value)) return "";
+    return value;
+}
+
 /** Errors that only mean "the blob was not readable right now" — cleared once the media resolves again. */
 function isRecoverableMediaError(details?: string) {
     if (!details) return true;
@@ -86,15 +97,24 @@ function recoverableMediaDetail(permissionLost: boolean) {
 
 /** After refresh, dead blob: URLs + missing IndexedDB leave empty content — mark as error instead of fake "generating". */
 function markMissingMedia<T extends { status?: CanvasNodeImage["status"]; mediaRestoring?: boolean; content?: string; thumbnailContent?: string; storageKey?: string; thumbnailStorageKey?: string; errorDetails?: string }>(image: T, detail: string): T {
-    const visible = Boolean(image.content || image.thumbnailContent);
+    // 远程 https 一律算可见：不要因为 storageKey 读不到就把好好的生成结果打成「本地文件缺失」。
+    const content = isRemoteHttpUrl(image.content) ? String(image.content).trim() : usableDisplayUrl(image.content);
+    const thumbnailContent = isRemoteHttpUrl(image.thumbnailContent)
+        ? String(image.thumbnailContent).trim()
+        : usableDisplayUrl(image.thumbnailContent);
+    const visible = Boolean(content || thumbnailContent);
     if (visible) {
-        // Media is readable again (e.g. the local folder was re-authorized) — drop the stale error so
-        // the node repaints instead of keeping the "missing media" overlay forever.
         const staleError = image.status === "error" && isRecoverableMediaError(image.errorDetails);
-        // 单图「恢复中」读到内容就翻回 success —— 否则它会一直挂着 loading（= 被 UI 当成生成中）。
         const wasRestoring = image.status === "loading" && Boolean(image.mediaRestoring);
-        if (staleError || wasRestoring) {
-            return { ...image, status: "success" as const, mediaRestoring: undefined, errorDetails: undefined };
+        if (staleError || wasRestoring || content !== image.content || thumbnailContent !== image.thumbnailContent) {
+            return {
+                ...image,
+                content,
+                thumbnailContent,
+                status: "success" as const,
+                mediaRestoring: undefined,
+                errorDetails: undefined,
+            };
         }
         return image;
     }
@@ -102,6 +122,8 @@ function markMissingMedia<T extends { status?: CanvasNodeImage["status"]; mediaR
     if (!image.storageKey && !image.thumbnailStorageKey && image.status !== "success") return image;
     return {
         ...image,
+        content: "",
+        thumbnailContent: "",
         status: "error" as const,
         errorDetails: image.errorDetails || detail,
     };
@@ -122,11 +144,20 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
      * `refresh*Url` 不读缓存，直接从 IndexedDB 重建 —— 这才是「刷新后还能把视频读回来」的关键。
      */
     const resolveLiveMediaUrl = async (kind: "video" | "image", key?: string, current?: string): Promise<string> => {
-        if (!key) return isDeadBlobUrl(current) ? "" : current || "";
-        const first = await (kind === "video" ? resolveMediaUrl(key, current) : resolveImageUrl(key, current)).catch(() => "");
+        const remote = isRemoteHttpUrl(current) ? String(current).trim() : "";
+        const safeCurrent = usableDisplayUrl(current);
+        if (!key) return remote || safeCurrent;
+        // 把远程 https 一并传给 resolve：本地字节缺失时直接回落，不要丢掉可显示地址。
+        const fallback = remote || safeCurrent;
+        const first = await (kind === "video" ? resolveMediaUrl(key, fallback) : resolveImageUrl(key, fallback)).catch(() => "");
         if (first && !isDeadBlobUrl(first)) return first;
-        const refreshed = await (kind === "video" ? refreshMediaUrl(key) : refreshImageUrl(key)).catch(() => "");
-        return refreshed || first || "";
+        const refreshed =
+            kind === "video"
+                ? await refreshMediaUrl(key, fallback).catch(() => "")
+                : await refreshImageUrl(key, fallback).catch(() => "");
+        if (refreshed && !isDeadBlobUrl(refreshed)) return refreshed;
+        // 本地库真没了：远程地址仍可显示（生成结果兼容刷新）。
+        return remote || "";
     };
 
     const hydrateNode = async (node: CanvasNodeData) => {
@@ -298,21 +329,45 @@ export function markRestoringMedia(nodes: CanvasNodeData[]): CanvasNodeData[] {
 
         const content = contentDead ? "" : meta.content;
         const thumbnailContent = thumbDead ? "" : meta.thumbnailContent;
+        // 已有远程 https 可显示时：只清死 blob，不要进入「正在读取本地文件」。
+        // 生成结果兼容刷新靠的就是这条（2026-12-01 用户：生成完的图刷新又报缺失）。
+        const hasRemoteDisplay =
+            isRemoteHttpUrl(content) ||
+            isRemoteHttpUrl(thumbnailContent) ||
+            images.some((image) => isRemoteHttpUrl(image.content) || isRemoteHttpUrl(image.thumbnailContent));
         const nextImages = imagesDead
             ? images.map((image) => {
                   const dead = isDeadBlobUrl(image.content);
                   const deadThumb = isDeadBlobUrl(image.thumbnailContent);
                   if (!dead && !deadThumb) return image;
+                  const nextContent = dead ? "" : image.content;
+                  const nextThumb = deadThumb ? "" : image.thumbnailContent;
+                  // 单槽没有远程地址时才进入本地恢复；节点级若已有 https，上面 hasRemoteDisplay 会短路。
                   return {
                       ...image,
-                      content: dead ? "" : image.content,
-                      thumbnailContent: deadThumb ? "" : image.thumbnailContent,
-                      // 🔴 单图也要带 `mediaRestoring`：只写 `loading` 的话，UI 会把这张历史版本算成
-                      // 「生成中 N 秒」，而它既不是生成任务、也没有任何地方会把它收口（2026-11-19 二次反馈）。
-                      ...(dead && (image.storageKey || image.thumbnailStorageKey) ? { status: "loading" as const, mediaRestoring: true as const } : {}),
+                      content: nextContent,
+                      thumbnailContent: nextThumb,
+                      ...(dead && (image.storageKey || image.thumbnailStorageKey)
+                          ? { status: "loading" as const, mediaRestoring: true as const }
+                          : {}),
                   };
               })
             : images;
+
+        if (hasRemoteDisplay) {
+            return {
+                ...node,
+                metadata: {
+                    ...meta,
+                    ...(contentDead ? { content } : {}),
+                    ...(thumbDead ? { thumbnailContent } : {}),
+                    ...(imagesDead ? { images: nextImages } : {}),
+                    status: "success" as const,
+                    mediaRestoring: undefined,
+                    errorDetails: isRecoverableMediaError(meta.errorDetails) ? undefined : meta.errorDetails,
+                },
+            };
+        }
 
         return {
             ...node,

@@ -273,11 +273,12 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
  * Revoking an already-dead URL is a no-op, so skipping it is always safe.
  * Returns "" when the blob itself is gone.
  */
-export async function refreshImageUrl(storageKey?: string) {
-    if (!storageKey) return "";
+export async function refreshImageUrl(storageKey?: string, fallback = "") {
+    if (!storageKey) return usableImageFallback(fallback);
     const cached = objectUrls.get(storageKey);
     if (cached) objectUrls.delete(storageKey);
-    return resolveImageUrl(storageKey, "");
+    // 保留 https 回落：本地字节没了时仍能显示生成结果，而不是硬回空串。
+    return resolveImageUrl(storageKey, fallback);
 }
 
 export async function getImageBlob(storageKey: string) {
