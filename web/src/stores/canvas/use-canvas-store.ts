@@ -3,6 +3,7 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
+import { scrubProjectsBlobUrls } from "@/lib/canvas/scrub-blob-urls";
 import { localForageStorage } from "@/lib/localforage-storage";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
@@ -43,7 +44,15 @@ let persistChain: Promise<void> = Promise.resolve();
 
 async function writePersistValue(name: string, value: StorageValue<CanvasStore>) {
     const startedAt = Date.now();
-    const payload = JSON.stringify(value);
+    // 落盘前清掉 blob:：刷新后必失效；只留 https/data + storageKey，字节在独立媒体库。
+    const scrubbed: StorageValue<CanvasStore> = {
+        ...value,
+        state: {
+            ...(value.state as PersistedCanvasState),
+            projects: scrubProjectsBlobUrls((value.state as PersistedCanvasState).projects),
+        } as StorageValue<CanvasStore>["state"],
+    };
+    const payload = JSON.stringify(scrubbed);
     const cost = Date.now() - startedAt;
     if (cost > 150) console.warn(`[canvas] 本地库写盘 ${(payload.length / 1048576).toFixed(2)}MB 耗时 ${cost}ms`);
     await localForageStorage.setItem(name, payload);

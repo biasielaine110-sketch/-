@@ -3800,26 +3800,25 @@ function AtelierCanvasPage() {
      * 多个文件按 40px 阶梯错开，避免精确叠在同一处。
      */
     const createNodesFromFiles = useCallback(
-        (files: File[], basePosition: Position) => {
+        async (files: File[], basePosition: Position) => {
             const STAGGER = 40;
             // 必须串行：并行时多个 commitNodesNow 会互相覆盖 nodesRef，刷新只剩最后一张。
             // 入库前再 materialize 一次：粘贴 / 拖入共用，确保不是 DataTransfer 抽空后的空壳 File。
-            void (async () => {
-                for (let index = 0; index < files.length; index += 1) {
-                    const position = { x: basePosition.x + index * STAGGER, y: basePosition.y + index * STAGGER };
-                    try {
-                        const file = await materializeLocalFile(files[index]!);
-                        const kind = resolveClipboardMediaKind(file);
-                        if (kind === "document") await createDocumentTextNode(file, position);
-                        else if (kind === "audio") await createAudioFileNode(file, position);
-                        else if (kind === "video") await createVideoFileNode(file, position);
-                        else await createImageFileNode(file, position);
-                    } catch (error) {
-                        console.error("[canvas] file node failed", error);
-                        message.error(t("canvas.projectPage.clipboardImageFailed"));
-                    }
+            // 整批 await 到 flush：拖入后立刻刷新也不能丢掉刚写入的 storageKey。
+            for (let index = 0; index < files.length; index += 1) {
+                const position = { x: basePosition.x + index * STAGGER, y: basePosition.y + index * STAGGER };
+                try {
+                    const file = await materializeLocalFile(files[index]!);
+                    const kind = resolveClipboardMediaKind(file);
+                    if (kind === "document") await createDocumentTextNode(file, position);
+                    else if (kind === "audio") await createAudioFileNode(file, position);
+                    else if (kind === "video") await createVideoFileNode(file, position);
+                    else await createImageFileNode(file, position);
+                } catch (error) {
+                    console.error("[canvas] file node failed", error);
+                    message.error(t("canvas.projectPage.clipboardImageFailed"));
                 }
-            })();
+            }
         },
         [createAudioFileNode, createDocumentTextNode, createImageFileNode, createVideoFileNode, message, t],
     );
@@ -5986,7 +5985,7 @@ function AtelierCanvasPage() {
             void (async () => {
                 try {
                     const durableFiles = await Promise.all(materializing);
-                    createNodesFromFiles(durableFiles, dropPosition);
+                    await createNodesFromFiles(durableFiles, dropPosition);
                 } catch (error) {
                     console.error("[canvas] drop materialize failed", error);
                     message.error(t("canvas.projectPage.clipboardImageFailed"));
