@@ -159,19 +159,20 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
      */
     const resolveLiveMediaUrl = async (kind: "video" | "image", key?: string, current?: string): Promise<string> => {
         const remote = isRemoteHttpUrl(current) ? String(current).trim() : "";
+        const dataUrl = /^data:(image|video|audio)\//i.test(String(current || "").trim()) ? String(current).trim() : "";
         const safeCurrent = usableDisplayUrl(current);
-        if (!key) return remote || safeCurrent;
-        // 把远程 https 一并传给 resolve：本地字节缺失时直接回落，不要丢掉可显示地址。
-        const fallback = remote || safeCurrent;
-        const first = await (kind === "video" ? resolveMediaUrl(key, fallback) : resolveImageUrl(key, fallback)).catch(() => "");
+        const durable = remote || dataUrl || safeCurrent;
+        if (!key) return durable;
+        // 本地读取**不要**把 https 当 fallback 传进 resolve：否则空本地文件造出的假 blob: 会被当成成功，
+        // https 回落永远走不到（刷新丢图的直接原因）。
+        const first = await (kind === "video" ? resolveMediaUrl(key, "") : resolveImageUrl(key, "")).catch(() => "");
         if (first && !isDeadBlobUrl(first)) return first;
         const refreshed =
             kind === "video"
-                ? await refreshMediaUrl(key, fallback).catch(() => "")
-                : await refreshImageUrl(key, fallback).catch(() => "");
+                ? await refreshMediaUrl(key, "").catch(() => "")
+                : await refreshImageUrl(key, "").catch(() => "");
         if (refreshed && !isDeadBlobUrl(refreshed)) return refreshed;
-        // 本地库真没了：远程地址仍可显示（生成结果兼容刷新）。
-        return remote || "";
+        return durable;
     };
 
     const hydrateNode = async (node: CanvasNodeData) => {

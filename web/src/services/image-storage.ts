@@ -258,7 +258,7 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
     const blob = await getImageBlob(storageKey);
-    if (!blob) return usableImageFallback(fallback);
+    if (!blob || blob.size <= 0) return usableImageFallback(fallback);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
@@ -282,15 +282,18 @@ export async function refreshImageUrl(storageKey?: string, fallback = "") {
 }
 
 export async function getImageBlob(storageKey: string) {
-    const local = await readLocalMediaBlob(storageKey);
-    if (local) return local;
+    // 🔴 必须先读 IndexedDB：本地媒体库镜像可能是空文件/半截写入，若优先读本地会挡住完好的 IDB，
+    // 刷新后整页「本地文件缺失」（2026-12-01 回归：改本地库后越来越丢图）。
     const stored = await store.getItem<Blob>(storageKey);
-    if (stored) return stored;
+    if (stored && stored.size > 0) return stored;
+    const local = await readLocalMediaBlob(storageKey);
+    if (local && local.size > 0) return local;
     // Same-session object URLs still hold bytes even if IndexedDB was cleared after migrating to a local library.
     const cached = objectUrls.get(storageKey);
     if (!cached) return null;
     try {
-        return await (await fetch(cached)).blob();
+        const blob = await (await fetch(cached)).blob();
+        return blob.size > 0 ? blob : null;
     } catch {
         return null;
     }

@@ -90,7 +90,7 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
     const blob = await getMediaBlob(storageKey);
-    if (!blob) return usableMediaFallback(fallback);
+    if (!blob || blob.size <= 0) return usableMediaFallback(fallback);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
@@ -147,14 +147,16 @@ async function withMediaType(blob: Blob, storageKey: string): Promise<Blob> {
 }
 
 export async function getMediaBlob(storageKey: string) {
-    const local = await readLocalMediaBlob(storageKey);
-    if (local) return withMediaType(local, storageKey);
+    // 与 image-storage 同口径：IndexedDB 优先，忽略空的本地镜像文件，避免刷新后视频全丢。
     const stored = await store.getItem<Blob>(storageKey);
-    if (stored) return withMediaType(stored, storageKey);
+    if (stored && stored.size > 0) return withMediaType(stored, storageKey);
+    const local = await readLocalMediaBlob(storageKey);
+    if (local && local.size > 0) return withMediaType(local, storageKey);
     const cached = objectUrls.get(storageKey);
     if (!cached) return null;
     try {
-        return await (await fetch(cached)).blob();
+        const blob = await (await fetch(cached)).blob();
+        return blob.size > 0 ? withMediaType(blob, storageKey) : null;
     } catch {
         return null;
     }

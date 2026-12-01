@@ -6242,9 +6242,46 @@ function AtelierCanvasPage() {
                         try {
                             uploaded = await uploadGeneratedImage(image);
                         } catch (error) {
-                            // 预览已贴上时，入库失败不要把节点打回错误态（刷新仍可走 https / data）。
+                            // 预览已贴上时，入库失败不要把节点打回错误态；但必须后台再试一次写盘，
+                            // 否则刷新只剩可能过期的 https，用户会觉得「一刷新全没了」。
                             if (previewUrl) {
-                                console.warn("[canvas] image persist failed after preview", error);
+                                console.warn("[canvas] image persist failed after preview; retrying in background", error);
+                                void uploadGeneratedImage(image)
+                                    .then((retryUploaded) => {
+                                        const retryContent = remoteHttps || retryUploaded.url;
+                                        setNodes((prev) =>
+                                            prev.map((node) => {
+                                                if (node.id !== rootId) return node;
+                                                const images =
+                                                    node.metadata?.images?.map((current) =>
+                                                        current.id === imageId
+                                                            ? {
+                                                                  ...current,
+                                                                  ...canvasNodeImageFromUpload(imageId, retryUploaded, {
+                                                                      midjourneyTaskId: image.midjourneyTaskId,
+                                                                      midjourneyIndex: image.midjourneyIndex,
+                                                                      content: retryContent,
+                                                                  }),
+                                                              }
+                                                            : current,
+                                                    ) || [];
+                                                return {
+                                                    ...node,
+                                                    metadata: {
+                                                        ...node.metadata,
+                                                        content: retryContent,
+                                                        storageKey: retryUploaded.storageKey,
+                                                        thumbnailContent: retryUploaded.thumbnailUrl,
+                                                        thumbnailStorageKey: retryUploaded.thumbnailStorageKey,
+                                                        images,
+                                                        primaryImageId: imageId,
+                                                        status: NODE_STATUS_SUCCESS,
+                                                    },
+                                                };
+                                            }),
+                                        );
+                                    })
+                                    .catch((retryError) => console.warn("[canvas] image persist retry failed", retryError));
                                 return;
                             }
                             throw error;
