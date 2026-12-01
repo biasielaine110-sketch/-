@@ -6,6 +6,7 @@
  * Resolution option strings differ by workflow:
  * - lightx2v-style: 480p竖 / 1080p横 / 768p(1:1)
  * - image+audio (v2_15s): 480p竖 / 768p横 only
+ * - adl_int8 (minimax_h3_adl_int8): 768p竖 / 768p横 only（官方 INT8 多图多音）
  * - z09xx (e.g. minimax_h3_z0903): 1088p横(1920*1088) — includes pixel size, uses 1088 not 1080
  */
 
@@ -23,6 +24,12 @@ export const AUTODL_H3_RESOLUTION_OPTIONS = [
 ] as const;
 
 const AUTODL_H3_IMAGE_AUDIO_RESOLUTIONS = ["480p竖", "480p横", "768p竖", "768p横"] as const;
+
+/**
+ * minimax_h3_adl_int8（schema 实测 2026-12-02）：仅 768p竖 / 768p横，默认 768p竖；
+ * 支持 ref_image_0…5 + 可选 ref_audio_0…2。
+ */
+const AUTODL_H3_ADL_INT8_RESOLUTIONS = ["768p竖", "768p横"] as const;
 
 /** minimax_h3_zm_u24 等：480/768 + 1:1，无 1080/1088/1440。 */
 const AUTODL_H3_ZM_RESOLUTIONS = ["480p竖", "480p横", "480p(1:1)", "768p竖", "768p横", "768p(1:1)"] as const;
@@ -114,27 +121,51 @@ export function isAutodlH3Zm960Workflow(model = ""): boolean {
     return /zm[_-]?(u30|nono)(?:[_-]|$)/i.test(workflowId(model));
 }
 
+/**
+ * minimax_h3_adl_int8：官方 INT8 非剪枝版；resolution 仅 768p竖/横，音画可选。
+ * 正则锚定 adl_int8，避免误伤其它 adl_* 工作流。
+ */
+export function isAutodlH3AdlInt8Workflow(model = ""): boolean {
+    return /adl[_-]?int8(?:[_-]|$)/i.test(workflowId(model));
+}
+
 function isImageAudioWorkflow(model = ""): boolean {
     const name = workflowId(model);
-    if (isAutodlH3Z09Workflow(name) || isAutodlH3ZmWorkflow(name)) return false;
+    if (isAutodlH3Z09Workflow(name) || isAutodlH3ZmWorkflow(name) || isAutodlH3AdlInt8Workflow(name)) return false;
     return /image[_-]?audio|audio[_-]?to[_-]?video/i.test(name);
 }
 
-/** Workflows that accept / require ref_audio_0… (image+audio / z09 / zm). */
+/** Workflows that accept ref_audio_0… (image+audio / z09 / zm / adl_int8). */
 export function autodlH3SupportsRefAudio(model = ""): boolean {
-    return isAutodlH3Z09Workflow(model) || isAutodlH3ZmWorkflow(model) || isImageAudioWorkflow(model);
+    return (
+        isAutodlH3Z09Workflow(model) ||
+        isAutodlH3ZmWorkflow(model) ||
+        isImageAudioWorkflow(model) ||
+        isAutodlH3AdlInt8Workflow(model)
+    );
 }
 
-/** z0903 marks ref_audio_0 as required; audio-capable workflows always get a slot-0 value. */
+/**
+ * Workflows that must always submit ref_audio_0 (blank wav if none connected).
+ * adl_int8 marks audio as optional (default "") — do not force a blank placeholder.
+ */
 export function autodlH3RequiresRefAudio(model = ""): boolean {
+    if (isAutodlH3AdlInt8Workflow(model)) return false;
     return autodlH3SupportsRefAudio(model);
 }
 
 /** AutoDL blank wav used as workflow default when no reference audio is connected. */
 export const AUTODL_H3_BLANK_AUDIO_URL = "https://codewithgpu.ks3-cn-beijing.ksyuncs.com/comfyui_api/blank/blank.wav";
 
+/** Max `ref_image_N` slots for the workflow (adl_int8 = 0…5). */
+export function autodlH3MaxRefImages(model = ""): number {
+    if (isAutodlH3AdlInt8Workflow(model)) return 6;
+    return 9;
+}
+
 /** Allowed resolution strings for the given workflow. */
 export function autodlH3ResolutionOptions(model = ""): readonly string[] {
+    if (isAutodlH3AdlInt8Workflow(model)) return AUTODL_H3_ADL_INT8_RESOLUTIONS;
     if (isAutodlH3Z09Workflow(model)) return AUTODL_H3_Z09_RESOLUTIONS;
     if (isAutodlH3Zm960Workflow(model)) return AUTODL_H3_ZM960_RESOLUTIONS;
     if (isAutodlH3ZmWorkflow(model)) return AUTODL_H3_ZM_RESOLUTIONS;

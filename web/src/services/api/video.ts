@@ -5,7 +5,10 @@ import i18n from "@/i18n";
 import {
     AUTODL_H3_BLANK_AUDIO_URL,
     autodlH3DurationSeconds,
+    autodlH3MaxRefImages,
+    autodlH3RequiresRefAudio,
     autodlH3SupportsRefAudio,
+    isAutodlH3AdlInt8Workflow,
     isAutodlH3ComfyVideoModel,
     normalizeAutodlH3Duration,
     normalizeAutodlH3Resolution,
@@ -1215,25 +1218,32 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
     const headers = { Authorization: token, "Content-Type": "application/json" };
     const duration = autodlH3DurationSeconds(config.videoSeconds, workflowId);
     const resolution = normalizeAutodlH3Resolution(config.vquality, workflowId);
-    const refs = await Promise.all(references.slice(0, 9).map((image) => resolveAutodlComfyReferenceUrl(image, Math.min(9, references.length || 1))));
+    const maxImages = autodlH3MaxRefImages(workflowId);
+    const refs = await Promise.all(
+        references.slice(0, maxImages).map((image) => resolveAutodlComfyReferenceUrl(image, Math.min(maxImages, references.length || 1))),
+    );
     const audioUrls = await resolveAutodlComfyAudioUrls(options?.referenceAudios || [], options?.signal);
     // AutoDL body: duration must be an integer (seconds), see https://autodl.art/docs/comfyui_api/
     const body: Record<string, unknown> = { prompt, duration, resolution };
+    const adlInt8 = isAutodlH3AdlInt8Workflow(workflowId);
     refs.forEach((item, index) => {
         const url = String(item || "").trim();
         if (!url) return;
         body[`ref_image_${index}`] = url;
-        if (index === 0 && /^https?:\/\//i.test(url)) {
+        // adl_int8 input_rules only declare ref_image_* — skip legacy image / image_url aliases.
+        if (!adlInt8 && index === 0 && /^https?:\/\//i.test(url)) {
             body.image = url;
             body.image_url = url;
         }
     });
     const supportsAudio = autodlH3SupportsRefAudio(workflowId);
-    // Audio-capable workflows (z09 / zm / image+audio) always send ref_audio_0.
+    const requiresAudio = autodlH3RequiresRefAudio(workflowId);
+    // Audio-capable workflows send connected ref_audio_0…; required ones always fill slot 0.
     // Do NOT send ref_audio to lightx2v-style workflows — they have no such input.
+    // adl_int8 accepts audio optionally — never force blank.wav when none is connected.
     if (supportsAudio || audioUrls.length) {
         const slots = [audioUrls[0], audioUrls[1], audioUrls[2]];
-        if (supportsAudio && !slots[0]) slots[0] = AUTODL_H3_BLANK_AUDIO_URL;
+        if (requiresAudio && !slots[0]) slots[0] = AUTODL_H3_BLANK_AUDIO_URL;
         slots.forEach((url, index) => {
             const value = String(url || "").trim();
             if (!value) return;
