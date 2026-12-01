@@ -2,8 +2,8 @@ import { saveAs } from "file-saver";
 
 import i18n from "@/i18n";
 import { createZip } from "@/lib/zip";
-import { getMediaBlob } from "@/services/file-storage";
-import { getImageBlob } from "@/services/image-storage";
+import { getMediaBlob, setMediaBlob } from "@/services/file-storage";
+import { getImageBlob, setImageBlob } from "@/services/image-storage";
 import { getLocalMediaLibraryMeta, isLocalMediaLibraryReady, requestLocalMediaLibraryAccess } from "@/services/local-media-library";
 import type { CanvasExportAsset, CanvasExportFile } from "@/types/canvas-export";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
@@ -14,12 +14,18 @@ export type BuildCanvasZipOptions = {
     promptLocalLibrary?: boolean;
     /** 默认 false：草稿不拉取远程 https（易超时挂死）。完整导出再传 true。 */
     fetchRemote?: boolean;
-    /** 默认 false：草稿只写 projects.json（图/视频在 IndexedDB），秒级完成。完整导出再传 true。 */
+    /**
+     * 是否把媒体字节打进 zip。
+     * 草稿手动保存应传 true（且 fetchRemote:false）：本地拖入没有 https，不打包就等于草稿里没有图。
+     * 自动保存可 false，但应先调用 healProjectMediaToDurableStore。
+     */
     includeMedia?: boolean;
     /** 单文件打包超时，默认 2s。 */
     blobTimeoutMs?: number;
     /** 超过此大小的媒体跳过打包（避免 zip 卡死），默认 12MB。完整导出可传 Infinity。 */
     maxMediaBytes?: number;
+    /** zip 总超时；带媒体草稿建议 60s+。 */
+    zipTimeoutMs?: number;
 };
 
 export async function buildCanvasProjectsZip(projects: CanvasProject[], options?: BuildCanvasZipOptions) {
@@ -28,6 +34,7 @@ export async function buildCanvasProjectsZip(projects: CanvasProject[], options?
     const includeMedia = Boolean(options?.includeMedia);
     const blobTimeoutMs = options?.blobTimeoutMs ?? 2_000;
     const maxMediaBytes = options?.maxMediaBytes ?? 12 * 1024 * 1024;
+    const zipTimeoutMs = options?.zipTimeoutMs ?? (includeMedia ? 60_000 : 8_000);
 
     // 只有完整导出才弹本地库授权；且授权本身也必须有超时，否则 Chrome 会永久挂起。
     if (includeMedia && promptLocalLibrary && (await getLocalMediaLibraryMeta())) {
@@ -72,9 +79,49 @@ export async function buildCanvasProjectsZip(projects: CanvasProject[], options?
 
     const data: CanvasExportFile = { app: "infinite-canvas", version: 3, exportedAt: new Date().toISOString(), projects: exportedProjects };
     // 草稿只有 JSON 时几乎瞬时；带媒体时 zip 也可能因体积过大卡住。
-    const zip = await withTimeout(createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]), includeMedia ? 20_000 : 8_000);
+    const zip = await withTimeout(createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]), zipTimeoutMs);
     if (!zip) throw new Error("DRAFT_ZIP_TIMEOUT");
     return zip;
+}
+
+/**
+ * 保存草稿 / 刷新前：把仍活着的 blob:/data: 与已入库字节重新写入 IndexedDB + OPFS。
+ * 草稿 zip 以前不带媒体时，刷新只能靠浏览器存储；这里用「保存当下还活着的 object URL」把本地拖入救回来。
+ */
+export async function healProjectMediaToDurableStore(project: CanvasProject, options?: { timeoutMs?: number }) {
+    const timeoutMs = options?.timeoutMs ?? 8_000;
+    const contentByKey = collectContentUrlsByStorageKey(project);
+    const keys = collectStorageKeys(project);
+    let healed = 0;
+    for (const storageKey of keys) {
+        try {
+            const existing = await withTimeout(
+                storageKey.startsWith("image:") ? getImageBlob(storageKey) : getMediaBlob(storageKey),
+                timeoutMs,
+            );
+            if (existing && existing.size > 0) {
+                await withTimeout(
+                    storageKey.startsWith("image:") ? setImageBlob(storageKey, existing) : setMediaBlob(storageKey, existing),
+                    timeoutMs,
+                );
+                healed += 1;
+                continue;
+            }
+            const url = String(contentByKey.get(storageKey) || "").trim();
+            if (!url || /^https?:\/\//i.test(url)) continue;
+            if (!url.startsWith("blob:") && !url.startsWith("data:")) continue;
+            const fromLive = await withTimeout(fetch(url).then((response) => response.blob()), timeoutMs);
+            if (!fromLive || fromLive.size <= 0) continue;
+            await withTimeout(
+                storageKey.startsWith("image:") ? setImageBlob(storageKey, fromLive) : setMediaBlob(storageKey, fromLive),
+                timeoutMs,
+            );
+            healed += 1;
+        } catch {
+            // 单个 key 失败不挡草稿保存。
+        }
+    }
+    return healed;
 }
 
 export async function exportCanvasProjects(projects: CanvasProject[], fileName = i18n.t("canvas.export.defaultProjectName")) {

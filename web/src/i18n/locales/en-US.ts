@@ -2202,7 +2202,7 @@ export default {
         },
         draft: {
             title: "Set up draft save",
-            description: "On the first save, set a draft name and choose a local draft folder. The draft zip goes into that folder; image / video downloads use the browser's default download location.",
+            description: "On the first save, set a draft name and choose a local draft folder. Manual saves pack local images/videos into the zip; remote generated assets can be fetched later if needed.",
             nameLabel: "Draft name",
             namePlaceholder: "Enter draft file name",
             filePreview: "Will save as {{name}}",
@@ -2210,7 +2210,7 @@ export default {
             pickPath: "Choose draft folder",
             pathUnset: "No draft folder selected",
             fallbackHint: "This browser cannot bind a local folder. The draft will be downloaded as a ZIP file.",
-            autoSaveHint: "After binding a draft folder, the same zip is overwritten every 10 minutes; image / video / config downloads still go to the browser's default download location.",
+            autoSaveHint: "After binding, the zip metadata is overwritten every 10 minutes. Manual Ctrl/Cmd+S also packs local media so you can re-import after switching machines.",
             save: "Save draft",
             saving: "Saving draft…",
             saved: "Draft overwritten: {{name}}",

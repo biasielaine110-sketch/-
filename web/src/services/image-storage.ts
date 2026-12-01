@@ -4,7 +4,7 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { readImageMeta } from "@/lib/image-utils";
 import { forceProxyMediaUrl, proxyMediaUrl } from "@/lib/api-proxy";
-import { decodeDurableBlob, durableStoredByteLength, encodeDurableBlob } from "@/services/durable-blob-store";
+import { decodeDurableBlob, deleteOpfsBlob, durableStoredByteLength, encodeDurableBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
 import { deleteLocalMediaBlob, getLocalMediaLibraryDirectory, isLocalMediaLibraryReady, readLocalMediaBlob, requestLocalMediaLibraryAccess, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedImage = {
@@ -303,6 +303,12 @@ export async function getImageBlob(storageKey: string) {
     // 刷新后整页「本地文件缺失」（2026-12-01 回归：改本地库后越来越丢图）。
     const stored = decodeDurableBlob(await store.getItem(storageKey));
     if (stored && stored.size > 0) return stored;
+    // OPFS：同源私有盘，刷新可回读；补回 IDB 方便下次。
+    const opfs = await readOpfsBlob(storageKey);
+    if (opfs && opfs.size > 0) {
+        void store.setItem(storageKey, await encodeDurableBlob(opfs)).catch(() => undefined);
+        return opfs;
+    }
     const local = await readLocalMediaBlob(storageKey);
     if (local && local.size > 0) return local;
     // Same-session object URLs still hold bytes even if IndexedDB was cleared after migrating to a local library.
@@ -468,6 +474,7 @@ export async function deleteStoredImages(keys: Iterable<string>) {
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
             await store.removeItem(key);
+            await deleteOpfsBlob(key);
             await deleteLocalMediaBlob(key);
         }),
     );
@@ -541,7 +548,7 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
  * 本地文件夹仍只后台镜像，绝不 requestPermission。
  */
 async function persistImageBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    // 存 ArrayBuffer 记录，避免 Chrome「IndexedDB 里 Blob 刷新后底层文件消失」。
+    // IDB 存 Uint8Array 记录 + OPFS 真文件：刷新回读不依赖 Chrome Blob 句柄。
     const record = await encodeDurableBlob(blob);
     await store.setItem(storageKey, record);
     const verifySize = durableStoredByteLength(await store.getItem(storageKey));
@@ -550,11 +557,13 @@ async function persistImageBlob(storageKey: string, blob: Blob, _options?: { def
         const again = durableStoredByteLength(await store.getItem(storageKey));
         if (again !== blob.size) throw new Error("[image-storage] IndexedDB write verify failed");
     }
+    const opfsOk = await writeOpfsBlob(storageKey, blob);
+    if (!opfsOk) console.warn("[image-storage] OPFS mirror failed; IndexedDB record kept", storageKey);
     void (async () => {
         try {
             if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
         } catch {
-            // 后台镜像失败不影响刷新（IndexedDB 已校验落盘）。
+            // 后台镜像失败不影响刷新（IndexedDB / OPFS 已落盘）。
         }
     })();
 }

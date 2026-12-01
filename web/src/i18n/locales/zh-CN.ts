@@ -2207,7 +2207,7 @@ export default {
         },
         draft: {
             title: "设置草稿保存",
-            description: "首次保存请设置草稿名称并选择本地草稿文件夹。草稿 zip 会写入该文件夹；图片 / 视频等「下载」按钮走浏览器默认下载目录。",
+            description: "首次保存请设置草稿名称并选择本地草稿文件夹。手动保存会把画布上的本地图片/视频一并打进 zip；生成图若有远程地址可稍后按需再拉。",
             nameLabel: "草稿名称",
             namePlaceholder: "输入草稿文件名",
             filePreview: "将保存为 {{name}}",
@@ -2215,7 +2215,7 @@ export default {
             pickPath: "选择草稿文件夹",
             pathUnset: "尚未选择草稿文件夹",
             fallbackHint: "当前浏览器不支持指定本地文件夹，将下载为 ZIP 草稿文件。",
-            autoSaveHint: "绑定草稿文件夹后，每 10 分钟会自动覆盖同名 zip；图片 / 视频 / 导出配置等下载仍按浏览器默认下载目录保存。",
+            autoSaveHint: "绑定后每 10 分钟自动覆盖 zip（元数据）；手动 Ctrl/Cmd+S 会连同本地素材一起打包，方便换机或重装后导入恢复。",
             save: "保存草稿",
             saving: "正在保存草稿…",
             saved: "草稿已覆盖保存：{{name}}",

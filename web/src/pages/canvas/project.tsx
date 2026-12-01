@@ -2557,9 +2557,9 @@ function AtelierCanvasPage() {
             if (draftSavingRef.current) return false;
             draftSavingRef.current = true;
             setDraftSaving(true);
-            // 手动保存也显示进度；自动保存静默，但两边都必须有总超时，避免「正在保存草稿」永久转圈。
+            // 手动保存会打包本地媒体 + heal OPFS，超时要放宽；自动保存只 heal + JSON。
             const hide = quiet ? null : message.loading(t("canvas.draft.saving"), 0);
-            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 12_000 : 15_000;
+            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 20_000 : 90_000;
             let timer = 0;
             try {
                 const meta = await Promise.race([
@@ -2679,7 +2679,7 @@ function AtelierCanvasPage() {
                 meta = await Promise.race([
                     saveWork(),
                     new Promise<never>((_, reject) => {
-                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), 15_000);
+                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), 90_000);
                     }),
                 ]);
                 setDraftMeta(meta);

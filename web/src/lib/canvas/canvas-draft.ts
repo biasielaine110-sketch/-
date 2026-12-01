@@ -1,8 +1,26 @@
 import localforage from "localforage";
 import { saveAs } from "file-saver";
 
-import { buildCanvasProjectsZip } from "@/lib/canvas/canvas-export";
+import { buildCanvasProjectsZip, healProjectMediaToDurableStore } from "@/lib/canvas/canvas-export";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
+
+/** 手动草稿：打包本地媒体（不拉远程），并先 heal 浏览器存储。 */
+const DRAFT_MANUAL_ZIP = {
+    promptLocalLibrary: false,
+    fetchRemote: false,
+    includeMedia: true,
+    blobTimeoutMs: 8_000,
+    maxMediaBytes: 80 * 1024 * 1024,
+    zipTimeoutMs: 90_000,
+} as const;
+
+/** 自动草稿：只写 JSON 保速，但仍先 heal，让刷新能从 OPFS/IDB 回读。 */
+const DRAFT_QUIET_ZIP = {
+    promptLocalLibrary: false,
+    fetchRemote: false,
+    includeMedia: false,
+    zipTimeoutMs: 8_000,
+} as const;
 
 export type CanvasDraftMeta = {
     projectId: string;
@@ -152,8 +170,9 @@ export async function saveCanvasDraftToDirectory(project: CanvasProject, directo
     if (!allowed) throw new Error("FILE_PERMISSION_DENIED");
     const fileName = safeDraftFileName(draftName || project.title);
     const handle = await directory.getFileHandle(fileName, { create: true });
-    // 草稿只写项目 JSON：图/视频在浏览器 IndexedDB，打包媒体会把保存拖死。
-    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: false, fetchRemote: false, includeMedia: false });
+    // 先把会话里还活着的 blob 写回 IDB/OPFS，再把本地媒体打进 zip（远程 https 不拉）。
+    await healProjectMediaToDurableStore(project);
+    const zip = await buildCanvasProjectsZip([project], DRAFT_MANUAL_ZIP);
     // 目录已授权后再写文件；文件句柄仍可能要一次 prompt（有用户点击手势）。
     await writeBlobToFileHandle(handle, zip, { promptPermission: true });
     const meta: StoredDraft = {
@@ -181,13 +200,11 @@ export async function saveCanvasDraftToHandle(
     project: CanvasProject,
     handle: FileSystemFileHandle,
     directory?: FileSystemDirectoryHandle | null,
-    options?: { promptPermission?: boolean; promptLocalLibrary?: boolean },
+    options?: { promptPermission?: boolean; promptLocalLibrary?: boolean; quiet?: boolean },
 ) {
-    const zip = await buildCanvasProjectsZip([project], {
-        promptLocalLibrary: false,
-        fetchRemote: false,
-        includeMedia: false,
-    });
+    const quiet = Boolean(options?.quiet);
+    await healProjectMediaToDurableStore(project, { timeoutMs: quiet ? 4_000 : 8_000 });
+    const zip = await buildCanvasProjectsZip([project], quiet ? DRAFT_QUIET_ZIP : DRAFT_MANUAL_ZIP);
     await writeBlobToFileHandle(handle, zip, { promptPermission: options?.promptPermission !== false });
     const directoryHandle = directory || undefined;
     const meta: StoredDraft = {
@@ -212,7 +229,8 @@ export async function saveCanvasDraftToHandle(
 }
 
 export async function saveCanvasDraftFallbackDownload(project: CanvasProject, fileName: string) {
-    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: false, fetchRemote: false, includeMedia: false });
+    await healProjectMediaToDurableStore(project);
+    const zip = await buildCanvasProjectsZip([project], DRAFT_MANUAL_ZIP);
     const name = safeDraftFileName(fileName || project.title);
     saveAs(zip, name);
     const meta: StoredDraft = {
@@ -230,11 +248,11 @@ export async function overwriteCanvasDraft(project: CanvasProject, options?: { q
     if (!stored?.handle) return null;
     const quiet = Boolean(options?.quiet);
     try {
-        // quiet=自动保存：禁止弹权限框（无手势会挂死「正在保存草稿」）。
+        // quiet=自动保存：禁止弹权限框（无手势会挂死「正在保存草稿」）；仍 heal 浏览器存储。
         return await saveCanvasDraftToHandle(project, stored.handle, stored.directoryHandle, {
             promptPermission: !quiet,
-            // 草稿覆盖保存也不弹媒体库、不拉远程，避免再次卡在「正在保存草稿」。
             promptLocalLibrary: false,
+            quiet,
         });
     } catch (error) {
         if (error instanceof Error && error.message === "FILE_PERMISSION_DENIED") throw error;

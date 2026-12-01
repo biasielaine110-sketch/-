@@ -3,7 +3,7 @@ import { nanoid } from "nanoid";
 
 import { proxyMediaUrl } from "@/lib/api-proxy";
 import { describeVideoContainer, readVideoContainer, videoMimeForContainer, type VideoContainerInfo } from "@/lib/media-container";
-import { decodeDurableBlob, durableStoredByteLength, encodeDurableBlob } from "@/services/durable-blob-store";
+import { decodeDurableBlob, deleteOpfsBlob, durableStoredByteLength, encodeDurableBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
 import { deleteLocalMediaBlob, isLocalMediaLibraryReady, readLocalMediaBlob, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
@@ -162,6 +162,11 @@ export async function getMediaBlob(storageKey: string) {
     // 与 image-storage 同口径：IndexedDB 优先，忽略空的本地镜像文件，避免刷新后视频全丢。
     const stored = decodeDurableBlob(await store.getItem(storageKey));
     if (stored && stored.size > 0) return withMediaType(stored, storageKey);
+    const opfs = await readOpfsBlob(storageKey);
+    if (opfs && opfs.size > 0) {
+        void store.setItem(storageKey, await encodeDurableBlob(opfs)).catch(() => undefined);
+        return withMediaType(opfs, storageKey);
+    }
     const local = await readLocalMediaBlob(storageKey);
     if (local && local.size > 0) return withMediaType(local, storageKey);
     const cached = objectUrls.get(storageKey);
@@ -188,6 +193,7 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
             await store.removeItem(key);
+            await deleteOpfsBlob(key);
             await deleteLocalMediaBlob(key);
         }),
     );
@@ -266,6 +272,8 @@ async function persistMediaBlob(storageKey: string, blob: Blob, _options?: { def
         const again = durableStoredByteLength(await store.getItem(storageKey));
         if (again !== blob.size) throw new Error("[file-storage] IndexedDB write verify failed");
     }
+    const opfsOk = await writeOpfsBlob(storageKey, blob);
+    if (!opfsOk) console.warn("[file-storage] OPFS mirror failed; IndexedDB record kept", storageKey);
     void (async () => {
         try {
             if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
