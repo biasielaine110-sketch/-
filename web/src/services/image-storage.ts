@@ -4,6 +4,7 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { readImageMeta } from "@/lib/image-utils";
 import { forceProxyMediaUrl, proxyMediaUrl } from "@/lib/api-proxy";
+import { decodeDurableBlob, durableStoredByteLength, encodeDurableBlob } from "@/services/durable-blob-store";
 import { deleteLocalMediaBlob, getLocalMediaLibraryDirectory, isLocalMediaLibraryReady, readLocalMediaBlob, requestLocalMediaLibraryAccess, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedImage = {
@@ -21,7 +22,12 @@ const THUMB_MAX_EDGE = 768;
 /** 缩略图编码可以丢，不能挡出图；写盘必须成功，否则刷新就会「本地文件缺失」。 */
 const THUMB_TIMEOUT_MS = 8_000;
 
-const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
+const store = localforage.createInstance({
+    name: "infinite-canvas",
+    storeName: "image_files",
+    // 禁止落到 localStorage：大图会被截断 / 序列化丢二进制，刷新即「本地文件缺失」。
+    driver: [localforage.INDEXEDDB, localforage.WEBSQL],
+});
 const objectUrls = new Map<string, string>();
 
 function promiseWithTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -295,7 +301,7 @@ export async function refreshImageUrl(storageKey?: string, fallback = "") {
 export async function getImageBlob(storageKey: string) {
     // 🔴 必须先读 IndexedDB：本地媒体库镜像可能是空文件/半截写入，若优先读本地会挡住完好的 IDB，
     // 刷新后整页「本地文件缺失」（2026-12-01 回归：改本地库后越来越丢图）。
-    const stored = await store.getItem<Blob>(storageKey);
+    const stored = decodeDurableBlob(await store.getItem(storageKey));
     if (stored && stored.size > 0) return stored;
     const local = await readLocalMediaBlob(storageKey);
     if (local && local.size > 0) return local;
@@ -509,7 +515,8 @@ export function collectImageStorageKeys(value: unknown, keys = new Set<string>()
 export async function listIndexedDbImageEntries() {
     const entries: Array<{ storageKey: string; blob: Blob }> = [];
     await store.iterate((value, key) => {
-        if (value instanceof Blob) entries.push({ storageKey: key, blob: value });
+        const blob = decodeDurableBlob(value);
+        if (blob) entries.push({ storageKey: key, blob });
     });
     return entries;
 }
@@ -534,13 +541,14 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
  * 本地文件夹仍只后台镜像，绝不 requestPermission。
  */
 async function persistImageBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    await store.setItem(storageKey, blob);
-    // 读回校验：个别环境下 setItem 看似成功但值没落上，刷新一样丢图。
-    const verify = await store.getItem<Blob>(storageKey);
-    if (!verify || verify.size <= 0) {
-        await store.setItem(storageKey, blob);
-        const again = await store.getItem<Blob>(storageKey);
-        if (!again || again.size <= 0) throw new Error("[image-storage] IndexedDB write verify failed");
+    // 存 ArrayBuffer 记录，避免 Chrome「IndexedDB 里 Blob 刷新后底层文件消失」。
+    const record = await encodeDurableBlob(blob);
+    await store.setItem(storageKey, record);
+    const verifySize = durableStoredByteLength(await store.getItem(storageKey));
+    if (verifySize !== blob.size) {
+        await store.setItem(storageKey, record);
+        const again = durableStoredByteLength(await store.getItem(storageKey));
+        if (again !== blob.size) throw new Error("[image-storage] IndexedDB write verify failed");
     }
     void (async () => {
         try {

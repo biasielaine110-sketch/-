@@ -28,6 +28,7 @@ import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNa
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
 import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
 import { captureVideoFrameDataUrl, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
@@ -3802,13 +3803,13 @@ function AtelierCanvasPage() {
         (files: File[], basePosition: Position) => {
             const STAGGER = 40;
             // 必须串行：并行时多个 commitNodesNow 会互相覆盖 nodesRef，刷新只剩最后一张。
-            // 且每个 File 要在各自入库路径里先 arrayBuffer 拷贝，避免 drop 结束后字节被清空。
+            // 入库前再 materialize 一次：粘贴 / 拖入共用，确保不是 DataTransfer 抽空后的空壳 File。
             void (async () => {
                 for (let index = 0; index < files.length; index += 1) {
-                    const file = files[index]!;
                     const position = { x: basePosition.x + index * STAGGER, y: basePosition.y + index * STAGGER };
-                    const kind = resolveClipboardMediaKind(file);
                     try {
+                        const file = await materializeLocalFile(files[index]!);
+                        const kind = resolveClipboardMediaKind(file);
                         if (kind === "document") await createDocumentTextNode(file, position);
                         else if (kind === "audio") await createAudioFileNode(file, position);
                         else if (kind === "video") await createVideoFileNode(file, position);
@@ -5845,6 +5846,8 @@ function AtelierCanvasPage() {
             const target = uploadTargetRef.current;
             const basePosition = target?.position || screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
             const STAGGER = 40; // Offset between multiple imported files.
+            // 选文件对话框的 File 一般更稳，但同样先拷成独立字节，避免个别环境下刷新丢图。
+            const durableFiles = await Promise.all(files.map((file) => materializeLocalFile(file)));
 
             const createByFile = async (file: File, position: Position) => {
                 if (isDocumentFile(file)) await createDocumentTextNode(file, position);
@@ -5855,7 +5858,7 @@ function AtelierCanvasPage() {
 
             // When replacing a target node, use the first file as the replacement and create the rest nearby.
             if (target?.nodeId) {
-                const [first, ...rest] = files;
+                const [first, ...rest] = durableFiles;
                 const targetNode = nodesRef.current.find((node) => node.id === target.nodeId);
 
                 if (isDocumentFile(first)) {
@@ -5943,8 +5946,8 @@ function AtelierCanvasPage() {
                 }
             } else {
                 // Without a replacement target, create all files near the canvas center.
-                for (let i = 0; i < files.length; i++) {
-                    await createByFile(files[i]!, { x: basePosition.x + i * STAGGER, y: basePosition.y + i * STAGGER });
+                for (let i = 0; i < durableFiles.length; i++) {
+                    await createByFile(durableFiles[i]!, { x: basePosition.x + i * STAGGER, y: basePosition.y + i * STAGGER });
                 }
             }
 
@@ -5976,10 +5979,21 @@ function AtelierCanvasPage() {
                 return;
             }
 
-            // 与粘贴共用同一套分流规则（文档 / 音频 / 视频 / 图片 + 40px 阶梯）。
-            createNodesFromFiles(files, screenToCanvas(event.clientX, event.clientY));
+            const dropPosition = screenToCanvas(event.clientX, event.clientY);
+            // 🔴 必须在 drop 同步栈里立刻启动 arrayBuffer：事件返回后 Chrome 可能抽空 DataTransfer File，
+            // 仅 Array.from 拿到引用不够，异步入库时读到的是空壳 → 刷新「本地文件缺失」。
+            const materializing = files.map((file) => materializeLocalFile(file));
+            void (async () => {
+                try {
+                    const durableFiles = await Promise.all(materializing);
+                    createNodesFromFiles(durableFiles, dropPosition);
+                } catch (error) {
+                    console.error("[canvas] drop materialize failed", error);
+                    message.error(t("canvas.projectPage.clipboardImageFailed"));
+                }
+            })();
         },
-        [createNodesFromFiles, screenToCanvas, t],
+        [createNodesFromFiles, message, screenToCanvas, t],
     );
 
     const startTitleEditing = useCallback(() => {

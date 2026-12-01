@@ -3,11 +3,16 @@ import { nanoid } from "nanoid";
 
 import { proxyMediaUrl } from "@/lib/api-proxy";
 import { describeVideoContainer, readVideoContainer, videoMimeForContainer, type VideoContainerInfo } from "@/lib/media-container";
+import { decodeDurableBlob, durableStoredByteLength, encodeDurableBlob } from "@/services/durable-blob-store";
 import { deleteLocalMediaBlob, isLocalMediaLibraryReady, readLocalMediaBlob, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
-const store = localforage.createInstance({ name: "infinite-canvas", storeName: "media_files" });
+const store = localforage.createInstance({
+    name: "infinite-canvas",
+    storeName: "media_files",
+    driver: [localforage.INDEXEDDB, localforage.WEBSQL],
+});
 const objectUrls = new Map<string, string>();
 
 function proxyRemoteMediaUrl(url: string) {
@@ -155,7 +160,7 @@ async function withMediaType(blob: Blob, storageKey: string): Promise<Blob> {
 
 export async function getMediaBlob(storageKey: string) {
     // 与 image-storage 同口径：IndexedDB 优先，忽略空的本地镜像文件，避免刷新后视频全丢。
-    const stored = await store.getItem<Blob>(storageKey);
+    const stored = decodeDurableBlob(await store.getItem(storageKey));
     if (stored && stored.size > 0) return withMediaType(stored, storageKey);
     const local = await readLocalMediaBlob(storageKey);
     if (local && local.size > 0) return withMediaType(local, storageKey);
@@ -223,7 +228,8 @@ export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()
 export async function listIndexedDbMediaEntries() {
     const entries: Array<{ storageKey: string; blob: Blob }> = [];
     await store.iterate((value, key) => {
-        if (value instanceof Blob) entries.push({ storageKey: key, blob: value });
+        const blob = decodeDurableBlob(value);
+        if (blob) entries.push({ storageKey: key, blob });
     });
     return entries;
 }
@@ -252,12 +258,13 @@ export async function removeIndexedDbMedia(keys: Iterable<string>) {
  * 绝不在这里 requestPermission——出图/落盘时手势已过，会把「生成中」拖死。
  */
 async function persistMediaBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    await store.setItem(storageKey, blob);
-    const verify = await store.getItem<Blob>(storageKey);
-    if (!verify || verify.size <= 0) {
-        await store.setItem(storageKey, blob);
-        const again = await store.getItem<Blob>(storageKey);
-        if (!again || again.size <= 0) throw new Error("[file-storage] IndexedDB write verify failed");
+    const record = await encodeDurableBlob(blob);
+    await store.setItem(storageKey, record);
+    const verifySize = durableStoredByteLength(await store.getItem(storageKey));
+    if (verifySize !== blob.size) {
+        await store.setItem(storageKey, record);
+        const again = durableStoredByteLength(await store.getItem(storageKey));
+        if (again !== blob.size) throw new Error("[file-storage] IndexedDB write verify failed");
     }
     void (async () => {
         try {

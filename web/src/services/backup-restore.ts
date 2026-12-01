@@ -3,6 +3,7 @@ import localforage from "localforage";
 
 import i18n from "@/i18n";
 import { createZip, readZipStreaming } from "@/lib/zip";
+import { decodeDurableBlob } from "@/services/durable-blob-store";
 import { setImageBlob } from "@/services/image-storage";
 import { setMediaBlob } from "@/services/file-storage";
 import type { CanvasAgentDefinition } from "@/constant/canvas-agents";
@@ -128,11 +129,12 @@ export async function importAppBackup(file: File) {
 
 async function collectStoreFiles(store: LocalForage, files: BackupItem[], zipFiles: { name: string; data: BlobPart }[]) {
     await store.iterate((value, key) => {
-        if (!(value instanceof Blob)) return;
-        const extension = fileExtension(value.type);
+        const blob = decodeDurableBlob(value);
+        if (!blob) return;
+        const extension = fileExtension(blob.type);
         const path = `files/${safeFileName(key)}.${extension}`;
-        files.push({ storageKey: key, path, mimeType: value.type || "application/octet-stream" });
-        zipFiles.push({ name: path, data: value });
+        files.push({ storageKey: key, path, mimeType: blob.type || "application/octet-stream" });
+        zipFiles.push({ name: path, data: blob });
     });
 }
 
