@@ -72,12 +72,27 @@ export async function clearCanvasDraft(projectId: string) {
     await draftStore.removeItem(draftKey(projectId));
 }
 
+async function withPermissionTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+    let timer = 0;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<null>((resolve) => {
+                timer = window.setTimeout(() => resolve(null), ms);
+            }),
+        ]);
+    } finally {
+        if (timer) window.clearTimeout(timer);
+    }
+}
+
 async function ensureWritePermission(handle: FileSystemFileHandle | FileSystemDirectoryHandle, options?: { prompt?: boolean }) {
     const permission = await handle.queryPermission({ mode: "readwrite" });
     if (permission === "granted") return true;
     // 自动保存没有用户手势：绝不能 requestPermission，否则 Chrome 会挂起，「正在保存草稿」永久转圈。
     if (options?.prompt === false) return false;
-    const next = await handle.requestPermission({ mode: "readwrite" });
+    // 手动保存也必须有超时：Chrome 偶发不弹框却永不 resolve。
+    const next = await withPermissionTimeout(handle.requestPermission({ mode: "readwrite" }), 5_000);
     return next === "granted";
 }
 
@@ -134,7 +149,8 @@ export async function saveCanvasDraftToDirectory(project: CanvasProject, directo
     if (!allowed) throw new Error("FILE_PERMISSION_DENIED");
     const fileName = safeDraftFileName(draftName || project.title);
     const handle = await directory.getFileHandle(fileName, { create: true });
-    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: true });
+    // 草稿保存：不弹媒体库授权、不拉远程文件，缺失媒体跳过，保证几秒内能写完 zip。
+    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: false, fetchRemote: false });
     await writeBlobToFileHandle(handle, zip);
     const meta: StoredDraft = {
         projectId: project.id,
@@ -163,7 +179,10 @@ export async function saveCanvasDraftToHandle(
     directory?: FileSystemDirectoryHandle | null,
     options?: { promptPermission?: boolean; promptLocalLibrary?: boolean },
 ) {
-    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: options?.promptLocalLibrary !== false });
+    const zip = await buildCanvasProjectsZip([project], {
+        promptLocalLibrary: Boolean(options?.promptLocalLibrary),
+        fetchRemote: Boolean(options?.promptLocalLibrary),
+    });
     await writeBlobToFileHandle(handle, zip, { promptPermission: options?.promptPermission !== false });
     const directoryHandle = directory || undefined;
     const meta: StoredDraft = {
@@ -188,7 +207,7 @@ export async function saveCanvasDraftToHandle(
 }
 
 export async function saveCanvasDraftFallbackDownload(project: CanvasProject, fileName: string) {
-    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: true });
+    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: false, fetchRemote: false });
     const name = safeDraftFileName(fileName || project.title);
     saveAs(zip, name);
     const meta: StoredDraft = {
@@ -209,7 +228,8 @@ export async function overwriteCanvasDraft(project: CanvasProject, options?: { q
         // quiet=自动保存：禁止弹权限框（无手势会挂死「正在保存草稿」）。
         return await saveCanvasDraftToHandle(project, stored.handle, stored.directoryHandle, {
             promptPermission: !quiet,
-            promptLocalLibrary: !quiet,
+            // 草稿覆盖保存也不弹媒体库、不拉远程，避免再次卡在「正在保存草稿」。
+            promptLocalLibrary: false,
         });
     } catch (error) {
         if (error instanceof Error && error.message === "FILE_PERMISSION_DENIED") throw error;

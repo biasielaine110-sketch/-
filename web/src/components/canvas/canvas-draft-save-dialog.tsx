@@ -78,14 +78,15 @@ export function CanvasDraftSaveDialog({ open, defaultName, selectedFileName, sav
                 </Typography.Text>
 
                 <div className="flex justify-end gap-2 pt-1">
-                    <Button onClick={onClose} disabled={saving}>
+                    {/* 保存卡住时必须能取消，否则 saving 锁永远解不开。 */}
+                    <Button onClick={onClose}>
                         {t("common.cancel")}
                     </Button>
                     <Button
                         type="primary"
                         icon={<Save className="size-4" />}
                         loading={saving}
-                        disabled={!draftName.trim() || (canUseFs && !selectedFileName)}
+                        disabled={saving || !draftName.trim() || (canUseFs && !selectedFileName)}
                         onClick={() => void onConfirm(draftName)}
                     >
                         {t("canvas.draft.save")}

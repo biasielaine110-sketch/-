@@ -2540,7 +2540,7 @@ function AtelierCanvasPage() {
             setDraftSaving(true);
             // 手动保存也显示进度；自动保存静默，但两边都必须有总超时，避免「正在保存草稿」永久转圈。
             const hide = quiet ? null : message.loading(t("canvas.draft.saving"), 0);
-            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 45_000 : 90_000;
+            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 20_000 : 30_000;
             let timer = 0;
             try {
                 const meta = await Promise.race([
@@ -2615,7 +2615,7 @@ function AtelierCanvasPage() {
                 message.error(t("canvas.projectPage.notFound"));
                 return;
             }
-            if (draftSavingRef.current) return;
+            // 若上一次保存卡死遗留了 saving 锁，允许这次强制重入，否则按钮会一直转圈点不动。
             draftSavingRef.current = true;
             setDraftSaving(true);
             const hide = message.loading(t("canvas.draft.saving"), 0);
@@ -2632,7 +2632,7 @@ function AtelierCanvasPage() {
                     }
                     if (supportsFileSystemAccess()) {
                         const handle = draftPickerHandle || (await pickCanvasDraftFile(draftName || project.title));
-                        const next = await saveCanvasDraftToHandle(project, handle);
+                        const next = await saveCanvasDraftToHandle(project, handle, null, { promptLocalLibrary: false, promptPermission: true });
                         setDraftPickerHandle(handle);
                         return next;
                     }
@@ -2641,7 +2641,7 @@ function AtelierCanvasPage() {
                 meta = await Promise.race([
                     saveWork(),
                     new Promise<never>((_, reject) => {
-                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), 90_000);
+                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), 30_000);
                     }),
                 ]);
                 setDraftMeta(meta);
@@ -2663,6 +2663,7 @@ function AtelierCanvasPage() {
                     }
                 }
                 if (code === "FILE_PERMISSION_DENIED") message.warning(t("canvas.draft.permissionDenied"));
+                else if (code === "DRAFT_SAVE_TIMEOUT" || code === "DRAFT_ZIP_TIMEOUT") message.error(t("canvas.draft.saveFailed"));
                 else message.error(error instanceof Error ? error.message : t("canvas.draft.saveFailed"));
             } finally {
                 if (timer) window.clearTimeout(timer);
@@ -14272,7 +14273,9 @@ function AtelierCanvasPage() {
                     }
                     saving={draftSaving}
                     onClose={() => {
-                        if (draftSaving) return;
+                        // 保存卡住时也允许关闭，并强制释放 saving 锁。
+                        draftSavingRef.current = false;
+                        setDraftSaving(false);
                         setDraftDialogOpen(false);
                     }}
                     onPickPath={handleDraftPickPath}

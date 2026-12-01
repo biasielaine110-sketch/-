@@ -4,16 +4,34 @@ import i18n from "@/i18n";
 import { createZip } from "@/lib/zip";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
-import { getLocalMediaLibraryMeta, requestLocalMediaLibraryAccess } from "@/services/local-media-library";
+import { getLocalMediaLibraryMeta, isLocalMediaLibraryReady, requestLocalMediaLibraryAccess } from "@/services/local-media-library";
 import type { CanvasExportAsset, CanvasExportFile } from "@/types/canvas-export";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
-export async function buildCanvasProjectsZip(projects: CanvasProject[], options?: { promptLocalLibrary?: boolean }) {
-    // 仅手动保存/导出时弹本地库授权。自动保存若在这里 await requestPermission，无手势会永久挂起。
-    if (options?.promptLocalLibrary !== false && (await getLocalMediaLibraryMeta())) {
+export type BuildCanvasZipOptions = {
+    /** 默认 false：草稿保存绝不能卡在授权框上。完整导出再传 true。 */
+    promptLocalLibrary?: boolean;
+    /** 默认 false：草稿不拉取远程 https（易超时挂死）。完整导出再传 true。 */
+    fetchRemote?: boolean;
+    /** 单文件打包超时，默认 2s。 */
+    blobTimeoutMs?: number;
+    /** 超过此大小的媒体跳过打包（避免 zip 卡死），默认 12MB。完整导出可传 Infinity。 */
+    maxMediaBytes?: number;
+};
+
+export async function buildCanvasProjectsZip(projects: CanvasProject[], options?: BuildCanvasZipOptions) {
+    const promptLocalLibrary = Boolean(options?.promptLocalLibrary);
+    const fetchRemote = Boolean(options?.fetchRemote);
+    const blobTimeoutMs = options?.blobTimeoutMs ?? 2_000;
+    const maxMediaBytes = options?.maxMediaBytes ?? 12 * 1024 * 1024;
+
+    // 只有完整导出才弹本地库授权；且授权本身也必须有超时，否则 Chrome 会永久挂起。
+    if (promptLocalLibrary && (await getLocalMediaLibraryMeta())) {
         try {
-            await requestLocalMediaLibraryAccess();
+            if (!(await isLocalMediaLibraryReady())) {
+                await withTimeout(requestLocalMediaLibraryAccess(), 4_000);
+            }
         } catch {
             // Continue; recovery below may still find in-memory object URLs / data URLs.
         }
@@ -24,25 +42,43 @@ export async function buildCanvasProjectsZip(projects: CanvasProject[], options?
         projects.map(async (project) => {
             const files: CanvasExportAsset[] = [];
             const contentByKey = collectContentUrlsByStorageKey(project);
-            await Promise.all(
-                collectStorageKeys(project).map(async (storageKey) => {
-                    const blob = await resolveExportBlob(storageKey, contentByKey.get(storageKey));
-                    if (!blob) return;
-                    const path = `projects/${project.id}/files/${safeFileName(storageKey)}.${fileExtension(blob.type, storageKey)}`;
-                    files.push({ storageKey, path, mimeType: blob.type || "application/octet-stream", bytes: blob.size });
-                    zipFiles.push({ name: path, data: blob });
-                }),
-            );
+            const keys = collectStorageKeys(project);
+            // 限流并发，避免一次 Promise.all 几百个大文件把主线程/内存打爆。
+            const concurrency = 4;
+            for (let index = 0; index < keys.length; index += concurrency) {
+                const slice = keys.slice(index, index + concurrency);
+                await Promise.all(
+                    slice.map(async (storageKey) => {
+                        const blob = await resolveExportBlob(storageKey, contentByKey.get(storageKey), {
+                            fetchRemote,
+                            timeoutMs: blobTimeoutMs,
+                            maxBytes: maxMediaBytes,
+                        });
+                        if (!blob) return;
+                        const path = `projects/${project.id}/files/${safeFileName(storageKey)}.${fileExtension(blob.type, storageKey)}`;
+                        files.push({ storageKey, path, mimeType: blob.type || "application/octet-stream", bytes: blob.size });
+                        zipFiles.push({ name: path, data: blob });
+                    }),
+                );
+            }
             return { project: scrubProjectBlobUrls(project), files };
         }),
     );
 
     const data: CanvasExportFile = { app: "infinite-canvas", version: 3, exportedAt: new Date().toISOString(), projects: exportedProjects };
-    return createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]);
+    // zip 本身也可能因体积过大卡住，给总超时。
+    const zip = await withTimeout(createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]), 20_000);
+    if (!zip) throw new Error("DRAFT_ZIP_TIMEOUT");
+    return zip;
 }
 
 export async function exportCanvasProjects(projects: CanvasProject[], fileName = i18n.t("canvas.export.defaultProjectName")) {
-    const zip = await buildCanvasProjectsZip(projects);
+    const zip = await buildCanvasProjectsZip(projects, {
+        promptLocalLibrary: true,
+        fetchRemote: true,
+        blobTimeoutMs: 12_000,
+        maxMediaBytes: Number.POSITIVE_INFINITY,
+    });
     saveAs(zip, `${safeFileName(fileName)}.zip`);
 }
 
@@ -93,21 +129,28 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null
     }
 }
 
-async function resolveExportBlob(storageKey: string, contentUrl?: string) {
-    // 单文件打包超时：大视频 / 卡死的远程拉取不能拖死整份草稿保存。
+async function resolveExportBlob(
+    storageKey: string,
+    contentUrl?: string,
+    options?: { fetchRemote?: boolean; timeoutMs?: number; maxBytes?: number },
+) {
+    const timeoutMs = options?.timeoutMs ?? 2_000;
+    const maxBytes = options?.maxBytes ?? 12 * 1024 * 1024;
+    // 单文件打包超时：缺失媒体 / 远程拉取绝不能拖死整份草稿保存。
     const fromStore = await withTimeout(
         storageKey.startsWith("image:") ? getImageBlob(storageKey) : getMediaBlob(storageKey),
-        12_000,
+        timeoutMs,
     );
-    if (fromStore) return fromStore;
+    if (fromStore) return fromStore.size > maxBytes ? null : fromStore;
     const url = String(contentUrl || "").trim();
     if (!url) return null;
-    if (url.startsWith("blob:") || url.startsWith("data:") || url.startsWith("http:") || url.startsWith("https:")) {
+    const isRemote = url.startsWith("http:") || url.startsWith("https:");
+    if (isRemote && !options?.fetchRemote) return null;
+    if (url.startsWith("blob:") || url.startsWith("data:") || isRemote) {
         try {
-            return await withTimeout(
-                fetch(url).then((response) => response.blob()),
-                12_000,
-            );
+            const blob = await withTimeout(fetch(url).then((response) => response.blob()), timeoutMs);
+            if (!blob || blob.size > maxBytes) return null;
+            return blob;
         } catch {
             return null;
         }
