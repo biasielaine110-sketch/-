@@ -22,10 +22,10 @@
 //
 // ① **权限名不是唯一的**。Chrome 官方文档写的是 `local-network`，但实现里 loopback 走的是
 //    另一个规范名 `loopback-network`，社区代码里还见过 `local-network-access`。旧实现只查
-//    `local-network`，名字一对不上就 `query()` 抛 TypeError → 被当成「浏览器不支持」，
-//    于是 `canUseLocalNetworkDirectly()` 返回 true → 媒体地址从公网入口**降级**成 loopback
-//    → 浏览器其实没授权 → `<video>` 直接 `MEDIA_ELEMENT_ERROR: Network error`。
-//    现在三个名字都试，只要有一个 granted 就算 granted。
+//    `local-network`，名字一对不上就 `query()` 抛 TypeError → 被当成「浏览器不支持」。
+//    🔴 反过来也不行：`loopback-network=prompt` 而 `local-network=granted` 时，旧逻辑
+//    「任一 granted 就算过」会把按钮藏掉，API 却仍被 loopback 闸门静默挂起 —— Chrome 无按钮、
+//    夸克有按钮就是这个 asymmetry。现在以 `loopback-network` 为准。
 //
 // ② **读不出来 ≠ 没限制**。`unsupported` 现在只表示「权限 API 问不出来」，
 //    直连与否还要看 ③ 的真实探测结果。老实现把 `unsupported` 当「随便连」，
@@ -349,14 +349,14 @@ export function anyLoopbackBlocked(): boolean {
 /**
  * 画布要不要给出「允许直连」入口（顶部横幅 / 左下角按钮共用）。
  *
- * 公网页面上只要还没拿到明确 `granted`，就一直给入口。
- * 以前用 no-cors 探测「reachable」来隐藏按钮：Chrome 上媒体探测可能通、cors API 却挂起，
- * 结果按钮被藏掉、生图还在无限读秒。授权成功后按钮自行消失。
+ * 只在 Chrome LNA 闸门真正存在时打扰用户：`prompt` / `denied`。
+ * 夸克 / Firefox 等是 `unsupported`（没有这项权限）—— 点了也不会弹窗，只会误报
+ * 「还是没拿到授权」，所以不展示按钮。
  */
 export function shouldOfferLocalNetworkGrant(): boolean {
     if (typeof window === "undefined") return false;
     if (pageIsOnLocalNetwork()) return false;
-    return state !== "granted";
+    return state === "prompt" || state === "denied";
 }
 
 function queryDescriptor(name: string): PermissionDescriptor {
@@ -365,20 +365,12 @@ function queryDescriptor(name: string): PermissionDescriptor {
 
 function watchPermissionStatus(status: PermissionStatus) {
     status.onchange = () => {
-        const next = status.state;
-        // 授权状态变了 → 之前探到的可达性结论就过期了，清掉重探（连时间戳一起清）。
+        // 授权状态变了 → 可达性结论过期；必须重新跑完整 readPermission，
+        // 不能只看这一个名字（`local-network` 变 granted 不代表 loopback 已放行）。
         reachability.clear();
         reachabilityAt.clear();
-        if (next === "granted") {
-            commitState("granted");
-            return;
-        }
-        if (next === "prompt" || next === "denied") {
-            commitState(next);
-            return;
-        }
         void readPermission().then((value) => {
-            if (value) commitState(value);
+            commitState(value === null ? "unsupported" : value);
         });
     };
 }
@@ -386,15 +378,17 @@ function watchPermissionStatus(status: PermissionStatus) {
 /**
  * 读权限状态，**逐个尝试所有可能的权限名**。
  *
- * 返回 `null` 只表示「所有权限名都问不出来」——那才可能是真的不支持。
- * 🔴 只要有一个名字能被 `query()` 认出来，就不再是 unsupported，
- * 哪怕它返回 prompt（说明这个浏览器确实有这道闸门）。
+ * 返回 `null` 只表示「所有权限名都问不出来」——夸克 / Firefox 常见，不是 Chrome LNA。
+ * 🔴 以 `loopback-network` 为准：它专管 `127.0.0.1`。若它仍是 prompt/denied，
+ * 即使 `local-network` 已经 granted，也不能当成已授权（否则 Chrome 藏按钮 + 生图挂起）。
  */
 async function readPermission(): Promise<LocalNetworkAccessState | null> {
     if (typeof navigator === "undefined" || !navigator.permissions?.query) return null;
     let sawSupportedName = false;
     let sawPrompt = false;
     let sawDenied = false;
+    let loopbackState: PermissionState | null = null;
+    let fallbackGrantedName: string | null = null;
 
     for (const name of LNA_PERMISSION_NAMES) {
         try {
@@ -402,16 +396,32 @@ async function readPermission(): Promise<LocalNetworkAccessState | null> {
             sawSupportedName = true;
             watchPermissionStatus(status);
             const value = status.state;
-            if (value === "granted") {
-                // 只要有一个名字已授权就够了 —— 别再被别的名字的 prompt 拉回去。
-                grantedPermissionName = name;
-                return "granted";
+            if (name === "loopback-network") {
+                loopbackState = value;
+                if (value === "granted") {
+                    grantedPermissionName = name;
+                    return "granted";
+                }
+                if (value === "denied") sawDenied = true;
+                if (value === "prompt") sawPrompt = true;
+                continue;
             }
+            if (value === "granted") fallbackGrantedName = name;
             if (value === "denied") sawDenied = true;
             if (value === "prompt") sawPrompt = true;
         } catch {
             // 这个名字不认识：继续试下一个，绝不能直接当成「浏览器不支持」。
         }
+    }
+
+    // loopback-network 明确还没过 → 以它为准，忽略其他名字的 granted。
+    if (loopbackState === "prompt") return "prompt";
+    if (loopbackState === "denied") return "denied";
+
+    // 浏览器不认识 loopback-network 时，才退回其他名字。
+    if (loopbackState === null && fallbackGrantedName) {
+        grantedPermissionName = fallbackGrantedName;
+        return "granted";
     }
 
     if (sawPrompt) return "prompt";
@@ -513,6 +523,18 @@ export async function requestLocalNetworkAccess(): Promise<LocalNetworkAccessSta
     commitState(before === null ? "unsupported" : before);
     if (state === "granted") return state;
 
+    // 夸克等没有 LNA 权限模型：不存在「点允许」这回事，别空等 30 秒再误报。
+    if (state === "unsupported") {
+        reachability.delete(originKey("http://127.0.0.1:17800"));
+        reachabilityAt.delete(originKey("http://127.0.0.1:17800"));
+        const reach = await probeLoopbackReachability("http://127.0.0.1:17800");
+        if (reach === "reachable") {
+            // 无闸门且本机网关可达 → 放行直连，后续 API 走 loopback。
+            commitState("granted");
+        }
+        return state;
+    }
+
     try {
         let signal: AbortSignal | undefined;
         try {
@@ -531,7 +553,7 @@ export async function requestLocalNetworkAccess(): Promise<LocalNetworkAccessSta
     }
 
     const after = await readPermission();
-    if (after) commitState(after);
+    commitState(after === null ? "unsupported" : after);
     // 用户点完「允许」后必须重新探一次：之前缓存的多半是 blocked。
     reachability.delete(originKey("http://127.0.0.1:17800"));
     reachabilityAt.delete(originKey("http://127.0.0.1:17800"));

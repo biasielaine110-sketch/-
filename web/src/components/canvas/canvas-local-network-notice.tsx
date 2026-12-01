@@ -58,6 +58,11 @@ export function CanvasLocalNetworkNotice() {
                 });
                 return;
             }
+            if (next === "unsupported") {
+                setOffer(false);
+                message.info({ content: t("canvas.localNetworkUnsupportedBrowser"), duration: 12 });
+                return;
+            }
             setOffer(shouldOfferLocalNetworkGrant());
             message.warning({ content: t("canvas.localNetworkStillBlocked"), duration: 15 });
         } finally {

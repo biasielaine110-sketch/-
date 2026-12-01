@@ -62,6 +62,11 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
                 });
                 return;
             }
+            if (next === "unsupported") {
+                setOfferDirect(false);
+                message.info({ content: t("canvas.localNetworkUnsupportedBrowser"), duration: 12 });
+                return;
+            }
             setOfferDirect(shouldOfferLocalNetworkGrant());
             message.warning({ content: t("canvas.localNetworkStillBlocked"), duration: 15 });
         } finally {
