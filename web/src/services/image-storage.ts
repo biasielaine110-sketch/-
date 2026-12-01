@@ -18,8 +18,7 @@ export type UploadedImage = {
 };
 
 const THUMB_MAX_EDGE = 768;
-/** 大图写盘 / 缩略图编码卡住时，不能把画布「生成中」挂死。 */
-const PERSIST_TIMEOUT_MS = 12_000;
+/** 缩略图编码可以丢，不能挡出图；写盘必须成功，否则刷新就会「本地文件缺失」。 */
 const THUMB_TIMEOUT_MS = 8_000;
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
@@ -42,24 +41,17 @@ function promiseWithTimeout<T>(promise: Promise<T>, ms: number, label: string): 
 }
 
 export async function uploadImage(input: string | Blob): Promise<UploadedImage> {
+    const remoteFallback = typeof input === "string" && /^https?:\/\//i.test(input.trim()) ? input.trim() : "";
     const blob = typeof input === "string" ? await fetchImageBlob(input) : input;
     const storageKey = `image:${nanoid()}`;
     const url = URL.createObjectURL(blob);
     try {
         const meta = await readStrictImageMeta(url);
-        // 先挂上可显示的 object URL，再去做可能很慢的持久化 / 缩略图。
-        // 以前顺序是「写盘完成才返回」——3MB+ PNG 在 IndexedDB 或本地文件夹卡住时，
-        // F12 里图早就 200 了，画布却一直「生成中读秒」（2026-12-01 用户截图）。
+        // 🔴 写盘必须 await 成功。2026-12-01 曾把 persist 改成超时后只留内存 blob，
+        // 画布当轮能显示，一刷新 storageKey 对不上字节 →「本地文件缺失」。
+        // 缩略图可以后台/超时跳过；持久化不行。
+        await persistImageBlob(storageKey, blob);
         objectUrls.set(storageKey, url);
-
-        try {
-            await promiseWithTimeout(persistImageBlob(storageKey, blob), PERSIST_TIMEOUT_MS, "persist");
-        } catch (error) {
-            console.warn("[image-storage] persist slow/failed; keeping in-memory blob for this session", error);
-            void persistImageBlob(storageKey, blob).catch((err) => {
-                console.warn("[image-storage] background persist failed", err);
-            });
-        }
 
         let thumb: { url: string; storageKey: string } | null = null;
         try {
@@ -74,7 +66,8 @@ export async function uploadImage(input: string | Blob): Promise<UploadedImage> 
         }
 
         return {
-            url,
+            // 有远程原址时优先记 https，刷新后即使 IndexedDB 偶发读不到也能再拉一次。
+            url: remoteFallback || url,
             storageKey,
             thumbnailUrl: thumb?.url,
             thumbnailStorageKey: thumb?.storageKey,
@@ -211,7 +204,7 @@ async function createAndStoreThumbnail(sourceUrl: string, fullStorageKey: string
         );
         if (!thumbBlob) return null;
         const storageKey = `${fullStorageKey}:thumb`;
-        await promiseWithTimeout(persistImageBlob(storageKey, thumbBlob), PERSIST_TIMEOUT_MS, "thumb-persist");
+        await persistImageBlob(storageKey, thumbBlob);
         const url = URL.createObjectURL(thumbBlob);
         objectUrls.set(storageKey, url);
         return { url, storageKey };
