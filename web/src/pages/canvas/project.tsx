@@ -190,7 +190,7 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/a
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { DirectorPanel } from "@/components/canvas/director-panel";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
 import { buildNodeMentionReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
@@ -6327,44 +6327,49 @@ function AtelierCanvasPage() {
                             midjourneyIndex: image.midjourneyIndex,
                             ...(durableContent ? { content: durableContent } : {}),
                         });
-                        setNodes((prev) =>
-                            prev.map((node) => {
-                                if (node.id !== rootId) return node;
-                                const images = node.metadata?.images?.map((current) => (current.id === imageId ? item : current)) || [];
-                                // New round results become primary so the latest fill is shown; older versions stay in the folded batch.
-                                const promoteNew = newImageIdSet.has(imageId);
-                                if (!promoteNew && node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
-                                const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
-                                return {
-                                    ...node,
-                                    position: { x: center.x - imageSize.width / 2, y: center.y - imageSize.height / 2 },
-                                    ...imageSize,
-                                    metadata: {
-                                        ...node.metadata,
-                                        content: durableContent || item.content,
-                                        storageKey: item.storageKey,
-                                        thumbnailContent: item.thumbnailContent,
-                                        thumbnailStorageKey: item.thumbnailStorageKey,
-                                        naturalWidth: item.naturalWidth,
-                                        naturalHeight: item.naturalHeight,
-                                        bytes: item.bytes,
-                                        mimeType: item.mimeType,
-                                        midjourneyTaskId: item.midjourneyTaskId,
-                                        midjourneyIndex: item.midjourneyIndex,
-                                        images,
-                                        primaryImageId: imageId,
-                                        status: NODE_STATUS_SUCCESS,
-                                    },
-                                };
-                            }),
-                        );
+                        // 同步算出 nextNodes：既更新 React，也立刻写入 zustand + flush IndexedDB。
+                        // 以前只靠 useEffect 防抖 400ms 异步写盘，刷新就会丢刚生成的 storageKey。
+                        const nextNodes = nodesRef.current.map((node) => {
+                            if (node.id === nodeId && isConfigNode) {
+                                return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } };
+                            }
+                            if (node.id !== rootId) return node;
+                            const images = node.metadata?.images?.map((current) => (current.id === imageId ? item : current)) || [];
+                            const promoteNew = newImageIdSet.has(imageId);
+                            if (!promoteNew && node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
+                            const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
+                            return {
+                                ...node,
+                                position: { x: center.x - imageSize.width / 2, y: center.y - imageSize.height / 2 },
+                                ...imageSize,
+                                metadata: {
+                                    ...node.metadata,
+                                    content: durableContent || item.content,
+                                    storageKey: item.storageKey,
+                                    thumbnailContent: item.thumbnailContent,
+                                    thumbnailStorageKey: item.thumbnailStorageKey,
+                                    naturalWidth: item.naturalWidth,
+                                    naturalHeight: item.naturalHeight,
+                                    bytes: item.bytes,
+                                    mimeType: item.mimeType,
+                                    midjourneyTaskId: item.midjourneyTaskId,
+                                    midjourneyIndex: item.midjourneyIndex,
+                                    images,
+                                    primaryImageId: imageId,
+                                    status: NODE_STATUS_SUCCESS,
+                                },
+                            };
+                        });
+                        nodesRef.current = nextNodes;
+                        setNodes(nextNodes);
+                        updateProject(projectId, { nodes: nextNodes });
+                        await flushCanvasStorePersist();
                         hasSuccess = true;
                         succeededImages.push({ storageKey: uploaded.storageKey, mimeType: uploaded.mimeType, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes });
                         // 画幅没按要求的来（偏差 > 12%）→ 收集，末尾统一提示一次：这说明这家模型/中转
                         // 不吃 `size`，光靠提示词也只是尽量掰，换模型才是真解。
                         const aspectMismatch = describeScriptAssetAspectMismatch(generationConfig.size, uploaded.width, uploaded.height);
                         if (aspectMismatch) aspectMismatches.push(aspectMismatch);
-                        if (isConfigNode) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)));
                     };
                     const markSlotError = (imageId: string, errorDetails: string) => {
                         if (!firstError) firstError = errorDetails;
@@ -6637,33 +6642,35 @@ function AtelierCanvasPage() {
                             bytes: meta.bytes || 0,
                             mimeType: meta.mimeType || "video/mp4",
                         };
-                        setNodes((prev) =>
-                            prev.map((node) =>
-                                node.id === videoId
-                                    ? {
-                                          ...node,
-                                          width: videoSize.width,
-                                          height: videoSize.height,
-                                          position: { x: node.position.x + node.width / 2 - videoSize.width / 2, y: node.position.y + node.height / 2 - videoSize.height / 2 },
-                                          metadata: {
-                                              ...node.metadata,
-                                              ...meta,
-                                              prompt: effectivePrompt,
-                                              model: generationConfig.model,
-                                              size: generationConfig.size,
-                                              seconds: generationConfig.videoSeconds,
-                                              vquality: generationConfig.vquality,
-                                              generateAudio: generationConfig.videoGenerateAudio,
-                                              watermark: generationConfig.videoWatermark,
-                                              references: generationReferenceUrls({ ...generationContext, referenceImages }),
-                                              images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
-                                              primaryImageId: versionId,
-                                              errorDetails: undefined,
-                                          },
-                                      }
-                                    : node,
-                            ),
+                        const nextNodes = nodesRef.current.map((node) =>
+                            node.id === videoId
+                                ? {
+                                      ...node,
+                                      width: videoSize.width,
+                                      height: videoSize.height,
+                                      position: { x: node.position.x + node.width / 2 - videoSize.width / 2, y: node.position.y + node.height / 2 - videoSize.height / 2 },
+                                      metadata: {
+                                          ...node.metadata,
+                                          ...meta,
+                                          prompt: effectivePrompt,
+                                          model: generationConfig.model,
+                                          size: generationConfig.size,
+                                          seconds: generationConfig.videoSeconds,
+                                          vquality: generationConfig.vquality,
+                                          generateAudio: generationConfig.videoGenerateAudio,
+                                          watermark: generationConfig.videoWatermark,
+                                          references: generationReferenceUrls({ ...generationContext, referenceImages }),
+                                          images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
+                                          primaryImageId: versionId,
+                                          errorDetails: undefined,
+                                      },
+                                  }
+                                : node,
                         );
+                        nodesRef.current = nextNodes;
+                        setNodes(nextNodes);
+                        updateProject(projectId, { nodes: nextNodes });
+                        await flushCanvasStorePersist();
                         if (videoResult.extraImages?.length) {
                             void spawnExtraImageNodes(videoId, videoResult.extraImages, { prompt: effectivePrompt, model: generationConfig.model });
                         }

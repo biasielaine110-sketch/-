@@ -3,7 +3,6 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
-import { scrubProjectsBlobUrls } from "@/lib/canvas/scrub-blob-urls";
 import { localForageStorage } from "@/lib/localforage-storage";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
@@ -39,6 +38,16 @@ const CANVAS_STORE_KEY = "infinite-canvas:canvas_store";
 type PersistedCanvasState = Pick<CanvasStore, "projects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistState: PersistedCanvasState | null = null;
+let queuedPersistValue: StorageValue<CanvasStore> | null = null;
+let persistChain: Promise<void> = Promise.resolve();
+
+async function writePersistValue(name: string, value: StorageValue<CanvasStore>) {
+    const startedAt = Date.now();
+    const payload = JSON.stringify(value);
+    const cost = Date.now() - startedAt;
+    if (cost > 150) console.warn(`[canvas] 本地库写盘 ${(payload.length / 1048576).toFixed(2)}MB 耗时 ${cost}ms`);
+    await localForageStorage.setItem(name, payload);
+}
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
@@ -60,28 +69,37 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         const nextState = value.state as PersistedCanvasState;
         if (queuedPersistState && queuedPersistState.projects === nextState.projects) return;
         queuedPersistState = nextState;
+        queuedPersistValue = value;
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
-            // 写盘是**同步 JSON.stringify 整个 projects 数组**，库大时会直接卡主线程（拖节点一顿一顿的）。
-            // 超过 150ms 打一条，方便判断要不要把存储改成「按项目分 key」。
-            // 🔴 落盘前清掉 blob:：刷新后必失效；只留 https/data + storageKey，字节在 image_files。
-            const startedAt = Date.now();
-            const scrubbed = {
-                ...value,
-                state: {
-                    ...(value.state as PersistedCanvasState),
-                    projects: scrubProjectsBlobUrls((value.state as PersistedCanvasState).projects),
-                },
-            };
-            const payload = JSON.stringify(scrubbed);
-            const cost = Date.now() - startedAt;
-            if (cost > 150) console.warn(`[canvas] 本地库写盘 ${(payload.length / 1048576).toFixed(2)}MB 耗时 ${cost}ms`);
-            void localForageStorage.setItem(name, payload);
+            const snapshot = queuedPersistValue;
+            if (!snapshot) return;
+            persistChain = persistChain.then(() => writePersistValue(name, snapshot)).catch((error) => {
+                console.warn("[canvas] 本地库写盘失败", error);
+            });
         }, 400);
     },
     removeItem: (name) => localForageStorage.removeItem(name),
 };
+
+/**
+ * 出图/拖入后必须调用：把防抖中的项目 JSON **立刻**写入 IndexedDB。
+ * 以前只 setTimeout(400ms) + fire-and-forget，用户一刷新就丢刚生成的 storageKey。
+ */
+export async function flushCanvasStorePersist() {
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
+    const snapshot = queuedPersistValue;
+    if (!snapshot) {
+        await persistChain;
+        return;
+    }
+    persistChain = persistChain.then(() => writePersistValue(CANVAS_STORE_KEY, snapshot));
+    await persistChain;
+}
 
 export const useCanvasStore = create<CanvasStore>()(
     persist(
