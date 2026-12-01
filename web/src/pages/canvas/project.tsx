@@ -26,7 +26,7 @@ import { requestVideoGeneration, requestVideoUpscale, storeGeneratedVideo, uploa
 import { defaultConfig, encodeChannelModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
-import { uploadImage, imageToDataUrl } from "@/services/image-storage";
+import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
 import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
@@ -586,6 +586,12 @@ async function uploadGeneratedImage(image: Pick<GeneratedImageResult, "dataUrl" 
         }
     }
     throw lastError instanceof Error ? lastError : new Error("Image could not be loaded");
+}
+
+/** 出图结果里能立刻上屏的预览（https 或 data:image），用来先结束「生成中」再后台入库。 */
+function generationPreviewUrl(image: Pick<GeneratedImageResult, "dataUrl" | "fallbackUrls">) {
+    const candidates = [...new Set([image.dataUrl, ...(image.fallbackUrls || [])].filter(Boolean).map((value) => String(value).trim()))];
+    return candidates.find((value) => /^https?:\/\//i.test(value) || /^data:image\//i.test(value));
 }
 
 export default function CanvasPage() {
@@ -5926,6 +5932,8 @@ function AtelierCanvasPage() {
                 openConfigDialog(true);
                 return;
             }
+            // 点生成的瞬间预热本地库权限（有用户手势）。出图后的 persist 只后台镜像，绝不在这里卡「生成中」。
+            void warmLocalMediaLibraryAccess();
 
             // useBuiltinPanel.writeBackToSelf reuses built-in generation while writing the result back to the plugin node.
             // Image mode currently supports display-only nodes such as panoramas, with a useBuiltinPanel.promptPrefix.
@@ -6165,12 +6173,11 @@ function AtelierCanvasPage() {
                     const aspectMismatches: string[] = [];
                     const newImageIdSet = new Set(imageIds);
                     const applyGeneratedSlot = async (imageId: string, image: GeneratedImageResult) => {
-                        // 乐观显示：上游已给出 https 图址时先贴上并结束「生成中」，再后台入库。
-                        // 否则下载/写盘再慢，用户也会以为还在生图（2026-12-01 反复报障）。
-                        const remotePreview = [...new Set([image.dataUrl, ...(image.fallbackUrls || [])])]
-                            .map((value) => String(value || "").trim())
-                            .find((value) => /^https?:\/\//i.test(value));
-                        if (remotePreview) {
+                        // 乐观显示：https / data:image 先上屏并结束「生成中」，入库绝不挡 UI。
+                        // 本地库授权/写盘曾被 await 进这条链，导致再次永久「生成中」（2026-12-01）。
+                        const previewUrl = generationPreviewUrl(image);
+                        const remoteHttps = previewUrl && /^https?:\/\//i.test(previewUrl) ? previewUrl : undefined;
+                        if (previewUrl) {
                             hasSuccess = true;
                             setNodes((prev) =>
                                 prev.map((node) => {
@@ -6181,7 +6188,7 @@ function AtelierCanvasPage() {
                                                 ? {
                                                       ...current,
                                                       status: NODE_STATUS_SUCCESS,
-                                                      content: remotePreview,
+                                                      content: previewUrl,
                                                       errorDetails: undefined,
                                                   }
                                                 : current,
@@ -6190,7 +6197,7 @@ function AtelierCanvasPage() {
                                         ...node,
                                         metadata: {
                                             ...node.metadata,
-                                            content: remotePreview,
+                                            content: previewUrl,
                                             images,
                                             primaryImageId: imageId,
                                             status: NODE_STATUS_SUCCESS,
@@ -6205,19 +6212,19 @@ function AtelierCanvasPage() {
                         try {
                             uploaded = await uploadGeneratedImage(image);
                         } catch (error) {
-                            // 远程预览已贴上时，入库失败不要把节点打回错误态（刷新仍可走 https）。
-                            if (remotePreview) {
+                            // 预览已贴上时，入库失败不要把节点打回错误态（刷新仍可走 https / data）。
+                            if (previewUrl) {
                                 console.warn("[canvas] image persist failed after preview", error);
                                 return;
                             }
                             throw error;
                         }
                         const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
+                        const durableContent = remoteHttps || uploaded.url || previewUrl || "";
                         const item = canvasNodeImageFromUpload(imageId, uploaded, {
                             midjourneyTaskId: image.midjourneyTaskId,
                             midjourneyIndex: image.midjourneyIndex,
-                            // 入库后仍优先显示远程 https（blob 刷新即死；本地库权限也可能 lapse）。
-                            ...(remotePreview ? { content: remotePreview } : {}),
+                            ...(durableContent ? { content: durableContent } : {}),
                         });
                         setNodes((prev) =>
                             prev.map((node) => {
@@ -6233,7 +6240,7 @@ function AtelierCanvasPage() {
                                     ...imageSize,
                                     metadata: {
                                         ...node.metadata,
-                                        content: remotePreview || item.content,
+                                        content: durableContent || item.content,
                                         storageKey: item.storageKey,
                                         thumbnailContent: item.thumbnailContent,
                                         thumbnailStorageKey: item.thumbnailStorageKey,

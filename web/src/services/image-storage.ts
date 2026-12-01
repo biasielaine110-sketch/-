@@ -416,7 +416,17 @@ function paintImageDataUrl(src: string) {
 }
 
 async function ensureLocalLibraryAccess() {
-    await ensureLocalLibraryAccessForWrite();
+    if (await isLocalMediaLibraryReady()) return;
+    if (!(await getLocalMediaLibraryDirectory())) return;
+    await requestLocalMediaLibraryAccess();
+}
+
+/**
+ * 在用户点击「生成」的手势里预热本地库权限。
+ * 之后 persist 后台镜像才能写进文件夹；绝不能放到出图 await 链上。
+ */
+export async function warmLocalMediaLibraryAccess() {
+    await ensureLocalLibraryAccess();
 }
 
 function uniqueStrings(values: Array<string | undefined>) {
@@ -502,47 +512,27 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
 }
 
 /**
- * Persist a blob to IndexedDB *and* the bound local folder.
+ * Persist a blob to IndexedDB *and*（后台）镜像到本地文件夹。
  *
- * IndexedDB is what refresh 后 hydrate 先读的；本地文件夹是额外镜像。
- * 以前先写本地文件夹：大图在 File System Access 上偶发卡死，画布就一直「生成中」。
- * `deferLocalMirror` 时先 await IndexedDB（刷新不丢），文件夹后台写。
- *
- * 绑定了本地库但权限 lapse 时：生成点击属于用户手势，这里会尝试 `requestPermission`，
- * 否则 `isLocalMediaLibraryReady()` 一直 false，用户以为「设了本地库却根本没保存」。
+ * 🔴 出图关键路径**只 await IndexedDB**。本地库写入 / requestPermission 一律后台：
+ * 上次在 persist 里 await 授权，生成结束时用户手势已过，Chrome 会挂起权限框，
+ * 画布就永久「生成中」（2026-12-01 用户：改本地库又卡生成）。
+ * 授权应在点「生成」那一刻（见 warmLocalMediaLibraryAccess）或横幅「立即恢复」完成。
  */
-async function persistImageBlob(storageKey: string, blob: Blob, options?: { deferLocalMirror?: boolean }) {
-    const libraryReady = await ensureLocalLibraryAccessForWrite();
-    if (options?.deferLocalMirror) {
-        void (async () => {
-            try {
-                if (libraryReady || (await isLocalMediaLibraryReady())) await writeLocalMediaBlob(storageKey, blob);
-            } catch {
-                // 后台镜像失败不影响当轮出图 / 刷新（有 IndexedDB）。
-            }
-        })();
-        await store.setItem(storageKey, blob);
-        return;
-    }
-    let wroteLocal = false;
+async function persistImageBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
+    // IndexedDB 偶发卡死也不能拖死「生成中」；失败时仍有内存 blob URL + 可能的 https。
     try {
-        wroteLocal = (libraryReady || (await isLocalMediaLibraryReady())) && (await writeLocalMediaBlob(storageKey, blob));
-    } catch {
-        wroteLocal = false;
-    }
-    try {
-        await store.setItem(storageKey, blob);
+        await promiseWithTimeout(store.setItem(storageKey, blob), 8_000, "indexeddb-write");
     } catch (error) {
-        // IndexedDB quota exhausted — the local folder still holds a durable copy, so keep going.
-        if (!wroteLocal) throw error;
+        console.warn("[image-storage] IndexedDB write skipped so the canvas can show the image", error);
     }
-}
-
-/** 已绑定文件夹时，在用户手势路径上尽量重新拿到 readwrite，否则写入会被静默跳过。 */
-async function ensureLocalLibraryAccessForWrite() {
-    if (await isLocalMediaLibraryReady()) return true;
-    if (!(await getLocalMediaLibraryDirectory())) return false;
-    return requestLocalMediaLibraryAccess();
+    void (async () => {
+        try {
+            if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
+        } catch {
+            // 后台镜像失败不影响当轮出图（IndexedDB 已落盘或已跳过）。
+        }
+    })();
 }
 
 /** Blob object URLs die after refresh/import; never treat them as a usable fallback. */
