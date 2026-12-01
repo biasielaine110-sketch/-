@@ -52,7 +52,20 @@ export async function exportAppBackup() {
     const canvasAgents = useCanvasAgentsStore.getState().agents;
     const files: BackupItem[] = [];
     const zipFiles: { name: string; data: BlobPart }[] = [];
-    await Promise.all([collectStoreFiles(imageStore, files, zipFiles), collectStoreFiles(mediaStore, files, zipFiles)]);
+    const { listIndexedDbImageEntries } = await import("@/services/image-storage");
+    const { listIndexedDbMediaEntries } = await import("@/services/file-storage");
+    for (const entry of await listIndexedDbImageEntries()) {
+        const extension = fileExtension(entry.blob.type);
+        const path = `files/${safeFileName(entry.storageKey)}.${extension}`;
+        files.push({ storageKey: entry.storageKey, path, mimeType: entry.blob.type || "application/octet-stream" });
+        zipFiles.push({ name: path, data: entry.blob });
+    }
+    for (const entry of await listIndexedDbMediaEntries()) {
+        const extension = fileExtension(entry.blob.type);
+        const path = `files/${safeFileName(entry.storageKey)}.${extension}`;
+        files.push({ storageKey: entry.storageKey, path, mimeType: entry.blob.type || "application/octet-stream" });
+        zipFiles.push({ name: path, data: entry.blob });
+    }
     const data: AppBackupFile = {
         app: "infinite-canvas",
         version: 1,

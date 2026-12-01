@@ -4,7 +4,8 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { readImageMeta } from "@/lib/image-utils";
 import { forceProxyMediaUrl, proxyMediaUrl } from "@/lib/api-proxy";
-import { decodeDurableBlob, deleteOpfsBlob, durableStoredByteLength, encodeDurableBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
+import { decodeDurableBlob, deleteOpfsBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
+import { deleteDurableMediaBlob, getDurableMediaBlob, listDurableMediaKeys, putDurableMediaBlob, registerLegacyMediaStore } from "@/services/durable-idb";
 import { deleteLocalMediaBlob, getLocalMediaLibraryDirectory, isLocalMediaLibraryReady, readLocalMediaBlob, requestLocalMediaLibraryAccess, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedImage = {
@@ -22,12 +23,13 @@ const THUMB_MAX_EDGE = 768;
 /** 缩略图编码可以丢，不能挡出图；写盘必须成功，否则刷新就会「本地文件缺失」。 */
 const THUMB_TIMEOUT_MS = 8_000;
 
+/** 仅作旧数据回读；新写入走独立库 infinite-canvas-media-v2。 */
 const store = localforage.createInstance({
     name: "infinite-canvas",
     storeName: "image_files",
-    // 禁止落到 localStorage：大图会被截断 / 序列化丢二进制，刷新即「本地文件缺失」。
     driver: [localforage.INDEXEDDB, localforage.WEBSQL],
 });
+registerLegacyMediaStore("image", store);
 const objectUrls = new Map<string, string>();
 
 function promiseWithTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -299,19 +301,16 @@ export async function refreshImageUrl(storageKey?: string, fallback = "") {
 }
 
 export async function getImageBlob(storageKey: string) {
-    // 🔴 必须先读 IndexedDB：本地媒体库镜像可能是空文件/半截写入，若优先读本地会挡住完好的 IDB，
-    // 刷新后整页「本地文件缺失」（2026-12-01 回归：改本地库后越来越丢图）。
-    const stored = decodeDurableBlob(await store.getItem(storageKey));
+    // 新库 → 旧 image_files → OPFS → 本地文件夹 → 同会话 object URL。
+    const stored = await getDurableMediaBlob(storageKey);
     if (stored && stored.size > 0) return stored;
-    // OPFS：同源私有盘，刷新可回读；补回 IDB 方便下次。
     const opfs = await readOpfsBlob(storageKey);
     if (opfs && opfs.size > 0) {
-        void store.setItem(storageKey, await encodeDurableBlob(opfs)).catch(() => undefined);
+        void putDurableMediaBlob(storageKey, opfs).catch(() => undefined);
         return opfs;
     }
     const local = await readLocalMediaBlob(storageKey);
     if (local && local.size > 0) return local;
-    // Same-session object URLs still hold bytes even if IndexedDB was cleared after migrating to a local library.
     const cached = objectUrls.get(storageKey);
     if (!cached) return null;
     try {
@@ -473,6 +472,7 @@ export async function deleteStoredImages(keys: Iterable<string>) {
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
+            await deleteDurableMediaBlob(key);
             await store.removeItem(key);
             await deleteOpfsBlob(key);
             await deleteLocalMediaBlob(key);
@@ -494,15 +494,23 @@ const CLEANUP_MIN_SUSPICIOUS_COUNT = 8;
 
 export async function cleanupUnusedImages(usedData: unknown) {
     const usedKeys = collectImageStorageKeys(usedData);
-    const allKeys: string[] = [];
+    const allKeys = new Set<string>();
+    try {
+        for (const key of await listDurableMediaKeys()) {
+            const storageKey = String(key);
+            if (storageKey.startsWith("image:")) allKeys.add(storageKey);
+        }
+    } catch {
+        // ignore
+    }
     await store.iterate((_value, key) => {
-        allKeys.push(key);
+        allKeys.add(key);
     });
-    if (allKeys.length === 0) return;
-    const unused = allKeys.filter((key) => !usedKeys.has(key));
+    if (allKeys.size === 0) return;
+    const unused = [...allKeys].filter((key) => !usedKeys.has(key));
     if (unused.length === 0) return;
-    if (unused.length >= CLEANUP_MIN_SUSPICIOUS_COUNT && unused.length / allKeys.length > CLEANUP_MAX_DELETE_RATIO) {
-        console.warn(`[storage] 拒绝清理图片：本次要删 ${unused.length}/${allKeys.length} 张（疑似项目还没载入完成），已跳过以免误删`);
+    if (unused.length >= CLEANUP_MIN_SUSPICIOUS_COUNT && unused.length / allKeys.size > CLEANUP_MAX_DELETE_RATIO) {
+        console.warn(`[storage] 拒绝清理图片：本次要删 ${unused.length}/${allKeys.size} 张（疑似项目还没载入完成），已跳过以免误删`);
         return;
     }
     await deleteStoredImages(unused);
@@ -521,7 +529,21 @@ export function collectImageStorageKeys(value: unknown, keys = new Set<string>()
 
 export async function listIndexedDbImageEntries() {
     const entries: Array<{ storageKey: string; blob: Blob }> = [];
+    const seen = new Set<string>();
+    try {
+        for (const key of await listDurableMediaKeys()) {
+            const storageKey = String(key);
+            if (!storageKey.startsWith("image:")) continue;
+            const blob = await getDurableMediaBlob(storageKey);
+            if (!blob) continue;
+            seen.add(storageKey);
+            entries.push({ storageKey, blob });
+        }
+    } catch {
+        // ignore
+    }
     await store.iterate((value, key) => {
+        if (seen.has(key)) return;
         const blob = decodeDurableBlob(value);
         if (blob) entries.push({ storageKey: key, blob });
     });
@@ -534,6 +556,7 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
+            await deleteDurableMediaBlob(key);
             await store.removeItem(key);
         }),
     );
@@ -548,22 +571,21 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
  * 本地文件夹仍只后台镜像，绝不 requestPermission。
  */
 async function persistImageBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    // IDB 存 Uint8Array 记录 + OPFS 真文件：刷新回读不依赖 Chrome Blob 句柄。
-    const record = await encodeDurableBlob(blob);
-    await store.setItem(storageKey, record);
-    const verifySize = durableStoredByteLength(await store.getItem(storageKey));
-    if (verifySize !== blob.size) {
-        await store.setItem(storageKey, record);
-        const again = durableStoredByteLength(await store.getItem(storageKey));
-        if (again !== blob.size) throw new Error("[image-storage] IndexedDB write verify failed");
-    }
+    // 独立媒体库 + OPFS；旧 image_files 只作兼容，不再当主写入。
+    await putDurableMediaBlob(storageKey, blob);
     const opfsOk = await writeOpfsBlob(storageKey, blob);
-    if (!opfsOk) console.warn("[image-storage] OPFS mirror failed; IndexedDB record kept", storageKey);
+    if (!opfsOk) console.warn("[image-storage] OPFS mirror failed; durable IDB kept", storageKey);
+    else {
+        const opfsRead = await readOpfsBlob(storageKey);
+        if (!opfsRead || opfsRead.size !== blob.size) {
+            console.warn("[image-storage] OPFS verify mismatch", storageKey, opfsRead?.size, blob.size);
+        }
+    }
     void (async () => {
         try {
             if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
         } catch {
-            // 后台镜像失败不影响刷新（IndexedDB / OPFS 已落盘）。
+            // 后台镜像失败不影响刷新。
         }
     })();
 }

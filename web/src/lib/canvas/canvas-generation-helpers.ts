@@ -165,13 +165,17 @@ export async function hydrateCanvasImages(nodes: CanvasNodeData[], options?: Hyd
         if (!key) return durable;
         // 本地读取**不要**把 https 当 fallback 传进 resolve：否则空本地文件造出的假 blob: 会被当成成功，
         // https 回落永远走不到（刷新丢图的直接原因）。
-        const first = await (kind === "video" ? resolveMediaUrl(key, "") : resolveImageUrl(key, "")).catch(() => "");
-        if (first && !isDeadBlobUrl(first)) return first;
-        const refreshed =
-            kind === "video"
-                ? await refreshMediaUrl(key, "").catch(() => "")
-                : await refreshImageUrl(key, "").catch(() => "");
-        if (refreshed && !isDeadBlobUrl(refreshed)) return refreshed;
+        // 启动瞬间媒体库可能还在 open：失败就短重试，避免误报「本地文件缺失」。
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const first = await (kind === "video" ? resolveMediaUrl(key, "") : resolveImageUrl(key, "")).catch(() => "");
+            if (first && !isDeadBlobUrl(first)) return first;
+            const refreshed =
+                kind === "video"
+                    ? await refreshMediaUrl(key, "").catch(() => "")
+                    : await refreshImageUrl(key, "").catch(() => "");
+            if (refreshed && !isDeadBlobUrl(refreshed)) return refreshed;
+            if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 120 * (attempt + 1)));
+        }
         return durable;
     };
 

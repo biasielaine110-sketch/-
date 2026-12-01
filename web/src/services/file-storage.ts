@@ -3,16 +3,19 @@ import { nanoid } from "nanoid";
 
 import { proxyMediaUrl } from "@/lib/api-proxy";
 import { describeVideoContainer, readVideoContainer, videoMimeForContainer, type VideoContainerInfo } from "@/lib/media-container";
-import { decodeDurableBlob, deleteOpfsBlob, durableStoredByteLength, encodeDurableBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
+import { decodeDurableBlob, deleteOpfsBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
+import { deleteDurableMediaBlob, getDurableMediaBlob, listDurableMediaKeys, putDurableMediaBlob, registerLegacyMediaStore } from "@/services/durable-idb";
 import { deleteLocalMediaBlob, isLocalMediaLibraryReady, readLocalMediaBlob, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
+/** 仅作旧数据回读；新写入走独立库 infinite-canvas-media-v2。 */
 const store = localforage.createInstance({
     name: "infinite-canvas",
     storeName: "media_files",
     driver: [localforage.INDEXEDDB, localforage.WEBSQL],
 });
+registerLegacyMediaStore("media", store);
 const objectUrls = new Map<string, string>();
 
 function proxyRemoteMediaUrl(url: string) {
@@ -159,12 +162,11 @@ async function withMediaType(blob: Blob, storageKey: string): Promise<Blob> {
 }
 
 export async function getMediaBlob(storageKey: string) {
-    // 与 image-storage 同口径：IndexedDB 优先，忽略空的本地镜像文件，避免刷新后视频全丢。
-    const stored = decodeDurableBlob(await store.getItem(storageKey));
+    const stored = await getDurableMediaBlob(storageKey);
     if (stored && stored.size > 0) return withMediaType(stored, storageKey);
     const opfs = await readOpfsBlob(storageKey);
     if (opfs && opfs.size > 0) {
-        void store.setItem(storageKey, await encodeDurableBlob(opfs)).catch(() => undefined);
+        void putDurableMediaBlob(storageKey, opfs).catch(() => undefined);
         return withMediaType(opfs, storageKey);
     }
     const local = await readLocalMediaBlob(storageKey);
@@ -192,6 +194,7 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
+            await deleteDurableMediaBlob(key);
             await store.removeItem(key);
             await deleteOpfsBlob(key);
             await deleteLocalMediaBlob(key);
@@ -210,18 +213,26 @@ const CLEANUP_MIN_SUSPICIOUS_COUNT = 8;
 
 export async function cleanupUnusedMedia(usedData: unknown) {
     const usedKeys = collectMediaStorageKeys(usedData);
-    const allKeys: string[] = [];
+    const allKeys = new Set<string>();
+    try {
+        for (const key of await listDurableMediaKeys()) {
+            const storageKey = String(key);
+            if (!storageKey.startsWith("image:")) allKeys.add(storageKey);
+        }
+    } catch {
+        // ignore
+    }
     await store.iterate((_value, key) => {
-        allKeys.push(key);
+        allKeys.add(key);
     });
-    if (allKeys.length === 0) return;
-    const unused = allKeys.filter((key) => !usedKeys.has(key));
+    if (allKeys.size === 0) return;
+    const unused = [...allKeys].filter((key) => !usedKeys.has(key));
     if (unused.length === 0) return;
-    if (unused.length >= CLEANUP_MIN_SUSPICIOUS_COUNT && unused.length / allKeys.length > CLEANUP_MAX_DELETE_RATIO) {
-        console.warn(`[storage] 拒绝清理媒体：本次要删 ${unused.length}/${allKeys.length} 个（疑似项目还没载入完成），已跳过以免误删`);
+    if (unused.length >= CLEANUP_MIN_SUSPICIOUS_COUNT && unused.length / allKeys.size > CLEANUP_MAX_DELETE_RATIO) {
+        console.warn(`[storage] 拒绝清理媒体：本次要删 ${unused.length}/${allKeys.size} 个（疑似项目还没载入完成），已跳过以免误删`);
         return;
     }
-    await Promise.all(unused.map((key) => store.removeItem(key)));
+    await deleteStoredMedia(unused);
 }
 
 export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()) {
@@ -233,7 +244,21 @@ export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()
 
 export async function listIndexedDbMediaEntries() {
     const entries: Array<{ storageKey: string; blob: Blob }> = [];
+    const seen = new Set<string>();
+    try {
+        for (const key of await listDurableMediaKeys()) {
+            const storageKey = String(key);
+            if (storageKey.startsWith("image:")) continue;
+            const blob = await getDurableMediaBlob(storageKey);
+            if (!blob) continue;
+            seen.add(storageKey);
+            entries.push({ storageKey, blob });
+        }
+    } catch {
+        // ignore
+    }
     await store.iterate((value, key) => {
+        if (seen.has(key)) return;
         const blob = decodeDurableBlob(value);
         if (blob) entries.push({ storageKey: key, blob });
     });
@@ -246,6 +271,7 @@ export async function removeIndexedDbMedia(keys: Iterable<string>) {
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
+            await deleteDurableMediaBlob(key);
             await store.removeItem(key);
         }),
     );
@@ -264,16 +290,9 @@ export async function removeIndexedDbMedia(keys: Iterable<string>) {
  * 绝不在这里 requestPermission——出图/落盘时手势已过，会把「生成中」拖死。
  */
 async function persistMediaBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    const record = await encodeDurableBlob(blob);
-    await store.setItem(storageKey, record);
-    const verifySize = durableStoredByteLength(await store.getItem(storageKey));
-    if (verifySize !== blob.size) {
-        await store.setItem(storageKey, record);
-        const again = durableStoredByteLength(await store.getItem(storageKey));
-        if (again !== blob.size) throw new Error("[file-storage] IndexedDB write verify failed");
-    }
+    await putDurableMediaBlob(storageKey, blob);
     const opfsOk = await writeOpfsBlob(storageKey, blob);
-    if (!opfsOk) console.warn("[file-storage] OPFS mirror failed; IndexedDB record kept", storageKey);
+    if (!opfsOk) console.warn("[file-storage] OPFS mirror failed; durable IDB kept", storageKey);
     void (async () => {
         try {
             if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
