@@ -42,11 +42,43 @@ export type LocalNetworkAccessState = "unknown" | "granted" | "prompt" | "denied
 export type LoopbackReachability = "unknown" | "reachable" | "blocked";
 
 /**
- * Chrome 里可能出现的 LNA 权限名。顺序有讲究：
- * `loopback-network` 专管 `127.0.0.1` / `localhost`（我们最关心的一种），先问它；
- * `local-network` 是文档口径；`local-network-access` 是部分实现/草案里的名字。
+ * Chrome 里可能出现的 LNA 权限名。
+ * `loopback-network` 专管 `127.0.0.1` / `localhost`（我们最关心的一种）；
+ * `local-network` 管局域网私网地址。
+ *
+ * 🔴 绝不要查询旧名 `local-network-access`：Chrome 官方明确说旧版会直接把渲染进程打崩，
+ * try/catch 也拦不住。
  */
-const LNA_PERMISSION_NAMES = ["loopback-network", "local-network", "local-network-access"] as const;
+const LNA_PERMISSION_NAMES = ["loopback-network", "local-network"] as const;
+
+/** HTTPS 页打 http://127.0.0.1 时必须带的 fetch 选项，否则可能被混合内容拦掉、弹不出授权窗。 */
+type LoopbackFetchInit = RequestInit & { targetAddressSpace?: "loopback" | "local" };
+
+export function loopbackFetchInit(init: RequestInit = {}): LoopbackFetchInit {
+    return {
+        ...init,
+        // Chrome 文档 Mandatory：声明 loopback，才能豁免混合内容并触发 loopback-network 授权窗。
+        targetAddressSpace: "loopback",
+    };
+}
+
+/**
+ * axios 访问本机 loopback 时改走 fetch 适配器，并带上 `targetAddressSpace`。
+ * XHR 没有这个字段，HTTPS→http://127.0.0.1 可能被混合内容直接掐掉。
+ */
+export function axiosLoopbackTransport(url: string): { adapter: "fetch"; fetchOptions: { targetAddressSpace: "loopback" } } | Record<string, never> {
+    try {
+        const host = new URL(String(url || "")).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        const isLoopback = host === "localhost" || host === "::1" || host.endsWith(".localhost") || /^127\./.test(host);
+        if (!isLoopback) return {};
+        return {
+            adapter: "fetch",
+            fetchOptions: { targetAddressSpace: "loopback" },
+        };
+    } catch {
+        return {};
+    }
+}
 
 let state: LocalNetworkAccessState = "unknown";
 let primed: Promise<LocalNetworkAccessState> | null = null;
@@ -237,13 +269,16 @@ export function probeLoopbackReachability(
             } catch {
                 signal = undefined;
             }
-            await fetch(`${key}/v1/health`, {
-                method: "GET",
-                mode: "no-cors",
-                cache: "no-store",
-                credentials: "omit",
-                signal,
-            });
+            await fetch(
+                `${key}/v1/health`,
+                loopbackFetchInit({
+                    method: "GET",
+                    mode: "no-cors",
+                    cache: "no-store",
+                    credentials: "omit",
+                    signal,
+                }),
+            );
             next = "reachable";
         } catch {
             next = "blocked";
@@ -469,16 +504,19 @@ export async function primeLocalNetworkAccess(): Promise<LocalNetworkAccessState
                 } catch {
                     signal = undefined;
                 }
-                await fetch("http://127.0.0.1:17800/v1/models", {
-                    mode: "cors",
-                    cache: "no-store",
-                    signal,
-                });
+                await fetch(
+                    "http://127.0.0.1:17800/v1/models",
+                    loopbackFetchInit({
+                        mode: "cors",
+                        cache: "no-store",
+                        signal,
+                    }),
+                );
             } catch {
                 // 401 / 403 / CORS / 超时都无所谓：目的是让 Chrome 把授权气泡显示出来。
             }
             const after = await readPermission();
-            if (after) commitState(after);
+            commitState(after === null ? "unsupported" : after);
         }
 
         // 不管权限是什么，都探一次 —— unsupported 时要靠它决定能不能直连。
@@ -535,26 +573,42 @@ export async function requestLocalNetworkAccess(): Promise<LocalNetworkAccessSta
         return state;
     }
 
-    try {
-        let signal: AbortSignal | undefined;
-        try {
-            signal = AbortSignal.timeout(30_000);
-        } catch {
-            signal = undefined;
-        }
-        // 探 /v1/health：不落业务、不需要额度，只为了让浏览器把授权气泡顶出来。
-        await fetch("http://127.0.0.1:17800/v1/health", {
-            mode: "cors",
-            cache: "no-store",
-            signal,
-        });
-    } catch {
-        // 气泡还没点 / 被拒 / 网关没起，都以 Permissions API + 真实探测的结果为准。
+    // 已明确拒绝过：再 fetch 也不会弹窗，必须去站点设置改「设备上的应用 / 本地网络」。
+    if (state === "denied") {
+        return state;
     }
+
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const fetchDone = (async () => {
+        try {
+            // 🔴 必须带 targetAddressSpace:'loopback'。缺了它，HTTPS 页打 http://127.0.0.1
+            // 会被混合内容策略先掐掉，Chrome 根本不弹授权窗，用户只能看到「还是没拿到授权」。
+            await fetch(
+                "http://127.0.0.1:17800/v1/health",
+                loopbackFetchInit({
+                    mode: "cors",
+                    cache: "no-store",
+                    signal: controller?.signal,
+                }),
+            );
+        } catch {
+            // 等用户点气泡 / 网关没起 / CORS：下面用权限轮询收口。
+        }
+    })();
+
+    // 弹窗可能要用户想几秒：轮询权限，一点「允许」就立刻返回，不必空等到 fetch 超时。
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
+        const current = await readPermission();
+        commitState(current === null ? "unsupported" : current);
+        if (state === "granted" || state === "denied") break;
+        await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    controller?.abort();
+    await fetchDone.catch(() => undefined);
 
     const after = await readPermission();
     commitState(after === null ? "unsupported" : after);
-    // 用户点完「允许」后必须重新探一次：之前缓存的多半是 blocked。
     reachability.delete(originKey("http://127.0.0.1:17800"));
     reachabilityAt.delete(originKey("http://127.0.0.1:17800"));
     await probeLoopbackReachability("http://127.0.0.1:17800");

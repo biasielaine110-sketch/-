@@ -64,7 +64,10 @@ export function CanvasLocalNetworkNotice() {
                 return;
             }
             setOffer(shouldOfferLocalNetworkGrant());
-            message.warning({ content: t("canvas.localNetworkStillBlocked"), duration: 15 });
+            message.warning({
+                content: next === "denied" ? t("canvas.localNetworkDenied") : t("canvas.localNetworkStillBlocked"),
+                duration: 20,
+            });
         } finally {
             setChecking(false);
         }

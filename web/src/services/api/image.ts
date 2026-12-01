@@ -3,6 +3,7 @@ import axios from "axios";
 import i18n from "@/i18n";
 import { buildApiUrl, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { proxyApiUrl, forceProxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
+import { axiosLoopbackTransport } from "@/lib/local-network-access";
 import { isProxiedApiUrl, isTimeoutFailure, isTransportFailure, withProxyFallback } from "./net-transport";
 import { isComfyH3SingleReferenceImageWorkflow, parseComfyApiWorkflow, runNativeComfyUiJob, shouldUseNativeComfyUi, type ComfyWorkflow } from "@/lib/comfyui-native";
 import { isKrea2MjStyleWorkflowId, isMinimaxH3FourViewWorkflowId, isMinimaxH3RefTopWorkflowId, isMinimaxH3SelfLiftWorkflowId, isMinimaxH3StoryWorkflowId, isMinimaxH3VibeShortWorkflowId, isMinimaxH3YzjinyuWorkflowId, pickRunningHubWorkflowId, pollRunningHubQuery, readRunningHubTask, runningHubOrigin, runRunningHubWorkflow } from "@/lib/runninghub-workflow";
@@ -2798,6 +2799,7 @@ async function postImageJson<T>(config: AiConfig, path: string, data: unknown, o
                     headers: aiHeaders(config, "application/json"),
                     signal: options?.signal,
                     timeout: timeoutMs,
+                    ...axiosLoopbackTransport(target),
                 }),
             data,
         );
@@ -2819,6 +2821,7 @@ async function postImageForm<T>(config: AiConfig, path: string, data: FormData, 
                     headers: aiHeaders(config),
                     signal: options?.signal,
                     timeout: timeoutMs,
+                    ...axiosLoopbackTransport(target),
                 }),
             data,
         );

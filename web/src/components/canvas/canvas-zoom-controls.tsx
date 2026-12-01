@@ -68,7 +68,10 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
                 return;
             }
             setOfferDirect(shouldOfferLocalNetworkGrant());
-            message.warning({ content: t("canvas.localNetworkStillBlocked"), duration: 15 });
+            message.warning({
+                content: next === "denied" ? t("canvas.localNetworkDenied") : t("canvas.localNetworkStillBlocked"),
+                duration: 20,
+            });
         } finally {
             setGranting(false);
         }
