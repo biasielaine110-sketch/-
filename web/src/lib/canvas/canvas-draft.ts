@@ -101,7 +101,10 @@ export async function pickCanvasDraftDirectory() {
     if (!supportsDirectoryPicker() || !window.showDirectoryPicker) {
         throw new Error("FILE_SYSTEM_ACCESS_UNSUPPORTED");
     }
-    return window.showDirectoryPicker({ mode: "readwrite" });
+    // Chrome 在 Modal 打开时偶发不弹出选择器却永不 resolve —— 必须超时，否则「正在保存草稿」永久转圈。
+    const handle = await withPermissionTimeout(window.showDirectoryPicker({ mode: "readwrite" }), 20_000);
+    if (!handle) throw new Error("FILE_PICKER_TIMEOUT");
+    return handle;
 }
 
 /** Legacy file picker kept as fallback when directory picker is unavailable. */
@@ -149,9 +152,10 @@ export async function saveCanvasDraftToDirectory(project: CanvasProject, directo
     if (!allowed) throw new Error("FILE_PERMISSION_DENIED");
     const fileName = safeDraftFileName(draftName || project.title);
     const handle = await directory.getFileHandle(fileName, { create: true });
-    // 草稿保存：不弹媒体库授权、不拉远程文件，缺失媒体跳过，保证几秒内能写完 zip。
-    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: false, fetchRemote: false });
-    await writeBlobToFileHandle(handle, zip);
+    // 草稿只写项目 JSON：图/视频在浏览器 IndexedDB，打包媒体会把保存拖死。
+    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: false, fetchRemote: false, includeMedia: false });
+    // 目录已授权后再写文件；文件句柄仍可能要一次 prompt（有用户点击手势）。
+    await writeBlobToFileHandle(handle, zip, { promptPermission: true });
     const meta: StoredDraft = {
         projectId: project.id,
         fileName: handle.name || fileName,
@@ -180,8 +184,9 @@ export async function saveCanvasDraftToHandle(
     options?: { promptPermission?: boolean; promptLocalLibrary?: boolean },
 ) {
     const zip = await buildCanvasProjectsZip([project], {
-        promptLocalLibrary: Boolean(options?.promptLocalLibrary),
-        fetchRemote: Boolean(options?.promptLocalLibrary),
+        promptLocalLibrary: false,
+        fetchRemote: false,
+        includeMedia: false,
     });
     await writeBlobToFileHandle(handle, zip, { promptPermission: options?.promptPermission !== false });
     const directoryHandle = directory || undefined;
@@ -207,7 +212,7 @@ export async function saveCanvasDraftToHandle(
 }
 
 export async function saveCanvasDraftFallbackDownload(project: CanvasProject, fileName: string) {
-    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: false, fetchRemote: false });
+    const zip = await buildCanvasProjectsZip([project], { promptLocalLibrary: false, fetchRemote: false, includeMedia: false });
     const name = safeDraftFileName(fileName || project.title);
     saveAs(zip, name);
     const meta: StoredDraft = {

@@ -166,6 +166,8 @@ import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialo
 import { CanvasTextClipboardMenu, blurActiveCanvasTextInput, isCanvasTextInteractionTarget, isCanvasTextPasteTarget } from "@/components/canvas/canvas-text-clipboard-menu";
 import { isImeComposing, keyLower } from "@/lib/keyboard-event";
 import {
+    getCanvasDraftDirectory,
+    getCanvasDraftHandle,
     getCanvasDraftMeta,
     overwriteCanvasDraft,
     pickCanvasDraftDirectory,
@@ -1270,11 +1272,17 @@ function AtelierCanvasPage() {
         let cancelled = false;
         setDraftMeta(null);
         setDraftPickerHandle(null);
+        setDraftPickerDirectory(null);
         setDraftDialogOpen(false);
         if (!projectId) return;
-        void getCanvasDraftMeta(projectId).then((meta) => {
-            if (!cancelled) setDraftMeta(meta);
-        });
+        void (async () => {
+            const [meta, directory, handle] = await Promise.all([getCanvasDraftMeta(projectId), getCanvasDraftDirectory(projectId), getCanvasDraftHandle(projectId)]);
+            if (cancelled) return;
+            setDraftMeta(meta);
+            // 刷新后把已绑定的文件夹/文件句柄灌回内存，保存时直接覆盖，不要再偷偷调选择器（Modal 下常不弹窗却一直转圈）。
+            if (directory) setDraftPickerDirectory(directory);
+            if (handle) setDraftPickerHandle(handle);
+        })();
         return () => {
             cancelled = true;
         };
@@ -2540,7 +2548,7 @@ function AtelierCanvasPage() {
             setDraftSaving(true);
             // 手动保存也显示进度；自动保存静默，但两边都必须有总超时，避免「正在保存草稿」永久转圈。
             const hide = quiet ? null : message.loading(t("canvas.draft.saving"), 0);
-            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 20_000 : 30_000;
+            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 12_000 : 15_000;
             let timer = 0;
             try {
                 const meta = await Promise.race([
@@ -2623,15 +2631,34 @@ function AtelierCanvasPage() {
             try {
                 let meta: CanvasDraftMeta;
                 const saveWork = async () => {
-                    if (supportsDirectoryPicker() || draftPickerDirectory) {
-                        const directory = draftPickerDirectory || (await pickCanvasDraftDirectory());
+                    // 1) 已绑定文件句柄：直接覆盖，绝不再调选择器（Modal 下 Chrome 常不弹窗却挂死）。
+                    const existingHandle = draftPickerHandle || (await getCanvasDraftHandle(project.id));
+                    const existingDirectory = draftPickerDirectory || (await getCanvasDraftDirectory(project.id));
+                    if (existingHandle) {
+                        const next = await saveCanvasDraftToHandle(project, existingHandle, existingDirectory, {
+                            promptLocalLibrary: false,
+                            promptPermission: true,
+                        });
+                        setDraftPickerHandle(existingHandle);
+                        if (existingDirectory) setDraftPickerDirectory(existingDirectory);
+                        return next;
+                    }
+                    // 2) 已绑定文件夹：在该文件夹写入/覆盖 zip。
+                    if (existingDirectory) {
+                        const next = await saveCanvasDraftToDirectory(project, existingDirectory, draftName || project.title);
+                        setDraftPickerDirectory(existingDirectory);
+                        return next;
+                    }
+                    // 3) 首次绑定：才打开文件夹选择器（已加超时）。
+                    if (supportsDirectoryPicker()) {
+                        const directory = await pickCanvasDraftDirectory();
                         const next = await saveCanvasDraftToDirectory(project, directory, draftName || project.title);
                         setDraftPickerDirectory(directory);
                         setDraftPickerHandle(null);
                         return next;
                     }
                     if (supportsFileSystemAccess()) {
-                        const handle = draftPickerHandle || (await pickCanvasDraftFile(draftName || project.title));
+                        const handle = await pickCanvasDraftFile(draftName || project.title);
                         const next = await saveCanvasDraftToHandle(project, handle, null, { promptLocalLibrary: false, promptPermission: true });
                         setDraftPickerHandle(handle);
                         return next;
@@ -2641,7 +2668,7 @@ function AtelierCanvasPage() {
                 meta = await Promise.race([
                     saveWork(),
                     new Promise<never>((_, reject) => {
-                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), 30_000);
+                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), 15_000);
                     }),
                 ]);
                 setDraftMeta(meta);
@@ -2651,19 +2678,19 @@ function AtelierCanvasPage() {
                 if (error instanceof DOMException && error.name === "AbortError") return;
                 console.error(error);
                 const code = error instanceof Error ? error.message : "";
-                if (code === "FILE_SYSTEM_ACCESS_UNSUPPORTED") {
+                // 选择器超时 / 权限失败：降级浏览器下载，保证用户总能存下一份。
+                if (code === "FILE_SYSTEM_ACCESS_UNSUPPORTED" || code === "FILE_PICKER_TIMEOUT" || code === "FILE_PERMISSION_DENIED" || code === "DRAFT_SAVE_TIMEOUT" || code === "DRAFT_ZIP_TIMEOUT") {
                     try {
-                        const meta = await saveCanvasDraftFallbackDownload(project, draftName || project.title);
-                        setDraftMeta(meta);
+                        const fallback = await saveCanvasDraftFallbackDownload(project, draftName || project.title);
+                        setDraftMeta(fallback);
                         setDraftDialogOpen(false);
-                        message.success(t("canvas.draft.boundFallback", { name: meta.fileName }));
+                        message.success(t("canvas.draft.boundFallback", { name: fallback.fileName }));
                         return;
                     } catch (fallbackError) {
                         console.error(fallbackError);
                     }
                 }
                 if (code === "FILE_PERMISSION_DENIED") message.warning(t("canvas.draft.permissionDenied"));
-                else if (code === "DRAFT_SAVE_TIMEOUT" || code === "DRAFT_ZIP_TIMEOUT") message.error(t("canvas.draft.saveFailed"));
                 else message.error(error instanceof Error ? error.message : t("canvas.draft.saveFailed"));
             } finally {
                 if (timer) window.clearTimeout(timer);

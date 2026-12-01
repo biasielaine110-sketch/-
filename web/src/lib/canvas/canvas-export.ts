@@ -14,6 +14,8 @@ export type BuildCanvasZipOptions = {
     promptLocalLibrary?: boolean;
     /** 默认 false：草稿不拉取远程 https（易超时挂死）。完整导出再传 true。 */
     fetchRemote?: boolean;
+    /** 默认 false：草稿只写 projects.json（图/视频在 IndexedDB），秒级完成。完整导出再传 true。 */
+    includeMedia?: boolean;
     /** 单文件打包超时，默认 2s。 */
     blobTimeoutMs?: number;
     /** 超过此大小的媒体跳过打包（避免 zip 卡死），默认 12MB。完整导出可传 Infinity。 */
@@ -23,11 +25,12 @@ export type BuildCanvasZipOptions = {
 export async function buildCanvasProjectsZip(projects: CanvasProject[], options?: BuildCanvasZipOptions) {
     const promptLocalLibrary = Boolean(options?.promptLocalLibrary);
     const fetchRemote = Boolean(options?.fetchRemote);
+    const includeMedia = Boolean(options?.includeMedia);
     const blobTimeoutMs = options?.blobTimeoutMs ?? 2_000;
     const maxMediaBytes = options?.maxMediaBytes ?? 12 * 1024 * 1024;
 
     // 只有完整导出才弹本地库授权；且授权本身也必须有超时，否则 Chrome 会永久挂起。
-    if (promptLocalLibrary && (await getLocalMediaLibraryMeta())) {
+    if (includeMedia && promptLocalLibrary && (await getLocalMediaLibraryMeta())) {
         try {
             if (!(await isLocalMediaLibraryReady())) {
                 await withTimeout(requestLocalMediaLibraryAccess(), 4_000);
@@ -41,33 +44,35 @@ export async function buildCanvasProjectsZip(projects: CanvasProject[], options?
     const exportedProjects = await Promise.all(
         projects.map(async (project) => {
             const files: CanvasExportAsset[] = [];
-            const contentByKey = collectContentUrlsByStorageKey(project);
-            const keys = collectStorageKeys(project);
-            // 限流并发，避免一次 Promise.all 几百个大文件把主线程/内存打爆。
-            const concurrency = 4;
-            for (let index = 0; index < keys.length; index += concurrency) {
-                const slice = keys.slice(index, index + concurrency);
-                await Promise.all(
-                    slice.map(async (storageKey) => {
-                        const blob = await resolveExportBlob(storageKey, contentByKey.get(storageKey), {
-                            fetchRemote,
-                            timeoutMs: blobTimeoutMs,
-                            maxBytes: maxMediaBytes,
-                        });
-                        if (!blob) return;
-                        const path = `projects/${project.id}/files/${safeFileName(storageKey)}.${fileExtension(blob.type, storageKey)}`;
-                        files.push({ storageKey, path, mimeType: blob.type || "application/octet-stream", bytes: blob.size });
-                        zipFiles.push({ name: path, data: blob });
-                    }),
-                );
+            if (includeMedia) {
+                const contentByKey = collectContentUrlsByStorageKey(project);
+                const keys = collectStorageKeys(project);
+                // 限流并发，避免一次 Promise.all 几百个大文件把主线程/内存打爆。
+                const concurrency = 4;
+                for (let index = 0; index < keys.length; index += concurrency) {
+                    const slice = keys.slice(index, index + concurrency);
+                    await Promise.all(
+                        slice.map(async (storageKey) => {
+                            const blob = await resolveExportBlob(storageKey, contentByKey.get(storageKey), {
+                                fetchRemote,
+                                timeoutMs: blobTimeoutMs,
+                                maxBytes: maxMediaBytes,
+                            });
+                            if (!blob) return;
+                            const path = `projects/${project.id}/files/${safeFileName(storageKey)}.${fileExtension(blob.type, storageKey)}`;
+                            files.push({ storageKey, path, mimeType: blob.type || "application/octet-stream", bytes: blob.size });
+                            zipFiles.push({ name: path, data: blob });
+                        }),
+                    );
+                }
             }
             return { project: scrubProjectBlobUrls(project), files };
         }),
     );
 
     const data: CanvasExportFile = { app: "infinite-canvas", version: 3, exportedAt: new Date().toISOString(), projects: exportedProjects };
-    // zip 本身也可能因体积过大卡住，给总超时。
-    const zip = await withTimeout(createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]), 20_000);
+    // 草稿只有 JSON 时几乎瞬时；带媒体时 zip 也可能因体积过大卡住。
+    const zip = await withTimeout(createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]), includeMedia ? 20_000 : 8_000);
     if (!zip) throw new Error("DRAFT_ZIP_TIMEOUT");
     return zip;
 }
@@ -76,6 +81,7 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     const zip = await buildCanvasProjectsZip(projects, {
         promptLocalLibrary: true,
         fetchRemote: true,
+        includeMedia: true,
         blobTimeoutMs: 12_000,
         maxMediaBytes: Number.POSITIVE_INFINITY,
     });
