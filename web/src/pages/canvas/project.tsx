@@ -754,6 +754,16 @@ function AtelierCanvasPage() {
     const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
 
     const nodesRef = useRef(nodes);
+    /** 拖入/上传等本地文件入库后立刻落盘，避免只靠 400ms 防抖导致刷新丢文件。 */
+    const commitNodesNow = useCallback(
+        async (nextNodes: CanvasNodeData[]) => {
+            nodesRef.current = nextNodes;
+            setNodes(nextNodes);
+            updateProject(projectId, { nodes: nextNodes });
+            await flushCanvasStorePersist();
+        },
+        [projectId, updateProject],
+    );
     /**
      * 🔴 04「一集一条横带」的登记表：`scriptNodeId → { baseX, top, textId, label }`。
      *
@@ -3625,66 +3635,74 @@ function AtelierCanvasPage() {
         };
     }, [finishNodeDrag, handleGlobalMouseMove, handleGlobalMouseUp, handleGlobalPointerMove]);
 
-    const createImageFileNode = useCallback(async (file: File, position: Position) => {
-        const image = await uploadImage(file);
-        const size = fitNodeSize(image.width, image.height);
-        const id = `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const newNode: CanvasNodeData = {
-            id,
-            type: CanvasNodeType.Image,
-            title: file.name,
-            position: { x: position.x - size.width / 2, y: position.y - size.height / 2 },
-            width: size.width,
-            height: size.height,
-            metadata: imageMetadata(image),
-        };
-
-        setNodes((prev) => [...prev, newNode]);
-        setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
-        setDialogNodeId(id);
-    }, []);
-
-    const createVideoFileNode = useCallback(async (file: File, position: Position) => {
-        const video = await uploadMediaFile(file, "video");
-        const size = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-        const id = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        setNodes((prev) => [
-            ...prev,
-            {
+    const createImageFileNode = useCallback(
+        async (file: File, position: Position) => {
+            const image = await uploadImage(file);
+            const size = fitNodeSize(image.width, image.height);
+            const id = `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            const newNode: CanvasNodeData = {
                 id,
-                type: CanvasNodeType.Video,
+                type: CanvasNodeType.Image,
                 title: file.name,
                 position: { x: position.x - size.width / 2, y: position.y - size.height / 2 },
                 width: size.width,
                 height: size.height,
-                metadata: videoMetadata(video),
-            },
-        ]);
-        setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
-        setDialogNodeId(id);
-    }, []);
+                metadata: imageMetadata(image),
+            };
+            await commitNodesNow([...nodesRef.current, newNode]);
+            setSelectedNodeIds(new Set([id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(id);
+        },
+        [commitNodesNow],
+    );
 
-    const createAudioFileNode = useCallback(async (file: File, position: Position) => {
-        const audio = await uploadMediaFile(file, "audio");
-        const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
-        const id = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        setNodes((prev) => [
-            ...prev,
-            {
-                id,
-                type: CanvasNodeType.Audio,
-                title: file.name,
-                position: { x: position.x - spec.width / 2, y: position.y - spec.height / 2 },
-                width: spec.width,
-                height: spec.height,
-                metadata: audioMetadata(audio),
-            },
-        ]);
-        setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
-    }, []);
+    const createVideoFileNode = useCallback(
+        async (file: File, position: Position) => {
+            const video = await uploadMediaFile(file, "video");
+            const size = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+            const id = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            await commitNodesNow([
+                ...nodesRef.current,
+                {
+                    id,
+                    type: CanvasNodeType.Video,
+                    title: file.name,
+                    position: { x: position.x - size.width / 2, y: position.y - size.height / 2 },
+                    width: size.width,
+                    height: size.height,
+                    metadata: videoMetadata(video),
+                },
+            ]);
+            setSelectedNodeIds(new Set([id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(id);
+        },
+        [commitNodesNow],
+    );
+
+    const createAudioFileNode = useCallback(
+        async (file: File, position: Position) => {
+            const audio = await uploadMediaFile(file, "audio");
+            const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
+            const id = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            await commitNodesNow([
+                ...nodesRef.current,
+                {
+                    id,
+                    type: CanvasNodeType.Audio,
+                    title: file.name,
+                    position: { x: position.x - spec.width / 2, y: position.y - spec.height / 2 },
+                    width: spec.width,
+                    height: spec.height,
+                    metadata: audioMetadata(audio),
+                },
+            ]);
+            setSelectedNodeIds(new Set([id]));
+            setSelectedConnectionId(null);
+        },
+        [commitNodesNow],
+    );
 
     const createDocumentTextNode = useCallback(
         async (file: File, position: Position) => {
@@ -5840,8 +5858,8 @@ function AtelierCanvasPage() {
                 } else if (isAudioFile(first)) {
                     const audio = await uploadMediaFile(first, "audio");
                     const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Audio];
-                    setNodes((prev) =>
-                        prev.map((node) =>
+                    await commitNodesNow(
+                        nodesRef.current.map((node) =>
                             node.id === target.nodeId
                                 ? {
                                       ...node,
@@ -5860,8 +5878,8 @@ function AtelierCanvasPage() {
                 } else if (first.type.startsWith("video/")) {
                     const video = await uploadMediaFile(first, "video");
                     const nextSize = fitNodeSize(video.width || 1280, video.height || 720, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-                    setNodes((prev) =>
-                        prev.map((node) =>
+                    await commitNodesNow(
+                        nodesRef.current.map((node) =>
                             node.id === target.nodeId
                                 ? {
                                       ...node,
@@ -5881,8 +5899,8 @@ function AtelierCanvasPage() {
                     const image = await uploadImage(first);
                     const s = fitNodeSize(image.width, image.height);
                     const keepAnnotate = targetNode?.type === CanvasNodeType.Annotate;
-                    setNodes((prev) =>
-                        prev.map((node) => {
+                    await commitNodesNow(
+                        nodesRef.current.map((node) => {
                             if (node.id !== target.nodeId) return node;
                             return {
                                 ...node,
@@ -5927,7 +5945,7 @@ function AtelierCanvasPage() {
             uploadTargetRef.current = null;
             event.target.value = "";
         },
-        [applyDocumentToTextNode, createAudioFileNode, createDocumentTextNode, createImageFileNode, createVideoFileNode, screenToCanvas, size.height, size.width],
+        [applyDocumentToTextNode, commitNodesNow, createAudioFileNode, createDocumentTextNode, createImageFileNode, createVideoFileNode, screenToCanvas, size.height, size.width],
     );
 
     const handleDrop = useCallback(
@@ -9594,22 +9612,29 @@ function AtelierCanvasPage() {
     // 把新素材摆在脚本节点左侧竖排，并连成它的上游素材（图片会因此成为后续生图的参考图）。
     // `connect = false` 给「逐镜镜头图」用：那些图只按镜关联、不做脚本节点的上游连线——否则会被
     // 当成整表共享的资产，铺链路时被每一镜都连一遍。
-    const attachScriptAssets = useCallback((source: CanvasNodeData, items: Array<{ node: CanvasNodeData; width: number; height: number }>, connect = true) => {
-        if (!items.length) return [] as CanvasNodeData[];
-        const gap = 24;
-        const totalHeight = items.reduce((sum, item) => sum + item.height, 0) + gap * (items.length - 1);
-        let cursorY = source.position.y + (source.height - totalHeight) / 2;
-        const placed = items.map((item) => {
-            const next: CanvasNodeData = { ...item.node, width: item.width, height: item.height, position: { x: source.position.x - item.width - 48, y: cursorY } };
-            cursorY += item.height + gap;
-            return next;
-        });
-        setNodes((prev) => [...prev, ...placed]);
-        if (connect) setConnections((prev) => [...prev, ...placed.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: source.id }))]);
-        setSelectedNodeIds(new Set(placed.map((node) => node.id)));
-        setSelectedConnectionId(null);
-        return placed;
-    }, []);
+    const attachScriptAssets = useCallback(
+        (source: CanvasNodeData, items: Array<{ node: CanvasNodeData; width: number; height: number }>, connect = true) => {
+            if (!items.length) return [] as CanvasNodeData[];
+            const gap = 24;
+            const totalHeight = items.reduce((sum, item) => sum + item.height, 0) + gap * (items.length - 1);
+            let cursorY = source.position.y + (source.height - totalHeight) / 2;
+            const placed = items.map((item) => {
+                const next: CanvasNodeData = { ...item.node, width: item.width, height: item.height, position: { x: source.position.x - item.width - 48, y: cursorY } };
+                cursorY += item.height + gap;
+                return next;
+            });
+            const nextNodes = [...nodesRef.current, ...placed];
+            nodesRef.current = nextNodes;
+            setNodes(nextNodes);
+            updateProject(projectId, { nodes: nextNodes });
+            void flushCanvasStorePersist();
+            if (connect) setConnections((prev) => [...prev, ...placed.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: source.id }))]);
+            setSelectedNodeIds(new Set(placed.map((node) => node.id)));
+            setSelectedConnectionId(null);
+            return placed;
+        },
+        [projectId, updateProject],
+    );
 
     // 本地文件 → 画布节点（图片 / 视频 / 音频）。抽出来给「脚本节点资产」与「逐镜镜头图」两条路复用，
     // 两者的差别只在「摆哪儿、连不连、记到哪」。返回项已带好宽高。
