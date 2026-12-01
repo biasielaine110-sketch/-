@@ -80,14 +80,14 @@ export async function getDurableMediaBlob(storageKey: string): Promise<Blob | nu
         console.warn("[durable-idb] read failed", storageKey, error);
     }
 
-    // 兼容旧版挂在 infinite-canvas / image_files|media_files 里的数据。
+    // 兼容旧版挂在 infinite-canvas / image_files|media_files 里的数据（纯 Blob 或 Durable 记录）。
     const kind = storageKey.startsWith("image:") ? "image" : "media";
     const legacy = legacyReaders.get(kind);
     if (!legacy) return null;
     try {
-        const old = decodeDurableBlob(await legacy.getItem(storageKey));
+        const raw = await legacy.getItem(storageKey);
+        const old = decodeDurableBlob(raw) || (raw instanceof Blob && raw.size > 0 ? raw : null);
         if (!old?.size) return null;
-        // 读到旧数据就迁到新库，下次不再踩 upgrade 竞态。
         void putDurableMediaBlob(storageKey, old).catch(() => undefined);
         return old;
     } catch {

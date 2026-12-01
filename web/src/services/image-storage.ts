@@ -22,6 +22,8 @@ export type UploadedImage = {
 const THUMB_MAX_EDGE = 768;
 /** 缩略图编码可以丢，不能挡出图；写盘必须成功，否则刷新就会「本地文件缺失」。 */
 const THUMB_TIMEOUT_MS = 8_000;
+/** 本地拖入小图直接把 dataURL 写进项目 JSON（和早年做法一样），刷新不依赖 IndexedDB。生图仍走 https。 */
+const LOCAL_INLINE_DATA_URL_MAX_BYTES = 2.5 * 1024 * 1024;
 
 /** 仅作旧数据回读；新写入走独立库 infinite-canvas-media-v2。 */
 const store = localforage.createInstance({
@@ -83,9 +85,17 @@ export async function uploadImage(input: string | Blob): Promise<UploadedImage> 
             void createAndStoreThumbnail(url, storageKey, meta.width, meta.height).catch(() => null);
         }
 
+        // 远程生图：记 https。本地拖入：小图内联 dataURL（刷新跟着项目 JSON 走，和以前一样稳）。
+        let displayUrl = remoteFallback || url;
+        if (!remoteFallback && blob.size > 0 && blob.size <= LOCAL_INLINE_DATA_URL_MAX_BYTES) {
+            try {
+                displayUrl = await blobToDataUrl(blob);
+            } catch {
+                displayUrl = url;
+            }
+        }
         return {
-            // 有远程原址时优先记 https，刷新后即使 IndexedDB 偶发读不到也能再拉一次。
-            url: remoteFallback || url,
+            url: displayUrl,
             storageKey,
             thumbnailUrl: thumb?.url,
             thumbnailStorageKey: thumb?.storageKey,
@@ -571,16 +581,15 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
  * 本地文件夹仍只后台镜像，绝不 requestPermission。
  */
 async function persistImageBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    // 独立媒体库 + OPFS；旧 image_files 只作兼容，不再当主写入。
+    // 新库必写；旧 image_files 再写一份纯 Blob（恢复「以前那套」双保险）。
     await putDurableMediaBlob(storageKey, blob);
+    try {
+        await store.setItem(storageKey, blob);
+    } catch (error) {
+        console.warn("[image-storage] legacy image_files mirror failed", error);
+    }
     const opfsOk = await writeOpfsBlob(storageKey, blob);
     if (!opfsOk) console.warn("[image-storage] OPFS mirror failed; durable IDB kept", storageKey);
-    else {
-        const opfsRead = await readOpfsBlob(storageKey);
-        if (!opfsRead || opfsRead.size !== blob.size) {
-            console.warn("[image-storage] OPFS verify mismatch", storageKey, opfsRead?.size, blob.size);
-        }
-    }
     void (async () => {
         try {
             if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);

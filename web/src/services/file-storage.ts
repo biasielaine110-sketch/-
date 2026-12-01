@@ -291,6 +291,11 @@ export async function removeIndexedDbMedia(keys: Iterable<string>) {
  */
 async function persistMediaBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
     await putDurableMediaBlob(storageKey, blob);
+    try {
+        await store.setItem(storageKey, blob);
+    } catch (error) {
+        console.warn("[file-storage] legacy media_files mirror failed", error);
+    }
     const opfsOk = await writeOpfsBlob(storageKey, blob);
     if (!opfsOk) console.warn("[file-storage] OPFS mirror failed; durable IDB kept", storageKey);
     void (async () => {

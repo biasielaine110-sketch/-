@@ -76,7 +76,8 @@ export async function materializeLocalFile(file: File): Promise<File> {
 }
 
 function opfsFileName(storageKey: string) {
-    return storageKey.replace(/[^a-zA-Z0-9._:-]/g, "_");
+    // 不要保留 `:` —— 部分环境下 OPFS 文件名含冒号会创建失败（Windows 更明显）。
+    return storageKey.replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
 async function getOpfsMediaDirectory() {
