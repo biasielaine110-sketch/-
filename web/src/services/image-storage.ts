@@ -18,9 +18,28 @@ export type UploadedImage = {
 };
 
 const THUMB_MAX_EDGE = 768;
+/** 大图写盘 / 缩略图编码卡住时，不能把画布「生成中」挂死。 */
+const PERSIST_TIMEOUT_MS = 12_000;
+const THUMB_TIMEOUT_MS = 8_000;
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
 const objectUrls = new Map<string, string>();
+
+function promiseWithTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error(`[image-storage] ${label} timed out after ${ms}ms`)), ms);
+        promise.then(
+            (value) => {
+                window.clearTimeout(timer);
+                resolve(value);
+            },
+            (error) => {
+                window.clearTimeout(timer);
+                reject(error);
+            },
+        );
+    });
+}
 
 export async function uploadImage(input: string | Blob): Promise<UploadedImage> {
     const blob = typeof input === "string" ? await fetchImageBlob(input) : input;
@@ -28,9 +47,32 @@ export async function uploadImage(input: string | Blob): Promise<UploadedImage> 
     const url = URL.createObjectURL(blob);
     try {
         const meta = await readStrictImageMeta(url);
-        await persistImageBlob(storageKey, blob);
+        // 先挂上可显示的 object URL，再去做可能很慢的持久化 / 缩略图。
+        // 以前顺序是「写盘完成才返回」——3MB+ PNG 在 IndexedDB 或本地文件夹卡住时，
+        // F12 里图早就 200 了，画布却一直「生成中读秒」（2026-12-01 用户截图）。
         objectUrls.set(storageKey, url);
-        const thumb = await createAndStoreThumbnail(url, storageKey, meta.width, meta.height);
+
+        try {
+            await promiseWithTimeout(persistImageBlob(storageKey, blob), PERSIST_TIMEOUT_MS, "persist");
+        } catch (error) {
+            console.warn("[image-storage] persist slow/failed; keeping in-memory blob for this session", error);
+            void persistImageBlob(storageKey, blob).catch((err) => {
+                console.warn("[image-storage] background persist failed", err);
+            });
+        }
+
+        let thumb: { url: string; storageKey: string } | null = null;
+        try {
+            thumb = await promiseWithTimeout(
+                createAndStoreThumbnail(url, storageKey, meta.width, meta.height),
+                THUMB_TIMEOUT_MS,
+                "thumbnail",
+            );
+        } catch (error) {
+            console.warn("[image-storage] thumbnail skipped so the canvas can show the image", error);
+            void createAndStoreThumbnail(url, storageKey, meta.width, meta.height).catch(() => null);
+        }
+
         return {
             url,
             storageKey,
@@ -43,6 +85,7 @@ export async function uploadImage(input: string | Blob): Promise<UploadedImage> 
         };
     } catch (error) {
         URL.revokeObjectURL(url);
+        objectUrls.delete(storageKey);
         throw error;
     }
 }
@@ -148,7 +191,8 @@ async function createAndStoreThumbnail(sourceUrl: string, fullStorageKey: string
         const image = new Image();
         image.decoding = "async";
         image.src = sourceUrl;
-        await image.decode();
+        // decode() 无内置超时；大图偶发卡死会把整次 uploadImage 挂住。
+        await promiseWithTimeout(image.decode(), 6_000, "decode");
         const scale = THUMB_MAX_EDGE / Math.max(width, height);
         const targetW = Math.max(1, Math.round(width * scale));
         const targetH = Math.max(1, Math.round(height * scale));
@@ -160,10 +204,14 @@ async function createAndStoreThumbnail(sourceUrl: string, fullStorageKey: string
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "medium";
         ctx.drawImage(image, 0, 0, targetW, targetH);
-        const thumbBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+        const thumbBlob = await promiseWithTimeout(
+            new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82)),
+            6_000,
+            "toBlob",
+        );
         if (!thumbBlob) return null;
         const storageKey = `${fullStorageKey}:thumb`;
-        await persistImageBlob(storageKey, thumbBlob);
+        await promiseWithTimeout(persistImageBlob(storageKey, thumbBlob), PERSIST_TIMEOUT_MS, "thumb-persist");
         const url = URL.createObjectURL(thumbBlob);
         objectUrls.set(storageKey, url);
         return { url, storageKey };
@@ -336,33 +384,42 @@ export async function readDisplayedImageDataUrl(nodeId: string) {
 
 /** Decode whatever the browser can already paint, including blobs whose MIME type is not image/*. */
 function paintImageDataUrl(src: string) {
-    return new Promise<string>((resolve, reject) => {
-        const image = new Image();
-        image.onload = () => {
-            try {
-                const width = image.naturalWidth || image.width;
-                const height = image.naturalHeight || image.height;
-                if (!width || !height) {
-                    reject(new Error("empty"));
-                    return;
+    return promiseWithTimeout(
+        new Promise<string>((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => {
+                try {
+                    const width = image.naturalWidth || image.width;
+                    const height = image.naturalHeight || image.height;
+                    if (!width || !height) {
+                        reject(new Error("empty"));
+                        return;
+                    }
+                    // 超大图 toDataURL("image/png") 可能卡主线程数分钟；优先 jpeg 并限制边长。
+                    const maxEdge = 2048;
+                    const scale = Math.min(1, maxEdge / Math.max(width, height));
+                    const targetW = Math.max(1, Math.round(width * scale));
+                    const targetH = Math.max(1, Math.round(height * scale));
+                    const canvas = document.createElement("canvas");
+                    canvas.width = targetW;
+                    canvas.height = targetH;
+                    const ctx = canvas.getContext("2d");
+                    if (!ctx) {
+                        reject(new Error("canvas"));
+                        return;
+                    }
+                    ctx.drawImage(image, 0, 0, targetW, targetH);
+                    resolve(canvas.toDataURL("image/jpeg", 0.92));
+                } catch (error) {
+                    reject(error);
                 }
-                const canvas = document.createElement("canvas");
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext("2d");
-                if (!ctx) {
-                    reject(new Error("canvas"));
-                    return;
-                }
-                ctx.drawImage(image, 0, 0);
-                resolve(canvas.toDataURL("image/png"));
-            } catch (error) {
-                reject(error);
-            }
-        };
-        image.onerror = () => reject(new Error("decode"));
-        image.src = src;
-    });
+            };
+            image.onerror = () => reject(new Error("decode"));
+            image.src = src;
+        }),
+        12_000,
+        "paintImageDataUrl",
+    );
 }
 
 async function ensureLocalLibraryAccess() {
