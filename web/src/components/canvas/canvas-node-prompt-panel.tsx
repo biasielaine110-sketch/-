@@ -8,9 +8,8 @@ import { ModelPicker } from "@/components/model-picker";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { defaultConfig, resolveModelForCapability, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
-import { resolveH3OptimizeSystemPrompt, resolveNodePromptField } from "@/lib/canvas/h3-prompt-optimize";
-import { resolveViolationOptimizeSystemPrompt } from "@/lib/canvas/violation-prompt-optimize";
-import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
+import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
+import { resolveH3OptimizeSystemPrompt } from "@/lib/canvas/h3-prompt-optimize";
 import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatDuration } from "@/lib/image-utils";
@@ -96,13 +95,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
 
-    // 「h3 提示词优化」的 instruction：技能库「转Minih3-视频提示词」优先，没装才回落词库。
-    // 图片 / 视频节点的**放大编辑弹窗**里也要有这颗按钮，所以两条入口共用这一份解析结果。
+    // Inline text-mode 「优化」 still uses the H3 instruction (skill → library fallback).
     const h3PromptSource = useMemo(() => resolveH3OptimizeSystemPrompt(skillPacks, textPrompts), [skillPacks, textPrompts]);
-    // 「违规优化」的 instruction：只认词库那条「--------------提示词---违规优化-------------」，
-    // 用户没建时用内置兜底（用户 2026-11-11 第 01 条）。
-    const violationPromptSource = useMemo(() => resolveViolationOptimizeSystemPrompt(textPrompts), [textPrompts]);
-    const h3TextConfig = useMemo(() => buildGenerationConfig(globalConfig, node, "text"), [globalConfig, node]);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
@@ -145,92 +139,39 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
 
     const updatePrompt = (value: string) => {
         setPrompt(value);
+        if (node.type === CanvasNodeType.Text) {
+            onConfigChange(node.id, buildTextNodeBodyPatch(value));
+            onContentChange?.(node.id, value);
+            return;
+        }
         if (isEditingExistingContent) onConfigChange(node.id, { composerContent: value });
         else onPromptChange(node.id, value);
     };
 
-    /**
-     * 放大编辑弹窗里的「h3 提示词优化」配置。
-     *
-     * `job` + `applyOptimized` 是关键：请求跑在 `h3-optimize-runner` 的**后台队列**里，
-     * 弹窗关掉以后仍然按 `field` 把结果写回这个节点（`updatePrompt` 同时会更新面板的本地 state），
-     * 所以用户不用盯着弹窗等。
-     */
-    const h3OptimizeOption =
-        mode === "image" || mode === "video"
-            ? {
-                  config: h3TextConfig,
-                  systemPrompt: h3PromptSource.text,
-                  sourceTitle: h3PromptSource.title,
-                  fromSkill: h3PromptSource.source === "skill",
-                  job: { id: node.id, title: String(node.title || node.id), field: resolveNodePromptField(node) },
-                  applyOptimized: updatePrompt,
-              }
-            : null;
-
-    /**
-     * 放大编辑弹窗里的「违规优化」配置。
-     *
-     * 与 h3 那条同构（同样靠 `job` + `applyOptimized` 在关窗后写回），差别只有两个：
-     * instruction 来自**词库**而不是技能，模型**不给选**（恒跟偏好里的文本模型）。
-     */
-    const violationOptimizeOption =
-        mode === "image" || mode === "video"
-            ? {
-                  config: h3TextConfig,
-                  systemPrompt: violationPromptSource.text,
-                  sourceTitle: violationPromptSource.title,
-                  fromLibrary: violationPromptSource.fromLibrary,
-                  job: { id: node.id, title: String(node.title || node.id), field: resolveNodePromptField(node) },
-                  applyOptimized: updatePrompt,
-              }
-            : null;
-
-    /**
-     * 放大编辑弹窗里的「编辑提示词」配置（用户 2026-11-11 第 01 条）。
-     *
-     * 模型**恒跟偏好里的文本模型**：`h3TextConfig.model` 是按 capability=text 解析的，
-     * 但节点自己存过 `metadata.model`（生图 / 生视频模型）时可能把它顶掉，所以这里
-     * 显式把 `model` 覆回 `textModel` —— 用户点名的就是「跟着偏好里的模型」。
-     *
-     * 指令不在这里：内置在 `lib/canvas/edit-prompt.ts`（弹窗里直接用）。
-     */
-    const promptEditModel = String(h3TextConfig.textModel || h3TextConfig.model || "").trim();
-    const promptEditOption =
-        mode === "image" || mode === "video"
-            ? {
-                  config: { ...h3TextConfig, model: promptEditModel || h3TextConfig.model },
-                  modelName: promptEditModel,
-                  job: { id: node.id, title: String(node.title || node.id), field: resolveNodePromptField(node) },
-                  applyOptimized: updatePrompt,
-              }
-            : null;
-
-    /**
-     * 放大编辑弹窗里的「长安异闻录格式」配置（用户 2026-11-23）。
-     *
-     * 与「编辑提示词」同构：模型恒跟偏好里的文本模型（`model` 显式覆回 `textModel`，
-     * 防止节点 `metadata.model` 把它顶掉），指令内置在 `lib/canvas/changan-prompt-format.ts`。
-     */
-    const changanFormatOption =
-        mode === "image" || mode === "video"
-            ? {
-                  config: { ...h3TextConfig, model: promptEditModel || h3TextConfig.model },
-                  modelName: promptEditModel,
-                  job: { id: node.id, title: String(node.title || node.id), field: resolveNodePromptField(node) },
-                  applyOptimized: updatePrompt,
-              }
-            : null;
+    // Image / video / text maximize dialog share the same AI command strip.
+    const updatePromptRef = useRef(updatePrompt);
+    updatePromptRef.current = updatePrompt;
+    const optimizeOptions = useMemo(
+        () =>
+            buildCanvasTextEditOptimizeOptions({
+                node,
+                globalConfig,
+                skillPacks,
+                textPrompts,
+                applyOptimized: (text) => updatePromptRef.current(text),
+            }),
+        [globalConfig, node, skillPacks, textPrompts],
+    );
 
     const textEdit = useCanvasTextEditDialog({
         value: prompt,
         onChange: updatePrompt,
         title: t("canvas.promptPanel.editorTitle"),
         placeholder: promptPlaceholder,
-        h3Optimize: h3OptimizeOption,
-        violationOptimize: violationOptimizeOption,
-        promptEdit: promptEditOption,
-        changanFormat: changanFormatOption,
+        h3Optimize: optimizeOptions.h3Optimize,
+        violationOptimize: optimizeOptions.violationOptimize,
+        promptEdit: optimizeOptions.promptEdit,
+        changanFormat: optimizeOptions.changanFormat,
     });
 
     const activeReferences = mentionReferences.filter((reference) => reference.active && reference.nodeId !== node.id);

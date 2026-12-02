@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { saveAs } from "file-saver";
@@ -193,6 +193,7 @@ import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { DirectorPanel } from "@/components/canvas/director-panel";
 import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
 import { buildNodeMentionReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
@@ -3527,7 +3528,8 @@ function AtelierCanvasPage() {
             historyPausedRef.current = true;
             nodeDraggingRef.current = true;
             setHoveredNodeId(null);
-            setIsNodeDragging(true);
+            // Do NOT setIsNodeDragging(true) yet — a plain click would flip it true→false and
+            // re-render every visible node (suppressHover / toolbar). Promote only after move.
         },
         [selectNodeByEvent],
     );
@@ -3621,7 +3623,7 @@ function AtelierCanvasPage() {
         dragRef.current.liveActive = false;
         clearNodeDragPaintSession(dragRef.current.paintSession);
         dragRef.current.paintSession = null;
-        setIsNodeDragging(false);
+        setIsNodeDragging((was) => (was ? false : was));
         setDropTargetGroupId(null);
         if (dragRef.current.hasMoved && clientX != null && clientY != null && (!wasAltCopy || copySpawned)) {
             const movedIds = new Set(initialPositions.map((item) => item.id));
@@ -3657,13 +3659,16 @@ function AtelierCanvasPage() {
         if (wasClick && clickedNodeId) {
             const clickedNode = nodesRef.current.find((node) => node.id === clickedNodeId);
             const clickedDefinition = clickedNode ? getNodeDefinition(clickedNode.type) : undefined;
-            if (clickedDefinition?.hidePanel) {
-                // Clicking a display-only plugin node selects it without opening a lower panel.
-                setDialogNodeId((current) => (current === clickedNodeId ? current : null));
-            } else if (clickedNode?.type !== CanvasNodeType.Group) {
-                setDialogNodeId(clickedNodeId);
-                setDismissedGeneratingNodeIds((prev) => (prev.has(clickedNodeId) ? new Set([...prev].filter((id) => id !== clickedNodeId)) : prev));
-            }
+            // Defer panel mount so selection chrome paints first (video nodes are especially heavy).
+            startTransition(() => {
+                if (clickedDefinition?.hidePanel) {
+                    // Clicking a display-only plugin node selects it without opening a lower panel.
+                    setDialogNodeId((current) => (current === clickedNodeId ? current : null));
+                } else if (clickedNode?.type !== CanvasNodeType.Group) {
+                    setDialogNodeId(clickedNodeId);
+                    setDismissedGeneratingNodeIds((prev) => (prev.has(clickedNodeId) ? new Set([...prev].filter((id) => id !== clickedNodeId)) : prev));
+                }
+            });
         }
     }, []);
 
@@ -3676,7 +3681,10 @@ function AtelierCanvasPage() {
                 const dx = (event.clientX - dragRef.current.startX) / currentViewport.k;
                 const dy = (event.clientY - dragRef.current.startY) / currentViewport.k;
                 if (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3) {
-                    dragRef.current.hasMoved = true;
+                    if (!dragRef.current.hasMoved) {
+                        dragRef.current.hasMoved = true;
+                        setIsNodeDragging(true);
+                    }
                 }
 
                 // Alt+drag: keep originals still until the copy is spawned past the move threshold.
@@ -4765,6 +4773,29 @@ function AtelierCanvasPage() {
     const handleNodeContentChange = useCallback((nodeId: string, content: string) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, content } } : node)));
     }, []);
+
+    /** Text double-click dialog / AI optimize: keep content + composer/prompt in lockstep. */
+    const syncTextNodeBody = useCallback((nodeId: string, text: string) => {
+        const patch = buildTextNodeBodyPatch(text);
+        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...patch } } : node)));
+        nodesRef.current = nodesRef.current.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...patch } } : node));
+    }, []);
+    const syncTextNodeBodyRef = useRef(syncTextNodeBody);
+    syncTextNodeBodyRef.current = syncTextNodeBody;
+
+    const textEditOptimizeOptions = useMemo(() => {
+        if (!textEditNode || textEditNode.type !== CanvasNodeType.Text) {
+            return { h3Optimize: null, violationOptimize: null, promptEdit: null, changanFormat: null };
+        }
+        const nodeId = textEditNode.id;
+        return buildCanvasTextEditOptimizeOptions({
+            node: textEditNode,
+            globalConfig: effectiveConfig,
+            skillPacks: chatSkillPacks,
+            textPrompts: effectiveConfig.textPrompts,
+            applyOptimized: (text) => syncTextNodeBodyRef.current(nodeId, text),
+        });
+    }, [chatSkillPacks, effectiveConfig, textEditNode]);
 
     const handleNodeTitleChange = useCallback((nodeId: string, title: string) => {
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, title } : node)));
@@ -8095,6 +8126,8 @@ function AtelierCanvasPage() {
         if (nodeDraggingRef.current) return;
         setHoveredNodeId((current) => (current === nodeId ? null : current));
     }, []);
+    /** Stable getter — avoid `suppressHover={isNodeDragging}` re-rendering every video node on click. */
+    const getNodeHoverSuppressed = useCallback(() => nodeDraggingRef.current, []);
     const handleNodeViewImage = useCallback((node: CanvasNodeData, imageId?: string) => {
         setPreviewNodeId(node.id);
         setPreviewImageId(imageId || null);
@@ -8266,10 +8299,15 @@ function AtelierCanvasPage() {
      */
     const handleH3OptimizeApply = useCallback(
         (target: H3OptimizeTarget, text: string) => {
+            const node = nodesRef.current.find((item) => item.id === target.id);
+            if (node?.type === CanvasNodeType.Text) {
+                syncTextNodeBody(target.id, text);
+                return;
+            }
             if (target.field === "composerContent") handleConfigNodeChange(target.id, { composerContent: text, promptSyncAt: Date.now() });
             else handleConfigNodeChange(target.id, { prompt: text, promptSyncAt: Date.now() });
         },
-        [handleConfigNodeChange],
+        [handleConfigNodeChange, syncTextNodeBody],
     );
 
     /**
@@ -14222,7 +14260,7 @@ function AtelierCanvasPage() {
                             showPanel={!isNodeResizing && !selectionBox && !getNodeDefinition(node.type)?.hidePanel && (dialogNodeId === node.id || (isNodeGenerating(node.id) && !dismissedGeneratingNodeIds.has(node.id)))}
                             groupChildCount={groupChildCountById.get(node.id) || 0}
                             isGroupDropTarget={dropTargetGroupId === node.id}
-                            suppressHover={isNodeDragging}
+                            getSuppressHover={getNodeHoverSuppressed}
                             batchExpanded={expandedImageNodeIds.has(node.id)}
                             showImageInfo={showImageInfo}
                             mentionReferences={getMentionReferences(node.id)}
@@ -14542,10 +14580,14 @@ function AtelierCanvasPage() {
                         if (!textEditNode) return;
                         handleFontSizeChange(textEditNode.id, fontSize);
                     }}
+                    h3Optimize={textEditOptimizeOptions.h3Optimize}
+                    violationOptimize={textEditOptimizeOptions.violationOptimize}
+                    promptEdit={textEditOptimizeOptions.promptEdit}
+                    changanFormat={textEditOptimizeOptions.changanFormat}
                     onClose={() => setTextEditNodeId(null)}
                     onSave={(content) => {
                         if (!textEditNode) return;
-                        handleNodeContentChange(textEditNode.id, content);
+                        syncTextNodeBody(textEditNode.id, content);
                     }}
                 />
 
