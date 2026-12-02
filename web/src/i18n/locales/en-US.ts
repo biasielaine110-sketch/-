@@ -39,6 +39,7 @@ export default {
         downloadFailed: "Download failed",
         downloadPreparing: "Reading the file, please wait…",
         downloadProgress: "Reading the file {{percent}}%",
+        downloadOpenedRemoteLink: "This clip can't be fetched in-page (CORS). Opened the link in a new tab — right-click and Save As",
         upload: "Upload",
         requestCanceled: "Request canceled",
         durationMinutes: "{{minutes}}m {{seconds}}s",

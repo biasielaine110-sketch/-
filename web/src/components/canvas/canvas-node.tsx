@@ -17,13 +17,13 @@ import {
     subscribeNativeVideoQueue,
 } from "@/lib/canvas/native-video-job-queue";
 import { describeVideoContainer, describeVideoSummary, readVideoContainer } from "@/lib/media-container";
-import { getMediaBlob, refreshMediaUrl, resolveMediaUrl } from "@/services/file-storage";
+import { getMediaBlob, refreshMediaUrl, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { isLocalNetworkUrl } from "@/lib/api-proxy";
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { awaitLoopbackReachability, canUseLocalNetworkDirectly, localNetworkIsRelayed, subscribeLoopbackReachability } from "@/lib/local-network-access";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { needsMediaRecovery } from "@/lib/canvas/media-recovery";
-import { resolveBlobSource, saveBlobAs } from "@/lib/fs/save-blob";
+import { resolveBlobSource, saveBlobAs, triggerRemoteUrlDownload } from "@/lib/fs/save-blob";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasChatContent } from "./canvas-chat-content";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
@@ -1409,6 +1409,17 @@ function takeRelayHintSlot(): boolean {
     }
 }
 
+/** 播放器后台把「只有远程 URL、没有 storageKey」的成片补进本地库后通知画布。 */
+export const CANVAS_VIDEO_STORAGE_HEALED_EVENT = "canvas:video-storage-healed";
+
+export type CanvasVideoStorageHealedDetail = {
+    memoryKey: string;
+    storageKey: string;
+    content: string;
+    bytes: number;
+    mimeType: string;
+};
+
 function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, memoryKey: memoryKeyProp }: { src: string; posterSrc?: string; storageKey?: string; mimeType?: string; model?: string; memoryKey?: string }) {
     const { t } = useTranslation();
     const { message } = App.useApp();
@@ -1416,6 +1427,14 @@ function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, me
     // Prefer the caller's stable id (node/image id): src/storageKey can be filled in async
     // after a drop, which would otherwise split one video's memory across two keys.
     const memoryKey = memoryKeyProp || storageKey || src;
+    /**
+     * 生成时若 CDN 无 CORS、代理一时取不到字节，节点会以「远程 URL + 空 storageKey」落成。
+     * 播放器挂载后再试一次入库：成功则本会话下载走本地副本，并广播事件让画布写回 metadata。
+     */
+    const [healedStorageKey, setHealedStorageKey] = useState(String(storageKey || "").trim());
+    useEffect(() => {
+        setHealedStorageKey(String(storageKey || "").trim());
+    }, [storageKey]);
     const [activated, setActivated] = useState(false);
     const [playing, setPlaying] = useState(false);
     /**
@@ -1494,7 +1513,7 @@ function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, me
      */
     const localBlobKeyRef = useRef<string>("");
     useEffect(() => {
-        const key = String(storageKey || "").trim();
+        const key = String(healedStorageKey || storageKey || "").trim();
         if (!key) return;
         localBlobKeyRef.current = key;
         let cancelled = false;
@@ -1510,7 +1529,43 @@ function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, me
         return () => {
             cancelled = true;
         };
-    }, [storageKey]);
+    }, [healedStorageKey, storageKey]);
+
+    /** 无 storageKey 的远程成片：后台再试一次入库，修好本会话下载，并通知画布写回。 */
+    useEffect(() => {
+        if (String(storageKey || "").trim()) return;
+        const remote = String(src || "").trim();
+        if (!/^https?:\/\//i.test(remote) || /^blob:/i.test(remote)) return;
+        let cancelled = false;
+        const timer = window.setTimeout(() => {
+            void uploadMediaFile(remote, "video")
+                .then((uploaded) => {
+                    if (cancelled || !uploaded.storageKey) return;
+                    setHealedStorageKey(uploaded.storageKey);
+                    if (uploaded.url?.startsWith("blob:")) {
+                        setPlayableSrc((prev) => (prev === uploaded.url ? prev : uploaded.url));
+                    }
+                    window.dispatchEvent(
+                        new CustomEvent<CanvasVideoStorageHealedDetail>(CANVAS_VIDEO_STORAGE_HEALED_EVENT, {
+                            detail: {
+                                memoryKey,
+                                storageKey: uploaded.storageKey,
+                                content: uploaded.url,
+                                bytes: uploaded.bytes,
+                                mimeType: uploaded.mimeType || mimeType || "video/mp4",
+                            },
+                        }),
+                    );
+                })
+                .catch((error) => {
+                    console.warn("[canvas-video] 后台补落本地库失败（播放不受影响）", error);
+                });
+        }, 800);
+        return () => {
+            cancelled = true;
+            window.clearTimeout(timer);
+        };
+    }, [src, storageKey, memoryKey, mimeType]);
 
     /**
      * 🔴 首帧别急着掉进中继（2026-11-28 第五次报障「以前一点就放，现在要读秒」）。
@@ -1852,7 +1907,8 @@ function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, me
         try {
             // Prefer the stored bytes: they are the ones on screen, need no network and cannot be
             // refused by CORS. Only re-fetch the source URL when the stored blob is gone.
-            const stored = storageKey ? await getMediaBlob(storageKey).catch(() => null) : null;
+            const effectiveKey = String(healedStorageKey || storageKey || "").trim();
+            const stored = effectiveKey ? await getMediaBlob(effectiveKey).catch(() => null) : null;
             // 远程直链过期 / `blob:` 被回收时，`resolveBlobSource` 里还有一次「本地副本」兜底
             // （同一套顺序见 `lib/fs/save-blob.ts`），所以这里把 storageKey 一并带下去。
             /**
@@ -1875,28 +1931,40 @@ function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, me
                 playableSrc,
                 src,
             ].filter(Boolean))];
+            const remoteFallback = sourceCandidates.find((item) => /^https?:\/\//i.test(item) && !item.startsWith("data:")) || "";
             let blob = stored && stored.size > 0 ? stored : null;
             let lastError: unknown;
             if (!blob) {
                 for (const candidate of sourceCandidates) {
                     try {
-                        blob = await resolveBlobSource(candidate, { storageKey, model, onProgress });
+                        blob = await resolveBlobSource(candidate, { storageKey: effectiveKey, model, onProgress });
                         if (blob?.size) break;
                     } catch (error) {
                         lastError = error;
                     }
                 }
             }
-            if (!blob?.size) throw lastError instanceof Error ? lastError : new Error("no media bytes");
+            if (!blob?.size) {
+                // fetch 全灭但直链还在：用浏览器打开/另存为，别只丢一句 CORS 报错。
+                const extension = videoExtension(mimeType);
+                const fileName = `canvas-video.${extension}`;
+                if (remoteFallback && triggerRemoteUrlDownload(remoteFallback, fileName)) {
+                    message.warning(t("common.downloadOpenedRemoteLink"));
+                    return;
+                }
+                throw lastError instanceof Error ? lastError : new Error("no media bytes");
+            }
             // Name the file after the real container. Calling WebM bytes ".mp4" is not cosmetic:
             // save-blob re-types the blob to match the extension, so the file would not play.
             // The blob's own type is frequently the generic "application/octet-stream" (ComfyUI
             // /view and several proxies reply that way), so fall back to the recorded mimeType.
             const fromBlob = videoExtension(blob.type);
             const extension = fromBlob !== "mp4" ? fromBlob : videoExtension(mimeType);
-            const result = await saveBlobAs(blob, `canvas-video.${extension}`);
+            const result = await saveBlobAs(blob, `canvas-video.${extension}`, { fallbackRemoteUrl: remoteFallback });
             if (result.method === "draft") {
                 message.success(t("canvas.draft.savedToFolder", { name: result.fileName, folder: result.folderName || "" }));
+            } else if (result.method === "link") {
+                message.warning(t("common.downloadOpenedRemoteLink"));
             }
         } catch (error) {
             // Swallowing this is what made the button look dead: a CORS-blocked remote video, a

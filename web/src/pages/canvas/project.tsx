@@ -132,6 +132,7 @@ import { CanvasH3OptimizeProgress } from "@/components/canvas/canvas-h3-optimize
 import type { ImageToolHandlers } from "@/components/canvas/canvas-image-toolbar-tools";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { saveBlobAs } from "@/lib/fs/save-blob";
+import { CANVAS_VIDEO_STORAGE_HEALED_EVENT, type CanvasVideoStorageHealedDetail } from "@/components/canvas/canvas-node";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { PanoramaCapturePayload } from "@/components/canvas/canvas-node-panorama-dialog";
 
@@ -1254,6 +1255,54 @@ function AtelierCanvasPage() {
         if (!projectLoaded || historyPausedRef.current) return;
         updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
     }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
+
+    /**
+     * 播放器后台把「只有远程 URL」的成片补进 IndexedDB 后，把 storageKey 写回节点，
+     * 避免刷新后又变回「能播不能下」。memoryKey = nodeId 或 `nodeId:imageId`。
+     */
+    useEffect(() => {
+        const onHealed = (event: Event) => {
+            const detail = (event as CustomEvent<CanvasVideoStorageHealedDetail>).detail;
+            if (!detail?.memoryKey || !detail.storageKey) return;
+            const [nodeId, imageId] = detail.memoryKey.split(":");
+            if (!nodeId) return;
+            setNodes((prev) => {
+                let changed = false;
+                const next = prev.map((node) => {
+                    if (node.id !== nodeId) return node;
+                    if (imageId && imageId !== "primary") {
+                        const images = (node.metadata?.images || []).map((image) => {
+                            if (image.id !== imageId || image.storageKey === detail.storageKey) return image;
+                            changed = true;
+                            return {
+                                ...image,
+                                storageKey: detail.storageKey,
+                                content: detail.content || image.content,
+                                bytes: detail.bytes || image.bytes,
+                                mimeType: detail.mimeType || image.mimeType,
+                            };
+                        });
+                        return changed ? { ...node, metadata: { ...node.metadata, images } } : node;
+                    }
+                    if (node.metadata?.storageKey === detail.storageKey) return node;
+                    changed = true;
+                    return {
+                        ...node,
+                        metadata: {
+                            ...node.metadata,
+                            storageKey: detail.storageKey,
+                            content: detail.content || node.metadata?.content,
+                            bytes: detail.bytes || node.metadata?.bytes,
+                            mimeType: detail.mimeType || node.metadata?.mimeType,
+                        },
+                    };
+                });
+                return changed ? next : prev;
+            });
+        };
+        window.addEventListener(CANVAS_VIDEO_STORAGE_HEALED_EVENT, onHealed);
+        return () => window.removeEventListener(CANVAS_VIDEO_STORAGE_HEALED_EVENT, onHealed);
+    }, [setNodes]);
 
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
@@ -4763,14 +4812,18 @@ function AtelierCanvasPage() {
                 const primaryImageKey = node.metadata.primaryImageId
                     ? node.metadata.images?.find((image) => image.id === node.metadata?.primaryImageId)?.storageKey
                     : undefined;
-                const result = await saveBlobAs(node.metadata.content, `canvas-${node.type}-${node.id}.${extension}`, {
+                const contentUrl = String(node.metadata.content || "").trim();
+                const result = await saveBlobAs(contentUrl, `canvas-${node.type}-${node.id}.${extension}`, {
                     projectId,
                     storageKey: primaryImageKey || node.metadata.storageKey,
                     // 存量本机网关成片（`127.0.0.1:17800/v1/files/x.mp4`）靠它找回公开地址再取一次。
                     model: node.metadata.model,
+                    fallbackRemoteUrl: /^https?:\/\//i.test(contentUrl) ? contentUrl : undefined,
                 });
                 if (result.method === "draft") {
                     message.success(t("canvas.draft.savedToFolder", { name: result.fileName, folder: result.folderName || "" }));
+                } else if (result.method === "link") {
+                    message.warning(t("common.downloadOpenedRemoteLink"));
                 }
                 // 默认是浏览器下载（落到浏览器默认下载目录），浏览器自己会弹下载条，这里不再多弹提示。
             } catch (error) {

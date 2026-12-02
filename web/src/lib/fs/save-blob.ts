@@ -30,6 +30,11 @@ export type SaveBlobOptions = {
      */
     onProgress?: (percent: number | null) => void;
     /**
+     * `source` 是 `blob:` / 已失效地址时，仍可用这条公网 https 直链做「打开链接」兜底。
+     * 常见于：节点 `content` 已 scrub 成空 / 死 blob，但历史里还留着生成时的 CDN URL。
+     */
+    fallbackRemoteUrl?: string | null;
+    /**
      * 显式要求「写进绑定的草稿文件夹」而不是走浏览器下载。
      *
      * 🔴 默认 **false**（用户 2026-11-24：「点击下载的图片和视频等，默认存放在跟浏览器的下载路径下」）：
@@ -42,7 +47,9 @@ export type SaveBlobOptions = {
 
 export type SaveBlobResult =
     | { method: "draft"; fileName: string; folderName?: string }
-    | { method: "download"; fileName: string };
+    | { method: "download"; fileName: string }
+    /** fetch 被 CORS / 代理拦住时，改用浏览器导航打开远程直链（用户可另存为）。 */
+    | { method: "link"; fileName: string; url: string };
 
 /**
  * Turn a url/blob into bytes. A cross-origin media URL that a <video>/<img> renders happily still
@@ -241,45 +248,94 @@ export function resolveCanvasProjectIdFromLocation() {
 }
 
 /**
+ * fetch 被 CORS 拦住时的最后一跳：用 `<a download>` / 新标签打开远程直链。
+ *
+ * 跨域时浏览器可能忽略 `download` 属性、改成导航打开 —— 总比「按钮点了只报错」强：
+ * 用户至少能在新页右键另存为。`<video>` 能播说明直链对导航仍有效。
+ */
+export function triggerRemoteUrlDownload(url: string, suggestedName: string): boolean {
+    const href = String(url || "").trim();
+    if (!/^https?:\/\//i.test(href)) return false;
+    try {
+        const anchor = document.createElement("a");
+        anchor.href = href;
+        anchor.download = suggestedName.trim() || "download.bin";
+        anchor.rel = "noopener noreferrer";
+        anchor.target = "_blank";
+        anchor.style.display = "none";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        return true;
+    } catch {
+        try {
+            window.open(href, "_blank", "noopener,noreferrer");
+            return true;
+        } catch {
+            return false;
+        }
+    }
+}
+
+function pickRemoteHttpUrl(...candidates: Array<string | null | undefined>) {
+    for (const value of candidates) {
+        const href = String(value || "").trim();
+        if (/^https?:\/\//i.test(href) && !/^blob:/i.test(href) && !href.startsWith("data:")) return href;
+    }
+    return "";
+}
+
+/**
  * Save a blob/url.
  *
  * 🔴 默认走**浏览器下载**（落到浏览器的默认下载目录，与用户点网页里任何「下载」一致）；
  * 只有显式传 `preferDraftFolder: true` 时才尝试写进绑定的草稿文件夹（写作失败再回落浏览器下载）。
+ *
+ * 取字节失败且手里还有公网 https 直链时，退回 `triggerRemoteUrlDownload`，避免「能播不能下」
+ * 只能干瞪眼（通联 / TOS / COS 成片桶常无 ACAO，`<video>` 能播、`fetch` 必挂）。
  */
 export async function saveBlobAs(source: Blob | string, suggestedName: string, options?: SaveBlobOptions): Promise<SaveBlobResult> {
     const fileName = suggestedName.trim() || "download.bin";
-    let blob = await resolveBlobSource(source, { storageKey: options?.storageKey, model: options?.model });
-    // file-saver falls back to inferring the name from the URL when a Blob has an empty or
-    // generic ("application/octet-stream") type; a blob: URL has no path, so downloads lose
-    // their extension (e.g. "canvas-video" instead of "canvas-video.mp4"). Upstream servers
-    // (ComfyUI /view, proxies) also often reply with application/octet-stream for real
-    // media, which Windows then mislabels. Rebuild the blob with the correct MIME whenever
-    // the filename extension maps to a known type that differs from the blob's own type.
-    const extMatch = /\.[a-z0-9]{1,5}$/i.exec(fileName);
-    if (extMatch) {
-        const ext = extMatch[0].slice(1).toLowerCase();
-        const expected = MIME_BY_EXT[ext];
-        const normalizedCurrent = (blob.type || "").split(";")[0].trim().toLowerCase();
-        if (expected && normalizedCurrent !== expected.toLowerCase()) {
-            blob = new Blob([blob], { type: expected });
-        } else if (!blob.type) {
-            // Unknown extension: still ensure a non-empty type so file-saver keeps the name.
-            blob = new Blob([blob], { type: "application/octet-stream" });
+    try {
+        let blob = await resolveBlobSource(source, { storageKey: options?.storageKey, model: options?.model, onProgress: options?.onProgress });
+        // file-saver falls back to inferring the name from the URL when a Blob has an empty or
+        // generic ("application/octet-stream") type; a blob: URL has no path, so downloads lose
+        // their extension (e.g. "canvas-video" instead of "canvas-video.mp4"). Upstream servers
+        // (ComfyUI /view, proxies) also often reply with application/octet-stream for real
+        // media, which Windows then mislabels. Rebuild the blob with the correct MIME whenever
+        // the filename extension maps to a known type that differs from the blob's own type.
+        const extMatch = /\.[a-z0-9]{1,5}$/i.exec(fileName);
+        if (extMatch) {
+            const ext = extMatch[0].slice(1).toLowerCase();
+            const expected = MIME_BY_EXT[ext];
+            const normalizedCurrent = (blob.type || "").split(";")[0].trim().toLowerCase();
+            if (expected && normalizedCurrent !== expected.toLowerCase()) {
+                blob = new Blob([blob], { type: expected });
+            } else if (!blob.type) {
+                // Unknown extension: still ensure a non-empty type so file-saver keeps the name.
+                blob = new Blob([blob], { type: "application/octet-stream" });
+            }
         }
-    }
-    const projectId = options?.projectId || resolveCanvasProjectIdFromLocation();
+        const projectId = options?.projectId || resolveCanvasProjectIdFromLocation();
 
-    if (options?.preferDraftFolder && projectId && supportsFileSystemAccess()) {
-        try {
-            const saved = await writeBlobToDraftDirectory(projectId, fileName, blob);
-            if (saved) return { method: "draft", fileName: saved.fileName, folderName: saved.folderName };
-        } catch (error) {
-            console.warn("draft folder save failed", error);
+        if (options?.preferDraftFolder && projectId && supportsFileSystemAccess()) {
+            try {
+                const saved = await writeBlobToDraftDirectory(projectId, fileName, blob);
+                if (saved) return { method: "draft", fileName: saved.fileName, folderName: saved.folderName };
+            } catch (error) {
+                console.warn("draft folder save failed", error);
+            }
         }
-    }
 
-    saveAs(blob, fileName);
-    return { method: "download", fileName };
+        saveAs(blob, fileName);
+        return { method: "download", fileName };
+    } catch (error) {
+        const remote = pickRemoteHttpUrl(typeof source === "string" ? source : "", options?.fallbackRemoteUrl);
+        if (remote && triggerRemoteUrlDownload(remote, fileName)) {
+            return { method: "link", fileName, url: remote };
+        }
+        throw error;
+    }
 }
 
 const MIME_BY_EXT: Record<string, string> = {

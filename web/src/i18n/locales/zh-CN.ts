@@ -39,6 +39,7 @@ export default {
         downloadFailed: "下载失败",
         downloadPreparing: "正在读取文件，稍候…",
         downloadProgress: "正在读取文件 {{percent}}%",
+        downloadOpenedRemoteLink: "网页无法直接抓取该成片（跨域），已在新标签打开链接，请右键另存为",
         upload: "上传",
         requestCanceled: "请求已取消",
         durationMinutes: "{{minutes}}分{{seconds}}秒",
