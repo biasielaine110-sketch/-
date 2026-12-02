@@ -112,17 +112,28 @@ export function pickOneClickModel(channels: OneClickChannelLike[], seek: OneClic
     if (!names.length) return null;
     const hints = (seek.channelHints || []).map(normalize).filter(Boolean);
     const usable = (channels || []).filter((channel) => channel && Array.isArray(channel.models) && isChannelOpen(channel));
-    type Candidate = { target: OneClickModelTarget; channelByHint: boolean; capabilityHit: boolean; nameRank: number; hintRank: number };
+    type Candidate = {
+        target: OneClickModelTarget;
+        channelExact: boolean;
+        channelByHint: boolean;
+        capabilityHit: boolean;
+        nameRank: number;
+        hintRank: number;
+    };
     const candidates: Candidate[] = [];
     for (const channel of usable) {
         const channelName = normalize(channel.name || "");
-        const hintRank = hints.findIndex((hint) => channelName.includes(hint));
+        // Exact channel name beats fuzzy includes — otherwise hint "api" also matches "toapis".
+        const exactHintRank = hints.findIndex((hint) => channelName === hint);
+        const fuzzyHintRank = hints.findIndex((hint) => channelName.includes(hint));
+        const hintRank = exactHintRank >= 0 ? exactHintRank : fuzzyHintRank;
         for (const model of channel.models) {
             if (!model || !isModelOpen(model)) continue;
             const nameRank = names.findIndex((wanted) => modelNameScore(model.name || "", wanted) > 0);
             if (nameRank < 0) continue;
             candidates.push({
                 target: { channelId: channel.id, channelName: channel.name, modelName: model.name },
+                channelExact: exactHintRank >= 0,
                 channelByHint: hintRank >= 0,
                 capabilityHit: seek.capability ? model.capability === seek.capability : true,
                 nameRank,
@@ -133,6 +144,7 @@ export function pickOneClickModel(channels: OneClickChannelLike[], seek: OneClic
     if (!candidates.length) return null;
     candidates.sort(
         (left, right) =>
+            Number(right.channelExact) - Number(left.channelExact) ||
             Number(right.channelByHint) - Number(left.channelByHint) ||
             Number(right.capabilityHit) - Number(left.capabilityHit) ||
             left.nameRank - right.nameRank ||

@@ -12643,8 +12643,8 @@ function AtelierCanvasPage() {
     );
 
     /**
-     * 反推的**默认**文本模型：`gemini-3.8-flash`（toapis 渠道）—— 用户 2026-11-09 口径
-     * 「执行反推命令时默认选它」；2026-11-12 第 05 条起节点窗口里可以换，但默认仍是它。
+     * 反推的**默认**文本模型：`gemini-3.8-flash（API）`—— 用户 2026-12-03 口径
+     * （选择器里显示为 `gemini-3.8-flash（API）`）；找不到再回落 toapis / 任意同名模型。
      *
      * 走 `pickOneClickModel` 而不是直接拼 `encodeChannelModel`：渠道可能改名、模型可能挂在别的渠道上，
      * 按「模型名 + 渠道名提示」找比写死 id 稳（和「一键视频」挑模型同一套口径）。
@@ -12655,7 +12655,11 @@ function AtelierCanvasPage() {
      * 显示「实际会用的那个」而不是留一行「默认」，用户一眼能确认。
      */
     const reverseVideoModel = useMemo(() => {
-        const target = pickOneClickModel(effectiveConfig.channels, { names: ["gemini-3.8-flash"], channelHints: ["toapis"], capability: "text" });
+        const target = pickOneClickModel(effectiveConfig.channels, {
+            names: ["gemini-3.8-flash"],
+            channelHints: ["api", "toapis"],
+            capability: "text",
+        });
         return target ? encodeChannelModel(target.channelId, target.modelName) : "";
     }, [effectiveConfig.channels]);
 

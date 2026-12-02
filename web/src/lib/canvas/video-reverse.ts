@@ -102,7 +102,7 @@ export function readReverseVideoSkill(metadata: { reverseVideoSkill?: string | n
  * 有效性由 `ModelPicker` 与 `resolveModelRequestConfig` 去管，这里**不做渠道校验**
  * （纯逻辑模块没有渠道表，硬校验只会把「渠道暂时被禁用」误判成「没选」）。
  *
- * 空串 = 没选过 → 调用方回落内置默认（`gemini-3.8-flash` · toapis），所以老节点行为不变。
+ * 空串 = 没选过 → 调用方回落内置默认（`gemini-3.8-flash（API）`），所以老节点行为不变。
  */
 export function readReverseVideoChatModel(metadata: { reverseVideoChatModel?: string | null } | null | undefined): string {
     return String(metadata?.reverseVideoChatModel || "").trim();
