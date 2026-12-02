@@ -78,8 +78,10 @@ type CanvasNodeProps = {
     groupChildCount?: number;
     isGroupDropTarget?: boolean;
     batchExpanded?: boolean;
-    /** When true, skip hover state (node drag hot path must not re-render neighbors). */
+    /** When true, skip hover state (legacy; prefer getSuppressHover to keep memo stable). */
     suppressHover?: boolean;
+    /** Stable getter for drag-time hover suppression — must not change identity across clicks. */
+    getSuppressHover?: () => boolean;
     onMouseDown: (event: React.MouseEvent, nodeId: string) => void;
     onSelectCapture?: (event: React.MouseEvent, nodeId: string) => void;
     onHoverStart: (nodeId: string) => void;
@@ -184,6 +186,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     isGroupDropTarget = false,
     batchExpanded = false,
     suppressHover = false,
+    getSuppressHover,
     onMouseDown,
     onSelectCapture,
     onHoverStart,
@@ -474,25 +477,27 @@ export const CanvasNode = React.memo(function CanvasNode({
                 // itself scrolls out: the prompt panel (showPanel/isSelected), the expanded
                 // batch strip and content/title editors all OVERFLOW the node box — skipping
                 // would make them vanish while still on screen.
+                // Keep content-visibility while selected (chrome overlays are siblings). Only drop it
+                // when the prompt panel / editors mount — those overflow and need a live subtree.
                 contentVisibility:
                     (data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video || data.type === CanvasNodeType.Audio) &&
-                    !showPanel && !isSelected && !batchExpanded && !isEditingContent && !isEditingTitle
+                    !showPanel && !batchExpanded && !isEditingContent && !isEditingTitle
                         ? "auto"
                         : undefined,
                 containIntrinsicSize:
                     (data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video || data.type === CanvasNodeType.Audio) &&
-                    !showPanel && !isSelected && !batchExpanded && !isEditingContent && !isEditingTitle
+                    !showPanel && !batchExpanded && !isEditingContent && !isEditingTitle
                         ? `${data.width}px ${data.height}px`
                         : undefined,
                 willChange: previewOffset ? "transform" : undefined,
             }}
             onMouseEnter={() => {
-                if (suppressHover) return;
+                if (suppressHover || getSuppressHover?.()) return;
                 setHovered(true);
                 onHoverStart(data.id);
             }}
             onMouseLeave={() => {
-                if (suppressHover) return;
+                if (suppressHover || getSuppressHover?.()) return;
                 setHovered(false);
                 onHoverEnd(data.id);
             }}
@@ -1427,7 +1432,20 @@ export type CanvasVideoStorageHealedDetail = {
     mimeType: string;
 };
 
-function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, memoryKey: memoryKeyProp }: { src: string; posterSrc?: string; storageKey?: string; mimeType?: string; model?: string; memoryKey?: string }) {
+type CanvasNodeVideoPlayerProps = { src: string; posterSrc?: string; storageKey?: string; mimeType?: string; model?: string; memoryKey?: string };
+
+function videoPlayerPropsEqual(prev: CanvasNodeVideoPlayerProps, next: CanvasNodeVideoPlayerProps) {
+    return (
+        prev.src === next.src &&
+        prev.posterSrc === next.posterSrc &&
+        prev.storageKey === next.storageKey &&
+        prev.mimeType === next.mimeType &&
+        prev.model === next.model &&
+        prev.memoryKey === next.memoryKey
+    );
+}
+
+const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, memoryKey: memoryKeyProp }: CanvasNodeVideoPlayerProps) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const videoRef = useRef<HTMLVideoElement>(null);
@@ -2279,7 +2297,7 @@ function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, me
             ) : null}
         </div>
     );
-}
+}, videoPlayerPropsEqual);
 
 function VideoNodeContent({ node, theme, onDeleteBatchImage }: NodeContentRendererProps) {
     const { t } = useTranslation();
