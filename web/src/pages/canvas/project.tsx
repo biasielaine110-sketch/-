@@ -12747,14 +12747,13 @@ function AtelierCanvasPage() {
             }
 
             /**
-             * 反推（看片）用哪个文本模型（用户 2026-11-12 第 05 条）：
-             * 「反推视频的那个模型也需要能够选择，放置在反推视频节点窗口，默认还是用之前设定的
-             *   toapis 的 gemini-3.8-flash。」
+             * 反推（看片）用哪个文本模型：
+             * 节点窗口可选，默认 `gemini-3.8-flash（API）`（`reverseVideoModel` memo）。
              *
              * 取值优先级：
              *  ① `input.chatModel`（UI 点按钮时显式带过来，metadata 还没提交时也生效）；
              *  ② 节点 metadata 的 `reverseVideoChatModel`（老节点没有 → 空串）；
-             *  ③ 内置默认 `gemini-3.8-flash`（toapis，`reverseVideoModel` memo）；
+             *  ③ 内置默认 `gemini-3.8-flash（API）`；
              *  ④ 该模型在画布上找不到时，才回落到偏好里的文本模型 —— 硬塞一个不存在的 model
              *     只会换来一次 400（与改造前同一条兜底）。
              *
@@ -12809,7 +12808,7 @@ function AtelierCanvasPage() {
                     messages: [],
                     chatTextEnabled: true,
                     chatImageEnabled: false,
-                    // 反推模型：节点窗口里可选（默认 gemini-3.8-flash / toapis，见上面 `chatModel` 的取值链）。
+                    // 反推模型：节点窗口里可选（默认 gemini-3.8-flash（API），见上面 `chatModel` 的取值链）。
                     model: chatModel,
                     imageModel: resolveModelForCapability(effectiveConfig, effectiveConfig.imageModel, "image"),
                     chatSkillIds: [skill.id],
