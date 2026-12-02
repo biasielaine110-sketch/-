@@ -5,10 +5,10 @@ import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, describeReverseVideoStages, normalizeReverseVideoTarget, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoSize, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
+import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, describeReverseVideoStages, normalizeReverseVideoTarget, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
 import { DEFAULT_EPISODE_SECONDS, DEFAULT_EPISODE_SOURCE_TYPE, DEFAULT_NOVEL_CHARS_PER_EPISODE, EPISODE_DEFAULT_REQUIREMENT, EPISODE_SECONDS_MAX, EPISODE_SECONDS_MIN, EPISODE_SPLIT_SKILL_LABEL, NOVEL_CHARS_BASE_SECONDS, novelCharsForEpisodeSeconds, planNovelSplit, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, type EpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 import { asScriptSchemeId, SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
-import { SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR, normalizeScriptShotsPerClip } from "@/constant/story-script";
+import { SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
 import { getStyleTemplate } from "@/constant/style-templates";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
@@ -92,6 +92,7 @@ type CanvasReverseVideoNodeContentProps = {
             reverseNodeId?: string;
             scriptScheme?: ScriptSchemeId;
             shotsPerClip?: number;
+            styleTemplateId?: string;
             skillId?: string;
             chatModel?: string;
             /**
@@ -239,26 +240,19 @@ export function CanvasReverseVideoNodeContent({
      * 存在 `reverseVideoTarget.shotsPerClip`（`2` / `3` / `4` / 关闭哨兵 `1`），02 / 03 建脚本节点时搬进
      * `scriptShotsPerClip`，之后铺链路按这颗的镜数切片。
      *
-     * 🔴 亮灯口径（2026-11-22 用户：「反推视频节点默认选择每 4 镜合一个镜头」；2026-11-20 曾是默认亮 3）：
-     * **没写过 = 「每 4 镜」这颗就是亮的**。
-     * 所以这里必须把两件事分开：
-     *  - `shotsExplicit` = 数据里真正写过的档位（`1` / `2` / `3` / `4`；`0` = 没写过 / 脏值）；
-     *  - `shotsChoice` = **界面亮哪颗** = `shotsExplicit || 4`（没写过 / 显式关闭都不亮 2 / 3）。
-     *
-     * ⚠️ 别把默认 4 冻进 metadata：让「没写过」保持空键，老节点升级后自动跟新默认走；
-     * 显式关闭（哨兵 1）只在脚本节点那边的开关里产生。
-     * 同理 `episodeClipShots` 只认 `shotsExplicit` 的 2 / 3，不认 `shotsChoice`。
+     * 亮灯口径：反推默认每 4 镜（与单独新建脚本的默认 3 镜分开）。
+     * 没写过 = 「每 4 镜」亮着；别把默认冻进 metadata，老节点升级后自动跟新默认。
      */
-    const shotsExplicit = normalizeScriptShotsPerClip(target.shotsPerClip);
-    const shotsChoice = shotsExplicit || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
+    const shotsChoice = resolveReverseVideoShotsPerClip(target);
     /** 02 / 03 摘要与提示文案用的档位：默认态就是 4，与亮灯一致。 */
     const compactShots = shotsChoice;
     /**
-     * 有效出片参数（用户 2026-11-11 第 02 条；2026-11-22 画幅默认改 9:16）：窗口里没选过时给 9:16 / 720p。
-     * 02 / 03 搬给脚本节点的是**同一份**（`project.tsx` 里也调这两个函数），所以摘要写的就是实际会用的。
+     * 有效出片参数：窗口里没选过时给 9:16 / 720p / 冷暖对比。
+     * 02 / 03 搬给脚本节点的是**同一份**（`project.tsx` 里也调这些函数），所以摘要写的就是实际会用的。
      */
     const effectiveSize = resolveReverseVideoSize(target);
     const effectiveQuality = resolveReverseVideoQuality(target);
+    const effectiveStyleTemplateId = resolveReverseVideoStyleTemplateId(target);
     /**
      * 视频模型：没选过 = 跟随偏好里的视频模型 —— 这里把它解析出来**显示**出来（而不是留一行
      * 「跟随全局」），用户一眼能看到这次会用哪个模型；只要不手动改，metadata 里仍然是空的，
@@ -272,26 +266,19 @@ export function CanvasReverseVideoNodeContent({
      * （老版本的「每集 120 秒 · 30 秒 · 16:9」正是这么来的）。
      */
     const paramSummary = useMemo(() => {
-        const style = target.styleTemplateId ? getStyleTemplate(target.styleTemplateId)?.label || target.styleTemplateId : "无风格";
+        const style = getStyleTemplate(effectiveStyleTemplateId)?.label || effectiveStyleTemplateId;
         // 换了引擎要写在摘要里：02 / 03 的「按这套出片」是用户最后一眼确认，不能还写着普通视频模型。
         const engine = isMochianiVideoEngine(target.videoEngine) ? "MochiAni 生视频" : "";
         // 分段口径也要写：02 / 03 都是「建脚本节点 → 立刻一键视频」，铺出来几个视频窗口取决于这一档。
         // `compactShots` 已经是**生效档位**（默认 4），直接写。
         const clip = `每 ${compactShots} 镜一个视频`;
         return `${effectiveSize} · ${qualityLabel(effectiveQuality)} · 风格：${style} · ${clip}${engine ? ` · ${engine}` : ""}`;
-    }, [compactShots, effectiveQuality, effectiveSize, target.styleTemplateId, target.videoEngine]);
+    }, [compactShots, effectiveQuality, effectiveSize, effectiveStyleTemplateId, target.videoEngine]);
     /**
-     * 04 的「每几镜合一镜」（用户 2026-11-18 第 10 轮 03 条）：**默认 4**，只有在这里显式点了 2 / 3
-     * 才按那颗。两颗开关本身是 02 / 03 的口径（默认 3 镜开启），04 不能跟着它写「每 3 镜一个视频」——
-     * 确认窗里写的数必须等于铺出来的数，否则用户只能靠数视频窗口发现「说了不算」。
-     *
-     * 🔴 必须看 `shotsExplicit` 而不是 `shotsChoice`（用户 2026-11-20 把「每 3 镜」改成默认亮灯之后）：
-     * `shotsChoice` 在没写过时就是 3，拿它判断会让 04 从默认 4 悄悄变成 3。
+     * 04 的「每几镜合一镜」：与 02 / 03 同一套反推默认（每 4 镜），点了哪颗就按哪颗。
+     * 确认窗里写的数必须等于铺出来的数。
      */
-    const episodeClipShots =
-        shotsExplicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR || shotsExplicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT
-            ? shotsExplicit
-            : SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP;
+    const episodeClipShots = shotsChoice;
     const episodeParamSummary = useMemo(
         () => paramSummary.replace(/每 \d+ 镜一个视频/, `每 ${episodeClipShots} 镜一个视频`),
         [episodeClipShots, paramSummary],
@@ -561,6 +548,7 @@ export function CanvasReverseVideoNodeContent({
                         reverseNodeId: node.id,
                         scriptScheme: target.scriptScheme,
                         shotsPerClip: target.shotsPerClip,
+                        styleTemplateId: effectiveStyleTemplateId,
                         skillId: skillOption.id,
                         chatModel: effectiveReverseModel || undefined,
                         // 三颗勾只对 02 / 03 / 04 有意义（01 只反推、不碰脚本生成器），01 不带。
@@ -587,7 +575,7 @@ export function CanvasReverseVideoNodeContent({
                 message.error(detail);
             }
         },
-        [attached, effectiveReverseModel, episodeSeconds, episodeSourceType, message, node.id, novelChars, onRun, patchRun, scriptDraft, skillOption.id, stages, target.scriptScheme, target.shotsPerClip],
+        [attached, effectiveReverseModel, effectiveStyleTemplateId, episodeSeconds, episodeSourceType, message, node.id, novelChars, onRun, patchRun, scriptDraft, skillOption.id, stages, target.scriptScheme, target.shotsPerClip],
     );
 
     const handleCommand = useCallback(
@@ -842,7 +830,7 @@ export function CanvasReverseVideoNodeContent({
                     </div>
                     {/* 第一行：风格 + 视频模型（控件与视频节点的提示词面板同一套） */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <CanvasStylePicker value={target.styleTemplateId} onChange={(styleTemplateId) => patchTarget({ styleTemplateId: styleTemplateId || "" })} buttonClassName="!h-7 !max-w-[132px] !shrink-0 !justify-start !rounded-full !px-2.5" placement="topLeft" />
+                        <CanvasStylePicker value={effectiveStyleTemplateId} onChange={(styleTemplateId) => patchTarget({ styleTemplateId: styleTemplateId || "" })} buttonClassName="!h-7 !max-w-[132px] !shrink-0 !justify-start !rounded-full !px-2.5" placement="topLeft" />
                         {/* 视频模型：最后一项「MochiAni 生视频节点」= 换引擎（用户 2026-11-10 第 02 条）。
                             选它之后 02 / 03 的「一键视频」铺出来的是 MochiAni 窗口，而不是普通视频节点；
                             两个选择分开存（`model` / `videoEngine`），来回切不互相冲掉。 */}
@@ -878,14 +866,10 @@ export function CanvasReverseVideoNodeContent({
                         <Select size="small" className="!w-[124px]" value={effectiveQuality} onChange={(quality) => patchTarget({ quality })} options={QUALITY_OPTIONS} popupMatchSelectWidth={false} aria-label="视频分辨率" />
                     </div>
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        秒数 = 成片总时长：02 / 03 写剧本按它规划镜头数与台词量（默认 {DEFAULT_REVERSE_VIDEO_SECONDS} 秒），04 则是「每集时长」（默认 {DEFAULT_EPISODE_SECONDS} 秒）—— <span className="opacity-90">两个位置写的是同一个值，改哪边都一样</span>；生视频用这里的模型 / 比例 / 分辨率 / 风格（默认 9:16 · 720p，模型跟偏好里的视频模型）。
+                        秒数 = 成片总时长：02 / 03 写剧本按它规划镜头数与台词量（默认 {DEFAULT_REVERSE_VIDEO_SECONDS} 秒），04 则是「每集时长」（默认 {DEFAULT_EPISODE_SECONDS} 秒）—— <span className="opacity-90">两个位置写的是同一个值，改哪边都一样</span>；生视频用这里的模型 / 比例 / 分辨率 / 风格（默认 9:16 · 720p · 冷暖对比，模型跟偏好里的视频模型）。
                     </div>
-                    {/* 第三行：「每 2 / 3 / 4 个镜头合一个视频」（用户 2026-11-11 第 01 条，2026-11-14 加 2 镜档，
-                        2026-11-19 加 4 镜档，2026-11-20 改为**默认就选中「每 3 镜」**）。
-                        🔴 三颗是**单选**：默认态 = 每 3 镜亮着；点哪颗就按哪颗，再点同一颗不会「取消」——
-                        默认本来就是 3，取消回默认等于没点，只会让用户以为按钮坏了。
-                        04 仍然默认每 4 镜（用户 2026-11-19「没选 2 / 3 即默认每 4」），
-                        只有这里**显式**点了 2 / 3，04 才跟着改成那颗（判据是 `shotsExplicit`）。 */}
+                    {/* 第三行：「每 2 / 3 / 4 个镜头合一个视频」。
+                        三颗单选：默认每 4 镜亮着；点哪颗就按哪颗（02 / 03 / 04 同一套）。 */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => {
                             const on = shotsChoice === count;
@@ -906,8 +890,8 @@ export function CanvasReverseVideoNodeContent({
                                     onClick={() => patchTarget({ shotsPerClip: count })}
                                     title={
                                         on
-                                            ? `已选：铺链路每 ${count} 个镜头合一个视频节点${count === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT ? "（默认档）" : ""}`
-                                            : `点击选为每 ${count} 个镜头合一个视频节点（默认每 ${SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT} 镜）`
+                                            ? `已选：铺链路每 ${count} 个镜头合一个视频节点${count === REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT ? "（默认档）" : ""}`
+                                            : `点击选为每 ${count} 个镜头合一个视频节点（默认每 ${REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT} 镜）`
                                     }
                                 >
                                     <Layers size={11} className="shrink-0" />
@@ -917,7 +901,7 @@ export function CanvasReverseVideoNodeContent({
                         })}
                     </div>
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        默认就是每 {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT} 镜合一个视频（已选中，铺链路与 04 都按这颗跑）；
+                        默认就是每 {REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT} 镜合一个视频（已选中，铺链路与 04 都按这颗跑）；
                         点了 2 / 3 才按那颗 —— 04 现在按每{' '}
                         <span className="opacity-90">{episodeClipShots}</span> 镜。
                     </div>
@@ -1213,7 +1197,7 @@ export function CanvasReverseVideoNodeContent({
                                         className="max-w-[186px]"
                                     />
                                     <CanvasStylePicker
-                                        value={target.styleTemplateId}
+                                        value={effectiveStyleTemplateId}
                                         onChange={(styleTemplateId) => patchTarget({ styleTemplateId: styleTemplateId || "" })}
                                         buttonClassName="!h-7 !max-w-[120px] !shrink-0 !justify-start !rounded-full !px-2.5"
                                         placement="topLeft"

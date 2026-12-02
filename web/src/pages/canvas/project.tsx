@@ -91,11 +91,8 @@ import {
     resolveScriptTotalSeconds,
     resolveStoryScriptMergeMode,
     resolveScriptPipelineMergeEvery,
-    normalizeScriptShotsPerClip,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
-    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT,
     withScriptVariantNamesInVideoPrompt,
-    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR,
     resolveStoryScriptPresetId,
     resolveStoryScriptImageSize,
     resolveStoryScriptVideoRatio,
@@ -201,7 +198,7 @@ import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
 import { collectH3OptimizeTargets, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
-import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoSize, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
+import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
@@ -11346,10 +11343,8 @@ function AtelierCanvasPage() {
             const autoGenerate = Boolean(options?.autoGenerate);
             /**
              * 「每几镜合一个视频节点」：
-             *  - 脚本节点点了「每 2 / 3 镜合一个视频」（`scriptShotsPerClip === 2 / 3`，
-             *    用户 2026-11-11 第 01 条、2026-11-14 加 2 镜档、2026-11-22 默认档改 4）
-             *    → 一律按那颗的镜数切片，**优先于**分段档位、手动合并组，以及「一键铺视频链路」写死的 4；
-             *  - 没写过 → **默认 4 镜**（用户 2026-11-22：「反推视频节点默认选择每 4 镜合一个镜头」）；
+             *  - 脚本节点点了 2 / 3 / 4 → 一律按那颗切片，优先于分段档位、手动合并组、以及「一键铺视频链路」写死的 4；
+             *  - 没写过 → **单独新建默认 3 镜**（反推创建的脚本会写死反推侧档位，默认 4）；
              *  - 显式关闭（哨兵 1）→ 交回 `options.mergeEvery`（= 视频链那 4）或「视频分段」档位。
              * （读的是下面那个 `source`，所以这段必须放在它之后。）
              */
@@ -12684,6 +12679,7 @@ function AtelierCanvasPage() {
                 reverseNodeId?: string;
                 scriptScheme?: string;
                 shotsPerClip?: number;
+                styleTemplateId?: string;
                 skillId?: string;
                 chatModel?: string;
                 /** 02 / 03 自动接着跑哪三步（用户 2026-11-17，默认全勾；级联见 `cascadeReverseVideoStages`） */
@@ -12927,12 +12923,18 @@ function AtelierCanvasPage() {
              * 写死反而会让之后改偏好不再生效）。
              */
             /**
-             * 「每 2 / 3 个镜头合一个视频」：反推节点上点了哪颗就带过来（0 = 两颗都没点 = 原行为）。
-             * 取 `input.shotsPerClip` 优先：开关刚点完 metadata 还没提交时也能生效（同 scriptScheme 那个坑）。
+             * 「每几镜合一个视频」+ 风格：按反推节点生效值**恒写**进脚本节点。
+             * 取 `input.*` 优先：开关刚点完 metadata 还没提交时也能生效。
+             * 反推默认 4 镜 / 冷暖对比；脚本单独新建默认 3 镜 —— 这里不写就会被 NODE_SPECS 的 3 镜盖住。
              */
-            const targetShotsPerClip = normalizeScriptShotsPerClip(input.shotsPerClip ?? target.shotsPerClip);
+            const targetShotsPerClip = resolveReverseVideoShotsPerClip({
+                shotsPerClip: input.shotsPerClip ?? target.shotsPerClip,
+            });
+            const targetStyleTemplateId = resolveReverseVideoStyleTemplateId({
+                styleTemplateId: input.styleTemplateId ?? target.styleTemplateId,
+            });
             const scriptTargetMeta: Partial<CanvasNodeData["metadata"]> = {
-                ...(target.styleTemplateId ? { styleTemplateId: target.styleTemplateId } : {}),
+                styleTemplateId: targetStyleTemplateId,
                 // 反推节点挂过资产关联组 → 脚本生成器一建出来就进同一个池子（同上，2026-11-20）。
                 ...(reverseGroupId ? { scriptAssetGroup: reverseGroupId } : {}),
                 /**
@@ -12949,11 +12951,7 @@ function AtelierCanvasPage() {
                 // 反推节点里选了「MochiAni 生视频节点」→ 02/03 建脚本节点时记住引擎，铺链路时才知道建哪种窗口
                 // （用户 2026-11-10 第 02 条：「同上，后续在脚本生成器执行生视频时，也铺的是该节点」）。
                 ...(isMochianiVideoEngine(target.videoEngine) ? { scriptVideoEngine: MOCHIANI_VIDEO_ENGINE } : {}),
-                // 「每 2 / 3 个镜头合一个视频」（用户 2026-11-11 第 01 条、2026-11-14 加 2 镜档 + 默认开启）：
-                // 反推节点上点了哪颗就带过来，于是 02/03 紧接着跑的一键视频 / 之后手点铺链路都按那颗的镜数切；
-                // 反推节点上**关掉了**（存 4）也要带过来，否则脚本节点会回到「默认 3 镜开启」。
-                // 反推节点没写过（默认 3）→ 不写这个键也行：脚本节点读的默认档同样是 3。
-                ...(targetShotsPerClip ? { scriptShotsPerClip: targetShotsPerClip } : {}),
+                scriptShotsPerClip: targetShotsPerClip,
             };
             /**
              * 🔴 执行方案必须**建节点时就写进去**（用户 2026-11-09 报障：「03 出来的视频运动提示词
@@ -13053,6 +13051,7 @@ function AtelierCanvasPage() {
                 requirement?: string;
                 scriptScheme?: string;
                 shotsPerClip?: number;
+                styleTemplateId?: string;
                 chatModel?: string;
                 stages?: Partial<ReverseVideoStages> | null;
             },
@@ -13224,19 +13223,16 @@ function AtelierCanvasPage() {
             });
             const chosenScheme = asScriptSchemeId(input.scriptScheme) ?? asScriptSchemeId(target.scriptScheme);
             const scriptSchemeSeed = buildScriptSchemeSeed({ scheme: chosenScheme || undefined, explicit: Boolean(chosenScheme), textPrompts: effectiveConfig.textPrompts, skills: chatSkillPacks }) || {};
-            const targetShotsPerClip = normalizeScriptShotsPerClip(input.shotsPerClip ?? target.shotsPerClip);
             /**
-             * 🔴 04 默认「每 4 镜合一镜」（用户 2026-11-18 第 10 轮 03 条：「默认使用每 4 个镜头合一镜，
-             * 即不选择每 2 个镜头合一镜合每 3 个镜头合一镜」）。
-             *
-             * 只有用户**在 04 弹窗里显式点了 2 / 3** 才听那颗；其余（没选 / 老节点 / 显式关）一律 4。
-             * 2026-11-22 起全局默认也是 4（`SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT = 4`），
-             * 所以「显式关」与「没选」在数值上等价；这条保留是为了 2 / 3 显式选择时 04 不被带跑。
+             * 04 跟反推节点的生效档走：显式点了 2 / 3 / 4 就用那颗，没写过 → 默认 4。
+             * 风格同理：没选过 → 默认冷暖对比。两者都必须写进每集脚本节点，不能靠脚本自己的 3 镜 / NODE_SPECS 兜底。
              */
-            const episodeShotsPerClip =
-                targetShotsPerClip === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR || targetShotsPerClip === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT
-                    ? targetShotsPerClip
-                    : SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP;
+            const episodeShotsPerClip = resolveReverseVideoShotsPerClip({
+                shotsPerClip: input.shotsPerClip ?? target.shotsPerClip,
+            });
+            const episodeStyleTemplateId = resolveReverseVideoStyleTemplateId({
+                styleTemplateId: input.styleTemplateId ?? target.styleTemplateId,
+            });
             /**
              * 同一批拆出来的集写**同一个资产关联组 id**（用户 2026-11-18 第 01 / 02 条）：
              * 于是「谁先生成了这个角色，别人手点一键生图时就直接挂那一张」，
@@ -13285,7 +13281,7 @@ function AtelierCanvasPage() {
              * 不会拿 24 镜去套 45 秒的内容（用户 2026-11-18 第 10 轮 01 条）。
              */
             const episodeMetaOf = (ownSeconds: number): Partial<CanvasNodeData["metadata"]> => ({
-                ...(target.styleTemplateId ? { styleTemplateId: target.styleTemplateId } : {}),
+                styleTemplateId: episodeStyleTemplateId,
                 scriptTotalSeconds: ownSeconds,
                 scriptImageSize: resolveReverseVideoSize(target),
                 scriptVideoSize: resolveReverseVideoSize(target),
@@ -13295,8 +13291,8 @@ function AtelierCanvasPage() {
                 ...(isMochianiVideoEngine(target.videoEngine) ? { scriptVideoEngine: MOCHIANI_VIDEO_ENGINE } : {}),
                 scriptShotsPerClip: episodeShotsPerClip,
                 /**
-                 * 两颗开关都不选（= 4）时，把「视频分段」档位也钉成每 4 镜：
-                 * 铺链路读的两条路（2 / 3 开关、分段档位）于是都指向 4 —— 这样**手动**点这一集的
+                 * 默认 / 选了 4 镜时，把「视频分段」档位也钉成每 4 镜：
+                 * 铺链路读的两条路（镜数开关、分段档位）于是都指向 4 —— 这样**手动**点这一集的
                  * 「一键视频」也不会掉回单镜（那条路不传 `mergeEvery`，`resolveScriptPipelineMergeEvery`
                  * 在「显式关闭」时会把决定权交回档位）。
                  */

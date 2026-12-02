@@ -180,7 +180,7 @@ export type CanvasReverseVideoRun = {
  * （`model` / `size` = 比例 / `quality` = 分辨率 / `styleTemplateId`），铺链路时能**原样**搬过去。
  */
 export type CanvasReverseVideoTarget = {
-    /** 风格模板 id（`constant/style-templates.ts`）；空 = 不加风格。 */
+    /** 风格模板 id（`constant/style-templates.ts`）；空 = 默认「冷暖对比」。 */
     styleTemplateId?: string;
     /** 视频模型（`channelId::model`，见 `encodeChannelModel`）；空 = 跟随全局视频模型。 */
     model?: string;
@@ -211,10 +211,10 @@ export type CanvasReverseVideoTarget = {
      */
     scriptScheme?: import("@/constant/script-scheme").ScriptSchemeId;
     /**
-     * 「每 N 个镜头合一个视频」开关（用户 2026-11-11 第 01 条，2026-11-14 加 2 镜档 + 默认开启）：
-     * `2` / `3` = 点了哪颗，`4` = 显式关闭，**不填 = 默认 3 镜开启**。
+     * 「每 N 个镜头合一个视频」开关：`2` / `3` / `4` = 点了哪颗，
+     * **不填 = 反推默认 4 镜**（与单独新建脚本生成器的默认 3 镜分开）。
      *
-     * 只在这个节点上表达「我选了哪档」；03 建脚本节点时原样搬进 `scriptShotsPerClip`，
+     * 只在这个节点上表达「我选了哪档」；03 / 04 建脚本节点时把**生效档**写进 `scriptShotsPerClip`，
      * 之后铺链路读的是脚本节点自己的那个键（反推节点删了也不影响已建好的脚本节点）。
      */
     shotsPerClip?: number;
@@ -495,14 +495,12 @@ export type CanvasNodeMetadata = {
      *
      * `2` / `3` / `4` = 点了对应的那颗「每 N 镜合一个视频」档位，铺链路时一律按 N 镜切片（含
      * 「一键铺链路」/「只铺视频窗口」/「一键铺视频链路」/「一键视频」）；
-     * `1` = 用户**显式关掉**了开关（2026-11-22 起的关闭哨兵）→ 交回「视频分段」档位 /
-     * 「一键铺视频链路」写死的 4；
-     * **没有这个键 = 默认 4 镜开启**（用户 2026-11-22：「反推视频节点默认选择每 4 镜合一个镜头」；
-     * 2026-11-14 曾是默认 3 镜，`4` 当时兼任「关闭哨兵」，2026-11-22 起转正为档位、关闭挪到 `1`）。
+     * `1` = 用户**显式关掉**了开关 → 交回「视频分段」档位 / 「一键铺视频链路」写死的 4；
+     * **没有这个键 = 单独新建脚本默认 3 镜**；从反推创建时会恒写反推侧生效档（默认 4）。
      * 各档互斥 —— 这个键只存一个数字。
      *
      * 🔴 只存白名单里的 `1` / `2` / `3` / `4`：读生效档位走 `readScriptShotsPerClip`，
-     * 判断「是否被关掉」走 `isScriptShotsPerClipOff`，其它值一律当「没写过」（= 默认 4），
+     * 判断「是否被关掉」走 `isScriptShotsPerClipOff`，其它值一律当「没写过」（= 默认 3），
      * 绝不让脏值改铺法。铺链路统一走 `resolveScriptPipelineMergeEvery`。
      */
     scriptShotsPerClip?: number;

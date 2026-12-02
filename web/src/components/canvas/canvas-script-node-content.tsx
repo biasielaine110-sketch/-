@@ -1224,9 +1224,8 @@ export function CanvasScriptNodeContent({
      * 铺链路「每几镜合一个视频节点」（用户 2026-11-11 第 01 条，2026-11-14 加 2 镜档 + 默认开启）。
      *
      * 值是 `2` / `3` / `4` / `1`：`2` / `3` / `4` = 点开了对应那颗档位，`1` = 显式关闭（哨兵）。
-     * **没写过 = 默认 4 镜开启**（用户 2026-11-22：「反推视频节点默认选择每 4 镜合一个镜头」；
-     * 2026-11-14 曾是默认 3，默认档升级后 `4` 从「关闭哨兵」转正成正式档位，关闭挪到 `1`）——
-     * 所以 `readScriptShotsPerClip` 现在直接返回档位（含关闭哨兵），铺链路一律走
+     * **没写过 = 单独新建脚本默认 3 镜**；从反推创建的脚本会写死反推侧档位（默认 4）。
+     * `readScriptShotsPerClip` 返回档位（含关闭哨兵），铺链路一律走
      * `resolveScriptPipelineMergeEvery`，别拿这个值直接当 mergeEvery。
      * `shotsPerClipForPipeline` 同时喂「一键铺视频链路」按钮的 `mergeEvery` 与提示文案，
      * 保证按钮上写的数 = 实际铺法：显式关闭时回退 `SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP`（4）。
@@ -1246,7 +1245,7 @@ export function CanvasScriptNodeContent({
      * 各档按钮的互斥不用额外状态位：`scriptShotsPerClip` 只存**一个**数字，
      * 点 2 就覆盖成 2、点 3 就覆盖成 3、点 4 就覆盖成 4。
      * 🔴 在已选档上**再点一次 = 写关闭哨兵 `1`**（显式关闭），不是删键 —— 删键会回到
-     * 「默认 4 镜开启」，用户点一下看着完全没反应。
+     * 「默认 3 镜开启」，用户点一下看着完全没反应。
      */
     const toggleShotsPerClip = (count: number) => {
         patchMetadata({ scriptShotsPerClip: compactShotsPerClip === count ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF : count });
@@ -3920,12 +3919,9 @@ export function CanvasScriptNodeContent({
                                 「视频合并」节点；不建文本 / 图片节点、不自动触发生成。
                                 用户点一次就得到一条能直接往下游合并 / 导出的视频链。 */}
                             {buildVideoChainButton}
-                            {/* 「每 2 / 3 镜合一个视频」开关（用户 2026-11-11 第 01 条、2026-11-14 加 2 镜档 + 默认开启）：
-                                点了哪颗，**所有**铺链路入口（一键铺链路 / 一键铺视频链路 / 一键视频）
-                                都按那颗的镜数切片；**默认就是每 3 镜开启**（用户 2026-11-14），
-                                再点同一颗 = 写 4 = 关闭（交回「视频分段」档位）。
-                                两颗同级互斥，靠 `scriptShotsPerClip` 只存一个数字天然实现。
-                                ⚠️ 与上面几颗一样不用真 `disabled`：开关态靠颜色 + 描边表达。 */}
+                            {/* 「每 2 / 3 / 4 镜合一个视频」：点了哪颗，所有铺链路入口都按那颗切片；
+                                单独新建默认每 3 镜；再点同一颗 = 写关闭哨兵 1（交回「视频分段」档位）。
+                                两颗同级互斥，靠 `scriptShotsPerClip` 只存一个数字天然实现。 */}
                             {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => {
                                 const on = compactShotsPerClip === count;
                                 return (

@@ -9,7 +9,8 @@
 
 import type { CanvasReverseVideoTarget } from "@/types/canvas";
 import { SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
-import { normalizeScriptShotsPerClip } from "@/constant/story-script";
+import { normalizeScriptShotsPerClip, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
+import { resolveCanvasStyleTemplateId } from "@/constant/style-templates";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
 import { DEFAULT_EPISODE_SECONDS, resolveEpisodeSeconds, resolveEpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 /** 三条命令 + 04「剧集批量生成」。数字即用户看到的 01 / 02 / 03 / 04。 */
@@ -202,6 +203,22 @@ export function resolveReverseVideoSize(target: Partial<CanvasReverseVideoTarget
 export function resolveReverseVideoQuality(target: Partial<CanvasReverseVideoTarget> | null | undefined): string {
     const quality = String(target?.quality ?? "").trim();
     return (REVERSE_VIDEO_QUALITIES as readonly string[]).includes(quality) ? quality : DEFAULT_REVERSE_VIDEO_QUALITY;
+}
+
+/**
+ * 有效风格：窗口里选过就用它，没选过 → 默认「冷暖对比」。
+ * 与比例 / 分辨率同口径：不把默认冻进 metadata，读取时兜底；02 / 03 / 04 搬给脚本节点也用这一份。
+ */
+export function resolveReverseVideoStyleTemplateId(target: Partial<CanvasReverseVideoTarget> | null | undefined): string {
+    return resolveCanvasStyleTemplateId(target?.styleTemplateId);
+}
+
+/**
+ * 有效「每几镜合一个视频」：窗口里点过就用它，没选过 → 默认 4 镜。
+ * 建脚本节点时必须把这个值**写进** `scriptShotsPerClip`，否则会落到脚本自己的 3 镜默认。
+ */
+export function resolveReverseVideoShotsPerClip(target: Partial<CanvasReverseVideoTarget> | null | undefined): number {
+    return normalizeScriptShotsPerClip(target?.shotsPerClip) || REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT;
 }
 
 /**

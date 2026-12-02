@@ -11,6 +11,11 @@ export type CanvasStyleTemplate = {
  * 只保留生成所需的文本（id/label/category/stylePrompt），封面与示例图不在本仓，未收录。
  */
 export const STYLE_TEMPLATES: CanvasStyleTemplate[] = [
+    /**
+     * 默认风格（脚本生成器 / 反推视频节点新建时预选）。
+     * 青橙冷暖对比：冷色托环境、暖色只落在人物与关键光上，冷七暖三。
+     */
+    { id: "cold_warm_contrast", label: "冷暖对比", category: "类型", stylePrompt: "电影级青橙冷暖对比调色，Teal and Orange，冷青蓝环境托底、暖橙金只落在人物与关键光源，冷七暖三，暖色向前冷色后退，主体从冷背景中浮出，高动态范围，高级肤色，电影级色彩分离，侧逆光与实用光并用，中高反差影调，细腻胶片颗粒，强空气感，商业大片质感，无文字无水印" },
     { id: "period_idol", label: "古装偶像", category: "古装", stylePrompt: "古偶唯美柔光风格，东方新古典写意浪漫，古装言情影像，ARRI Alexa Mini LF大画幅摄影机拍摄，[50/85/135mm]大光圈定焦镜头，1/8黑柔焦镜+薄雾滤镜效果。低饱和东方传统色盘，包裹式柔光布光，侧逆柔光勾勒轮廓，光比1:2低反差，高调柔影调，明暗过渡丝滑，宋式雅致美学，高通透度，强空气感，薄烟氤氲氛围，奶油焦外虚化，极细腻微胶片颗粒，宽动态范围，中低锐度边缘柔和，电影级古偶唯美质感" },
     { id: "palace_intrigue", label: "宫廷权谋", category: "古装", stylePrompt: "古装宫廷权谋正剧，冷峻肃杀风格，东方写实主义极简美学，ARRI Alexa 35 摄影机拍摄，Super35 画幅，电影级质感。低明度低饱和冷调色盘；大光比硬光布光，侧逆光伦勃朗光，人物半明半暗，硬朗阴影边界，低调硬调高反差，整体压暗曝光，暗部沉实保留层次。庄重肃穆宫廷美术，哑光做旧质感，细腻中灰胶片颗粒，低通透度，淡淡焚香薄烟空气感，宽动态范围，中等偏高锐度，材质纹理清晰。整体氛围沉郁压抑，静水流深暗流涌动，权力博弈的宿命感，高级电影质感。" },
     { id: "wuxia", label: "武侠江湖", category: "古装", stylePrompt: "写实武侠江湖题材，新现实主义武侠风格，沉郁凛冽的江湖烟火气质，院线电影级画面，采用ARRI Alexa 35数字电影摄影机拍摄，Super 35画幅，库克S4/i定焦镜头，35mm柯达Vision3胶片扫描质感，自然主义光源，侧逆低调布光，伦勃朗光型，中高反差硬调影调，宽动态范围，暗部细节丰富。，粗粝写实美术，史实级中式古代场景与服饰，中等胶片颗粒，中低通透度，自然空气感与丁达尔效应，中等偏上锐度，焦外柔润，整体厚重沉稳，电影级叙事感" },
@@ -60,6 +65,12 @@ export const STYLE_TEMPLATES: CanvasStyleTemplate[] = [
 
 /** 分类展示顺序。 */
 export const STYLE_TEMPLATE_CATEGORIES: string[] = ["古装", "都市", "年代", "生活", "科幻", "类型", "写意", "动画", "绘画", "神话"];
+
+/**
+ * 画布新建脚本生成器 / 反推视频节点时的默认风格。
+ * 读取时兜底用这个 id；metadata 里空着 = 按默认走，不把默认冻进老节点。
+ */
+export const DEFAULT_CANVAS_STYLE_TEMPLATE_ID = "cold_warm_contrast";
 
 /** 用户自己加的风格模板默认归到这一档（他可以在表单里改成任意分类）。 */
 export const DEFAULT_CUSTOM_STYLE_CATEGORY = "我的风格";
@@ -148,6 +159,12 @@ export function getStyleTemplateCategories(): string[] {
 export function getStyleTemplate(id?: string | null): CanvasStyleTemplate | undefined {
     if (!id) return undefined;
     return STYLE_TEMPLATE_MAP.get(id) || CUSTOM_STYLE_TEMPLATE_MAP.get(id);
+}
+
+/** 有效风格：选过且能查到就用它，否则回落默认「冷暖对比」。 */
+export function resolveCanvasStyleTemplateId(styleTemplateId?: string | null): string {
+    const id = String(styleTemplateId ?? "").trim();
+    return getStyleTemplate(id) ? id : DEFAULT_CANVAS_STYLE_TEMPLATE_ID;
 }
 
 export function getStyleTemplateLabel(id?: string | null): string {

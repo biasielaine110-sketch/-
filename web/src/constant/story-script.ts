@@ -2355,32 +2355,35 @@ export const STORY_SCRIPT_MERGE_MODES: StoryScriptMergeMode[] = ["shot", "2", "3
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF = 1;
 
 /**
- * 「每 4 镜合一个视频」档位，同时是 04 剧集「每几镜合一镜」的默认口径。
+ * 「每 4 镜合一个视频」档位，同时是**反推视频节点**「每几镜合一镜」的默认口径。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP = 4;
 
 /**
- * 开关**默认档**（用户 2026-11-22：「反推视频节点默认选择每 4 镜合一个镜头」；
- * 2026-11-14 曾是「每 3 镜」，本次按新要求改 4）。
- *
- * 没写过 `scriptShotsPerClip` 的老节点 / 新节点一律按这一档走，所以这是「默认开启」的唯一来源。
- */
-export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP;
-
-/**
- * 「每 3 镜合一个视频」开关打开时的镜数（用户 2026-11-11 第 01 条）。
- *
- * 开关落在**脚本节点自己**的 `metadata.scriptShotsPerClip`（`3` = 打开，没有这个键 = 默认 4 镜）；
- * 反推视频节点的同一个开关存在 `reverseVideoTarget.shotsPerClip`，03 建脚本节点时搬过来。
+ * 「每 3 镜合一个视频」档位，同时是**单独新建脚本生成器**的默认口径。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT = 3;
+
+/**
+ * 脚本生成器开关**默认档**（单独新建 / 没写过 `scriptShotsPerClip`）：每 3 镜。
+ *
+ * 反推视频节点另有 `REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT`（4）；从反推创建脚本时必须
+ * **显式写入**反推侧的生效档，避免落到脚本自己的 3 镜默认。
+ */
+export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT;
+
+/**
+ * 反推视频节点「每几镜合一个视频」默认档：每 4 镜。
+ * 没写过 `reverseVideoTarget.shotsPerClip` = 按这一档亮灯 / 创建脚本时带过去。
+ */
+export const REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP;
 
 /**
  * 「每 2 镜合一个视频」开关打开时的镜数（用户 2026-11-14）。
  *
  * 与 `..._COMPACT`（3）、`..._SHOTS_PER_CLIP`（4）**完全同级**：同一个
  * `scriptShotsPerClip` / `reverseVideoTarget.shotsPerClip` 键，点了哪颗就是那颗；
- * 都没点 = 默认 4 镜；显式关闭存 `..._OFF`（1）。
+ * 都没点 = 脚本默认 3 / 反推默认 4；显式关闭存 `..._OFF`（1）。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR = 2;
 
@@ -2401,7 +2404,7 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS: readonly number[] = [
  * 把「每几镜合一个视频」收敛成允许的档位：`1`（显式关闭）/ `2` / `3` / `4`；`0` = 没写过、脏值。
  *
  * 🔴 只认白名单：老节点、手改的脏值（比如 5、`"2镜"`）一律当「没写过」（返回 0），
- * 由 `readScriptShotsPerClip` 兜成默认 4 镜。反推节点的 `reverseVideoTarget.shotsPerClip` 与
+ * 由 `readScriptShotsPerClip` 兜成脚本默认 3 镜。反推节点的 `reverseVideoTarget.shotsPerClip` 与
  * 脚本节点的 `metadata.scriptShotsPerClip` 走**同一个**函数归一，别在两处各写一份判断。
  */
 export function normalizeScriptShotsPerClip(value: unknown): number {
@@ -2416,10 +2419,11 @@ export function normalizeScriptShotsPerClip(value: unknown): number {
 }
 
 /**
- * 读「每几镜合一个视频」的**原始档位**（含关闭哨兵 `1`，铺链路别直接用它）。
+ * 读脚本节点「每几镜合一个视频」的**原始档位**（含关闭哨兵 `1`，铺链路别直接用它）。
  *
- * 没写过 = 默认 4 镜（用户 2026-11-22）；显式关闭 = `1`（铺链路走
+ * 没写过 = 默认 3 镜（单独新建脚本生成器）；显式关闭 = `1`（铺链路走
  * `resolveScriptPipelineMergeEvery` 交回视频分段档位；UI 用它点亮「关闭」态）。
+ * 反推创建出来的脚本必须在建节点时写死反推侧档位，不能依赖这里的 3 镜兜底。
  */
 export function readScriptShotsPerClip(metadata: { scriptShotsPerClip?: unknown } | null | undefined): number {
     return normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip) || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
@@ -2428,7 +2432,7 @@ export function readScriptShotsPerClip(metadata: { scriptShotsPerClip?: unknown 
 /**
  * 开关是否被**显式关掉**（= 存了关闭哨兵 `1`）。
  *
- * 只给 UI 用：默认 4 镜是「开启」，所以不能拿「键存不存在」当开关状态 —— 用户在已选档上再点一次
+ * 只给 UI 用：默认 3 镜是「开启」，所以不能拿「键存不存在」当开关状态 —— 用户在已选档上再点一次
  * 想关闭时，必须写进去一个 `1` 才能和默认态区分开。
  */
 export function isScriptShotsPerClipOff(metadata: { scriptShotsPerClip?: unknown } | null | undefined): boolean {
@@ -2438,7 +2442,7 @@ export function isScriptShotsPerClipOff(metadata: { scriptShotsPerClip?: unknown
 /**
  * 铺链路时真正用的 `mergeEvery`（0 = 交给「视频分段」档位）。
  *
- * 优先级：**第八套 `mashu` 的 1** > 开关的 2 / 3 / 4 > 开关显式关闭（哨兵 1）时交回调用方写死的 N > 默认 4。
+ * 优先级：**第八套 `mashu` 的 1** > 开关的 2 / 3 / 4 > 开关显式关闭（哨兵 1）时交回调用方写死的 N > 默认 3。
  *
  * 🔴 第八套必须单独先判（用户 2026-11-11 第 02 条：「第八套因为是每个镜头直出的 15 秒，
  * 铺链路的时候直接一镜一视频，只针对第八套，其他方案仍按每 N 镜合」）：
@@ -2455,7 +2459,7 @@ export function resolveScriptPipelineMergeEvery(
     const explicit = normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip);
     // 显式关闭（哨兵 1）→ 不强制切片：交回调用方写死的值（「一键铺视频链路」传 4）或「视频分段」档位。
     if (explicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF) return Math.max(0, Math.round(Number(requested) || 0));
-    // 其余（含「没写过」）都是「每 N 镜」开启：默认 4。
+    // 其余（含「没写过」）都是「每 N 镜」开启：脚本默认 3。
     return explicit || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
 }
 

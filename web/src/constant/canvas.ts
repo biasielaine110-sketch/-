@@ -3,6 +3,8 @@ import { CanvasNodeType } from "@/types/canvas";
 import type { CanvasNodeMetadata } from "@/types/canvas";
 import { getNodeSpec as getRegistryNodeSpec } from "@/lib/canvas/node-registry";
 import { DEFAULT_CHAT_SKILL_IDS } from "@/lib/chat-skills";
+import { SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
+import { DEFAULT_CANVAS_STYLE_TEMPLATE_ID } from "@/constant/style-templates";
 
 /** Default font size for text nodes on the canvas. */
 export const DEFAULT_CANVAS_FONT_SIZE = 16;
@@ -79,7 +81,15 @@ export const NODE_SPECS = {
     },
     [CanvasNodeType.Script]: {
         width: 1520, height: 520, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Script].title; },
-        metadata: { status: "idle", scriptSource: "", scriptPrompt: "", scriptRows: [] },
+        // 单独新建：默认「冷暖对比」+ 每 3 镜合一个视频；反推创建的脚本会在建节点时覆盖这两项。
+        metadata: {
+            status: "idle",
+            scriptSource: "",
+            scriptPrompt: "",
+            scriptRows: [],
+            styleTemplateId: DEFAULT_CANVAS_STYLE_TEMPLATE_ID,
+            scriptShotsPerClip: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT,
+        },
     },
     [CanvasNodeType.VideoMerge]: {
         width: 560, height: 600, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.VideoMerge].title; },
