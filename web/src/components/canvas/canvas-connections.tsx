@@ -2,9 +2,12 @@ import { memo, type MouseEvent as ReactMouseEvent } from "react";
 import { Unlink2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { buildConnectionPathD } from "@/lib/canvas/canvas-node-geometry";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasConnection, CanvasNodeData, ConnectionHandle, Position } from "@/types/canvas";
+
+export { buildConnectionPathD } from "@/lib/canvas/canvas-node-geometry";
 
 type ConnectionPathProps = {
     connection: CanvasConnection;
@@ -35,13 +38,13 @@ function connectionPathPropsEqual(prev: ConnectionPathProps, next: ConnectionPat
 export const ConnectionPath = memo(function ConnectionPath({ connection, from, to, active, selected, onSelect, onContextMenu, onDelete }: ConnectionPathProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
-    const startX = from.position.x + from.width;
-    const startY = from.position.y + from.height / 2;
-    const endX = to.position.x;
-    const endY = to.position.y + to.height / 2;
-    const dx = Math.abs(endX - startX);
-    const curvature = Math.max(dx * 0.5, 50);
-    const pathD = `M ${startX} ${startY} C ${startX + curvature} ${startY}, ${endX - curvature} ${endY}, ${endX} ${endY}`;
+    const fromBox = { x: from.position.x, y: from.position.y, width: from.width, height: from.height };
+    const toBox = { x: to.position.x, y: to.position.y, width: to.width, height: to.height };
+    const pathD = buildConnectionPathD(fromBox, toBox);
+    const startX = fromBox.x + fromBox.width;
+    const startY = fromBox.y + fromBox.height / 2;
+    const endX = toBox.x;
+    const endY = toBox.y + toBox.height / 2;
     const midpointX = (startX + endX) / 2;
     const midpointY = (startY + endY) / 2;
 

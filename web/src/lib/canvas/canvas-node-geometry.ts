@@ -28,6 +28,38 @@ export function findGroupDropTarget(movedIds: Set<string>, nodes: CanvasNodeData
     );
 }
 
+/** Drop-target hit test using drag base positions + live offset — no per-frame node clones. */
+export function findGroupDropTargetOffset(
+    movedIds: Set<string>,
+    nodes: CanvasNodeData[],
+    baseById: Map<string, { x: number; y: number }>,
+    dx: number,
+    dy: number,
+) {
+    const movingCenters: { x: number; y: number }[] = [];
+    for (const node of nodes) {
+        if (!movedIds.has(node.id)) continue;
+        if (node.type === CanvasNodeType.Group) return null;
+        const base = baseById.get(node.id);
+        const x = (base?.x ?? node.position.x) + dx;
+        const y = (base?.y ?? node.position.y) + dy;
+        movingCenters.push({ x: x + node.width / 2, y: y + node.height / 2 });
+    }
+    if (!movingCenters.length) return null;
+    for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        const group = nodes[i];
+        if (group.type !== CanvasNodeType.Group || movedIds.has(group.id)) continue;
+        const left = group.position.x;
+        const top = group.position.y;
+        const right = left + group.width;
+        const bottom = top + group.height;
+        if (movingCenters.some((center) => center.x >= left && center.x <= right && center.y >= top && center.y <= bottom)) {
+            return group;
+        }
+    }
+    return null;
+}
+
 export function snapNodesIntoGroup(movedIds: Set<string>, nodes: CanvasNodeData[], group: CanvasNodeData) {
     const movingNodes = nodes.filter((node) => movedIds.has(node.id) && node.type !== CanvasNodeType.Group);
     if (!movingNodes.length) return nodes;
@@ -61,6 +93,19 @@ export function getConnectionTargetAnchor(node: CanvasNodeData, current: Connect
         x: current.handleType === "source" ? node.position.x : node.position.x + node.width,
         y: node.position.y + node.height / 2,
     };
+}
+
+export function buildConnectionPathD(
+    from: { x: number; y: number; width: number; height: number },
+    to: { x: number; y: number; width: number; height: number },
+) {
+    const startX = from.x + from.width;
+    const startY = from.y + from.height / 2;
+    const endX = to.x;
+    const endY = to.y + to.height / 2;
+    const dx = Math.abs(endX - startX);
+    const curvature = Math.max(dx * 0.5, 50);
+    return `M ${startX} ${startY} C ${startX + curvature} ${startY}, ${endX - curvature} ${endY}, ${endX} ${endY}`;
 }
 
 /** Non-group nodes that belong to a group frame. */
