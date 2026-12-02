@@ -289,7 +289,14 @@ import { CanvasImageBatchDialog } from "@/components/canvas/canvas-image-batch-d
 import { attachNodesToGroup, collectGroupMembers, isGroupableNode, resolveGroupFrame } from "@/lib/canvas/canvas-grouping";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, canvasNodeImageFromUpload, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { findContainingGroupId, findGroupDropTarget, findGroupDropTargetOffset, getConnectionTargetAnchor, getGroupMemberNodes, normalizeConnection, resolveConnectionPairs, canConnectNodes, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
-import { buildDragBaseMap, clearNodeDragWillChange, paintNodeDragLive } from "@/lib/canvas/paint-node-drag";
+import {
+    buildDragBaseMap,
+    clearNodeDragPaintSession,
+    createNodeDragPaintSession,
+    paintNodeDragLive,
+    refreshNodeDragPaintSession,
+    type NodeDragPaintSession,
+} from "@/lib/canvas/paint-node-drag";
 import {
     applyHydratedMedia,
     audioExtension,
@@ -646,6 +653,7 @@ function AtelierCanvasPage() {
         liveDy: number;
         liveDropTargetId: string | null;
         liveActive: boolean;
+        paintSession: NodeDragPaintSession | null;
     }>({
         isDraggingNode: false,
         hasMoved: false,
@@ -659,6 +667,7 @@ function AtelierCanvasPage() {
         liveDy: 0,
         liveDropTargetId: null,
         liveActive: false,
+        paintSession: null,
     });
 
     const config = useConfigStore((state) => state.config);
@@ -766,6 +775,7 @@ function AtelierCanvasPage() {
     const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
 
     const nodesRef = useRef(nodes);
+    const nodeByIdRef = useRef(new Map(nodes.map((node) => [node.id, node])));
     /** 拖入/上传等本地文件入库后立刻落盘，避免只靠 400ms 防抖导致刷新丢文件。 */
     const commitNodesNow = useCallback(
         async (nextNodes: CanvasNodeData[]) => {
@@ -1261,9 +1271,16 @@ function AtelierCanvasPage() {
         };
     }, [activeChatId, backgroundMode, chatSessions, connections, createHistoryEntry, nodes, projectLoaded, showImageInfo]);
 
+    // Debounce project JSON sync — the persisted library can be tens of MB, and every
+    // updateProject triggers a full stringify. Drag already pauses via historyPausedRef;
+    // this also coalesces heal/thumbnail bursts after interaction.
     useEffect(() => {
         if (!projectLoaded || historyPausedRef.current) return;
-        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
+        const timer = window.setTimeout(() => {
+            if (historyPausedRef.current) return;
+            updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
+        }, 800);
+        return () => window.clearTimeout(timer);
     }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
 
     /**
@@ -1321,10 +1338,11 @@ function AtelierCanvasPage() {
     useEffect(() => {
         if (!projectLoaded) return;
         if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
+        // Viewport-only patches still rewrite the whole multi-MB library — wait until pan/zoom settles.
         viewportSaveTimerRef.current = setTimeout(() => {
             updateProject(projectId, { viewport: viewportRef.current });
             viewportSaveTimerRef.current = null;
-        }, 500);
+        }, 2000);
         return () => {
             if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
         };
@@ -1360,6 +1378,7 @@ function AtelierCanvasPage() {
 
     useLayoutEffect(() => {
         nodesRef.current = nodes;
+        nodeByIdRef.current = new Map(nodes.map((node) => [node.id, node]));
         chatSessionsRef.current = chatSessions;
         connectionsRef.current = connections;
         selectedNodeIdsRef.current = selectedNodeIds;
@@ -1698,28 +1717,41 @@ function AtelierCanvasPage() {
     const getViewportScale = useCallback(() => viewportRef.current.k || 1, []);
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
 
+    const ensureNodeDragPaintSession = useCallback(() => {
+        const drag = dragRef.current;
+        const root = containerRef.current || document;
+        const ids = drag.initialSelectedNodes.map((item) => item.id);
+        if (!ids.length) return null;
+        if (!drag.paintSession) {
+            drag.paintSession = createNodeDragPaintSession(ids, connectionsRef.current, root);
+        }
+        return drag.paintSession;
+    }, []);
+
     const paintLiveNodeDrag = useCallback(() => {
         const drag = dragRef.current;
         if (!drag.liveActive || !drag.initialSelectedNodes.length) return;
+        const session = ensureNodeDragPaintSession();
+        if (!session) return;
         paintNodeDragLive(
-            {
-                dx: drag.liveDx,
-                dy: drag.liveDy,
-                ids: drag.initialSelectedNodes.map((item) => item.id),
-                baseById: drag.initialById,
-            },
-            nodesRef.current,
-            connectionsRef.current,
+            { dx: drag.liveDx, dy: drag.liveDy, baseById: drag.initialById },
+            session,
+            (id) => nodeByIdRef.current.get(id),
+            drag.liveDropTargetId,
             containerRef.current || document,
         );
-    }, []);
+    }, [ensureNodeDragPaintSession]);
 
-    // Re-apply DOM drag transforms after React commits that can rewrite inline styles
-    // (drop-target highlight, alt-copy spawn). Hot-path frames never setState.
+    // CSS vars survive React style commits; still re-paint / refresh handles after alt-copy mounts.
     useLayoutEffect(() => {
-        if (!dragRef.current.liveActive) return;
+        const drag = dragRef.current;
+        if (!drag.liveActive) return;
+        const ids = drag.initialSelectedNodes.map((item) => item.id);
+        if (drag.paintSession && ids.some((id) => !drag.paintSession!.nodeEls.has(id))) {
+            refreshNodeDragPaintSession(drag.paintSession, ids, connectionsRef.current, containerRef.current || document);
+        }
         paintLiveNodeDrag();
-    }, [dropTargetGroupId, nodes, connections, paintLiveNodeDrag]);
+    }, [nodes, connections, paintLiveNodeDrag]);
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
     const singleSelectedNodeId = selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null;
@@ -3464,9 +3496,11 @@ function AtelierCanvasPage() {
                 liveDy: 0,
                 liveDropTargetId: null,
                 liveActive: false,
+                paintSession: null,
             };
             historyPausedRef.current = true;
             nodeDraggingRef.current = true;
+            setHoveredNodeId(null);
             setIsNodeDragging(true);
         },
         [selectNodeByEvent],
@@ -3525,6 +3559,17 @@ function AtelierCanvasPage() {
         dragRef.current.initialSelectedNodes = nextInitial;
         dragRef.current.initialById = buildDragBaseMap(nextInitial);
         dragRef.current.copySpawned = true;
+        // New clone ids — rebuild cached DOM handles on the next paint frame.
+        if (dragRef.current.paintSession) {
+            refreshNodeDragPaintSession(
+                dragRef.current.paintSession,
+                nextInitial.map((item) => item.id),
+                connectionsRef.current,
+                containerRef.current || document,
+            );
+        } else {
+            dragRef.current.paintSession = null;
+        }
         return true;
     }, []);
 
@@ -3548,10 +3593,8 @@ function AtelierCanvasPage() {
         historyPausedRef.current = false;
         nodeDraggingRef.current = false;
         dragRef.current.liveActive = false;
-        clearNodeDragWillChange(
-            initialPositions.map((item) => item.id),
-            containerRef.current || document,
-        );
+        clearNodeDragPaintSession(dragRef.current.paintSession);
+        dragRef.current.paintSession = null;
         setIsNodeDragging(false);
         setDropTargetGroupId(null);
         if (dragRef.current.hasMoved && clientX != null && clientY != null && (!wasAltCopy || copySpawned)) {
@@ -3584,6 +3627,7 @@ function AtelierCanvasPage() {
         dragRef.current.liveDx = 0;
         dragRef.current.liveDy = 0;
         dragRef.current.liveDropTargetId = null;
+        dragRef.current.paintSession = null;
         if (wasClick && clickedNodeId) {
             const clickedNode = nodesRef.current.find((node) => node.id === clickedNodeId);
             const clickedDefinition = clickedNode ? getNodeDefinition(clickedNode.type) : undefined;
@@ -3599,11 +3643,10 @@ function AtelierCanvasPage() {
 
     const handleGlobalMouseMove = useCallback(
         (event: MouseEvent) => {
-            const nextWorld = screenToCanvas(event.clientX, event.clientY);
-            mouseWorldRef.current = nextWorld;
             const currentViewport = viewportRef.current;
 
             if (dragRef.current.isDraggingNode) {
+                // Skip screenToCanvas / getBoundingClientRect on the drag hot path — dx/dy only needs client delta.
                 const dx = (event.clientX - dragRef.current.startX) / currentViewport.k;
                 const dy = (event.clientY - dragRef.current.startY) / currentViewport.k;
                 if (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3) {
@@ -3616,28 +3659,26 @@ function AtelierCanvasPage() {
                     if (!spawnAltCopyDragNodes()) return;
                 }
 
-                const movedIds = new Set(dragRef.current.initialSelectedNodes.map((item) => item.id));
-                const nextDropTargetId =
-                    findGroupDropTargetOffset(movedIds, nodesRef.current, dragRef.current.initialById, dx, dy)?.id || null;
-
-                // DOM-only preview (same approach as pan/zoom) — no React re-render per frame.
-                // Commit node positions once on mouseup. Drop-target highlight is the only
-                // optional setState, and only when the target id actually changes.
+                // DOM-only preview — zero React setState on the hot path (drop highlight is DOM too).
                 if (rafRef.current) cancelAnimationFrame(rafRef.current);
                 rafRef.current = requestAnimationFrame(() => {
                     const drag = dragRef.current;
+                    const movedIds = drag.initialById;
+                    const movedIdSet = new Set(movedIds.keys());
+                    const nextDropTargetId =
+                        findGroupDropTargetOffset(movedIdSet, nodesRef.current, drag.initialById, dx, dy)?.id || null;
                     drag.liveDx = dx;
                     drag.liveDy = dy;
+                    drag.liveDropTargetId = nextDropTargetId;
                     drag.liveActive = true;
                     paintLiveNodeDrag();
-                    if (drag.liveDropTargetId !== nextDropTargetId) {
-                        drag.liveDropTargetId = nextDropTargetId;
-                        setDropTargetGroupId(nextDropTargetId);
-                    }
                     rafRef.current = null;
                 });
                 return;
             }
+
+            const nextWorld = screenToCanvas(event.clientX, event.clientY);
+            mouseWorldRef.current = nextWorld;
 
             if (connectingParamsRef.current && !pendingConnectionCreateRef.current) {
                 const dropTarget = getConnectionDropTarget(event.clientX, event.clientY, connectingParamsRef.current);
@@ -8024,6 +8065,8 @@ function AtelierCanvasPage() {
         setHoveredNodeId(nodeId);
     }, []);
     const handleNodeHoverEnd = useCallback((nodeId: string) => {
+        // Must match hover-start: mid-drag leave events must not setState (would thrash the whole page).
+        if (nodeDraggingRef.current) return;
         setHoveredNodeId((current) => (current === nodeId ? null : current));
     }, []);
     const handleNodeViewImage = useCallback((node: CanvasNodeData, imageId?: string) => {
@@ -14153,6 +14196,7 @@ function AtelierCanvasPage() {
                             showPanel={!isNodeResizing && !selectionBox && !getNodeDefinition(node.type)?.hidePanel && (dialogNodeId === node.id || (isNodeGenerating(node.id) && !dismissedGeneratingNodeIds.has(node.id)))}
                             groupChildCount={groupChildCountById.get(node.id) || 0}
                             isGroupDropTarget={dropTargetGroupId === node.id}
+                            suppressHover={isNodeDragging}
                             batchExpanded={expandedImageNodeIds.has(node.id)}
                             showImageInfo={showImageInfo}
                             mentionReferences={getMentionReferences(node.id)}

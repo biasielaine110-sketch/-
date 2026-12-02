@@ -29,20 +29,18 @@ function scrubRecord(record: Record<string, unknown>) {
     }
 }
 
+/** Prefer this for persist — one JSON pass, no stringify→parse→stringify tax on multi-MB libraries. */
+export function stringifyScrubbingBlobUrls(value: unknown): string {
+    return JSON.stringify(value, (_key, next) => {
+        if (typeof next === "string" && next.startsWith("blob:")) return "";
+        return next;
+    });
+}
+
 export function scrubProjectsBlobUrls<T>(projects: T): T {
     try {
-        const cloned = JSON.parse(JSON.stringify(projects)) as unknown;
-        const walk = (value: unknown): void => {
-            if (!value || typeof value !== "object") return;
-            if (Array.isArray(value)) {
-                value.forEach(walk);
-                return;
-            }
-            scrubRecord(value as Record<string, unknown>);
-            Object.values(value as Record<string, unknown>).forEach(walk);
-        };
-        walk(cloned);
-        return cloned as T;
+        // Keep structural scrub for non-persist callers; still avoid a second manual walk when possible.
+        return JSON.parse(stringifyScrubbingBlobUrls(projects)) as T;
     } catch {
         return projects;
     }

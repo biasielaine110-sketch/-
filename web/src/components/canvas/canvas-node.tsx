@@ -78,6 +78,8 @@ type CanvasNodeProps = {
     groupChildCount?: number;
     isGroupDropTarget?: boolean;
     batchExpanded?: boolean;
+    /** When true, skip hover state (node drag hot path must not re-render neighbors). */
+    suppressHover?: boolean;
     onMouseDown: (event: React.MouseEvent, nodeId: string) => void;
     onSelectCapture?: (event: React.MouseEvent, nodeId: string) => void;
     onHoverStart: (nodeId: string) => void;
@@ -181,6 +183,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     groupChildCount = 0,
     isGroupDropTarget = false,
     batchExpanded = false,
+    suppressHover = false,
     onMouseDown,
     onSelectCapture,
     onHoverStart,
@@ -453,7 +456,8 @@ export const CanvasNode = React.memo(function CanvasNode({
             data-node-id={data.id}
             className={`node-element absolute flex select-none flex-col transition-shadow duration-200 ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"}`}
             style={{
-                transform: `translate(${data.position.x + (previewOffset?.x || 0)}px, ${data.position.y + (previewOffset?.y || 0)}px)`,
+                // --node-drag-x/y are set during live DOM drag so React position commits cannot wipe the preview.
+                transform: `translate(calc(${data.position.x + (previewOffset?.x || 0)}px + var(--node-drag-x, 0px)), calc(${data.position.y + (previewOffset?.y || 0)}px + var(--node-drag-y, 0px)))`,
                 width: data.width,
                 height: data.height,
                 transition: "box-shadow 200ms ease",
@@ -483,10 +487,12 @@ export const CanvasNode = React.memo(function CanvasNode({
                 willChange: previewOffset ? "transform" : undefined,
             }}
             onMouseEnter={() => {
+                if (suppressHover) return;
                 setHovered(true);
                 onHoverStart(data.id);
             }}
             onMouseLeave={() => {
+                if (suppressHover) return;
                 setHovered(false);
                 onHoverEnd(data.id);
             }}
@@ -530,6 +536,7 @@ export const CanvasNode = React.memo(function CanvasNode({
             )}
 
             <div
+                data-node-frame
                 className="relative h-full w-full overflow-visible rounded-3xl border-2"
                 style={{
                     background: isGroup ? withAlpha(theme.toolbar.panel, 0.4) : hasImageContent || hasVideoContent || transparentBg ? "transparent" : theme.node.fill,
