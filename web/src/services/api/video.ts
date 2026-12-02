@@ -710,6 +710,12 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createApipathH3VideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
+    // 通联目录模型（Seedance / Vidu / Magi 等）：同一套 /video/generations + /tasks 契约，
+    // 但时长 / 画幅 / 分辨率 / 参考素材上限按模型白名单，不能落到 OpenAI /videos。
+    if (isApipathVideoHost(requestConfig.baseUrl || "") && isApipathCatalogVideoModel(selectedModel)) {
+        assertVideoConfig(requestConfig, requestConfig.model);
+        return createApipathCatalogVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     // Metaso MiniMax-H3 must use OpenAI /videos before any AutoDL ComfyUI heuristic.
     if (isMetasoH3Video(requestConfig, selectedModel)) {
         assertVideoConfig(requestConfig, requestConfig.model);
@@ -2985,9 +2991,9 @@ export function apipathVideoResultUrl(payload: unknown) {
     return "";
 }
 
-/** 通联平台参考图：公网直链原样用，本地图走四级兜底拿公网 URL（≤9 张，平台各模型上限）。 */
-async function resolveApipathReferenceImages(config: AiConfig, references: ReferenceImage[], options?: RequestOptions) {
-    const list = references.slice(0, 9);
+/** 通联平台参考图：公网直链原样用，本地图走四级兜底拿公网 URL（按调用方上限切片）。 */
+async function resolveApipathReferenceImages(config: AiConfig, references: ReferenceImage[], options?: RequestOptions, maxImages = 9) {
+    const list = references.slice(0, Math.max(0, maxImages));
     if (!list.length) return [] as string[];
     const urls: string[] = [];
     for (const image of list) {
@@ -3042,6 +3048,265 @@ async function pollApipathVideoTask(config: AiConfig, task: VideoGenerationTask,
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+    }
+}
+
+// ── 通联平台目录视频模型（Seedance / Vidu / Magi，2026-12-02）────────────────
+//
+// 与 H3 同一异步契约（POST /v1/video/generations → GET /v1/tasks/{task_no}），
+// 但每个模型的时长 / 画幅 / 分辨率 / 参考素材上限不同，按精确模型名收口。
+// 文档：通联_全部模型_API对接文档.md §60/63/64/280。
+
+export type ApipathCatalogVideoSpec = {
+    /** 固定档位；空则用 min/max 连续整数。 */
+    durationOptions: number[] | null;
+    durationMin: number;
+    durationMax: number;
+    durationFallback: number;
+    /** null = 不发 ratio（如 Magi-2-蓝精灵）。 */
+    ratios: string[] | null;
+    /** null = 不发 resolution；单元素 = 写死；多元素 = 白名单。 */
+    resolutions: string[] | null;
+    maxImages: number;
+    minImages: number;
+    maxVideos: number;
+    maxAudios: number;
+};
+
+const APIPATH_CATALOG_VIDEO_SPECS: Record<string, ApipathCatalogVideoSpec> = {
+    "Seedance2.5-满血满参-无极": {
+        durationOptions: null,
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 5,
+        ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+        resolutions: ["720p"],
+        maxImages: 30,
+        minImages: 0,
+        maxVideos: 10,
+        maxAudios: 10,
+    },
+    "Vidu-Q4-卡基米": {
+        durationOptions: null,
+        durationMin: 2,
+        durationMax: 16,
+        durationFallback: 5,
+        ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+        resolutions: ["720p", "1080p"],
+        maxImages: 10,
+        minImages: 1,
+        maxVideos: 0,
+        maxAudios: 3,
+    },
+    "Magi-2-蓝精灵": {
+        durationOptions: null,
+        durationMin: 4,
+        durationMax: 12,
+        durationFallback: 5,
+        ratios: null,
+        resolutions: ["1080p"],
+        maxImages: 10,
+        minImages: 0,
+        maxVideos: 5,
+        maxAudios: 5,
+    },
+    "Seedance2.0-fast-冲锋号": {
+        durationOptions: [5, 15],
+        durationMin: 5,
+        durationMax: 15,
+        durationFallback: 5,
+        ratios: ["16:9", "9:16", "1:1", "adaptive"],
+        resolutions: null,
+        maxImages: 10,
+        minImages: 0,
+        maxVideos: 0,
+        maxAudios: 0,
+    },
+};
+
+/** 通联目录视频模型（精确匹配后台模型编码）。导出给面板 / 探针用。 */
+export function isApipathCatalogVideoModel(model: string) {
+    return Boolean(apipathCatalogVideoSpec(model));
+}
+
+/** 取该模型白名单；未知模型返回 null。 */
+export function apipathCatalogVideoSpec(model: string): ApipathCatalogVideoSpec | null {
+    const name = modelOptionName(model).trim();
+    return APIPATH_CATALOG_VIDEO_SPECS[name] || null;
+}
+
+/** 画布秒数 → 模型白名单。 */
+export function apipathCatalogDurationValue(model: string, seconds: string) {
+    const spec = apipathCatalogVideoSpec(model);
+    if (!spec) return Math.floor(Number(seconds) || 5);
+    const raw = Math.floor(Number(seconds) || spec.durationFallback);
+    if (spec.durationOptions) {
+        return spec.durationOptions.reduce((best, item) => (Math.abs(item - raw) < Math.abs(best - raw) ? item : best));
+    }
+    return Math.max(spec.durationMin, Math.min(spec.durationMax, raw));
+}
+
+/** 画布 size → 模型 ratio；蓝精灵返回空串（提交时不发）。 */
+export function apipathCatalogRatioValue(model: string, size: string) {
+    const spec = apipathCatalogVideoSpec(model);
+    if (!spec?.ratios?.length) return "";
+    const raw = (size || "").trim();
+    if (spec.ratios.includes("adaptive") && (!raw || raw === "auto" || raw === "adaptive")) return "adaptive";
+    if (spec.ratios.includes(raw)) return raw;
+    const ratio = normalizeVideoRatio(raw);
+    if (spec.ratios.includes(ratio)) return ratio;
+    const aspect = APIPATH_RATIO_ASPECT[ratio];
+    if (!aspect) return spec.ratios.find((item) => item !== "adaptive") || spec.ratios[0];
+    const candidates = spec.ratios.filter((item) => item !== "adaptive" && APIPATH_RATIO_ASPECT[item]);
+    if (!candidates.length) return spec.ratios[0];
+    return candidates.reduce((best, item) =>
+        Math.abs(Math.log(APIPATH_RATIO_ASPECT[item] / aspect)) < Math.abs(Math.log(APIPATH_RATIO_ASPECT[best] / aspect)) ? item : best,
+    );
+}
+
+/** 画布清晰度 → 模型 resolution；不发分辨率的模型返回空串。 */
+export function apipathCatalogResolutionValue(model: string, quality: string) {
+    const spec = apipathCatalogVideoSpec(model);
+    if (!spec?.resolutions?.length) return "";
+    if (spec.resolutions.length === 1) return spec.resolutions[0];
+    const raw = String(quality || "").trim().toLowerCase();
+    const normalized = raw.endsWith("p") ? raw : /^\d+$/.test(raw) ? `${raw}p` : raw;
+    if (spec.resolutions.includes(normalized)) return normalized;
+    if (/1080|2k|high/i.test(raw) && spec.resolutions.includes("1080p")) return "1080p";
+    if (/720|medium|standard/i.test(raw) && spec.resolutions.includes("720p")) return "720p";
+    return spec.resolutions[0];
+}
+
+/** 面板时长档位：固定档照抄；连续区间给常用子集。 */
+export function apipathCatalogSecondOptions(model: string) {
+    const spec = apipathCatalogVideoSpec(model);
+    if (!spec) return [5, 10, 15];
+    if (spec.durationOptions) return [...spec.durationOptions];
+    const presets = [2, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30];
+    return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
+}
+
+export function apipathCatalogSecondsMax(model: string) {
+    const spec = apipathCatalogVideoSpec(model);
+    if (!spec) return 15;
+    return spec.durationMax;
+}
+
+/** 提交体：只发该模型白名单字段。导出供探针断言。 */
+export function buildApipathCatalogVideoPayload(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    images: string[] = [],
+    videos: string[] = [],
+    audios: string[] = [],
+) {
+    const name = modelOptionName(model).trim();
+    const spec = apipathCatalogVideoSpec(name);
+    if (!spec) throw new Error(apiText("videoTaskCreateFailed"));
+    const duration = apipathCatalogDurationValue(name, config.videoSeconds || "");
+    const ratio = apipathCatalogRatioValue(name, config.size || "");
+    const resolution = apipathCatalogResolutionValue(name, config.vquality || "");
+    const payload: Record<string, unknown> = {
+        model: name,
+        prompt,
+        duration,
+        count: 1,
+    };
+    if (ratio) payload.ratio = ratio;
+    if (resolution) payload.resolution = resolution;
+    if (images.length) payload.reference_images = images.slice(0, spec.maxImages);
+    if (videos.length && spec.maxVideos > 0) payload.reference_videos = videos.slice(0, spec.maxVideos);
+    if (audios.length && spec.maxAudios > 0) payload.reference_audios = audios.slice(0, spec.maxAudios);
+    return payload;
+}
+
+async function resolveApipathReferenceMediaUrls(
+    config: AiConfig,
+    items: Array<{ url?: string; storageKey?: string; name?: string; type?: string }>,
+    kind: "video" | "audio",
+    maxCount: number,
+    options?: RequestOptions,
+): Promise<string[]> {
+    if (maxCount <= 0 || !items.length) return [];
+    const urls: string[] = [];
+    for (const item of items.slice(0, maxCount)) {
+        const source = String(item.url || "").trim();
+        const storageKey = String(item.storageKey || "").trim();
+        if (source && isPublicHttpUrl(source) && !/^blob:/i.test(source) && !source.startsWith("data:")) {
+            urls.push(source);
+            continue;
+        }
+        try {
+            let blob: Blob | null = null;
+            if (storageKey.includes(":")) {
+                try {
+                    const { getMediaBlob } = await import("@/services/file-storage");
+                    blob = (await getMediaBlob(storageKey)) || null;
+                } catch {
+                    blob = null;
+                }
+            }
+            if (!blob && source) {
+                if (/^data:/i.test(source)) {
+                    blob = await (await fetch(source)).blob();
+                } else if (/^blob:/i.test(source) || source.startsWith("/")) {
+                    blob = await (await fetch(source, { signal: options?.signal })).blob();
+                } else if (isPublicHttpUrl(source)) {
+                    const response = await axios.get<Blob>(proxyMediaUrl(source), { responseType: "blob", signal: options?.signal });
+                    blob = response.data;
+                }
+            }
+            if (!blob?.size) continue;
+            const mime = blob.type || item.type || (kind === "video" ? "video/mp4" : "audio/mpeg");
+            const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
+            const filename = item.name || (kind === "video" ? "reference.mp4" : "reference.mp3");
+            const uploaded = await uploadProviderMediaFile(config, typed, filename, options);
+            if (uploaded) urls.push(uploaded);
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn(`[apipath] 参考${kind === "video" ? "视频" : "音频"}换公网 URL 失败，已跳过该条`, error);
+        }
+    }
+    return urls;
+}
+
+async function createApipathCatalogVideoTask(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+): Promise<VideoGenerationTask> {
+    const modelName = modelOptionName(model).trim();
+    const spec = apipathCatalogVideoSpec(modelName);
+    assertVideoConfig(config, modelName);
+    if (!spec) throw new Error(apiText("videoTaskCreateFailed"));
+    if (!prompt.trim()) throw new Error(apiText("videoTaskCreateFailed"));
+    const images = await resolveApipathReferenceImages(config, references, options, spec.maxImages);
+    if (images.length < spec.minImages) {
+        throw new Error(apiText("apipathCatalogImageRequired", { model: modelName, count: spec.minImages }));
+    }
+    const videos =
+        spec.maxVideos > 0
+            ? await resolveApipathReferenceMediaUrls(config, options?.referenceVideos || [], "video", spec.maxVideos, options)
+            : [];
+    const audios =
+        spec.maxAudios > 0
+            ? await resolveApipathReferenceMediaUrls(config, options?.referenceAudios || [], "audio", spec.maxAudios, options)
+            : [];
+    const payload = buildApipathCatalogVideoPayload(config, modelName, prompt, images, videos, audios);
+    const path = "/video/generations";
+    const { url: postUrl, bypass } = aiUrlForBody(config, path, payload);
+    try {
+        const response = await retryAlternateTransport(config, path, postUrl, payload, (url) =>
+            axios.post<unknown>(url, payload, { headers: aiHeaders(config, "application/json"), signal: options?.signal }),
+        );
+        const id = apipathVideoTaskId(response.data);
+        if (!id) throw new Error(apiText("noVideoTaskId"));
+        return { id, provider: "apipath", model };
+    } catch (error) {
+        throw new Error(readAxiosError(mapOversizeUploadError(error, bypass), apiText("videoTaskCreateFailed")));
     }
 }
 
