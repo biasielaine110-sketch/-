@@ -3,7 +3,7 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
-import { stringifyScrubbingBlobUrls } from "@/lib/canvas/scrub-blob-urls";
+import { canvasPersistFingerprint, stringifyScrubbingBlobUrls } from "@/lib/canvas/scrub-blob-urls";
 import { localForageStorage } from "@/lib/localforage-storage";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
@@ -41,15 +41,19 @@ type PersistedCanvasState = Pick<CanvasStore, "projects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistValue: StorageValue<CanvasStore> | null = null;
 let persistChain: Promise<void> = Promise.resolve();
-let persistFlushScheduled = false;
-let lastWrittenPayload: string | null = null;
+let persistRunning = false;
+let persistDirty = false;
+let persistPaused = false;
+let lastWrittenFingerprint: string | null = null;
 let lastPayloadBytes = 0;
+/** Disk still embeds data: URLs beside storageKey — rewrite once to shrink the library. */
+let forceCompactWrite = false;
 
 function persistDebounceMs(bytesHint: number) {
-    // Large libraries pay ~1s+ for a single stringify; coalesce aggressively.
-    if (bytesHint > 20_000_000) return 2500;
-    if (bytesHint > 5_000_000) return 1500;
-    if (bytesHint > 1_000_000) return 800;
+    // Large libraries pay hundreds of ms per write — wait for hydrate/edit bursts to settle.
+    if (bytesHint > 20_000_000) return 4000;
+    if (bytesHint > 5_000_000) return 2500;
+    if (bytesHint > 1_000_000) return 1200;
     return 400;
 }
 
@@ -64,18 +68,21 @@ function yieldToMainThread() {
 }
 
 async function writePersistValue(name: string, value: StorageValue<CanvasStore>) {
-    // Let input/drag frames land before a multi-MB JSON.stringify stalls the main thread.
     await yieldToMainThread();
+    const fingerprint = canvasPersistFingerprint(value);
+    if (!forceCompactWrite && fingerprint === lastWrittenFingerprint) return;
+
     const startedAt = Date.now();
-    // One-pass stringify that strips blob: URLs — previously scrub did stringify+parse, then stringify again.
     const payload = stringifyScrubbingBlobUrls(value);
     const stringifyCost = Date.now() - startedAt;
+    forceCompactWrite = false;
     lastPayloadBytes = payload.length;
-    if (payload === lastWrittenPayload) return;
-    lastWrittenPayload = payload;
+    lastWrittenFingerprint = fingerprint;
+
     if (stringifyCost > 150 || payload.length > 1_048_576) {
         console.warn(`[canvas] 本地库写盘 ${(payload.length / 1048576).toFixed(2)}MB 序列化 ${stringifyCost}ms`);
     }
+
     const writeStartedAt = Date.now();
     await localForageStorage.setItem(name, payload);
     const writeCost = Date.now() - writeStartedAt;
@@ -85,19 +92,51 @@ async function writePersistValue(name: string, value: StorageValue<CanvasStore>)
 }
 
 function schedulePersistWrite(name: string) {
-    if (persistFlushScheduled) return;
-    persistFlushScheduled = true;
+    persistDirty = true;
+    if (persistPaused || persistRunning) return;
+    persistRunning = true;
     persistChain = persistChain
         .then(async () => {
-            persistFlushScheduled = false;
-            const snapshot = queuedPersistValue;
-            if (!snapshot) return;
-            await writePersistValue(name, snapshot);
+            try {
+                // Absorb every setItem that arrives while a multi-MB write is in flight.
+                while (persistDirty && !persistPaused) {
+                    persistDirty = false;
+                    const snapshot = queuedPersistValue;
+                    if (!snapshot) break;
+                    await writePersistValue(name, snapshot);
+                }
+            } finally {
+                persistRunning = false;
+                if (persistDirty && !persistPaused) schedulePersistWrite(name);
+            }
         })
         .catch((error) => {
-            persistFlushScheduled = false;
+            persistRunning = false;
             console.warn("[canvas] 本地库写盘失败", error);
         });
+}
+
+/**
+ * Pause disk writes while a project is hydrating media. Queued state is kept and
+ * flushed once on resume so open-canvas does not rewrite tens of MB dozens of times.
+ */
+export function pauseCanvasStorePersist() {
+    persistPaused = true;
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
+}
+
+export function resumeCanvasStorePersist() {
+    if (!persistPaused) return;
+    persistPaused = false;
+    if (!queuedPersistValue) return;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+        saveTimer = null;
+        schedulePersistWrite(CANVAS_STORE_KEY);
+    }, persistDebounceMs(lastPayloadBytes));
 }
 
 const canvasStorage: PersistStorage<CanvasStore> = {
@@ -106,10 +145,14 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         const value = await localForageStorage.getItem(name);
         if (!value) return null;
         const parsed = JSON.parse(value) as StorageValue<CanvasStore>;
-        lastWrittenPayload = value;
         lastPayloadBytes = value.length;
-        // 启动取证：整站第一次画出来的前置条件是「整个 projects 数组」读完 + parse 完。
-        // 这条日志只在大库时打（>1MB），用来判断「空画布也慢」到底是包大还是本地库大。
+        // Legacy libraries kept data: payloads even after storageKey existed — compact on next write.
+        forceCompactWrite = /data:(image|video|audio|application)\//i.test(value);
+        try {
+            lastWrittenFingerprint = canvasPersistFingerprint(parsed);
+        } catch {
+            lastWrittenFingerprint = null;
+        }
         const mb = value.length / 1024 / 1024;
         if (mb > 1) {
             const projects = (parsed.state as PersistedCanvasState)?.projects?.length || 0;
@@ -119,6 +162,10 @@ const canvasStorage: PersistStorage<CanvasStore> = {
     },
     setItem: (name, value) => {
         queuedPersistValue = value;
+        if (persistPaused) {
+            persistDirty = true;
+            return;
+        }
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
@@ -137,13 +184,16 @@ export async function flushCanvasStorePersist() {
         clearTimeout(saveTimer);
         saveTimer = null;
     }
-    const snapshot = queuedPersistValue;
-    if (!snapshot) {
+    if (!queuedPersistValue) {
         await persistChain;
         return;
     }
+    // Flushes must win even during hydrate pause (generation / import durability).
+    const wasPaused = persistPaused;
+    persistPaused = false;
     schedulePersistWrite(CANVAS_STORE_KEY);
     await persistChain;
+    persistPaused = wasPaused;
 }
 
 export const useCanvasStore = create<CanvasStore>()(

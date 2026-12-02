@@ -192,7 +192,7 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/a
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { DirectorPanel } from "@/components/canvas/director-panel";
-import { flushCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
 import { buildNodeMentionReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
@@ -637,6 +637,8 @@ function AtelierCanvasPage() {
     const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const applyingHistoryRef = useRef(false);
     const historyPausedRef = useRef(false);
+    /** Mute project→IndexedDB sync while opening/hydrating so media batches don't rewrite tens of MB. */
+    const persistMutedRef = useRef(false);
     const didInitialCenterRef = useRef(false);
     const rafRef = useRef<number | null>(null);
     const nodeDraggingRef = useRef(false);
@@ -1049,6 +1051,8 @@ function AtelierCanvasPage() {
         }
 
         const thumbAbort = new AbortController();
+        persistMutedRef.current = true;
+        pauseCanvasStorePersist();
         const restore = async () => {
             // Fast hydrate: primary media only âdo not block first paint on every history blob.
             // `widenLegacyScriptNodes`：老画布里的脚本节点还停在旧默认宽 760（配置态挤成三行），
@@ -1126,10 +1130,25 @@ function AtelierCanvasPage() {
             flushTimer = 0;
             if (thumbAbort.signal.aborted) return;
             flushMedia();
-            setNodes((prev) => settleRestoringMedia(clearRestoringMedia(applyHydratedMedia(prev, restoredNodes))));
+            const settledNodes = settleRestoringMedia(clearRestoringMedia(applyHydratedMedia(nodesRef.current, restoredNodes)));
+            setNodes(settledNodes);
             if (lastHistoryRef.current) {
                 lastHistoryRef.current = { ...lastHistoryRef.current, nodes: settleRestoringMedia(clearRestoringMedia(applyHydratedMedia(lastHistoryRef.current.nodes, restoredNodes))) };
             }
+
+            // Fast path finished — allow a single coalesced persist. Background media work below
+            // still mutates nodes, but store writes are debounced/coalesced + fingerprint-skipped.
+            persistMutedRef.current = false;
+            updateProject(projectId, {
+                nodes: settledNodes,
+                connections: project.connections,
+                chatSessions: chatSessionsRef.current,
+                activeChatId: project.activeChatId || null,
+                backgroundMode: project.backgroundMode,
+                showImageInfo: project.showImageInfo || false,
+                viewport: project.viewport,
+            });
+            resumeCanvasStorePersist();
 
             // 🔴 找回（**不生成、不花钱**）：`hydrateCanvasImages` 走的是带缓存的 resolveImageUrl，
             // 缓存里那条 object URL 一旦被 revoke，之后每次「恢复」都会拿到同一个死 URL ——
@@ -1232,10 +1251,16 @@ function AtelierCanvasPage() {
         void restore().catch((error) => {
             // 最后一道保险：restore 自身出任何意外都必须把画布放出来，不能停在骨架屏。
             console.error("[canvas] 项目恢复失败，强制放行画布", error);
+            persistMutedRef.current = false;
+            resumeCanvasStorePersist();
             setProjectLoaded(true);
         });
-        return () => thumbAbort.abort();
-    }, [hydrated, navigate, openProject, projectId]);
+        return () => {
+            thumbAbort.abort();
+            persistMutedRef.current = false;
+            resumeCanvasStorePersist();
+        };
+    }, [hydrated, navigate, openProject, projectId, updateProject]);
 
     useEffect(() => {
         if (!projectLoaded || applyingHistoryRef.current || historyPausedRef.current) return;
@@ -1273,11 +1298,11 @@ function AtelierCanvasPage() {
 
     // Debounce project JSON sync — the persisted library can be tens of MB, and every
     // updateProject triggers a full stringify. Drag already pauses via historyPausedRef;
-    // this also coalesces heal/thumbnail bursts after interaction.
+    // open/hydrate mutes via persistMutedRef; this also coalesces heal/thumbnail bursts.
     useEffect(() => {
-        if (!projectLoaded || historyPausedRef.current) return;
+        if (!projectLoaded || historyPausedRef.current || persistMutedRef.current) return;
         const timer = window.setTimeout(() => {
-            if (historyPausedRef.current) return;
+            if (historyPausedRef.current || persistMutedRef.current) return;
             updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
         }, 800);
         return () => window.clearTimeout(timer);
@@ -1336,10 +1361,11 @@ function AtelierCanvasPage() {
     }, [dialogNodeId]);
 
     useEffect(() => {
-        if (!projectLoaded) return;
+        if (!projectLoaded || persistMutedRef.current) return;
         if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
         // Viewport-only patches still rewrite the whole multi-MB library — wait until pan/zoom settles.
         viewportSaveTimerRef.current = setTimeout(() => {
+            if (persistMutedRef.current) return;
             updateProject(projectId, { viewport: viewportRef.current });
             viewportSaveTimerRef.current = null;
         }, 2000);
