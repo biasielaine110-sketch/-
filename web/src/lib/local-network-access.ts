@@ -600,8 +600,10 @@ export async function requestLocalNetworkAccess(): Promise<LocalNetworkAccessSta
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
         const current = await readPermission();
-        commitState(current === null ? "unsupported" : current);
-        if (state === "granted" || state === "denied") break;
+        const next = current === null ? "unsupported" : current;
+        commitState(next);
+        // Use `next` (not module `state`): TS has narrowed `state` past the early returns above.
+        if (next === "granted" || next === "denied") break;
         await new Promise((resolve) => setTimeout(resolve, 400));
     }
     controller?.abort();
