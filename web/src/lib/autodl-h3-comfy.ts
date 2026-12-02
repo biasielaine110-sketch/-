@@ -26,10 +26,13 @@ export const AUTODL_H3_RESOLUTION_OPTIONS = [
 const AUTODL_H3_IMAGE_AUDIO_RESOLUTIONS = ["480p竖", "480p横", "768p竖", "768p横"] as const;
 
 /**
- * minimax_h3_adl_int8（schema 实测 2026-12-02）：仅 768p竖 / 768p横，默认 768p竖；
+ * minimax_h3_adl_int8（schema 实测 2026-12-02）：仅 768p竖 / 768p横；
+ * 画布选中该模型时默认 **768p横 · 15s**（用户 2026-12-03）。
  * 支持 ref_image_0…5 + 可选 ref_audio_0…2。
  */
 const AUTODL_H3_ADL_INT8_RESOLUTIONS = ["768p竖", "768p横"] as const;
+const AUTODL_H3_ADL_INT8_DEFAULT_RESOLUTION = "768p横";
+const AUTODL_H3_ADL_INT8_DEFAULT_DURATION = "15";
 
 /** minimax_h3_zm_u24 等：480/768 + 1:1，无 1080/1088/1440。 */
 const AUTODL_H3_ZM_RESOLUTIONS = ["480p竖", "480p横", "480p(1:1)", "768p竖", "768p横", "768p(1:1)"] as const;
@@ -127,6 +130,17 @@ export function isAutodlH3Zm960Workflow(model = ""): boolean {
  */
 export function isAutodlH3AdlInt8Workflow(model = ""): boolean {
     return /adl[_-]?int8(?:[_-]|$)/i.test(workflowId(model));
+}
+
+/**
+ * AutoDL H3 按工作流族给出的画布默认（切模型时写入节点；空值归一化时兜底）。
+ * 目前只钉 adl_int8：768p横 + 15s；其它族仍走全局 / 通用 H3 默认。
+ */
+export function resolveAutodlH3VideoSettingDefaults(model = ""): { vquality?: string; videoSeconds?: string } {
+    if (isAutodlH3AdlInt8Workflow(model)) {
+        return { vquality: AUTODL_H3_ADL_INT8_DEFAULT_RESOLUTION, videoSeconds: AUTODL_H3_ADL_INT8_DEFAULT_DURATION };
+    }
+    return {};
 }
 
 function isImageAudioWorkflow(model = ""): boolean {
@@ -260,6 +274,10 @@ export function normalizeAutodlH3Resolution(value: string, model = ""): AutodlH3
     const options = autodlH3ResolutionOptions(model);
     const prefer1088 = isAutodlH3Z09Workflow(model);
     const raw = String(value || "").trim();
+    if (!raw) {
+        const familyDefault = resolveAutodlH3VideoSettingDefaults(model).vquality;
+        if (familyDefault && options.includes(familyDefault)) return familyDefault;
+    }
     if (options.includes(raw)) return raw;
 
     // Short forms / legacy values → workflow-specific enum label.
@@ -289,7 +307,13 @@ export function autodlH3ResolutionDisplay(value: string, model = ""): string {
 /** Clamp to AutoDL integer `duration` seconds for the workflow. */
 export function normalizeAutodlH3Duration(value: string, model = ""): string {
     const max = autodlH3DurationMax(model);
-    const numeric = Math.round(Number(value));
+    const raw = String(value ?? "").trim();
+    if (!raw) {
+        const familyDefault = resolveAutodlH3VideoSettingDefaults(model).videoSeconds;
+        if (familyDefault) return normalizeAutodlH3Duration(familyDefault, model);
+        return String(H3_DURATION_DEFAULT);
+    }
+    const numeric = Math.round(Number(raw));
     if (!Number.isFinite(numeric)) return String(H3_DURATION_DEFAULT);
     return String(Math.min(max, Math.max(H3_DURATION_MIN, numeric)));
 }

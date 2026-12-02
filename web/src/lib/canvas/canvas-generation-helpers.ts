@@ -1,6 +1,7 @@
 import { defaultConfig, resolveModelForCapability, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import i18n from "@/i18n";
 import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
+import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { ensureImageThumbnail, refreshImageUrl, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { refreshMediaUrl, resolveMediaUrl } from "@/services/file-storage";
 import { isLocalMediaLibraryPermissionLost } from "@/services/local-media-library";
@@ -707,6 +708,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
     const model = resolveModelForCapability(config, node?.metadata?.model, mode);
     const nativeVideoDefaults =
         mode === "video" ? resolveNativeH3VideoSettingDefaults(model, resolveModelScript(config, model)) : {};
+    const autodlVideoDefaults = mode === "video" ? resolveAutodlH3VideoSettingDefaults(model) : {};
     return {
         ...config,
         model,
@@ -714,9 +716,9 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
         size: node?.metadata?.size || config.size || defaultConfig.size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
-        videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
+        videoSeconds: node?.metadata?.seconds || autodlVideoDefaults.videoSeconds || config.videoSeconds || defaultConfig.videoSeconds,
         videoResolution: node?.metadata?.videoResolution || config.videoResolution || "",
-        vquality: node?.metadata?.vquality || nativeVideoDefaults.vquality || config.vquality || defaultConfig.vquality,
+        vquality: node?.metadata?.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || config.vquality || defaultConfig.vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
         videoCropSubtitles: node?.metadata?.cropSubtitles || config.videoCropSubtitles || defaultConfig.videoCropSubtitles,

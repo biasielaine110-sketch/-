@@ -25,6 +25,7 @@ import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audi
 import { requestVideoGeneration, requestVideoUpscale, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
 import { defaultConfig, encodeChannelModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
+import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
 import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
@@ -4896,11 +4897,16 @@ function AtelierCanvasPage() {
                     if (typeof basePatch.model === "string" && basePatch.model) {
                         const mode = node.metadata?.generationMode || (node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : node.type === CanvasNodeType.Text ? "text" : "image");
                         if (mode === "video" || node.type === CanvasNodeType.Video) {
-                            const defaults = resolveNativeH3VideoSettingDefaults(basePatch.model, resolveModelScript(effectiveConfig, basePatch.model));
+                            const nativeDefaults = resolveNativeH3VideoSettingDefaults(basePatch.model, resolveModelScript(effectiveConfig, basePatch.model));
+                            const autodlDefaults = resolveAutodlH3VideoSettingDefaults(basePatch.model);
+                            // AutoDL 族默认优先（如 adl_int8 → 768p横 · 15s）；同 patch 里显式带的值不覆盖。
+                            const vquality = basePatch.vquality ?? autodlDefaults.vquality ?? nativeDefaults.vquality;
+                            const seconds = basePatch.seconds ?? autodlDefaults.videoSeconds;
                             nextPatch = {
                                 ...basePatch,
-                                ...(defaults.vquality && basePatch.vquality === undefined ? { vquality: defaults.vquality } : {}),
-                                ...(defaults.videoAudioMode && basePatch.audioMode === undefined ? { audioMode: defaults.videoAudioMode } : {}),
+                                ...(vquality !== undefined ? { vquality } : {}),
+                                ...(seconds !== undefined ? { seconds } : {}),
+                                ...(nativeDefaults.videoAudioMode && basePatch.audioMode === undefined ? { audioMode: nativeDefaults.videoAudioMode } : {}),
                             };
                         }
                     }
@@ -8636,6 +8642,8 @@ function AtelierCanvasPage() {
      */
     const videoBatchFallbackVquality = useCallback(
         (model: string) => {
+            const autodl = resolveAutodlH3VideoSettingDefaults(model).vquality;
+            if (autodl) return autodl;
             const native = resolveNativeH3VideoSettingDefaults(model, resolveModelScript(effectiveConfig, model)).vquality;
             if (native) return native;
             const { resolutions } = videoBatchChoicesForModel(model);
