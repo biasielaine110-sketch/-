@@ -1378,8 +1378,15 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
                 console.warn(`[video] 成片只存在本机网关（${host}），未能落库：${reason}`);
                 return { url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4" };
             }
-            // Keep remote https URLs as a temporary fallback, but never persist empty storageKey + dead blob.
+            /**
+             * 公网直链入库失败：节点仍可先挂上 URL 让 `<video>` 播放，但**没有 IndexedDB 副本**。
+             * 下载会再撞一次 CORS / 代理（用户反复报的「链接已失效或被跨域拦截…本地也没有可用的副本」）。
+             * 这里至少把失败原因打出来，方便对照通联/TOS/COS 桶；真正的取字节阶梯已在
+             * `uploadMediaFile` → `fetchRemoteMediaBlob` 里对齐生图。
+             */
             if (/^https?:\/\//i.test(result.url)) {
+                const reason = error instanceof Error ? error.message : String(error);
+                console.warn(`[video] 成片未能落入本地库（下载可能失败），仅保留远程 URL：${reason}`, result.url);
                 return { url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4" };
             }
             throw error instanceof Error ? error : new Error(String(error));

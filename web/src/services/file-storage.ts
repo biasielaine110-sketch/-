@@ -1,7 +1,7 @@
 import localforage from "localforage";
 import { nanoid } from "nanoid";
 
-import { proxyMediaUrl } from "@/lib/api-proxy";
+import { forceProxyMediaUrl, proxyMediaUrl } from "@/lib/api-proxy";
 import { describeVideoContainer, readVideoContainer, videoMimeForContainer, type VideoContainerInfo } from "@/lib/media-container";
 import { decodeDurableBlob, deleteOpfsBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
 import { deleteDurableMediaBlob, getDurableMediaBlob, listDurableMediaKeys, putDurableMediaBlob, registerLegacyMediaStore } from "@/services/durable-idb";
@@ -25,6 +25,49 @@ function proxyRemoteMediaUrl(url: string) {
     } catch {
         return url;
     }
+}
+
+/**
+ * 远程媒体取字节：与 `image-storage.fetchImageBlob` / `save-blob.resolveBlobSource` 同一套阶梯。
+ *
+ * 🔴 以前 `uploadMediaFile(url)` 只打一次 `proxyMediaUrl` —— 已知 CORS 开放的 host 会被短路成
+ * 原链直连，而媒体 GET 常常并不带 ACAO（通联 / TOS / COS 成片桶尤其如此）。结果是：
+ * `<video>` 能播（媒体元素不做 CORS 校验），入库失败留下 `storageKey: ""`，一点下载就报
+ * 「链接已失效或被跨域拦截…本地也没有可用的副本」。
+ *
+ * 顺序：同源代理 → 原链 → 强制代理；每档最多两轮，吸收中继抖动。
+ */
+async function fetchRemoteMediaBlob(url: string): Promise<Blob> {
+    const input = String(url || "").trim();
+    if (!input) throw new Error("Empty media url");
+    if (input.startsWith("blob:") || input.startsWith("data:")) {
+        const response = await fetch(input);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        if (!blob.size) throw new Error("Empty media file");
+        return blob;
+    }
+    const primary = proxyRemoteMediaUrl(input);
+    const forced = forceProxyMediaUrl(input);
+    const targets = [...new Set([primary, input, forced].filter(Boolean))];
+    let lastError: unknown;
+    for (const target of targets) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+                const response = await fetch(target, {
+                    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(180_000) : undefined,
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const blob = await response.blob();
+                if (!blob.size) throw new Error("Empty media file");
+                return blob;
+            } catch (error) {
+                lastError = error;
+                if (attempt < 1) await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
+            }
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError || "Media download failed"));
 }
 
 /**
@@ -56,7 +99,7 @@ async function durableBlobCopy(input: Blob): Promise<Blob> {
 }
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
-    const raw = typeof input === "string" ? await (await fetch(proxyRemoteMediaUrl(input))).blob() : await durableBlobCopy(input);
+    const raw = typeof input === "string" ? await fetchRemoteMediaBlob(input) : await durableBlobCopy(input);
     if (prefix === "video" || prefix === "audio") await assertNotTextPayload(raw);
     /**
      * 视频：**按字节认容器**，不信 content-type、也不信文件名。

@@ -175,7 +175,11 @@ async function storedMediaOrThrow(storageKey: string | null | undefined, reason:
     const message = reason instanceof Error ? reason.message : String(reason ?? "");
     // `timed out` 也要算进来：取字节有 120s 上限，超时同样是「浏览器说不清原因」的那一类。
     if (/failed to fetch|networkerror|load failed|net::|timed out|timeout/i.test(message)) {
-        throw new Error(`链接已失效或被跨域拦截（${message}），这个节点本地也没有可用的副本`);
+        throw new Error(
+            key
+                ? `链接已失效或被跨域拦截（${message}），本地副本键存在但读不到字节（可能已被清理）`
+                : `链接已失效或被跨域拦截（${message}），这个节点本地也没有可用的副本。请重新生成一次让成片落入本地库后再下载`,
+        );
     }
     throw reason instanceof Error ? reason : new Error(message || "无法读取媒体数据");
 }

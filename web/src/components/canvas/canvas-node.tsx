@@ -1865,8 +1865,29 @@ function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, me
                     percent === 100,
                 );
             };
-            const blob = stored && stored.size > 0 ? stored : await resolveBlobSource(playableSrc, { storageKey, model, onProgress });
-            if (!blob.size) throw new Error("no media bytes");
+            /**
+             * 播放器里可能还握着一个活的 `blob:`（本地库读回 / 生成刚落盘），而 `playableSrc`
+             * 状态已经被切回远程 URL。下载优先吃这条活 blob，避免再去撞 CORS。
+             */
+            const liveSrc = String(videoRef.current?.currentSrc || videoRef.current?.src || "").trim();
+            const sourceCandidates = [...new Set([
+                liveSrc.startsWith("blob:") ? liveSrc : "",
+                playableSrc,
+                src,
+            ].filter(Boolean))];
+            let blob = stored && stored.size > 0 ? stored : null;
+            let lastError: unknown;
+            if (!blob) {
+                for (const candidate of sourceCandidates) {
+                    try {
+                        blob = await resolveBlobSource(candidate, { storageKey, model, onProgress });
+                        if (blob?.size) break;
+                    } catch (error) {
+                        lastError = error;
+                    }
+                }
+            }
+            if (!blob?.size) throw lastError instanceof Error ? lastError : new Error("no media bytes");
             // Name the file after the real container. Calling WebM bytes ".mp4" is not cosmetic:
             // save-blob re-types the blob to match the extension, so the file would not play.
             // The blob's own type is frequently the generic "application/octet-stream" (ComfyUI
