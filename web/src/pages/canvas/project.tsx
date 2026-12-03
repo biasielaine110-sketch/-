@@ -11437,8 +11437,8 @@ function AtelierCanvasPage() {
             const assetMountStrict = resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict";
             /** 勾选「转格式04提示词」：直接按方案04排版写入（缺省开；显式 `false` 才关）。 */
             const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt !== false;
-            /** 勾选「人物站位」：提示词写入人物站位描述（缺省开；显式 `false` 才关）。 */
-            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
+            /** 勾选「人物站位」：提示词写入人物站位描述（缺省关；显式 `true` 才开）。 */
+            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt === true;
             // 手动追加的资产列（「宠物」「车辆」…）：它们的图位也要参与铺链路，所以一路带到 refs 里。
             const scriptExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const segmentSeconds = source.metadata?.scriptSegmentSeconds;
@@ -12186,7 +12186,7 @@ function AtelierCanvasPage() {
                         {scheme04FormatPrompt && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.scheme04FormatPromptConfirmHint")}</div>
                         ) : null}
-                        {!includeBlockingPrompt && createdVideoNodes.length ? (
+                        {includeBlockingPrompt && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.includeBlockingPromptConfirmHint")}</div>
                         ) : null}
                         {autoGenerate && createdVideoNodes.length ? (
@@ -13887,7 +13887,7 @@ function AtelierCanvasPage() {
             // 站位首句场景名统一成资产名并补 `（锁定@图片N）`（用户 2026-11-25 第 04 条）：
             // 放在 `buildScriptBlockingPrompt` **之后**（它内部会先剥长相/穿着，场景名不受影响，
             // 但顺序固定下来后面加清洗规则时不容易踩错）。
-            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
+            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt === true;
             const blockingBlock = includeBlockingPrompt
                 ? withScriptSceneAssetLock(
                       withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),
