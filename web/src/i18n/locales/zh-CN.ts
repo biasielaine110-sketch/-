@@ -1144,6 +1144,7 @@ export default {
             includeBlockingPromptOnHint: "当前：铺视频链路会把人物站位描述写入提示词。点一下关闭。",
             includeBlockingPromptOffHint: "当前（默认）：铺视频链路不写入人物站位描述。点一下开启。",
             includeBlockingPromptConfirmHint: "已勾选「人物站位」：各段视频提示词会写入人物站位描述。",
+            promptFlagsReverseSyncHint: "开启/关闭会同步到本反推节点关联出的脚本生成器；新建脚本时也会带上当前勾选。",
             extraColumnAdd: "资产列",
             extraColumnAddHint: "手动添加一列资产（例：宠物、车辆），加完这一列就能挂图、能上锁，铺链路时会连进图片节点",
             extraColumnTitle: "添加资产列",

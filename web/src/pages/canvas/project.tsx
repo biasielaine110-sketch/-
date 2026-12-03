@@ -200,7 +200,7 @@ import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
 import { collectH3OptimizeTargets, collectScheme04FormatTargets, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
-import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
+import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
@@ -4918,6 +4918,43 @@ function AtelierCanvasPage() {
         },
         [effectiveConfig],
     );
+
+    /**
+     * 反推节点上的「转格式04提示词 / 人物站位」：写回本节点，并同步到关联出的脚本生成器。
+     * 关联范围见 `collectReverseVideoLinkedScriptIds`（历次创建登记 + 最近一次产物 + 资产组 + 下游连线）。
+     */
+    const handleReverseScriptPromptFlagsChange = useCallback(
+        (reverseNodeId: string, patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt">) => {
+            const reverse = nodesRef.current.find((item) => item.id === reverseNodeId);
+            if (!reverse || reverse.type !== CanvasNodeType.ReverseVideo) {
+                handleConfigNodeChange(reverseNodeId, patch);
+                return;
+            }
+            const linkedIds = collectReverseVideoLinkedScriptIds(reverse, nodesRef.current, connectionsRef.current);
+            const targetIds = new Set<string>([reverseNodeId, ...linkedIds]);
+            const apply = (item: CanvasNodeData): CanvasNodeData => (targetIds.has(item.id) ? applyNodeConfigPatch(item, patch) : item);
+            nodesRef.current = nodesRef.current.map(apply);
+            setNodes((prev) => prev.map(apply));
+        },
+        [handleConfigNodeChange],
+    );
+
+    /** 02 / 03 / 04 建出脚本后：把 id 登记回反推节点，之后开关才能同步到它们。 */
+    const stampReverseVideoLinkedScripts = useCallback((reverseNodeId: string | undefined, scriptIds: readonly string[]) => {
+        if (!reverseNodeId || !scriptIds.length) return;
+        const apply = (item: CanvasNodeData): CanvasNodeData => {
+            if (item.id !== reverseNodeId) return item;
+            return {
+                ...item,
+                metadata: {
+                    ...item.metadata,
+                    reverseVideoLinkedScriptIds: appendReverseVideoLinkedScriptIds(item.metadata?.reverseVideoLinkedScriptIds, scriptIds),
+                },
+            };
+        };
+        nodesRef.current = nodesRef.current.map(apply);
+        setNodes((prev) => prev.map(apply));
+    }, []);
 
     const downloadNodeImage = useCallback(
         async (node: CanvasNodeData, options?: { textFormat?: TextExportFormat }) => {
@@ -13041,6 +13078,8 @@ function AtelierCanvasPage() {
                 // （用户 2026-11-10 第 02 条：「同上，后续在脚本生成器执行生视频时，也铺的是该节点」）。
                 ...(isMochianiVideoEngine(target.videoEngine) ? { scriptVideoEngine: MOCHIANI_VIDEO_ENGINE } : {}),
                 scriptShotsPerClip: targetShotsPerClip,
+                // 「转格式04提示词 / 人物站位」：跟反推节点窗口里的勾选一起搬过来。
+                ...reverseVideoPromptFlagsPatch(reverseNode?.metadata),
             };
             /**
              * 🔴 执行方案必须**建节点时就写进去**（用户 2026-11-09 报障：「03 出来的视频运动提示词
@@ -13063,6 +13102,7 @@ function AtelierCanvasPage() {
             const scriptSchemeSeed = buildScriptSchemeSeed({ scheme: chosenScheme || undefined, explicit: Boolean(chosenScheme), textPrompts: effectiveConfig.textPrompts, skills: chatSkillPacks }) || {};
             const scriptNode = createCanvasNode(CanvasNodeType.Script, scriptSlot, { status: NODE_STATUS_IDLE, scriptSource: "", scriptPrompt: "", scriptRows: [], ...scriptSchemeSeed, ...scriptTargetMeta });
             pushNodes([scriptNode], resolveConnectionPairs(textNode.id, scriptNode.id, [...nodesRef.current, scriptNode], "source"));
+            stampReverseVideoLinkedScripts(input.reverseNodeId, [scriptNode.id]);
 
             /**
              * 启动文案要写出**这次真的会跑到哪一步**（用户 2026-11-17 的三颗勾）：
@@ -13076,7 +13116,7 @@ function AtelierCanvasPage() {
             await handleOneClickVideo(scriptNode.id, { referenceAssets, stages });
             return { ok: true, chatNodeId: chatNode.id, textNodeId: textNode.id, scriptNodeId: scriptNode.id };
         },
-        [chatSkillPacks, effectiveConfig.imageModel, effectiveConfig.textModel, effectiveConfig.textPrompts, handleOneClickVideo, resolveModelForCapability, reverseVideoModel, sendChatMessage],
+        [chatSkillPacks, effectiveConfig.imageModel, effectiveConfig.textModel, effectiveConfig.textPrompts, handleOneClickVideo, resolveModelForCapability, reverseVideoModel, sendChatMessage, stampReverseVideoLinkedScripts],
     );
 
     /**
@@ -13369,6 +13409,7 @@ function AtelierCanvasPage() {
              * 标准集就是 90 / 120 秒，尾集只有 3 段时是 45 秒 —— 于是分镜表也按 45 秒规划 ~12 镜，
              * 不会拿 24 镜去套 45 秒的内容（用户 2026-11-18 第 10 轮 01 条）。
              */
+            const episodePromptFlags = reverseVideoPromptFlagsPatch(reverseNode?.metadata);
             const episodeMetaOf = (ownSeconds: number): Partial<CanvasNodeData["metadata"]> => ({
                 styleTemplateId: episodeStyleTemplateId,
                 scriptTotalSeconds: ownSeconds,
@@ -13379,6 +13420,8 @@ function AtelierCanvasPage() {
                 ...(target.model ? { scriptVideoModel: target.model } : {}),
                 ...(isMochianiVideoEngine(target.videoEngine) ? { scriptVideoEngine: MOCHIANI_VIDEO_ENGINE } : {}),
                 scriptShotsPerClip: episodeShotsPerClip,
+                // 「转格式04提示词 / 人物站位」：跟反推节点窗口里的勾选一起搬过来。
+                ...episodePromptFlags,
                 /**
                  * 默认 / 选了 4 镜时，把「视频分段」档位也钉成每 4 镜：
                  * 铺链路读的两条路（镜数开关、分段档位）于是都指向 4 —— 这样**手动**点这一集的
@@ -13439,6 +13482,10 @@ function AtelierCanvasPage() {
                 pairs.push({ fromNodeId: textNode.id, toNodeId: scriptNode.id });
             });
             pushNodes([...textNodes, ...scriptNodes], pairs);
+            stampReverseVideoLinkedScripts(
+                input.reverseNodeId,
+                scriptNodes.map((item) => item.id),
+            );
             if (!textNodes.length) {
                 return { ok: false, error: "拆集结果为空：没有可建的文本节点", chatNodeId: chatNode.id };
             }
@@ -13729,6 +13776,7 @@ function AtelierCanvasPage() {
             resolveModelForCapability,
             reverseVideoModel,
             sendChatMessage,
+            stampReverseVideoLinkedScripts,
             t,
         ],
     );
@@ -14116,6 +14164,7 @@ function AtelierCanvasPage() {
                         linkedTexts={getReverseVideoLinkedTexts(contentNode.id)}
                         reverseModelDefault={reverseVideoModel}
                         onConfigChange={handleConfigNodeChange}
+                        onScriptPromptFlagsChange={handleReverseScriptPromptFlagsChange}
                         onCreateVideoFromUrl={createBridgeVideoNode}
                         onRun={handleReverseVideoRun}
                     />
@@ -14239,6 +14288,8 @@ function AtelierCanvasPage() {
             handleVideoMergeRender,
             isNodeGenerating,
             reverseVideoModel,
+            handleConfigNodeChange,
+            handleReverseScriptPromptFlagsChange,
             handleReverseVideoRun,
             runMergeNode,
             runScriptGeneration,

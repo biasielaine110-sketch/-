@@ -409,20 +409,31 @@ export type CanvasNodeMetadata = {
      */
     scriptAssetMountMode?: import("@/constant/story-script").ScriptAssetMountMode;
     /**
-     * 脚本生成器：铺视频链路时是否**直接按方案04排版**拼视频提示词（**默认开**）。
+     * 脚本生成器 / **反推视频节点**：铺视频链路时是否**直接按方案04排版**拼视频提示词（**默认开**）。
      *
      * - 缺省 / `true`：`handleBuildScriptPipeline` 用 `buildScheme04PipelineVideoPrompt` 直接写出
      *   「多镜头连续片段 / 第K镜 / 人物站位」版式，**不调用**模型做「转为方案04格式」；
      * - 显式 `false`：仍按原方案（合并多镜模板 / 单镜模板）写入。
+     *
+     * 反推节点上改这个开关会同步到它关联出的脚本生成器；02 / 03 / 04 建脚本时也会把生效值写进去。
      */
     scriptScheme04FormatPrompt?: boolean;
     /**
-     * 脚本生成器：铺视频链路时是否把**人物站位描述**写入视频提示词（**默认关**）。
+     * 脚本生成器 / **反推视频节点**：铺视频链路时是否把**人物站位描述**写入视频提示词（**默认关**）。
      *
      * - 显式 `true`：合并段块尾 `人物站位，` / 单镜顶栏【人物站位】写入；
      * - 缺省 / `false`：提示词里不带站位段落（方案04 里的「人物站位与构图」字段仍按行组装，不受此开关影响）。
+     *
+     * 反推节点上改这个开关会同步到它关联出的脚本生成器；02 / 03 / 04 建脚本时也会把生效值写进去。
      */
     scriptIncludeBlockingPrompt?: boolean;
+    /**
+     * 反推视频节点：由此节点**创建过**的脚本生成器 id 列表（开关同步 + 溯源用）。
+     *
+     * 02 / 03 / 04 每建出一批脚本就 append；删节点后收集时会自动跳过不存在的 id。
+     * 与 `scriptAssetGroup` / `reverseVideoRun.scriptNodeId` 一起用来定位「关联出的脚本生成器」。
+     */
+    reverseVideoLinkedScriptIds?: string[];
     /**
      * 脚本生成器：**资产沿用来源**（另一个脚本节点的 id，一般就是上一集）。
      *

@@ -7,11 +7,13 @@
  *  ② 三个命令只有「要不要特殊要求 / 要不要接着跑一键视频」的差别，提示词口径写在一处才不会漂。
  */
 
-import type { CanvasReverseVideoTarget } from "@/types/canvas";
+import type { CanvasConnection, CanvasNodeData, CanvasNodeMetadata, CanvasReverseVideoTarget } from "@/types/canvas";
+import { CanvasNodeType } from "@/types/canvas";
 import { SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
 import { normalizeScriptShotsPerClip, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
 import { resolveCanvasStyleTemplateId } from "@/constant/style-templates";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
+import { collectScriptAssetGroupPeers, isScriptAssetGroupCarrier } from "@/lib/canvas/script-asset-inherit";
 import { DEFAULT_EPISODE_SECONDS, resolveEpisodeSeconds, resolveEpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 /** 三条命令 + 04「剧集批量生成」。数字即用户看到的 01 / 02 / 03 / 04。 */
 export type VideoReverseMode = 1 | 2 | 3 | 4;
@@ -759,4 +761,89 @@ export function buildVideoReversePrompt({ videoUrl, mode, requirement, targetSec
         lines.push(mode === 2 ? VIDEO_REVERSE_COPY_STORY_ECHO : VIDEO_REVERSE_NEW_STORY_ECHO);
     }
     return lines.join("\n");
+}
+
+/**
+ * 反推节点 / 脚本节点共用的两枚提示词开关（生效值，不是「有没有写过」）。
+ *
+ * - `scheme04FormatPrompt`：**默认开**（显式 `false` 才关）；
+ * - `includeBlockingPrompt`：**默认关**（显式 `true` 才开）。
+ */
+export function readReverseVideoPromptFlags(metadata: CanvasNodeMetadata | undefined): {
+    scheme04FormatPrompt: boolean;
+    includeBlockingPrompt: boolean;
+} {
+    return {
+        scheme04FormatPrompt: metadata?.scriptScheme04FormatPrompt !== false,
+        includeBlockingPrompt: metadata?.scriptIncludeBlockingPrompt === true,
+    };
+}
+
+/** 建脚本节点时要恒写进去的两枚开关（写成布尔，避免脚本侧再靠缺省分叉）。 */
+export function reverseVideoPromptFlagsPatch(
+    metadata: CanvasNodeMetadata | undefined,
+): Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt"> {
+    const flags = readReverseVideoPromptFlags(metadata);
+    return {
+        scriptScheme04FormatPrompt: flags.scheme04FormatPrompt,
+        scriptIncludeBlockingPrompt: flags.includeBlockingPrompt,
+    };
+}
+
+/** 把新创建的脚本 id 追加进反推节点的关联列表（去重、保序）。 */
+export function appendReverseVideoLinkedScriptIds(
+    existing: readonly string[] | undefined,
+    nextIds: readonly string[],
+): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const id of [...(existing || []), ...nextIds]) {
+        const trimmed = String(id || "").trim();
+        if (!trimmed || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        out.push(trimmed);
+    }
+    return out;
+}
+
+/**
+ * 找出这台反推节点**关联出的**脚本生成器 id：
+ *  ① `reverseVideoLinkedScriptIds`（历次创建登记）；
+ *  ② 最近一次 `reverseVideoRun.scriptNodeId`；
+ *  ③ 同一资产关联组里的脚本；
+ *  ④ 从反推节点沿载体连线往下走到的脚本。
+ *
+ * 已删除的节点会自动跳过。
+ */
+export function collectReverseVideoLinkedScriptIds(
+    reverseNode: CanvasNodeData | undefined,
+    nodes: readonly CanvasNodeData[],
+    connections: readonly CanvasConnection[] = [],
+): string[] {
+    if (!reverseNode || reverseNode.type !== CanvasNodeType.ReverseVideo) return [];
+    const byId = new Map(nodes.map((item) => [item.id, item]));
+    const ids = new Set<string>();
+    for (const id of reverseNode.metadata?.reverseVideoLinkedScriptIds || []) {
+        const trimmed = String(id || "").trim();
+        if (trimmed) ids.add(trimmed);
+    }
+    const runId = String(reverseNode.metadata?.reverseVideoRun?.scriptNodeId || "").trim();
+    if (runId) ids.add(runId);
+    for (const peer of collectScriptAssetGroupPeers(reverseNode, nodes, connections)) {
+        ids.add(peer.id);
+    }
+    const queue = [reverseNode.id];
+    const seen = new Set(queue);
+    while (queue.length) {
+        const current = queue.shift() as string;
+        for (const connection of connections) {
+            if (connection.fromNodeId !== current) continue;
+            const next = byId.get(connection.toNodeId);
+            if (!next || seen.has(next.id) || !isScriptAssetGroupCarrier(next)) continue;
+            seen.add(next.id);
+            if (next.type === CanvasNodeType.Script) ids.add(next.id);
+            else queue.push(next.id);
+        }
+    }
+    return [...ids].filter((id) => byId.get(id)?.type === CanvasNodeType.Script);
 }

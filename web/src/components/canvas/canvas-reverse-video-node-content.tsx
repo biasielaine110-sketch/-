@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Modal, Select, Tag } from "antd";
-import { CircleAlert, Clapperboard, Cpu, FileText, Images, Layers, Link2, Loader2, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
+import { CircleAlert, Clapperboard, Cpu, FileText, Images, Layers, Link2, Loader2, MapPinned, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, describeReverseVideoStages, normalizeReverseVideoTarget, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
+import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, describeReverseVideoStages, normalizeReverseVideoTarget, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
 import { DEFAULT_EPISODE_SECONDS, DEFAULT_EPISODE_SOURCE_TYPE, DEFAULT_NOVEL_CHARS_PER_EPISODE, EPISODE_DEFAULT_REQUIREMENT, EPISODE_SECONDS_MAX, EPISODE_SECONDS_MIN, EPISODE_SPLIT_SKILL_LABEL, NOVEL_CHARS_BASE_SECONDS, novelCharsForEpisodeSeconds, planNovelSplit, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, type EpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 import { asScriptSchemeId, SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
 import { SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
@@ -80,6 +80,11 @@ type CanvasReverseVideoNodeContentProps = {
      */
     reverseModelDefault?: string;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
+    /**
+     * 「转格式04提示词 / 人物站位」开关变更：写回本节点，并同步到关联出的脚本生成器。
+     * 由 `project.tsx` 统一找关联脚本（历次创建登记 + 资产组 + 下游连线）。
+     */
+    onScriptPromptFlagsChange?: (nodeId: string, patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt">) => void;
     /** 粘贴链接建一个视频节点，返回新节点 id */
     onCreateVideoFromUrl?: (videoUrl: string) => Promise<string>;
     /** 执行一条命令；report 用来把阶段文案打到窗口里 */
@@ -161,6 +166,7 @@ export function CanvasReverseVideoNodeContent({
     linkedTexts,
     reverseModelDefault,
     onConfigChange,
+    onScriptPromptFlagsChange,
     onCreateVideoFromUrl,
     onRun,
 }: CanvasReverseVideoNodeContentProps) {
@@ -246,6 +252,20 @@ export function CanvasReverseVideoNodeContent({
     const shotsChoice = resolveReverseVideoShotsPerClip(target);
     /** 02 / 03 摘要与提示文案用的档位：默认态就是 4，与亮灯一致。 */
     const compactShots = shotsChoice;
+    /**
+     * 「转格式04提示词 / 人物站位」：与脚本生成器同一对键、同一套默认
+     * （04 排版默认开、人物站位默认关）。点开关联脚本也会一起变。
+     */
+    const promptFlags = useMemo(() => readReverseVideoPromptFlags(node.metadata), [node.metadata]);
+    const scheme04FormatPrompt = promptFlags.scheme04FormatPrompt;
+    const includeBlockingPrompt = promptFlags.includeBlockingPrompt;
+    const patchScriptPromptFlags = useCallback(
+        (patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt">) => {
+            if (onScriptPromptFlagsChange) onScriptPromptFlagsChange(node.id, patch);
+            else onConfigChange(node.id, patch);
+        },
+        [node.id, onConfigChange, onScriptPromptFlagsChange],
+    );
     /**
      * 有效出片参数：窗口里没选过时给 9:16 / 720p / 冷暖对比。
      * 02 / 03 搬给脚本节点的是**同一份**（`project.tsx` 里也调这些函数），所以摘要写的就是实际会用的。
@@ -905,6 +925,60 @@ export function CanvasReverseVideoNodeContent({
                         点了 2 / 3 才按那颗 —— 04 现在按每{' '}
                         <span className="opacity-90">{episodeClipShots}</span> 镜。
                     </div>
+                    {/* 铺链路提示词开关：与脚本生成器同键；切换会同步到本节点关联出的脚本生成器。 */}
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <button
+                            type="button"
+                            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] transition"
+                            style={{
+                                borderColor: scheme04FormatPrompt ? theme.toolbar.activeText : theme.node.stroke,
+                                color: scheme04FormatPrompt ? theme.toolbar.activeText : theme.node.text,
+                                background: scheme04FormatPrompt ? `${theme.toolbar.activeText}14` : "transparent",
+                                opacity: scheme04FormatPrompt ? 1 : 0.7,
+                            }}
+                            aria-pressed={scheme04FormatPrompt}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                patchScriptPromptFlags({ scriptScheme04FormatPrompt: !scheme04FormatPrompt });
+                            }}
+                            title={
+                                scheme04FormatPrompt
+                                    ? t("canvas.scriptNode.scheme04FormatPromptOnHint") + " " + t("canvas.scriptNode.promptFlagsReverseSyncHint")
+                                    : t("canvas.scriptNode.scheme04FormatPromptOffHint") + " " + t("canvas.scriptNode.promptFlagsReverseSyncHint")
+                            }
+                        >
+                            <Clapperboard size={11} className="shrink-0" />
+                            {t("canvas.scriptNode.scheme04FormatPrompt")}
+                        </button>
+                        <button
+                            type="button"
+                            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] transition"
+                            style={{
+                                borderColor: includeBlockingPrompt ? theme.toolbar.activeText : theme.node.stroke,
+                                color: includeBlockingPrompt ? theme.toolbar.activeText : theme.node.text,
+                                background: includeBlockingPrompt ? `${theme.toolbar.activeText}14` : "transparent",
+                                opacity: includeBlockingPrompt ? 1 : 0.7,
+                            }}
+                            aria-pressed={includeBlockingPrompt}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                patchScriptPromptFlags({ scriptIncludeBlockingPrompt: !includeBlockingPrompt });
+                            }}
+                            title={
+                                includeBlockingPrompt
+                                    ? t("canvas.scriptNode.includeBlockingPromptOnHint") + " " + t("canvas.scriptNode.promptFlagsReverseSyncHint")
+                                    : t("canvas.scriptNode.includeBlockingPromptOffHint") + " " + t("canvas.scriptNode.promptFlagsReverseSyncHint")
+                            }
+                        >
+                            <MapPinned size={11} className="shrink-0" />
+                            {t("canvas.scriptNode.includeBlockingPrompt")}
+                        </button>
+                    </div>
+                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">{t("canvas.scriptNode.promptFlagsReverseSyncHint")}</div>
                 </div>
 
                 {/* ⑤.5 04 的输入剧本（用户 2026-11-17）：「在执行 04 的时候需要输入剧本到反推视频节点才可执行」。

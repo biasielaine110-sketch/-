@@ -1138,6 +1138,7 @@ export default {
             includeBlockingPromptOnHint: "On: character blocking/staging text is written into video-chain prompts. Click to turn off.",
             includeBlockingPromptOffHint: "Off (default): video-chain prompts omit character blocking/staging text. Click to turn on.",
             includeBlockingPromptConfirmHint: "“Blocking” is on: video prompts will include character blocking/staging text.",
+            promptFlagsReverseSyncHint: "Toggling syncs to script generators linked from this reverse-video node; newly created scripts also inherit the current selection.",
             extraColumnAdd: "Asset column",
             extraColumnAddHint: "Add a custom asset column (e.g. pet, vehicle). It can hold images and locks, and links into image nodes when building the pipeline",
             extraColumnTitle: "Add asset column",
