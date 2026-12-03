@@ -11437,6 +11437,8 @@ function AtelierCanvasPage() {
             const assetMountStrict = resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict";
             /** 勾选「转格式04提示词」：直接按方案04排版写入（缺省开；显式 `false` 才关）。 */
             const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt !== false;
+            /** 勾选「人物站位」：提示词写入人物站位描述（缺省开；显式 `false` 才关）。 */
+            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
             // 手动追加的资产列（「宠物」「车辆」…）：它们的图位也要参与铺链路，所以一路带到 refs 里。
             const scriptExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const segmentSeconds = source.metadata?.scriptSegmentSeconds;
@@ -11792,10 +11794,12 @@ function AtelierCanvasPage() {
                         // `男青年（便服）` 而站位只写 `男青年` 时补成 `男青年（便服）`（同一个改写器、同一份
                         // 本镜资产标题），否则正文锁的是全名、站位写的本名，模型会当成两个人 / 不知道该套哪件衣服。
                         // 顺序：先剥长相穿着（否则 `（便服）` 会被当成穿搭词判掉），再补造型名。
-                        blocking: withScriptVariantNamesInVideoPrompt(
-                            stripScriptBlockingAppearance(member.row.blocking_detail),
-                            memberVariantTitles[memberIndex] || [],
-                        ),
+                        blocking: includeBlockingPrompt
+                            ? withScriptVariantNamesInVideoPrompt(
+                                  stripScriptBlockingAppearance(member.row.blocking_detail),
+                                  memberVariantTitles[memberIndex] || [],
+                              )
+                            : "",
                         // 方案04 直出：按行字段组装八段正文（时长 / 景别／机位 / 运镜 …）。
                         row: member.row,
                         startSeconds,
@@ -11837,7 +11841,11 @@ function AtelierCanvasPage() {
                 // 站位原文随 `shots[].blocking` 进各镜自己的块（`buildMergedVideoNodePrompt`，块尾 `人物站位，`）；
                 // 只有单镜节点保留「【人物站位】」块（垫在镜头内容上面，老口径）。
                 // 勾选「转格式04提示词」时一律走方案04外层排版（含单镜），站位进各镜块，不再用顶栏【人物站位】。
-                const blockingBlock = merged || scheme04FormatPrompt ? "" : withScriptSceneAssetLock(buildScriptBlockingPrompt([first.row.blocking_detail]), sceneLocks, characterNames);
+                // 关掉「人物站位」时整段不写站位块（合并段 shots[].blocking 已空，单镜顶栏也跳过）。
+                const blockingBlock =
+                    !includeBlockingPrompt || merged || scheme04FormatPrompt
+                        ? ""
+                        : withScriptSceneAssetLock(buildScriptBlockingPrompt([first.row.blocking_detail]), sceneLocks, characterNames);
                 const baseVideoPrompt = scheme04FormatPrompt
                     ? buildScheme04PipelineVideoPrompt(sceneLockedShots)
                     : merged
@@ -12177,6 +12185,9 @@ function AtelierCanvasPage() {
                         {groupNode ? <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.pipelineVideoGroupHint", { count: createdVideoNodes.length })}</div> : null}
                         {scheme04FormatPrompt && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.scheme04FormatPromptConfirmHint")}</div>
+                        ) : null}
+                        {!includeBlockingPrompt && createdVideoNodes.length ? (
+                            <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.includeBlockingPromptConfirmHint")}</div>
                         ) : null}
                         {autoGenerate && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.pipelineVideoGenerateHint", { count: createdVideoNodes.length, seconds: SCRIPT_PIPELINE_GENERATE_INTERVAL_MS / 1000 })}</div>
@@ -13876,11 +13887,14 @@ function AtelierCanvasPage() {
             // 站位首句场景名统一成资产名并补 `（锁定@图片N）`（用户 2026-11-25 第 04 条）：
             // 放在 `buildScriptBlockingPrompt` **之后**（它内部会先剥长相/穿着，场景名不受影响，
             // 但顺序固定下来后面加清洗规则时不容易踩错）。
-            const blockingBlock = withScriptSceneAssetLock(
-                withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),
-                sceneLocks,
-                characterNames,
-            );
+            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
+            const blockingBlock = includeBlockingPrompt
+                ? withScriptSceneAssetLock(
+                      withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),
+                      sceneLocks,
+                      characterNames,
+                  )
+                : "";
             const lockedShotBody = withScriptCharacterAssetLocks(withScriptBlockingBlock(variantShotPrompt, blockingBlock), characterLocks);
             // 合规后缀（用户 2026-11-11 第 02 条）：与一键铺链路同口径，拼在资产锁定块之后（= 最后）。
             // 资产锁定块最前面带「【资产锁定】」标题（用户 2026-11-23 晚间第 01 条，与整条铺链路同口径）。

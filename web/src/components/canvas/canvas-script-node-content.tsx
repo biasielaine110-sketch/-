@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragE
 import { createPortal } from "react-dom";
 import { App, InputNumber, Modal } from "antd";
 import copy from "copy-to-clipboard";
-import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Clapperboard, Combine, Copy, CopyPlus, CornerDownRight, FileText, GripVertical, Image as ImageIcon, Layers, Loader2, Lock, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Clapperboard, Combine, Copy, CopyPlus, CornerDownRight, FileText, GripVertical, Image as ImageIcon, Layers, Loader2, Lock, MapPinned, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -609,6 +609,8 @@ export function CanvasScriptNodeContent({
     const assetMountMode = resolveScriptAssetMountMode(node.metadata?.scriptAssetMountMode);
     /** 铺视频链路前是否按方案04排版写入（缺省开；显式 `false` 才关）。 */
     const scheme04FormatPrompt = node.metadata?.scriptScheme04FormatPrompt !== false;
+    /** 铺视频链路是否写入人物站位描述（缺省开；显式 `false` 才关）。 */
+    const includeBlockingPrompt = node.metadata?.scriptIncludeBlockingPrompt !== false;
     // 表格实际渲染的列 = 预设列 + 自建资产列（解析 / 导出仍只按预设列走，自建列是用户手填的）。
     const columns = useMemo(() => getStoryScriptColumnsWithExtras(presetId, extraColumns), [presetId, extraColumns]);
     /**
@@ -1199,7 +1201,7 @@ export function CanvasScriptNodeContent({
     );
 
     /**
-     * 「转格式04提示词」：铺视频链路时是否先跑一遍方案04转换再写入节点。
+     * 「转格式04提示词」：铺视频链路时是否按方案04排版直接写入。
      * 与资产挂载开关同形态，输入视图 / 表体 / 收起面板三处共用这份 JSX。
      */
     const scheme04FormatPromptControl = (
@@ -1222,6 +1224,30 @@ export function CanvasScriptNodeContent({
         >
             <Clapperboard className="size-3.5" />
             {t("canvas.scriptNode.scheme04FormatPrompt")}
+        </button>
+    );
+
+    /** 「人物站位」：铺视频链路是否把人物站位描述写入提示词（默认开）。 */
+    const includeBlockingPromptControl = (
+        <button
+            type="button"
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
+            style={{
+                borderColor: includeBlockingPrompt ? theme.toolbar.activeText : theme.node.stroke,
+                color: includeBlockingPrompt ? theme.toolbar.activeText : theme.node.text,
+                background: includeBlockingPrompt ? `${theme.toolbar.activeText}14` : "transparent",
+                opacity: includeBlockingPrompt ? 1 : 0.85,
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                event.stopPropagation();
+                patchMetadata({ scriptIncludeBlockingPrompt: !includeBlockingPrompt });
+            }}
+            title={includeBlockingPrompt ? t("canvas.scriptNode.includeBlockingPromptOnHint") : t("canvas.scriptNode.includeBlockingPromptOffHint")}
+        >
+            <MapPinned className="size-3.5" />
+            {t("canvas.scriptNode.includeBlockingPrompt")}
         </button>
     );
 
@@ -2680,6 +2706,7 @@ export function CanvasScriptNodeContent({
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 {assetMountControl}
                 {scheme04FormatPromptControl}
+                {includeBlockingPromptControl}
             </div>
             <div className="flex shrink-0 items-center gap-2 text-[0.923em] opacity-60" style={{ color: theme.node.text }}>
                 <span>{t("canvas.scriptNode.sourceLabel")}</span>
@@ -3146,6 +3173,7 @@ export function CanvasScriptNodeContent({
             <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
                 {assetMountControl}
                 {scheme04FormatPromptControl}
+                {includeBlockingPromptControl}
                 {shotsPerClipSelector}
                 {directAssetButton}
                 {buildVideoChainButton}
@@ -3923,8 +3951,9 @@ export function CanvasScriptNodeContent({
                         仍然成立，二是这颗本来就是整表级动作，跟上面「重新生成整表」挨着才顺。 */}
                     {onBuildPipeline ? (
                         <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
-                            {/* 「转格式04提示词」紧挨铺视频链路入口：勾选后落盘前转方案04；默认关。 */}
+                            {/* 「转格式04提示词」/「人物站位」紧挨铺视频链路入口。 */}
                             {scheme04FormatPromptControl}
+                            {includeBlockingPromptControl}
                             <button
                                 type="button"
                                 className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 font-medium text-white transition"

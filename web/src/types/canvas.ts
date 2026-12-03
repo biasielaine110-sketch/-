@@ -417,6 +417,13 @@ export type CanvasNodeMetadata = {
      */
     scriptScheme04FormatPrompt?: boolean;
     /**
+     * 脚本生成器：铺视频链路时是否把**人物站位描述**写入视频提示词（**默认开**）。
+     *
+     * - 缺省 / `true`：合并段块尾 `人物站位，` / 单镜顶栏【人物站位】照旧写入；
+     * - 显式 `false`：提示词里不带站位段落（方案04 里的「人物站位与构图」字段仍按行组装，不受此开关影响）。
+     */
+    scriptIncludeBlockingPrompt?: boolean;
+    /**
      * 脚本生成器：**资产沿用来源**（另一个脚本节点的 id，一般就是上一集）。
      *
      * 只记录「这台机器的资产是从哪一集搬来的」，真正的搬运动作由
