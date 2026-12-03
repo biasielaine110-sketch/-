@@ -39,32 +39,39 @@ export type AiTextMessage = {
     content: string | AiTextContentPart[];
 };
 
-/** Chat inline video ceiling — larger clips fall back to sampled frames instead of temp-host URLs. */
-const MAX_INLINE_CHAT_VIDEO_BYTES = 16 * 1024 * 1024;
+/** Chat inline video ceiling（直连上游时）。过大改公网 URL，避免把整段 base64 塞爆请求体。 */
+const MAX_INLINE_CHAT_VIDEO_BYTES = 20 * 1024 * 1024;
+/**
+ * 走 `/api/proxy` 时请求体常有 ~4.5MB 硬顶；base64 膨胀后约 2MB 原片较稳。
+ * 超过此值优先换可拉取的 https，而不是抽帧（反推需要完整时间轴 / 音频）。
+ */
+const MAX_PROXY_SAFE_INLINE_VIDEO_BYTES = 2 * 1024 * 1024;
 
 /**
- * 对话侧是否按「原样 video_url」传视频。
- * 只有 Gemini 原生格式能稳定吃视频字节；OpenAI 兼容里多数模型并不认 video_url，
- * 以前按模型名误判后会把本地片上传成临时公开链（reference.mp4），远端模型环境又拉不到，
- * 于是回复「无法下载视频」。强制公开 fileUri 的中转同理 —— 改走抽帧。
+ * 对话侧是否按「原样 video_url」传完整视频（反推看片需要整段，不能只靠抽帧）。
+ * Gemini 原生格式一律支持；OpenAI 兼容格式按模型名认常见视频理解型号（默认反推模型也是 gemini）。
  */
 export function modelSupportsNativeChatVideo(config: Pick<AiConfig, "model" | "textModel" | "apiFormat" | "baseUrl"> | null | undefined) {
     if (!config) return false;
-    if (config.apiFormat !== "gemini") return false;
-    if (isHfsyApiBaseUrl(config.baseUrl) || isToapisBaseUrl(config.baseUrl)) return false;
-    return true;
+    if (config.apiFormat === "gemini") return true;
+    const model = String(config.model || config.textModel || "").toLowerCase();
+    if (!model) return false;
+    return /gemini|qwen[^\n]*vl|qwen2\.5-vl|qwen3-vl|doubao[^\n]*(vision|seed|1[.\-]?6)|seed-1[.\-]?6|video-preview|omni|glm-4[.\-]?v|internvl|minicpm-v|step-1v|yi-vision|claude-3-opus|claude-3-5-sonnet|claude-4|claude-sonnet-4|claude-opus-4|gpt-4o|gpt-4\.1|gpt-5|o4-mini|multimodal/.test(
+        model,
+    );
 }
 
 /**
- * 把本地 / 可拉取的视频转成 data:video URL，供 Gemini inlineData 使用。
- * 过大或读失败时返回空串 —— 调用方应改走抽帧，不要再上传临时公开站。
+ * 把本地 / 可拉取的视频转成 data:video URL，供 Gemini inlineData / OpenAI video_url 使用。
+ * 过大或读失败时返回空串 —— 调用方应改走公网 URL 或抽帧兜底。
  * 远程 https 会依次试原链 / 强制代理 / 普通代理，避免 TOS CORS 或边缘代理偶发失败。
  */
-export async function resolveInlineChatVideoDataUrl(url: string, signal?: AbortSignal): Promise<string> {
+export async function resolveInlineChatVideoDataUrl(url: string, signal?: AbortSignal, options?: { maxBytes?: number }): Promise<string> {
     const value = String(url || "").trim();
+    const maxBytes = options?.maxBytes ?? MAX_INLINE_CHAT_VIDEO_BYTES;
     if (!value) return "";
     if (value.startsWith("data:video")) {
-        return dataUrlByteSize(value) <= MAX_INLINE_CHAT_VIDEO_BYTES ? value : "";
+        return dataUrlByteSize(value) <= maxBytes ? value : "";
     }
     if (!(value.startsWith("blob:") || /^https?:\/\//i.test(value) || value.startsWith("data:application/octet-stream"))) {
         return "";
@@ -82,7 +89,7 @@ export async function resolveInlineChatVideoDataUrl(url: string, signal?: AbortS
                 continue;
             }
             const blob = await response.blob();
-            if (!blob.size || blob.size > MAX_INLINE_CHAT_VIDEO_BYTES) return "";
+            if (!blob.size || blob.size > maxBytes) return "";
             const mime = blob.type && blob.type.startsWith("video/") ? blob.type : guessVideoMimeType(value);
             const buffer = await blob.arrayBuffer();
             if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -100,6 +107,35 @@ export async function resolveInlineChatVideoDataUrl(url: string, signal?: AbortS
     }
     if (lastError && signal?.aborted) throw lastError;
     return "";
+}
+
+/**
+ * 对话附件：优先完整视频。
+ * 1) 小文件 → data:video 内联（模型直接吃字节，反推最稳）
+ * 2) 大文件 / 内联失败 → 公网 https（含临时图床），让模型拉整段
+ * 3) 都失败 → 空串，由调用方抽帧兜底
+ */
+export async function resolveChatVideoAttachmentUrl(url: string, signal?: AbortSignal): Promise<string> {
+    const value = String(url || "").trim();
+    if (!value) return "";
+
+    const proxySafeInline = await resolveInlineChatVideoDataUrl(value, signal, { maxBytes: MAX_PROXY_SAFE_INLINE_VIDEO_BYTES });
+    if (proxySafeInline) return proxySafeInline;
+
+    // 已是公网直链（非同源代理）：原样交给模型拉取完整文件。
+    if (/^https?:\/\//i.test(value) && !/\/api\/proxy\?/i.test(value)) {
+        return value;
+    }
+
+    try {
+        const publicUrl = await resolvePublicChatVideoUrl(value, signal);
+        if (publicUrl) return publicUrl;
+    } catch (error) {
+        if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+    }
+
+    // 直连上游、代理体积极限不适用时：再试更大的内联。
+    return resolveInlineChatVideoDataUrl(value, signal, { maxBytes: MAX_INLINE_CHAT_VIDEO_BYTES });
 }
 
 function dataUrlByteSize(dataUrl: string) {

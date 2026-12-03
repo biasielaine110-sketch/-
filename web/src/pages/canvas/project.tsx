@@ -13,7 +13,7 @@ import {
     requestGeneration,
     requestImageQuestion,
     requestMidjourneyUpscale,
-    resolveInlineChatVideoDataUrl,
+    resolveChatVideoAttachmentUrl,
     type AiTextContentPart,
     type AiTextMessage,
     type GeneratedImageResult,
@@ -7816,9 +7816,22 @@ function AtelierCanvasPage() {
                 ).filter((item): item is (typeof uniqueVideos)[number] & { playUrl: string } => Boolean(item));
                 const nativeChatVideo = modelSupportsNativeChatVideo(textConfig);
                 const videoParts: Extract<AiTextContentPart, { type: "video_url" }>[] = [];
-                // 始终抽多帧：多数 OpenAI 兼容模型不认 video_url；即便 Gemini 吃原片，抽帧也能兜底画面理解。
-                // 以前把本地片上传成临时公开链（reference.mp4）再塞 video_url，远端模型环境拉不到就会回「无法下载视频」。
-                const videoFrames: ReferenceImage[] = playableVideos.length
+                // 反推 / 看片：优先传完整视频（内联 data:video 或可拉取 https），不要一上来就抽帧。
+                // 抽帧会丢掉运镜、时长、音频与连续动作，只适合整段实在传不上去时的兜底。
+                if (nativeChatVideo && playableVideos.length) {
+                    for (const video of playableVideos) {
+                        try {
+                            const attachmentUrl = await resolveChatVideoAttachmentUrl(video.playUrl, controller.signal);
+                            if (attachmentUrl) videoParts.push({ type: "video_url", video_url: { url: attachmentUrl } });
+                        } catch {
+                            // 单个视频失败不拖垮整次对话；下面在「整段一个都没挂上」时再抽帧兜底。
+                        }
+                    }
+                }
+                // 反推要完整时间轴：只要挂上了任意一段原片，就不再抽帧干扰模型。
+                // 模型不支持原生视频、或全部原片都传失败时，才退回多帧画面。
+                const shouldSampleFrames = playableVideos.length > 0 && videoParts.length === 0;
+                const videoFrames: ReferenceImage[] = shouldSampleFrames
                     ? (
                           await Promise.all(
                               playableVideos.map(async (video) => {
@@ -7836,18 +7849,6 @@ function AtelierCanvasPage() {
                           )
                       ).flat()
                     : [];
-                if (nativeChatVideo && playableVideos.length) {
-                    for (const video of playableVideos) {
-                        try {
-                            // Gemini：内联 data:video，避免临时公开站 URL 被模型侧网络墙掉。
-                            const inlineUrl = await resolveInlineChatVideoDataUrl(video.playUrl, controller.signal);
-                            if (inlineUrl) videoParts.push({ type: "video_url", video_url: { url: inlineUrl } });
-                            // 不再把过期/不可达的远程 https 原样塞给模型 —— 那只会换来「无法下载视频」。
-                        } catch {
-                            // 内联失败只靠上面的抽帧，不拖垮整次对话。
-                        }
-                    }
-                }
 
                 /**
                  * 去重键：同一张图会从两条路同时进来 ——
