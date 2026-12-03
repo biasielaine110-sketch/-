@@ -1205,12 +1205,12 @@ export function CanvasScriptNodeContent({
     const scheme04FormatPromptControl = (
         <button
             type="button"
-            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[0.923em] transition"
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
             style={{
                 borderColor: scheme04FormatPrompt ? theme.toolbar.activeText : theme.node.stroke,
                 color: scheme04FormatPrompt ? theme.toolbar.activeText : theme.node.text,
                 background: scheme04FormatPrompt ? `${theme.toolbar.activeText}14` : "transparent",
-                opacity: scheme04FormatPrompt ? 1 : 0.75,
+                opacity: scheme04FormatPrompt ? 1 : 0.85,
             }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
@@ -1220,7 +1220,7 @@ export function CanvasScriptNodeContent({
             }}
             title={scheme04FormatPrompt ? t("canvas.scriptNode.scheme04FormatPromptOnHint") : t("canvas.scriptNode.scheme04FormatPromptOffHint")}
         >
-            <Clapperboard className="size-3" />
+            <Clapperboard className="size-3.5" />
             {t("canvas.scriptNode.scheme04FormatPrompt")}
         </button>
     );
@@ -3744,9 +3744,9 @@ export function CanvasScriptNodeContent({
                  * - `auto`：老口径（信息不足时宁可多挂），给「就是要整类全连」的老表用。
                  * 状态写进 metadata，铺链路 / 单镜铺视频 / 整表生成三处都读它。
                  * ⚠️ 按钮本身在 `assetMountControl` 里（输入视图 / 收起面板也各挂一份），别在这儿再写一遍。
+                 * 「转格式04提示词」挂在右下角铺视频链路旁（见下方），不放这里 —— 表体顶栏太挤、用户找铺链路时看不到。
                  */}
                 {assetMountControl}
-                {scheme04FormatPromptControl}
                 {/* 手动添加资产列（「宠物」「车辆」…）：自建列的行为与内置资产列一致，铺链路会按分类把图连进图片节点。
                     常驻显示、到上限才禁用 —— 之前到 8 列直接消失，看起来像「这个功能没了 / 加不上」。 */}
                 <button
@@ -3923,6 +3923,8 @@ export function CanvasScriptNodeContent({
                         仍然成立，二是这颗本来就是整表级动作，跟上面「重新生成整表」挨着才顺。 */}
                     {onBuildPipeline ? (
                         <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
+                            {/* 「转格式04提示词」紧挨铺视频链路入口：勾选后落盘前转方案04；默认关。 */}
+                            {scheme04FormatPromptControl}
                             <button
                                 type="button"
                                 className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 font-medium text-white transition"
