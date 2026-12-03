@@ -409,10 +409,11 @@ export type CanvasNodeMetadata = {
      */
     scriptAssetMountMode?: import("@/constant/story-script").ScriptAssetMountMode;
     /**
-     * 脚本生成器：铺视频链路时是否先把视频提示词**转为方案04格式**再写入节点（默认关）。
+     * 脚本生成器：铺视频链路时是否**直接按方案04排版**拼视频提示词（**默认开**）。
      *
-     * 勾选后，`handleBuildScriptPipeline` 在落盘前对每段 `prompt` 跑一遍与右键
-     * 「转为方案04格式」相同的转换；不勾选 = 仍按原方案（合并多镜模板 / 单镜模板）直接写入。
+     * - 缺省 / `true`：`handleBuildScriptPipeline` 用 `buildScheme04PipelineVideoPrompt` 直接写出
+     *   「多镜头连续片段 / 第K镜 / 人物站位」版式，**不调用**模型做「转为方案04格式」；
+     * - 显式 `false`：仍按原方案（合并多镜模板 / 单镜模板）写入。
      */
     scriptScheme04FormatPrompt?: boolean;
     /**

@@ -607,8 +607,8 @@ export function CanvasScriptNodeContent({
      * 表格右上角那颗「资产精简 / 资产全量」按钮改的就是它；生成分镜表、铺链路、单镜铺视频三处都读同一个键。
      */
     const assetMountMode = resolveScriptAssetMountMode(node.metadata?.scriptAssetMountMode);
-    /** 铺视频链路前是否把提示词转成方案04（默认关 = 原方案直接写入）。 */
-    const scheme04FormatPrompt = Boolean(node.metadata?.scriptScheme04FormatPrompt);
+    /** 铺视频链路前是否按方案04排版写入（缺省开；显式 `false` 才关）。 */
+    const scheme04FormatPrompt = node.metadata?.scriptScheme04FormatPrompt !== false;
     // 表格实际渲染的列 = 预设列 + 自建资产列（解析 / 导出仍只按预设列走，自建列是用户手填的）。
     const columns = useMemo(() => getStoryScriptColumnsWithExtras(presetId, extraColumns), [presetId, extraColumns]);
     /**

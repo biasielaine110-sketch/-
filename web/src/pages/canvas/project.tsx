@@ -59,6 +59,7 @@ import {
     applyStoryScriptTemplateOverlayToShot,
     blankPreciseAssetColumns,
     buildMergedVideoNodePrompt,
+    buildScheme04PipelineVideoPrompt,
     buildStoryScriptAssetFillTask,
     buildStoryScriptRowTask,
     buildStoryScriptSchemeFormatHint,
@@ -204,7 +205,7 @@ import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GA
 import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
 import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
-import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, convertPromptToScheme04Format, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
+import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
 import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
 import { buildScriptBlockingPrompt, stripScriptBlockingAppearance, withScriptBlockingBlock } from "@/lib/canvas/script-blocking";
 import {
@@ -11434,8 +11435,8 @@ function AtelierCanvasPage() {
              * `strict`（缺省）= 只挂这一镜文字里真的写到的 + 每类限量；`auto` = 老口径（信息不足时全连）。
              */
             const assetMountStrict = resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict";
-            /** 勾选「转格式04提示词」：落盘前对每段视频提示词跑一遍方案04转换（默认关）。 */
-            const scheme04FormatPrompt = Boolean(source.metadata?.scriptScheme04FormatPrompt);
+            /** 勾选「转格式04提示词」：直接按方案04排版写入（缺省开；显式 `false` 才关）。 */
+            const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt !== false;
             // 手动追加的资产列（「宠物」「车辆」…）：它们的图位也要参与铺链路，所以一路带到 refs 里。
             const scriptExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const segmentSeconds = source.metadata?.scriptSegmentSeconds;
@@ -11823,8 +11824,13 @@ function AtelierCanvasPage() {
                 // 人物站位（用户 2026-11-24 第 02 条改版式）：合并段**不再抽成顶上一组**（整段去重后依旧拥挤），
                 // 站位原文随 `shots[].blocking` 进各镜自己的块（`buildMergedVideoNodePrompt`，块尾 `人物站位，`）；
                 // 只有单镜节点保留「【人物站位】」块（垫在镜头内容上面，老口径）。
-                const blockingBlock = merged ? "" : withScriptSceneAssetLock(buildScriptBlockingPrompt([first.row.blocking_detail]), sceneLocks, characterNames);
-                const baseVideoPrompt = merged ? buildMergedVideoNodePrompt(sceneLockedShots) : buildVideoNodePrompt(sceneLockedShots[0].videoPrompt);
+                // 勾选「转格式04提示词」时一律走方案04外层排版（含单镜），站位进各镜块，不再用顶栏【人物站位】。
+                const blockingBlock = merged || scheme04FormatPrompt ? "" : withScriptSceneAssetLock(buildScriptBlockingPrompt([first.row.blocking_detail]), sceneLocks, characterNames);
+                const baseVideoPrompt = scheme04FormatPrompt
+                    ? buildScheme04PipelineVideoPrompt(sceneLockedShots)
+                    : merged
+                      ? buildMergedVideoNodePrompt(sceneLockedShots)
+                      : buildVideoNodePrompt(sceneLockedShots[0].videoPrompt);
                 // 正文内联角色锁定（用户 2026-11-25 第 01 条）：多镜头连续片段里每提到一个角色，
                 // 就在名字后面再标一次 `（锁定@图片N）`，编号与顶部资产锁定单元同一份（同一个收集器）。
                 // ⚠️ 必须排在这一步：`shots[].videoPrompt` 已经过 `withScriptVariantNamesInVideoPrompt`
@@ -11998,47 +12004,7 @@ function AtelierCanvasPage() {
              * **行为一个字节不变**；「一键视频」走 `options.skipConfirm` 直接执行 ——
              * 那条流程前面已经有一次总确认，再弹一次会把自动化卡死在弹窗上。
              */
-            const runPipeline = async () => {
-                /**
-                 * 「转格式04提示词」：确认后、落盘前，对每段视频提示词串行跑方案04转换。
-                 * 失败的那一段保留原提示词，不阻断整次铺链；暂停令牌命中则跳过剩余转换。
-                 */
-                if (scheme04FormatPrompt && createdVideoNodes.length) {
-                    const textConfig: AiConfig = {
-                        ...h3OptimizeConfig,
-                        model: String(h3OptimizeConfig.textModel || h3OptimizeConfig.model || "").trim() || h3OptimizeConfig.model,
-                    };
-                    let done = 0;
-                    let failed = 0;
-                    let hideLoading: (() => void) | null = null;
-                    try {
-                        for (let index = 0; index < createdVideoNodes.length; index += 1) {
-                            if (shouldStop()) break;
-                            hideLoading?.();
-                            hideLoading = message.loading(t("canvas.scriptNode.scheme04FormatPromptConverting", { current: index + 1, total: createdVideoNodes.length }), 0);
-                            const videoNode = createdVideoNodes[index];
-                            const originalPrompt = String(videoNode.metadata?.prompt || videoNode.metadata?.mochianiPrompt || "");
-                            try {
-                                const nextPrompt = await convertPromptToScheme04Format(textConfig, originalPrompt);
-                                if (nextPrompt.trim() && nextPrompt !== originalPrompt) {
-                                    videoNode.metadata = {
-                                        ...videoNode.metadata,
-                                        prompt: nextPrompt,
-                                        ...(videoNode.type === CanvasNodeType.Mochiani ? { mochianiPrompt: nextPrompt } : {}),
-                                    };
-                                    done += 1;
-                                }
-                            } catch {
-                                failed += 1;
-                            }
-                        }
-                    } finally {
-                        hideLoading?.();
-                    }
-                    if (done > 0) message.success(t("canvas.scriptNode.scheme04FormatPromptDone", { count: done }));
-                    if (failed > 0) message.warning(t("canvas.scriptNode.scheme04FormatPromptFailed", { failed }));
-                }
-
+            const runPipeline = () => {
                 // 铺链的同时把「资产名 → 图片」锁表落库，表上就能看到这些名字已经锁定。
                 const nextLocks = Object.keys(nameLocks).length ? nameLocks : undefined;
                 /**
@@ -12187,7 +12153,7 @@ function AtelierCanvasPage() {
                 }
             };
             if (options?.skipConfirm) {
-                void runPipeline();
+                runPipeline();
                 return;
             }
             modal.confirm({
@@ -12207,10 +12173,10 @@ function AtelierCanvasPage() {
                 ),
                 okText: t(autoGenerate ? "canvas.scriptNode.pipelineVideoGenerate" : mergeEvery > 0 ? "canvas.scriptNode.pipelineVideoChain" : videoOnly ? "canvas.scriptNode.pipelineVideoOnly" : "canvas.scriptNode.pipelineBuild"),
                 cancelText: t("common.cancel"),
-                onOk: () => runPipeline(),
+                onOk: runPipeline,
             });
         },
-        [alignScriptAssetsByConnections, alignScriptVoicesByConnections, beginScriptTask, effectiveConfig, finishScriptTask, h3OptimizeConfig, message, modal, t, revealNodes],
+        [alignScriptAssetsByConnections, alignScriptVoicesByConnections, beginScriptTask, effectiveConfig, finishScriptTask, message, modal, t, revealNodes],
     );
 
     /**

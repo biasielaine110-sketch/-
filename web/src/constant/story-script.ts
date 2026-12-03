@@ -2659,6 +2659,30 @@ export function buildMergedVideoNodePrompt(shots: Array<{ shotNo?: number; video
 }
 
 /**
+ * 脚本生成器勾选「转格式04提示词」时：铺链路**直接**按方案04排版拼视频提示词（不调模型转换）。
+ *
+ * 版式与右键「转为方案04格式」目标一致：
+ * `多镜头连续片段（共 N 镜）` → 各镜 `- **第K镜**` + 字段正文 → `---` → `人物站位，`；
+ * 镜间用 `-------------` 分隔。单镜也走同一套（共 1 镜），不退回裸正文。
+ *
+ * 正文仍来自各镜已有的 `videoPrompt`（第四套已是八行标签块）；这里只负责外层排版与站位块。
+ */
+export function buildScheme04PipelineVideoPrompt(shots: Array<{ shotNo?: number; videoPrompt?: unknown; blocking?: unknown }>): string {
+    const kept = shots
+        .map((shot, index) => ({ no: shot.shotNo || index + 1, body: buildVideoNodePrompt(shot.videoPrompt), blocking: storyScriptCellText(shot.blocking) }))
+        .filter((item) => Boolean(item.body));
+    if (!kept.length) return "";
+
+    const blocks = kept.map((item) => {
+        const head = `- **第${item.no}镜**\n${item.body}`.replace(/\n+$/, "");
+        if (!item.blocking) return head;
+        return `${head}\n\n---\n人物站位，\n${item.blocking}`;
+    });
+    const merged = [`多镜头连续片段（共 ${kept.length} 镜）：`, ...blocks].join("\n\n-------------\n\n");
+    return dedupeStoryScriptStyleLines(collapseDirectorSoundNotes(merged));
+}
+
+/**
  * 多镜合并时把尾巴块（【禁止项】/【强制声明】四行）收敛成一块（放最末）。
  * 一句都没有时**原样返回**，所以第一/二/三套的合并结果一个字节都不变。
  */
