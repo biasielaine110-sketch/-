@@ -11772,25 +11772,37 @@ function AtelierCanvasPage() {
                 const merged = members.length > 1;
                 const shotNoFrom = first.row.shot_no || first.index + 1;
                 const shotNoTo = last.row.shot_no || last.index + 1;
-                const shots = members.map((member, memberIndex) => ({
-                    shotNo: member.row.shot_no || member.index + 1,
-                    // ⚠️ 只带视频段：视频节点不再拼分镜提示词（用户 2026-10-19 要求）。
-                    // 分镜提示词已经在本镜的文本 / 图片节点上，视频节点拿的是它的关键帧首帧。
-                    // 裸角色名 → `妈妈（外出）`（用户 2026-11-22 第 02 条）：按这一镜真的连上的
-                    // 造型资产改写，让每一镜的提示词自己锁定哪套衣服，跨镜不再串衣。
-                    videoPrompt: withScriptVariantNamesInVideoPrompt(member.prompts.videoPrompt, memberVariantTitles[memberIndex] || []),
-                    // 人物站位随各镜走（用户 2026-11-24 第 02 条）：合并段不再抽成顶上一组，
-                    // `buildMergedVideoNodePrompt` 把站位原文接在每镜块尾（`人物站位，`），原样不合并。
-                    // 用户 2026-11-25：站位里不要再出现长相与穿着（资产图已锁定），合并段同样要过一遍清洗。
-                    // 用户 2026-11-25 第 02 条：站位里的角色名必须跟镜头正文**同一个写法** —— 资产名是
-                    // `男青年（便服）` 而站位只写 `男青年` 时补成 `男青年（便服）`（同一个改写器、同一份
-                    // 本镜资产标题），否则正文锁的是全名、站位写的本名，模型会当成两个人 / 不知道该套哪件衣服。
-                    // 顺序：先剥长相穿着（否则 `（便服）` 会被当成穿搭词判掉），再补造型名。
-                    blocking: withScriptVariantNamesInVideoPrompt(
-                        stripScriptBlockingAppearance(member.row.blocking_detail),
-                        memberVariantTitles[memberIndex] || [],
-                    ),
-                }));
+                // 方案04 时间码按**本段内**从 00:00 起累加（每个视频节点自己是一段成片）。
+                let scheme04TimelineCursor = 0;
+                const shots = members.map((member, memberIndex) => {
+                    const durationSeconds = Math.max(1, Math.round(Number(member.row.duration) || 0) || 1);
+                    const startSeconds = scheme04TimelineCursor;
+                    scheme04TimelineCursor += durationSeconds;
+                    return {
+                        shotNo: member.row.shot_no || member.index + 1,
+                        // ⚠️ 只带视频段：视频节点不再拼分镜提示词（用户 2026-10-19 要求）。
+                        // 分镜提示词已经在本镜的文本 / 图片节点上，视频节点拿的是它的关键帧首帧。
+                        // 裸角色名 → `妈妈（外出）`（用户 2026-11-22 第 02 条）：按这一镜真的连上的
+                        // 造型资产改写，让每一镜的提示词自己锁定哪套衣服，跨镜不再串衣。
+                        videoPrompt: withScriptVariantNamesInVideoPrompt(member.prompts.videoPrompt, memberVariantTitles[memberIndex] || []),
+                        // 人物站位随各镜走（用户 2026-11-24 第 02 条）：合并段不再抽成顶上一组，
+                        // `buildMergedVideoNodePrompt` 把站位原文接在每镜块尾（`人物站位，`），原样不合并。
+                        // 用户 2026-11-25：站位里不要再出现长相与穿着（资产图已锁定），合并段同样要过一遍清洗。
+                        // 用户 2026-11-25 第 02 条：站位里的角色名必须跟镜头正文**同一个写法** —— 资产名是
+                        // `男青年（便服）` 而站位只写 `男青年` 时补成 `男青年（便服）`（同一个改写器、同一份
+                        // 本镜资产标题），否则正文锁的是全名、站位写的本名，模型会当成两个人 / 不知道该套哪件衣服。
+                        // 顺序：先剥长相穿着（否则 `（便服）` 会被当成穿搭词判掉），再补造型名。
+                        blocking: withScriptVariantNamesInVideoPrompt(
+                            stripScriptBlockingAppearance(member.row.blocking_detail),
+                            memberVariantTitles[memberIndex] || [],
+                        ),
+                        // 方案04 直出：按行字段组装八段正文（时长 / 景别／机位 / 运镜 …）。
+                        row: member.row,
+                        startSeconds,
+                        durationSeconds,
+                        variantTitles: memberVariantTitles[memberIndex] || [],
+                    };
+                });
                 /**
                  * 参考图**连线顺序**（用户 2026-11-08 第 13 条）：角色 → 场景 → 道具 → 站位/特效 → 镜头图。
                  * 多个镜合成一个视频节点时，先把这几个镜涉及的角色都排上，再场景、再道具 —— 与「哪一镜写的」

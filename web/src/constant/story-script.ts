@@ -2662,14 +2662,40 @@ export function buildMergedVideoNodePrompt(shots: Array<{ shotNo?: number; video
  * 脚本生成器勾选「转格式04提示词」时：铺链路**直接**按方案04排版拼视频提示词（不调模型转换）。
  *
  * 版式与右键「转为方案04格式」目标一致：
- * `多镜头连续片段（共 N 镜）` → 各镜 `- **第K镜**` + 字段正文 → `---` → `人物站位，`；
- * 镜间用 `-------------` 分隔。单镜也走同一套（共 1 镜），不退回裸正文。
+ * `多镜头连续片段（共 N 镜）` → 各镜 `- **第K镜**` + **八段字段正文** → `---` → `人物站位，`；
+ * 镜间用 `-------------` 分隔。单镜也走同一套（共 1 镜）。
  *
- * 正文仍来自各镜已有的 `videoPrompt`（第四套已是八行标签块）；这里只负责外层排版与站位块。
+ * 镜内八段优先用 `row` 确定性组装（与 `normalizeStoryScriptDirectorRows` 路径②同口径）；
+ * 若 `videoPrompt` / `video_motion_prompt` 已是八段块则只做标签归一，不再重拼。
  */
-export function buildScheme04PipelineVideoPrompt(shots: Array<{ shotNo?: number; videoPrompt?: unknown; blocking?: unknown }>): string {
+export function buildScheme04PipelineVideoPrompt(
+    shots: Array<{
+        shotNo?: number;
+        videoPrompt?: unknown;
+        blocking?: unknown;
+        row?: StoryScriptRow;
+        startSeconds?: number;
+        durationSeconds?: number;
+        /** 本镜连上的造型资产标题；组装完再跑一遍裸名 → `角色（造型）`。 */
+        variantTitles?: Iterable<unknown>;
+    }>,
+): string {
     const kept = shots
-        .map((shot, index) => ({ no: shot.shotNo || index + 1, body: buildVideoNodePrompt(shot.videoPrompt), blocking: storyScriptCellText(shot.blocking) }))
+        .map((shot, index) => {
+            const assembled = shot.row
+                ? assembleScheme04ShotBodyFromRow(shot.row, {
+                      startSeconds: shot.startSeconds,
+                      durationSeconds: shot.durationSeconds,
+                      videoPromptHint: shot.videoPrompt,
+                  })
+                : buildVideoNodePrompt(shot.videoPrompt);
+            const body = withScriptVariantNamesInVideoPrompt(assembled, shot.variantTitles || []);
+            return {
+                no: shot.shotNo || index + 1,
+                body,
+                blocking: storyScriptCellText(shot.blocking),
+            };
+        })
         .filter((item) => Boolean(item.body));
     if (!kept.length) return "";
 
@@ -9142,6 +9168,66 @@ const DIRECTOR_CAMERA_ANGLE_PATTERN = /(微俯|微仰|平视|仰视|俯视|仰�
 const DIRECTOR_CAMERA_MOVE_PATTERN = /(固定镜头|固定机位|缓慢推镜|推镜头|推镜|拉镜头|拉镜|摇镜|摇摄|横移|移镜|跟拍|跟镜|升降|手持|环绕|旋转|变焦|甩镜)/;
 const DIRECTOR_TRANSITION_PATTERN = /转场(?:建议|方式|手法)?\s*[：:]\s*([^\n。；;]+)/;
 
+/** 铺链路方案04镜内正文不要带【禁止项】尾巴（整段末尾由 collapse / compliance 统一补）。 */
+function stripDirectorSoundNoteLines(text: string): string {
+    const value = String(text || "");
+    if (!value.split("\n").some((line) => isStoryScriptDirectorSoundNoteLine(line))) return value.trim();
+    return value
+        .split("\n")
+        .filter((line) => !isStoryScriptDirectorSoundNoteLine(line) && !isStoryScriptDirectorSectionSeparator(line))
+        .join("\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+}
+
+/**
+ * 从分镜行确定性组装方案04**镜内八段正文**（不含第K镜抬头 / 人物站位段 / 禁止项尾巴）。
+ *
+ * 与 `normalizeStoryScriptDirectorRows` 同口径：
+ *  ① `videoPromptHint` / `video_motion_prompt` 已是八段块 → 标签归一 + 主体/对白清洗；
+ *  ② 否则用行内列组装；机位/运镜/转场优先读独立列，再从正文正则捞，捞不到写「无」。
+ *
+ * 铺链路勾选「转格式04提示词」与第四套生表共用这一份，避免两套拼法漂移。
+ */
+export function assembleScheme04ShotBodyFromRow(
+    row: StoryScriptRow,
+    options?: { startSeconds?: number; durationSeconds?: number; videoPromptHint?: unknown },
+): string {
+    const start = Math.max(0, Math.round(Number(options?.startSeconds) || 0));
+    const duration = Math.max(1, Math.round(Number(options?.durationSeconds ?? row.duration) || 0) || 1);
+    const names = resolveDirectorSubjectNames(row);
+    const hintCandidates = [options?.videoPromptHint, row.video_motion_prompt];
+    for (const hint of hintCandidates) {
+        const raw = String(hint ?? "");
+        if (!raw.trim()) continue;
+        const videoPrompt = reflowLongVideoScript(raw, "director");
+        if (!isDirectorVideoBlockText(videoPrompt)) continue;
+        const rewritten = rewriteDirectorDialogueBlock(rewriteDirectorSubjectLine(reformatStoryScriptDirectorLabels(videoPrompt), names), names);
+        return stripDirectorSoundNoteLines(rewritten);
+    }
+
+    const blob = [storyScriptCellText(row.video_motion_prompt), storyScriptCellText(options?.videoPromptHint), storyScriptCellText(row.shot_prompt), storyScriptCellText(row.visual_description)].join("\n");
+    const angle = (blob.match(DIRECTOR_CAMERA_ANGLE_PATTERN) || [])[1] || "";
+    const moveFromColumn = cleanDirectorFieldValue(row.camera_movement);
+    const move = moveFromColumn || (blob.match(DIRECTOR_CAMERA_MOVE_PATTERN) || [])[1] || "";
+    const transitionFromColumn = cleanDirectorFieldValue(row.transition);
+    const transition = transitionFromColumn || ((blob.match(DIRECTOR_TRANSITION_PATTERN) || [])[1] || "").trim();
+    const shotSize = cleanDirectorFieldValue(row.shot);
+    const lighting = cleanDirectorFieldValue(row.lighting_mood) || cleanDirectorFieldValue(row.emotion) || "";
+    const dialogue = ensureDirectorDialogueQuotes(ensureDirectorDialogueSpeakers(row.dialogue, names));
+    const lines = [
+        `- **时长：**${duration}秒，${formatStoryScriptTimecode(start)}—${formatStoryScriptTimecode(start + duration)}。`,
+        `- **景别／机位：**${[shotSize, angle].filter(Boolean).join("，") || "无"}。`,
+        `- **运镜：**${move || "无"}。`,
+        `- **人物站位与构图：**${cleanDirectorFieldValue(row.blocking) || "无"}。`,
+        `- **主体与动作：**${cleanDirectorSubjectValue(row.character_action, names) || cleanDirectorFieldValue(row.visual_description) || "无"}。`,
+        `- **光影与色调：**${lighting || "无"}。`,
+        `- **转场建议：**${transition || "无"}。`,
+        dialogue ? `- **对白：**\n${dialogue}` : "- **对白：**无",
+    ];
+    return lines.join("\n");
+}
+
 /**
  * 第四套：把每一行的 `video_motion_prompt` **收敛成八段标签块**。
  *
@@ -9178,51 +9264,20 @@ export function normalizeStoryScriptDirectorRows(rows: readonly StoryScriptRow[]
         const rawShotPrompt = storyScriptCellText(row.shot_prompt);
         const cleanedShotPrompt = stripDirectorAppearanceFromPrompt(rawShotPrompt, names);
         const shotPatch = cleanedShotPrompt === rawShotPrompt ? null : { shot_prompt: cleanedShotPrompt };
-        // ① 已经是八段块：只把 `主体与动作` 那一行的外貌 / 服装剥掉，其余行一个字不动
-        //    （模版逐字复制过来的行本来就没有外貌词，剥完逐字相同 → 等于没动）。
-        /**
-         * ⚠️ 先还原「被压成一行」：模型选 Markdown 管道表格时，八行 `- **时长：**…` 会粘成一行，
-         * `isDirectorVideoBlockText` 照样数得出 ≥4 个标签 → 判「已经合规」直接放过，用户看到的
-         * 就是一行流水标签块（第四套「模板不生效」的另一半根因）。幂等：已分行的原样返回。
-         */
-        const rawVideoPrompt = String(row.video_motion_prompt ?? "");
-        const videoPrompt = reflowLongVideoScript(rawVideoPrompt, "director");
-        if (isDirectorVideoBlockText(videoPrompt)) {
-            const original = videoPrompt;
-            // 先把标签统一成 `- **标签：**值`（用户 2026-10-27），再修主体行 / 对白行，最后补尾巴块。
-            const rewritten = withDirectorSoundNote(
-                rewriteDirectorDialogueBlock(rewriteDirectorSubjectLine(reformatStoryScriptDirectorLabels(original), names), names),
-            );
-            const finalText = rewritten === original ? original : rewritten;
-            if (finalText === rawVideoPrompt && !shotPatch) return row;
-            return {
-                ...row,
-                ...(finalText === rawVideoPrompt ? null : { video_motion_prompt: finalText }),
-                ...(shotPatch || null),
-            };
-        }
         const { start, duration } = timeline[index];
-        const blob = [storyScriptCellText(row.video_motion_prompt), rawShotPrompt, storyScriptCellText(row.visual_description)].join("\n");
-        const angle = (blob.match(DIRECTOR_CAMERA_ANGLE_PATTERN) || [])[1] || "";
-        const move = (blob.match(DIRECTOR_CAMERA_MOVE_PATTERN) || [])[1] || "";
-        const transition = ((blob.match(DIRECTOR_TRANSITION_PATTERN) || [])[1] || "").trim();
-        const shotSize = cleanDirectorFieldValue(row.shot);
-        // 台词带说话人（`苏晚：“……”`）—— 视频模型据此判断谁开口（用户 2026-10-24 要求）；
-        // 台词本体一律用中文双引号包起来（用户 2026-10-27 要求）。
-        const dialogue = ensureDirectorDialogueQuotes(ensureDirectorDialogueSpeakers(row.dialogue, names));
-        const lines = [
-            // 标签统一写成 `- **标签：**值`（冒号在加粗里面，用户 2026-10-27 要求）——
-            // 注意 `景别／机位` 里的斜杠是**全角**，与用户原模版一致。
-            `- **时长：**${duration}秒，${formatStoryScriptTimecode(start)}—${formatStoryScriptTimecode(start + duration)}。`,
-            `- **景别／机位：**${[shotSize, angle].filter(Boolean).join("，") || "无"}。`,
-            `- **运镜：**${move || "无"}。`,
-            `- **人物站位与构图：**${cleanDirectorFieldValue(row.blocking) || "无"}。`,
-            `- **主体与动作：**${cleanDirectorSubjectValue(row.character_action, names) || "无"}。`,
-            `- **光影与色调：**${cleanDirectorFieldValue(row.lighting_mood) || "无"}。`,
-            `- **转场建议：**${transition || "无"}。`,
-            dialogue ? `- **对白：**\n${dialogue}` : "- **对白：**无",
-        ];
-        return { ...row, video_motion_prompt: withDirectorSoundNote(lines.join("\n")), ...(shotPatch || null) };
+        const rawVideoPrompt = String(row.video_motion_prompt ?? "");
+        const assembled = assembleScheme04ShotBodyFromRow(row, {
+            startSeconds: start,
+            durationSeconds: duration,
+            videoPromptHint: rawVideoPrompt,
+        });
+        const finalText = withDirectorSoundNote(assembled);
+        if (finalText === rawVideoPrompt && !shotPatch) return row;
+        return {
+            ...row,
+            ...(finalText === rawVideoPrompt ? null : { video_motion_prompt: finalText }),
+            ...(shotPatch || null),
+        };
     });
 }
 
