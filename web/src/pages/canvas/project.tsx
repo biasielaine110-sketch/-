@@ -8503,7 +8503,10 @@ function AtelierCanvasPage() {
                 config,
                 systemPrompt: options.systemPrompt || SCHEME04_FORMAT_SYSTEM,
                 kind: "scheme04",
-                buildUserMessage: (job) => buildScheme04FormatUserMessage(splitChanganAssetLockBlock(job.text).rest),
+                buildUserMessage: (job) => {
+                    const { lock, rest } = splitChanganAssetLockBlock(job.text);
+                    return buildScheme04FormatUserMessage(rest, lock);
+                },
                 transform: finalizeScheme04Prompt,
                 onApply: handleH3OptimizeApply,
             }).then((result) => {

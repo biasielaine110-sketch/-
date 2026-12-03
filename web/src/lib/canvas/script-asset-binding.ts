@@ -334,6 +334,83 @@ export function buildScriptCharacterLockMap(
 }
 
 /**
+ * 正文里的内联锁定标记：`（锁定@图片2）` / `（锁定@女生）`（后者是模型常见误写）。
+ * 锁定目标必须是当时拾取顺序里的 `图片N` / `参考音频 N`，不能锁角色名 / 场景名本身。
+ */
+const INLINE_ASSET_LOCK_MARK = /（锁定@([^）]+)）/g;
+const IMAGE_OR_AUDIO_LOCK_TARGET = /^(?:图片\s*\d+|参考音频\s*\d+)$/;
+
+function normalizeImageLockLabel(label: string) {
+    const value = String(label || "").trim();
+    const image = value.match(/^图片\s*(\d+)$/);
+    if (image) return `图片${image[1]}`;
+    const audio = value.match(/^参考音频\s*(\d+)$/);
+    if (audio) return `参考音频 ${audio[1]}`;
+    return value;
+}
+
+/**
+ * 从「【资产锁定】」块解析 `资产名 → 图片N`（用户 2026-12-04：04 格式内联锁定必须跟拾取顺序）。
+ *
+ * 认得：
+ *  - `@图片2锁定为女生人物参考，锁定面容…`
+ *  - `@图片2：女生人物参考，锁定面容…`
+ *  - `@图片1、@图片2锁定为《五年高考三年模拟》参考。`
+ */
+export function parseAssetLockNameToImageLabel(lockBlock: string): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const rawLine of String(lockBlock || "").split("\n")) {
+        const line = rawLine.trim();
+        if (!line.startsWith("@")) continue;
+        const labels = [...line.matchAll(/@(图片\s*\d+)/g)].map((match) => normalizeImageLockLabel(match[1]));
+        if (!labels.length) continue;
+        const lockAs = line.match(/锁定为\s*(.+)$/);
+        const colon = line.match(/[：:]\s*(.+)$/);
+        const rest = String(lockAs?.[1] || colon?.[1] || "").trim();
+        if (!rest || /音色/.test(rest)) continue;
+        const name = rest
+            .replace(/，锁定.*$/u, "")
+            .replace(/[。.；;！!？?]+$/u, "")
+            .replace(/(?:的)?(?:人物|角色|场景)?参考$/u, "")
+            .replace(/站位图$/u, "")
+            .trim();
+        if (!name) continue;
+        const label = labels[0];
+        if (!map.has(name)) map.set(name, label);
+        const variant = splitScriptAssetVariant(name);
+        if (variant.variant && variant.base && variant.base !== name && !map.has(variant.base)) {
+            map.set(variant.base, label);
+        }
+    }
+    return map;
+}
+
+/**
+ * 把正文里的 `（锁定@角色名）` / `（锁定@场景名）` 改成 `（锁定@图片N）`。
+ *
+ * 模型转方案04、或站位原文自带锁定时，经常写成「女生（锁定@女生）」—— 必须按当时拾取的
+ * 资产图顺序改成「女生（锁定@图片2）」。已经是 `图片N` / `参考音频 N` 的只做空格归一。
+ */
+export function rewriteInlineLocksToImageLabels(text: string | undefined, locks: ReadonlyMap<string, string>): string {
+    const body = text || "";
+    if (!body) return body;
+    const ordered = [...locks.entries()]
+        .filter(([name, label]) => Boolean(name) && Boolean(label))
+        .sort((a, b) => Array.from(b[0]).length - Array.from(a[0]).length);
+    return body.replace(INLINE_ASSET_LOCK_MARK, (full, rawTarget) => {
+        const spaced = String(rawTarget || "").trim();
+        if (IMAGE_OR_AUDIO_LOCK_TARGET.test(spaced)) return `（锁定@${normalizeImageLockLabel(spaced)}）`;
+        for (const [name, label] of ordered) {
+            if (name === spaced) return `（锁定@${normalizeImageLockLabel(label)}）`;
+        }
+        for (const [name, label] of ordered) {
+            if (name.includes(spaced) || spaced.includes(name)) return `（锁定@${normalizeImageLockLabel(label)}）`;
+        }
+        return full;
+    });
+}
+
+/**
  * 把角色名改成「名字 + `（锁定@图片N）`」（用户 2026-11-25 第 01 条，见 `buildScriptCharacterLockMap`）。
  *
  * 匹配规则（都是为了不把提示词改坏）：
@@ -346,6 +423,7 @@ export function buildScriptCharacterLockMap(
  *    插进去会变成 `妈妈（锁定@图片3）（小声）`；已经写过 `（锁定@图片N）` 的自然也被这条挡住（不重复注入）；
  *  - **同一行同一个角色只标一次**：一句话里提三次不必标三次；换行重新计数，
  *    这样「镜头内容」和紧跟其后的「人物站位」各标一次，正文和站位都不丢锁定。
+ *  - 收尾再跑一遍 `rewriteInlineLocksToImageLabels`：把模型误写的 `（锁定@角色名）` 改成真正的 `@图片N`。
  *
  * 空锁定表 / 空提示词 → **原样返回**（一个字节不变），老链路（没连角色资产）不受影响。
  */
@@ -378,9 +456,9 @@ export function withScriptCharacterAssetLocks(prompt: string | undefined, locks:
     // 最长名优先：`苏晚晴` 必须先于 `苏晚` 参与匹配，否则长名会被短名撕成两截。
     const ordered = [...labelByName.entries()]
         .filter((entry): entry is [string, string] => Boolean(entry[0]) && typeof entry[1] === "string")
-        .map(([name, label]) => ({ name, label }))
+        .map(([name, label]) => ({ name, label: normalizeImageLockLabel(label) }))
         .sort((a, b) => Array.from(b.name).length - Array.from(a.name).length);
-    if (!ordered.length) return body;
+    if (!ordered.length) return rewriteInlineLocksToImageLabels(body, locks);
     let out = "";
     let index = 0;
     // 当前行已经标过的编号（换行清空）：同一行同一个角色只标一次。
@@ -399,18 +477,28 @@ export function withScriptCharacterAssetLocks(prompt: string | undefined, locks:
             index += 1;
             continue;
         }
-        const next = body.charAt(index + hit.name.length);
+        const afterName = index + hit.name.length;
+        const wrongLock = body.slice(afterName).match(/^（锁定@([^）]+)）/);
+        if (wrongLock) {
+            // 已有锁定标记但目标不是图片N（常见：锁定@女生）→ 就地改成拾取序号。
+            const target = String(wrongLock[1] || "").trim();
+            out += `${hit.name}（锁定@${IMAGE_OR_AUDIO_LOCK_TARGET.test(target) ? normalizeImageLockLabel(target) : hit.label}）`;
+            markedInLine.add(hit.label);
+            index = afterName + wrongLock[0].length;
+            continue;
+        }
+        const next = body.charAt(afterName);
         const isLabelPosition = next === "（" || next === "(" || next === "：" || next === ":";
         if (isLabelPosition || markedInLine.has(hit.label)) {
             out += hit.name;
-            index += hit.name.length;
+            index = afterName;
             continue;
         }
         out += `${hit.name}（锁定@${hit.label}）`;
         markedInLine.add(hit.label);
-        index += hit.name.length;
+        index = afterName;
     }
-    return out;
+    return rewriteInlineLocksToImageLabels(out, locks);
 }
 
 /** 场景名比对用的归一：抹掉空白与标点（`男主公寓客厅` ≡ `男主公寓·客厅`），只比字面。 */
@@ -520,7 +608,8 @@ export function withScriptSceneAssetLock(
     const header = headerMatch ? headerMatch[1] : "";
     const content = header ? body.slice(header.length) : body;
     const locked = lockSceneInBlocking(content, sceneLocks, characterNames);
-    return header + locked;
+    // 站位里若已是 `客厅（锁定@客厅）` 这类误写，按场景资产表改成 `（锁定@图片N）`。
+    return header + rewriteInlineLocksToImageLabels(locked, sceneLocks);
 }
 
 function lockSceneInBlocking(

@@ -9,6 +9,7 @@
 import { STORY_SCRIPT_DIRECTOR_SOUND_NOTE } from "@/constant/story-script";
 import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { requestH3PromptOptimize } from "@/lib/canvas/h3-prompt-optimize";
+import { parseAssetLockNameToImageLabel, rewriteInlineLocksToImageLabels } from "@/lib/canvas/script-asset-binding";
 import type { AiConfig } from "@/stores/use-config-store";
 
 const SCHEME04_TEMPLATE = `多镜头连续片段（共 N 镜）：
@@ -65,7 +66,7 @@ export const SCHEME04_FORMAT_SYSTEM = `你是视频提示词格式化器。把�
    - **光影与色调：**
    - **转场建议：**
    - **对白：**（多行对白按「角色名：“台词。”」；无对白写「无」）
-3. 每一镜字段块之后写一行 \`---\`，下一行以 \`人物站位，\` 开头，接该镜完整站位段落（场景名、陈设、角色左右、机位轴线）。有参考图编号时写成 \`（锁定@图片N）\`，编号须与原文资产锁定一致。
+3. 每一镜字段块之后写一行 \`---\`，下一行以 \`人物站位，\` 开头，接该镜完整站位段落（场景名、陈设、角色左右、机位轴线）。角色名 / 场景名后的内联锁定**必须**写成 \`（锁定@图片N）\`，N 是用户消息「内联锁定对照」里该资产当时拾取的图片序号（例如女生→@图片2）。**禁止**写成 \`（锁定@女生）\` / \`（锁定@角色名）\` / \`（锁定@场景名）\` —— 锁的是图片编号，不是名字。
 4. **资产锁定内容一概不进输出**：输入里若仍出现「【资产锁定】」标题、@图片N：… / @图片N锁定为… 等行，不要写进任何字段；程序会另行把锁定内容原样保留在最前面。
 5. 全文末尾**只留一块**【禁止项】/【强制声明】四行（不要每镜重复），文案必须逐字如下：
 ${STORY_SCRIPT_DIRECTOR_SOUND_NOTE}
@@ -127,32 +128,33 @@ export function countScheme04SourceShots(text: string): number | null {
  */
 export async function convertPromptToScheme04Format(config: AiConfig, prompt: string, options?: { signal?: AbortSignal }): Promise<string> {
     const original = String(prompt ?? "");
-    const { rest } = splitChanganAssetLockBlock(original);
+    const { lock, rest } = splitChanganAssetLockBlock(original);
     if (!rest.trim()) return original;
     return requestH3PromptOptimize(config, original, {
         systemPrompt: SCHEME04_FORMAT_SYSTEM,
-        userText: buildScheme04FormatUserMessage(rest),
+        userText: buildScheme04FormatUserMessage(rest, lock),
         transform: finalizeScheme04Prompt,
         signal: options?.signal,
     });
 }
 
-/** 发给模型的 user：正文前写死原文镜数，避免扩镜 / 并镜。 */
-export function buildScheme04FormatUserMessage(body: string): string {
+/** 把资产锁定块收成一行对照表，供模型写 `（锁定@图片N）` 时对齐拾取顺序。 */
+function buildScheme04InlineLockHint(lockBlock: string): string {
+    const map = parseAssetLockNameToImageLabel(lockBlock);
+    if (!map.size) return "";
+    const items = [...map.entries()].map(([name, label]) => `${name}=@${label}`);
+    return `【内联锁定对照】${items.join("，")}。正文里凡「（锁定@…）」必须写成「（锁定@图片N）」；禁止写成（锁定@角色名）或（锁定@场景名）。`;
+}
+
+/** 发给模型的 user：正文前写死原文镜数，避免扩镜 / 并镜；附带资产名→图片N 对照。 */
+export function buildScheme04FormatUserMessage(body: string, lockBlock = ""): string {
     const rest = String(body ?? "").trim();
     const shotCount = countScheme04SourceShots(rest);
-    if (shotCount) {
-        return [
-            `【硬约束】原文共 ${shotCount} 镜。转换后必须写「多镜头连续片段（共 ${shotCount} 镜）：」，并恰好输出第1镜到第${shotCount}镜共 ${shotCount} 个镜头块。禁止拆成更多镜，禁止合并成更少镜，禁止补戏或删戏。`,
-            "",
-            rest,
-        ].join("\n");
-    }
-    return [
-        "【硬约束】只做格式转换，禁止增删或合并镜头：原文有几镜输出就几镜；标题「共 N 镜」的 N 必须等于输出的「第K镜」个数。",
-        "",
-        rest,
-    ].join("\n");
+    const lockHint = buildScheme04InlineLockHint(lockBlock);
+    const hard = shotCount
+        ? `【硬约束】原文共 ${shotCount} 镜。转换后必须写「多镜头连续片段（共 ${shotCount} 镜）：」，并恰好输出第1镜到第${shotCount}镜共 ${shotCount} 个镜头块。禁止拆成更多镜，禁止合并成更少镜，禁止补戏或删戏。`
+        : "【硬约束】只做格式转换，禁止增删或合并镜头：原文有几镜输出就几镜；标题「共 N 镜」的 N 必须等于输出的「第K镜」个数。";
+    return [hard, lockHint, rest].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -185,6 +187,10 @@ export function finalizeScheme04Prompt(raw: string, original: string): string {
     if (expectedShots) {
         text = text.replace(/多镜头连续片段[（(]\s*共\s*\d+\s*镜\s*[）)]\s*：?/, `多镜头连续片段（共 ${expectedShots} 镜）：`);
     }
+
+    // 模型常把「女生（锁定@图片2）」误写成「女生（锁定@女生）」—— 按原文资产锁定块确定性改回图片序号。
+    const nameToLabel = parseAssetLockNameToImageLabel(lock);
+    if (nameToLabel.size) text = rewriteInlineLocksToImageLabels(text, nameToLabel);
 
     if (!/【禁止项】/.test(text) || !/【强制声明】/.test(text)) {
         text = `${text.replace(/\n+$/, "")}\n\n${STORY_SCRIPT_DIRECTOR_SOUND_NOTE}`;
