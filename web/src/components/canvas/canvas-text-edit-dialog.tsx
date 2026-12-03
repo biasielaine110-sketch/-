@@ -9,7 +9,7 @@ import { insertTextIntoInputElement, readClipboardEventText } from "@/lib/canvas
 import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { EDIT_PROMPT_SYSTEM, buildEditPromptUserMessage, finalizeEditedPrompt } from "@/lib/canvas/edit-prompt";
 import { getH3OptimizeQueueState, startH3OptimizeQueue, stopH3OptimizeQueue, subscribeH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
-import { SCHEME04_FORMAT_SYSTEM, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
+import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
 import type { AiConfig } from "@/stores/use-config-store";
 import { ModelPicker } from "@/components/model-picker";
 import { useTextFindReplace } from "./canvas-text-find-replace";
@@ -344,7 +344,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
             config: scheme04Format.config,
             systemPrompt: SCHEME04_FORMAT_SYSTEM,
             kind: "scheme04",
-            buildUserMessage: () => rest,
+            buildUserMessage: () => buildScheme04FormatUserMessage(rest),
             transform: finalizeScheme04Prompt,
             onApply: (_target, text) => scheme04Format.applyOptimized(text),
         });

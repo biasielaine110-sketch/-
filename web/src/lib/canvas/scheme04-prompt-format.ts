@@ -45,11 +45,15 @@ const SCHEME04_TEMPLATE = `多镜头连续片段（共 N 镜）：
 
 /**
  * 发给模型的 system：只输出方案04 正文；资产锁定由程序另接。
+ *
+ * 第 0 条是硬约束：只改版式，**镜数必须与原文一致**（用户 2026-12-03：
+ * 原 4 镜就 4 镜，禁止扩成 10 镜或压成 2 镜）。
  */
 export const SCHEME04_FORMAT_SYSTEM = `你是视频提示词格式化器。把用户给出的视频提示词 / 分镜描述完整转换为下方「方案04 · 影视分镜导演」多镜头连续片段格式。
 
 规则：
-1. 严格按模板结构输出：先写「多镜头连续片段（共 N 镜）：」，N 按实际镜数填写；各镜之间用一行仅含 ------------- 的分隔。
+0. **镜数硬锁定（最高优先级）**：只做格式转换，禁止增删、拆分或合并镜头。原文有几镜，输出就必须几镜；标题「共 N 镜」的 N、以及「第1镜…第N镜」的个数三者必须一致。用户消息若写明「原文共 X 镜」，则 N 必须等于 X。不得为了节奏/时长/对白把一镜拆成多镜，也不得把多镜合成一镜，更不得凭空补戏。
+1. 严格按模板结构输出：先写「多镜头连续片段（共 N 镜）：」，N = 原文镜数；各镜之间用一行仅含 ------------- 的分隔。
 2. 每一镜以 \`- **第K镜**\` 开头，然后按顺序写这些字段（冒号后填内容，字段名一字不改）：
    - **时长：**（秒数 + 起止时间码，如 \`4秒，00:00—00:04。\`）
    - **景别／机位：**
@@ -65,7 +69,7 @@ export const SCHEME04_FORMAT_SYSTEM = `你是视频提示词格式化器。把�
 ${STORY_SCRIPT_DIRECTOR_SOUND_NOTE}
 6. 只输出转换后的模板正文：不要解释、开场白、修改备注或代码围栏。
 7. 正文第一行必须是「多镜头连续片段（共 N 镜）：」。单镜时 N=1，仍用同一套字段与站位结构。
-8. 从用户文本提取时长、景别、运镜、动作、对白、站位；未提及的项按剧情合理补全，无法确定的写「无」。角色名、场景名尽量保留原文写法。
+8. 从用户文本提取时长、景别、运镜、动作、对白、站位；未提及的项按剧情合理补全，无法确定的写「无」。角色名、场景名尽量保留原文写法。字段可补全，**镜数不可变**。
 
 模板示意：
 ${SCHEME04_TEMPLATE}`;
@@ -74,12 +78,70 @@ ${SCHEME04_TEMPLATE}`;
 const SCHEME04_TITLE_NEEDLE = "多镜头连续片段";
 
 /**
+ * 从原文正文识别镜数（供 user 硬约束与 finalize 标题校正）。
+ *
+ * 优先认「共 N 镜」声明，再认「第N镜」/ 长安 `Gxx-Syy` 等镜号；认不出返回 `null`
+ *（此时仍靠 system 规则约束，但不写死数字）。
+ */
+export function countScheme04SourceShots(text: string): number | null {
+    const raw = String(text ?? "").trim();
+    if (!raw) return null;
+
+    const titleMatch = raw.match(/多镜头连续片段[（(]\s*共\s*(\d+)\s*镜\s*[）)]/);
+    if (titleMatch) {
+        const n = Number(titleMatch[1]);
+        if (Number.isFinite(n) && n >= 1) return Math.floor(n);
+    }
+
+    const declaredMatch = raw.match(/(?:^|[^\d])(?:共|合计|总计)\s*(\d+)\s*(?:镜|个镜头|个分镜)/);
+    if (declaredMatch) {
+        const n = Number(declaredMatch[1]);
+        if (Number.isFinite(n) && n >= 1) return Math.floor(n);
+    }
+
+    const shotNos = new Set<number>();
+    for (const match of raw.matchAll(/(?:^|\n)\s*(?:-\s*)?\*\*第\s*(\d+)\s*镜\*\*/g)) {
+        const n = Number(match[1]);
+        if (Number.isFinite(n) && n >= 1) shotNos.add(Math.floor(n));
+    }
+    for (const match of raw.matchAll(/(?:^|\n)\s*第\s*(\d+)\s*镜(?:\s*[:：]|\s*$)/gm)) {
+        const n = Number(match[1]);
+        if (Number.isFinite(n) && n >= 1) shotNos.add(Math.floor(n));
+    }
+    for (const match of raw.matchAll(/\bG\d+-S(\d+)\b/gi)) {
+        const n = Number(match[1]);
+        if (Number.isFinite(n) && n >= 1) shotNos.add(Math.floor(n));
+    }
+    if (shotNos.size) return Math.max(...shotNos);
+
+    return null;
+}
+
+/** 发给模型的 user：正文前写死原文镜数，避免扩镜 / 并镜。 */
+export function buildScheme04FormatUserMessage(body: string): string {
+    const rest = String(body ?? "").trim();
+    const shotCount = countScheme04SourceShots(rest);
+    if (shotCount) {
+        return [
+            `【硬约束】原文共 ${shotCount} 镜。转换后必须写「多镜头连续片段（共 ${shotCount} 镜）：」，并恰好输出第1镜到第${shotCount}镜共 ${shotCount} 个镜头块。禁止拆成更多镜，禁止合并成更少镜，禁止补戏或删戏。`,
+            "",
+            rest,
+        ].join("\n");
+    }
+    return [
+        "【硬约束】只做格式转换，禁止增删或合并镜头：原文有几镜输出就几镜；标题「共 N 镜」的 N 必须等于输出的「第K镜」个数。",
+        "",
+        rest,
+    ].join("\n");
+}
+
+/**
  * 清洗模型输出并接回资产锁定块；保证末尾有方案04 合规尾巴。
  *
- * 口径：剥围栏 → 删模型复述的锁定行 → 锚到「多镜头连续片段」→ 接回原文锁定 → 补合规尾巴。
+ * 口径：剥围栏 → 删模型复述的锁定行 → 锚到「多镜头连续片段」→ 标题镜数按原文校正 → 接回原文锁定 → 补合规尾巴。
  */
 export function finalizeScheme04Prompt(raw: string, original: string): string {
-    const { lock } = splitChanganAssetLockBlock(original);
+    const { lock, rest: originalBody } = splitChanganAssetLockBlock(original);
     let text = String(raw ?? "");
     const fenced = text.match(/^\s*```[^\n]*\n([\s\S]*?)\n?\s*```\s*$/);
     if (fenced) text = fenced[1];
@@ -98,6 +160,11 @@ export function finalizeScheme04Prompt(raw: string, original: string): string {
 
     text = text.trim();
     if (!text) return lock;
+
+    const expectedShots = countScheme04SourceShots(originalBody);
+    if (expectedShots) {
+        text = text.replace(/多镜头连续片段[（(]\s*共\s*\d+\s*镜\s*[）)]\s*：?/, `多镜头连续片段（共 ${expectedShots} 镜）：`);
+    }
 
     if (!/【禁止项】/.test(text) || !/【强制声明】/.test(text)) {
         text = `${text.replace(/\n+$/, "")}\n\n${STORY_SCRIPT_DIRECTOR_SOUND_NOTE}`;

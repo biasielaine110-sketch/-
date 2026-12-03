@@ -204,7 +204,7 @@ import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GA
 import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
 import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
-import { SCHEME04_FORMAT_SYSTEM, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
+import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
 import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
 import { buildScriptBlockingPrompt, stripScriptBlockingAppearance, withScriptBlockingBlock } from "@/lib/canvas/script-blocking";
 import {
@@ -8427,7 +8427,7 @@ function AtelierCanvasPage() {
                 config,
                 systemPrompt: options.systemPrompt || SCHEME04_FORMAT_SYSTEM,
                 kind: "scheme04",
-                buildUserMessage: (job) => splitChanganAssetLockBlock(job.text).rest,
+                buildUserMessage: (job) => buildScheme04FormatUserMessage(splitChanganAssetLockBlock(job.text).rest),
                 transform: finalizeScheme04Prompt,
                 onApply: handleH3OptimizeApply,
             }).then((result) => {
