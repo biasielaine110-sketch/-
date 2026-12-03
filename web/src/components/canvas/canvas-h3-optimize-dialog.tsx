@@ -16,7 +16,7 @@ type CanvasH3OptimizeDialogProps = {
      * 弹窗模式：
      *  - `h3`（缺省）= 多选右键的「h3 提示词优化」，instruction 从技能库 / 词库解析、模型可单独选；
      *  - `changan` = 多选右键的「《长安异闻录》格式」，instruction 内置、模型恒跟偏好文本模型；
-     *  - `scheme04` = 多选右键的「转为方案04格式」（仅视频），instruction 内置、模型恒跟偏好文本模型。
+     *  - `scheme04` = 右键「转为方案04格式」（图片 / 视频 / 文本），instruction 内置、模型恒跟偏好文本模型。
      */
     mode?: "h3" | "changan" | "scheme04";
     /** 选区里可优化的目标（图片 / 视频节点，提示词非空），按画布顺序 */

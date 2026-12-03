@@ -133,8 +133,11 @@ export function resolveNodePromptField(node: CanvasNodeData): "prompt" | "compos
     return hasText || hasImage ? "composerContent" : "prompt";
 }
 
-/** 读提示词正文（与提示词面板的初值同口径）。 */
+/** 读提示词正文（与提示词面板的初值同口径；文本节点再回落 `content`）。 */
 export function readNodePromptText(node: CanvasNodeData): string {
+    if (node.type === CanvasNodeType.Text) {
+        return String(node.metadata?.composerContent ?? node.metadata?.prompt ?? node.metadata?.content ?? "");
+    }
     return String(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
 }
 
@@ -173,10 +176,21 @@ export function collectH3OptimizeTargets(nodes: readonly CanvasNodeData[] | null
     return targets;
 }
 
-/** 「转为方案04格式」：只认选区里的**视频**节点，且提示词非空。 */
+/** 「转为方案04格式」可作用的节点：视频 / 图片 / 文本。 */
+export function isScheme04FormatNode(node: CanvasNodeData | null | undefined): boolean {
+    return Boolean(node && (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Text));
+}
+
+/** 「转为方案04格式」：选区里的视频 / 图片 / 文本节点，且提示词非空。 */
 export function collectScheme04FormatTargets(nodes: readonly CanvasNodeData[] | null | undefined, nodeIds: readonly string[] | null | undefined): H3OptimizeTarget[] {
-    return collectH3OptimizeTargets(nodes, nodeIds).filter((target) => {
-        const node = (nodes || []).find((item) => item.id === target.id);
-        return node?.type === CanvasNodeType.Video;
-    });
+    const wanted = new Set(nodeIds || []);
+    if (!wanted.size) return [];
+    const targets: H3OptimizeTarget[] = [];
+    for (const node of nodes || []) {
+        if (!wanted.has(node.id) || !isScheme04FormatNode(node)) continue;
+        const text = readNodePromptText(node);
+        if (!text.trim()) continue;
+        targets.push({ id: node.id, title: String(node.title || node.id), field: resolveNodePromptField(node), text });
+    }
+    return targets;
 }

@@ -8397,7 +8397,7 @@ function AtelierCanvasPage() {
         [changanFormatSnapshot, handleH3OptimizeApply, h3OptimizeConfig, message, t],
     );
 
-    /** 右键「转为方案04格式」：选区里的视频节点（提示词有正文），>=2 才出菜单。 */
+    /** 右键「转为方案04格式」：选区里的图片 / 视频 / 文本（提示词有正文），>=1 就出菜单。 */
     const [scheme04FormatOpen, setScheme04FormatOpen] = useState(false);
     const [scheme04FormatSnapshot, setScheme04FormatSnapshot] = useState<H3OptimizeTarget[]>([]);
     const scheme04FormatTargets = useMemo(() => {
@@ -8409,7 +8409,7 @@ function AtelierCanvasPage() {
             message.warning(t("canvas.h3Optimize.busy"));
             return;
         }
-        if (scheme04FormatTargets.length < 2) {
+        if (!scheme04FormatTargets.length) {
             message.warning(t("canvas.scheme04Format.empty"));
             return;
         }

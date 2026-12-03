@@ -80,16 +80,13 @@ export function buildCanvasTextEditOptimizeOptions(args: {
             job,
             applyOptimized,
         },
-        // 方案04 只对视频节点提示词有意义（多镜连拍 + 人物站位模板）。
-        scheme04Format:
-            node.type === CanvasNodeType.Video
-                ? {
-                      config: textModelConfig,
-                      modelName: promptEditModel,
-                      job,
-                      applyOptimized,
-                  }
-                : null,
+        // 方案04：视频 / 图片 / 文本节点均可转多镜连拍模板。
+        scheme04Format: {
+            config: textModelConfig,
+            modelName: promptEditModel,
+            job,
+            applyOptimized,
+        },
     };
 }
 

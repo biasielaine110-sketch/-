@@ -1982,9 +1982,9 @@ export default {
         },
         scheme04Format: {
             title: "Convert to Scheme 04",
-            hint: "Convert the prompts of {{count}} selected video node(s) into Scheme 04 (director) multi-shot continuous format one by one; the asset-lock block is lifted out and not converted.",
+            hint: "Convert the content of {{count}} selected image / video / text node(s) into Scheme 04 (director) multi-shot continuous format one by one; the asset-lock block is lifted out and not converted.",
             start: "Start",
-            empty: "Select at least 2 video nodes with a non-empty prompt body",
+            empty: "Select at least 1 image, video, or text node with a non-empty prompt body",
             backgroundHint: "The dialog closes when you start; conversion continues in the background. Check progress or stop from the bottom-right corner.",
             done: "Converted {{count}} node(s) into Scheme 04 format",
             doneWithFailed: "Converted {{count}} node(s), {{failed}} failed",

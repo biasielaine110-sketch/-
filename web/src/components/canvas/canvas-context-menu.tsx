@@ -145,8 +145,8 @@ export function CanvasNodeContextMenu({
     const showH3Optimize = menu.type === "node" && Boolean(node) && h3OptimizeCount > 0 && Boolean(onH3OptimizeSelected);
     // 「《长安异闻录》格式」同样作用在选区上（多选右键批量转，用户 2026-11-23 晚间第 03 条）：>=1 就出现。
     const showChanganFormat = menu.type === "node" && Boolean(node) && changanFormatCount > 0 && Boolean(onChanganFormatSelected);
-    // 「转为方案04格式」：只对多选视频节点（>=2）出现。
-    const showScheme04Format = menu.type === "node" && Boolean(node) && scheme04FormatCount > 1 && Boolean(onScheme04FormatSelected);
+    // 「转为方案04格式」：图片 / 视频 / 文本，选区有正文即可（>=1）。
+    const showScheme04Format = menu.type === "node" && Boolean(node) && scheme04FormatCount > 0 && Boolean(onScheme04FormatSelected);
     // 批量改图片参数作用在选区里的**图片节点**上：>=2 才叫批量（1 个直接用节点自己的设置面板）。
     // 与视频批量同一条门槛：只认目标类型、跳过生成中的节点，数字由调用方算好传进来。
     const showImageBatch = menu.type === "node" && Boolean(node) && imageBatchCount > 1 && Boolean(onImageBatchSettings);
