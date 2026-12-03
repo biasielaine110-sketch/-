@@ -222,17 +222,21 @@ function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
 }
 
 function readReferenceVideo(node: CanvasNodeData): ReferenceVideo | null {
-    if (node.type !== CanvasNodeType.Video || !node.metadata?.content) return null;
+    if (node.type !== CanvasNodeType.Video) return null;
+    const url = String(node.metadata?.content || "").trim();
+    const storageKey = String(node.metadata?.storageKey || "").trim();
+    // 远程成片签名常会过期；只要本地库还有 storageKey，对话侧仍应能抽帧 / 内联。
+    if (!url && !storageKey) return null;
     return {
         id: node.id,
         name: `${node.title || node.id}.mp4`,
-        type: node.metadata.mimeType || "video/mp4",
-        url: node.metadata.content,
-        storageKey: node.metadata.storageKey,
-        bytes: node.metadata.bytes,
-        width: node.metadata.naturalWidth,
-        height: node.metadata.naturalHeight,
-        durationMs: node.metadata.durationMs,
+        type: node.metadata?.mimeType || "video/mp4",
+        url: url || storageKey,
+        storageKey: storageKey || undefined,
+        bytes: node.metadata?.bytes,
+        width: node.metadata?.naturalWidth,
+        height: node.metadata?.naturalHeight,
+        durationMs: node.metadata?.durationMs,
     };
 }
 

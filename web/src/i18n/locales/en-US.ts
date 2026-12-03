@@ -1353,6 +1353,7 @@ export default {
             reorderHint: "Drag the handle to reorder references",
             linkedVideoNote: "Attached {{count}} linked video frame(s) ({{titles}}) for understanding.",
             linkedVideoNativeNote: "Attached {{count}} linked video(s) as native video ({{titles}}). Analyze the full clip, not a single frame.",
+            linkedVideoUnreadableNote: "Linked video(s) ({{titles}}) could not be read — the remote URL is expired/unreachable and no local copy is available. Regenerate or re-upload the video, then try again.",
             defaultMediaPrompt: "Please analyze the linked image or video content.",
             selectModel: "Select model",
             selectTextModel: "Text model",

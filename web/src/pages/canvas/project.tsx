@@ -28,7 +28,7 @@ import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNa
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
-import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { resolveMediaUrl, resolvePlayableVideoUrl, uploadMediaFile } from "@/services/file-storage";
 import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
@@ -7793,24 +7793,36 @@ function AtelierCanvasPage() {
                 const resolvedMentionImages = mentionedImages.length ? await resolveCanvasReferenceImages(mentionedImages, nodesRef.current) : [];
 
                 const videoSources = [
-                    ...linkedVideos.map((video) => ({ id: video.id, title: video.name || video.id, url: video.url })),
+                    ...linkedVideos.map((video) => ({ id: video.id, title: video.name || video.id, url: video.url, storageKey: video.storageKey })),
                     ...mentionedVideos
                         .map((reference) => {
                             const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
-                            return videoNode?.metadata?.content ? { id: reference.nodeId, title: reference.title, url: videoNode.metadata.content } : null;
+                            const content = String(videoNode?.metadata?.content || "").trim();
+                            const storageKey = String(videoNode?.metadata?.storageKey || "").trim();
+                            return content || storageKey
+                                ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
+                                : null;
                         })
-                        .filter((item): item is { id: string; title: string; url: string } => Boolean(item)),
+                        .filter((item): item is { id: string; title: string; url: string; storageKey?: string } => Boolean(item)),
                 ];
                 const uniqueVideos = Array.from(new Map(videoSources.map((item) => [item.id, item])).values());
+                const playableVideos = (
+                    await Promise.all(
+                        uniqueVideos.map(async (video) => {
+                            const playUrl = await resolvePlayableVideoUrl({ url: video.url, storageKey: video.storageKey });
+                            return playUrl ? { ...video, playUrl } : null;
+                        }),
+                    )
+                ).filter((item): item is (typeof uniqueVideos)[number] & { playUrl: string } => Boolean(item));
                 const nativeChatVideo = modelSupportsNativeChatVideo(textConfig);
                 const videoParts: Extract<AiTextContentPart, { type: "video_url" }>[] = [];
                 // 始终抽多帧：多数 OpenAI 兼容模型不认 video_url；即便 Gemini 吃原片，抽帧也能兜底画面理解。
                 // 以前把本地片上传成临时公开链（reference.mp4）再塞 video_url，远端模型环境拉不到就会回「无法下载视频」。
-                const videoFrames: ReferenceImage[] = uniqueVideos.length
+                const videoFrames: ReferenceImage[] = playableVideos.length
                     ? (
                           await Promise.all(
-                              uniqueVideos.map(async (video) => {
-                                  const frames = await captureVideoFramesDataUrls(video.url);
+                              playableVideos.map(async (video) => {
+                                  const frames = await captureVideoFramesDataUrls(video.playUrl);
                                   return frames.map(
                                       (frame, index) =>
                                           ({
@@ -7824,19 +7836,13 @@ function AtelierCanvasPage() {
                           )
                       ).flat()
                     : [];
-                if (nativeChatVideo && uniqueVideos.length) {
-                    for (const video of uniqueVideos) {
+                if (nativeChatVideo && playableVideos.length) {
+                    for (const video of playableVideos) {
                         try {
                             // Gemini：内联 data:video，避免临时公开站 URL 被模型侧网络墙掉。
-                            const inlineUrl = await resolveInlineChatVideoDataUrl(video.url, controller.signal);
-                            if (inlineUrl) {
-                                videoParts.push({ type: "video_url", video_url: { url: inlineUrl } });
-                                continue;
-                            }
-                            // 已是可直链的 https 且体积过大不便内联时，原样传 URL（由 Google 侧拉取）。
-                            if (/^https?:\/\//i.test(video.url)) {
-                                videoParts.push({ type: "video_url", video_url: { url: video.url } });
-                            }
+                            const inlineUrl = await resolveInlineChatVideoDataUrl(video.playUrl, controller.signal);
+                            if (inlineUrl) videoParts.push({ type: "video_url", video_url: { url: inlineUrl } });
+                            // 不再把过期/不可达的远程 https 原样塞给模型 —— 那只会换来「无法下载视频」。
                         } catch {
                             // 内联失败只靠上面的抽帧，不拖垮整次对话。
                         }
@@ -7861,7 +7867,7 @@ function AtelierCanvasPage() {
                               ? t("canvas.chat.linkedVideoNativeNote", { count: videoParts.length, titles: videoTitles })
                               : videoFrames.length
                                 ? t("canvas.chat.linkedVideoNote", { count: videoFrames.length, titles: videoTitles })
-                                : t("canvas.chat.linkedVideoNote", { count: uniqueVideos.length, titles: videoTitles })
+                                : t("canvas.chat.linkedVideoUnreadableNote", { titles: videoTitles })
                       }`
                     : "";
                 const promptText = `${userText}${videoNote}`;
@@ -7963,19 +7969,30 @@ function AtelierCanvasPage() {
                 const mentionedVideos = mentionRefs.filter((reference) => reference.kind === "video" && userText.includes(reference.label));
                 const resolvedMentions = mentionedImages.length ? await resolveCanvasReferenceImages(mentionedImages, nodesRef.current) : [];
                 const videoSources = [
-                    ...(imageContext.referenceVideos || []).map((video) => ({ id: video.id, title: video.name || video.id, url: video.url })),
+                    ...(imageContext.referenceVideos || []).map((video) => ({
+                        id: video.id,
+                        title: video.name || video.id,
+                        url: video.url,
+                        storageKey: video.storageKey,
+                    })),
                     ...mentionedVideos
                         .map((reference) => {
                             const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
-                            return videoNode?.metadata?.content ? { id: reference.nodeId, title: reference.title, url: videoNode.metadata.content } : null;
+                            const content = String(videoNode?.metadata?.content || "").trim();
+                            const storageKey = String(videoNode?.metadata?.storageKey || "").trim();
+                            return content || storageKey
+                                ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
+                                : null;
                         })
-                        .filter((item): item is { id: string; title: string; url: string } => Boolean(item)),
+                        .filter((item): item is { id: string; title: string; url: string; storageKey?: string } => Boolean(item)),
                 ];
                 const uniqueVideos = Array.from(new Map(videoSources.map((item) => [item.id, item])).values());
                 const videoFrames = (
                     await Promise.all(
                         uniqueVideos.map(async (video) => {
-                            const frames = await captureVideoFramesDataUrls(video.url);
+                            const playUrl = await resolvePlayableVideoUrl({ url: video.url, storageKey: video.storageKey });
+                            if (!playUrl) return [];
+                            const frames = await captureVideoFramesDataUrls(playUrl);
                             return frames.map(
                                 (frame, index) =>
                                     ({

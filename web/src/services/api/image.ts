@@ -2,7 +2,7 @@ import axios from "axios";
 
 import i18n from "@/i18n";
 import { buildApiUrl, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
-import { proxyApiUrl, forceProxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
+import { proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { axiosLoopbackTransport } from "@/lib/local-network-access";
 import { isProxiedApiUrl, isTimeoutFailure, isTransportFailure, withProxyFallback } from "./net-transport";
 import { isComfyH3SingleReferenceImageWorkflow, parseComfyApiWorkflow, runNativeComfyUiJob, shouldUseNativeComfyUi, type ComfyWorkflow } from "@/lib/comfyui-native";
@@ -58,6 +58,7 @@ export function modelSupportsNativeChatVideo(config: Pick<AiConfig, "model" | "t
 /**
  * 把本地 / 可拉取的视频转成 data:video URL，供 Gemini inlineData 使用。
  * 过大或读失败时返回空串 —— 调用方应改走抽帧，不要再上传临时公开站。
+ * 远程 https 会依次试原链 / 强制代理 / 普通代理，避免 TOS CORS 或边缘代理偶发失败。
  */
 export async function resolveInlineChatVideoDataUrl(url: string, signal?: AbortSignal): Promise<string> {
     const value = String(url || "").trim();
@@ -68,20 +69,37 @@ export async function resolveInlineChatVideoDataUrl(url: string, signal?: AbortS
     if (!(value.startsWith("blob:") || /^https?:\/\//i.test(value) || value.startsWith("data:application/octet-stream"))) {
         return "";
     }
-    const response = await fetch(value, { signal });
-    if (!response.ok) return "";
-    const blob = await response.blob();
-    if (!blob.size || blob.size > MAX_INLINE_CHAT_VIDEO_BYTES) return "";
-    const mime = blob.type && blob.type.startsWith("video/") ? blob.type : guessVideoMimeType(value);
-    const buffer = await blob.arrayBuffer();
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    const candidates =
+        value.startsWith("blob:") || value.startsWith("data:")
+            ? [value]
+            : [...new Set([value, forceProxyMediaUrl(value), proxyMediaUrl(value)].filter(Boolean))];
+    let lastError: unknown;
+    for (const candidate of candidates) {
+        try {
+            const response = await fetch(candidate, { signal });
+            if (!response.ok) {
+                lastError = new Error(`HTTP ${response.status}`);
+                continue;
+            }
+            const blob = await response.blob();
+            if (!blob.size || blob.size > MAX_INLINE_CHAT_VIDEO_BYTES) return "";
+            const mime = blob.type && blob.type.startsWith("video/") ? blob.type : guessVideoMimeType(value);
+            const buffer = await blob.arrayBuffer();
+            if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+            const bytes = new Uint8Array(buffer);
+            let binary = "";
+            const chunk = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunk) {
+                binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+            }
+            return `data:${mime};base64,${btoa(binary)}`;
+        } catch (error) {
+            lastError = error;
+            if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+        }
     }
-    return `data:${mime};base64,${btoa(binary)}`;
+    if (lastError && signal?.aborted) throw lastError;
+    return "";
 }
 
 function dataUrlByteSize(dataUrl: string) {
@@ -825,6 +843,11 @@ function isToapisBaseUrl(baseUrl: string) {
     return /toapis\.(com|cn)/i.test(baseUrl.trim());
 }
 
+/** apipath 的 /v1/uploads/images 长期 404，别每次参考图都先撞一枪。 */
+function isApipathBaseUrl(baseUrl: string) {
+    return /apipath\.top/i.test(baseUrl.trim());
+}
+
 function isReferenceBase64Unsupported(message: string) {
     return /参考图不支持\s*base64|does\s*not\s*support\s*base64|base64[^\n]{0,40}not\s*supported|invalid_request[^\n]{0,40}base64|base64[^\n]{0,40}(not\s*allowed|is\s*not\s*allowed|不允许|不支持)/i.test(message);
 }
@@ -852,8 +875,8 @@ function isReferenceUrlRequired(message: string) {
 export async function resolveFetchableReferenceUrl(config: AiConfig, image: ReferenceImage, referenceCount: number, options?: RequestOptions & { allowProviderUpload?: boolean }) {
     const remoteUrl = [image.url, image.dataUrl].find((value) => value && isPublicHttpUrl(value) && !value.startsWith("data:"))?.trim();
     if (remoteUrl && (await fetchRemoteImageBlob(remoteUrl))) return remoteUrl;
-    if (!remoteUrl && options?.allowProviderUpload && !isHfsyApiBaseUrl(config.baseUrl)) {
-        // hfsyapi has no /v1/uploads/images (confirmed 404) — skip straight to the public host.
+    if (!remoteUrl && options?.allowProviderUpload && !isHfsyApiBaseUrl(config.baseUrl) && !isApipathBaseUrl(config.baseUrl)) {
+        // hfsyapi / apipath 没有可用的 /v1/uploads/images（实测 404）— 直接走临时公共图床。
         try {
             return await uploadProviderReferenceImage(config, image, options);
         } catch (error) {

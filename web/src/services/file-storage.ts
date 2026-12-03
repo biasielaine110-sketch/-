@@ -155,6 +155,22 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
 }
 
 /**
+ * 对话 / 抽帧用的可播放地址：本地库优先，远程走同源代理以免 TOS/COS CORS 把 canvas 抽帧拦死。
+ * 过期签名链在无本地副本时仍会失败 —— 调用方应把「抽不到帧」当成不可读，而不是再塞给模型一个死链。
+ */
+export async function resolvePlayableVideoUrl(input: { url?: string; storageKey?: string }): Promise<string> {
+    const key = String(input.storageKey || "").trim();
+    if (key) {
+        const local = await resolveMediaUrl(key, "").catch(() => "");
+        if (local) return local;
+    }
+    const url = String(input.url || "").trim();
+    if (!url) return "";
+    if (url.startsWith("blob:") || url.startsWith("data:")) return url;
+    return forceProxyMediaUrl(url) || proxyMediaUrl(url) || url;
+}
+
+/**
  * Drop the cached object URL for a key and rebuild it from the stored blob — the video
  * counterpart of image-storage.refreshImageUrl. The old URL is deliberately NOT revoked:
  * it can still be the live src of another mounted <video>, and revoking it would blank

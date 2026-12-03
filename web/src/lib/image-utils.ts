@@ -1,4 +1,5 @@
 import i18n from "@/i18n";
+import { forceProxyMediaUrl } from "@/lib/api-proxy";
 import type { ReferenceImage } from "@/types/image";
 
 export function formatBytes(bytes: number) {
@@ -295,12 +296,7 @@ export function captureVideoFrameDataUrl(url: string, seekRatio = 0.1): Promise<
     return captureVideoFramesDataUrls(url, [seekRatio]).then((frames) => frames[0] || null);
 }
 
-/**
- * Sample several frames from one video element (start / mid / end by default).
- * Used by chat so vision models can still “see” linked clips when native video_url is unavailable.
- */
-export function captureVideoFramesDataUrls(url: string, seekRatios: number[] = [0.12, 0.5, 0.82]): Promise<string[]> {
-    if (!url || !seekRatios.length) return Promise.resolve([]);
+function captureVideoFramesFromSrc(url: string, seekRatios: number[]): Promise<string[]> {
     return new Promise((resolve) => {
         const video = document.createElement("video");
         let settled = false;
@@ -314,7 +310,7 @@ export function captureVideoFramesDataUrls(url: string, seekRatios: number[] = [
             resolve(value);
         };
         const timer = window.setTimeout(() => finish(frames), 12000);
-        // blob:/data: 同源可直接画布取样；仅远程 http(s) 才需要 CORS，否则反而会因缺头而抽帧失败。
+        // blob:/data: 同源可直接画布取样；远程（含同源 /api/proxy）才需要 CORS。
         if (/^https?:\/\//i.test(url)) video.crossOrigin = "anonymous";
         video.muted = true;
         video.playsInline = true;
@@ -348,4 +344,18 @@ export function captureVideoFramesDataUrls(url: string, seekRatios: number[] = [
         };
         video.src = url;
     });
+}
+
+/**
+ * Sample several frames from one video element (start / mid / end by default).
+ * Used by chat so vision models can still “see” linked clips when native video_url is unavailable.
+ * Remote https that fails CORS / expired signature is retried once via the same-origin media proxy.
+ */
+export async function captureVideoFramesDataUrls(url: string, seekRatios: number[] = [0.12, 0.5, 0.82]): Promise<string[]> {
+    if (!url || !seekRatios.length) return [];
+    const frames = await captureVideoFramesFromSrc(url, seekRatios);
+    if (frames.length || !/^https?:\/\//i.test(url)) return frames;
+    const proxied = forceProxyMediaUrl(url);
+    if (!proxied || proxied === url) return frames;
+    return captureVideoFramesFromSrc(proxied, seekRatios);
 }
