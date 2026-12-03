@@ -73,7 +73,7 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoGenerationTask = {
     id: string;
-    provider: "openai" | "plugin" | "jusuanhub" | "apipath";
+    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora";
     model: string;
     /**
      * 聚算 Hub 专用：本次任务随机选中的 Key。
@@ -716,6 +716,12 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createApipathCatalogVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
+    // 映流 scenora.ink：必须先 quote 再 generations，轮询 /videos/{id}，成片走鉴权 /content。
+    // 落到 OpenAI /videos 会 404；缺报价字段会 400。
+    if (isScenoraVideoHost(requestConfig.baseUrl || "") && isScenoraCatalogVideoModel(selectedModel)) {
+        assertVideoConfig(requestConfig, requestConfig.model);
+        return createScenoraVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     // Metaso MiniMax-H3 must use OpenAI /videos before any AutoDL ComfyUI heuristic.
     if (isMetasoH3Video(requestConfig, selectedModel)) {
         assertVideoConfig(requestConfig, requestConfig.model);
@@ -797,6 +803,8 @@ async function pollVideoGenerationTaskInner(config: AiConfig, task: VideoGenerat
     if (task.provider === "jusuanhub") return pollJusuanhubVideoTask(requestConfig, task, options);
     // 通联平台 apipath：查平台通用口 `/v1/tasks/{task_no}`（完成态是 succeeded，不是 completed）。
     if (task.provider === "apipath") return pollApipathVideoTask(requestConfig, task, options);
+    // 映流 scenora：查 `/videos/{id}`（completed），再鉴权下载 `/videos/{id}/content`。
+    if (task.provider === "scenora") return pollScenoraVideoTask(requestConfig, task, options);
     // muse 走自己的查询端点（`/video/generations/{id}`，结果在 `data.result_url`）。
     if (isZhenzhenMuseVideoModel(task.model)) return pollMuseVideoTask(requestConfig, task, options);
     // Seedance H3 ComfyUI 系与 muse 同一套查询端点 / 结果字段（`data.status` → `data.result_url`）。
@@ -2845,6 +2853,359 @@ export function isAicostJsonVideoHost(baseUrl: string) {
 export function isWorkFisherVideoHost(baseUrl: string) {
     const hostname = videoHostname(baseUrl);
     return hostname === "work-fisher.com" || hostname.endsWith(".work-fisher.com");
+}
+
+// ── 映流 scenora.ink（https://scenora.ink/developers，2026-12-04）────────────────
+//
+// 契约与 OpenAI /videos 完全不同：
+//   ① POST /v1/videos/quote（model/duration/resolution/ratio）→ price_units + pricing_revision
+//   ② POST /v1/videos/generations + Idempotency-Key / client_reference + expected_* 报价字段
+//   ③ GET  /v1/videos/{id} 轮询（queued/submitting/running → completed/failed）
+//   ④ GET  /v1/videos/{id}/content 携带同一账户 Key 下载 MP4（无匿名直链）
+// Base URL 填 https://scenora.ink（不要带 /v1；buildApiUrl 会补）。
+// 实时目录以 GET /v1/models 为准；当前开放：wan3-a-720p、magi-2.0-1080p。
+
+export type ScenoraCatalogVideoSpec = {
+    durationMin: number;
+    durationMax: number;
+    durationFallback: number;
+    ratios: string[];
+    resolution: string;
+    maxImages: number;
+    maxVideos: number;
+    maxAudios: number;
+    /** 提交 / 报价用的后台 model 编码。 */
+    submitModel: string;
+};
+
+const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
+    "wan3-a-720p": {
+        durationMin: 2,
+        durationMax: 30,
+        durationFallback: 30,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "adaptive"],
+        resolution: "720p",
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+        submitModel: "wan3-a-720p",
+    },
+    "magi-2.0-1080p": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 12,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
+        resolution: "1080p",
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+        submitModel: "magi-2.0-1080p",
+    },
+    // 兼容只填基座名的情况：落到对应分档 SKU。
+    "wan3-a": {
+        durationMin: 2,
+        durationMax: 30,
+        durationFallback: 30,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "adaptive"],
+        resolution: "720p",
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+        submitModel: "wan3-a-720p",
+    },
+    "magi-2.0": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 12,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
+        resolution: "1080p",
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+        submitModel: "magi-2.0-1080p",
+    },
+};
+
+/** 映流 scenora.ink（含子域）。 */
+export function isScenoraVideoHost(baseUrl: string) {
+    const hostname = videoHostname(baseUrl);
+    return hostname === "scenora.ink" || hostname.endsWith(".scenora.ink");
+}
+
+export function scenoraCatalogVideoSpec(model: string): ScenoraCatalogVideoSpec | null {
+    const name = modelOptionName(model).trim().toLowerCase();
+    return SCENORA_CATALOG_VIDEO_SPECS[name] || null;
+}
+
+export function isScenoraCatalogVideoModel(model: string) {
+    return Boolean(scenoraCatalogVideoSpec(model));
+}
+
+export function scenoraCatalogDurationValue(model: string, seconds: string) {
+    const spec = scenoraCatalogVideoSpec(model);
+    if (!spec) return Math.floor(Number(seconds) || 5);
+    const raw = Math.floor(Number(seconds) || spec.durationFallback);
+    return Math.max(spec.durationMin, Math.min(spec.durationMax, raw));
+}
+
+export function scenoraCatalogRatioValue(model: string, size: string) {
+    const spec = scenoraCatalogVideoSpec(model);
+    if (!spec?.ratios.length) return "16:9";
+    const raw = (size || "").trim();
+    if ((!raw || raw === "auto" || raw === "adaptive") && spec.ratios.includes("adaptive")) return "adaptive";
+    if (spec.ratios.includes(raw)) return raw;
+    const ratio = normalizeVideoRatio(raw);
+    if (spec.ratios.includes(ratio)) return ratio;
+    return spec.ratios.find((item) => item !== "adaptive") || spec.ratios[0];
+}
+
+export function scenoraCatalogResolutionValue(model: string) {
+    return scenoraCatalogVideoSpec(model)?.resolution || "720p";
+}
+
+export function scenoraCatalogSecondOptions(model: string) {
+    const spec = scenoraCatalogVideoSpec(model);
+    if (!spec) return [5, 10, 15];
+    const presets = [2, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30];
+    return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
+}
+
+export function scenoraCatalogSecondsMax(model: string) {
+    return scenoraCatalogVideoSpec(model)?.durationMax || 30;
+}
+
+function newScenoraOrderId() {
+    try {
+        if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return `scenora-${crypto.randomUUID()}`;
+    } catch {
+        // ignore
+    }
+    return `scenora-${nanoid(16)}`;
+}
+
+async function blobToPureBase64(blob: Blob): Promise<string> {
+    const buffer = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const chunk = 0x8000;
+    let binary = "";
+    for (let index = 0; index < bytes.length; index += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+    }
+    return btoa(binary);
+}
+
+/** 本地参考 → 映流素材库；公网 HTTPS 直链留给 reference_images。 */
+async function uploadScenoraAsset(config: AiConfig, blob: Blob, filename: string, options?: RequestOptions): Promise<string> {
+    const base64 = await blobToPureBase64(blob);
+    const payload = { name: filename.slice(0, 150) || "reference.bin", base64 };
+    const response = await axios.post<{ asset?: { id?: string } }>(aiApiUrl(config, "/assets"), payload, {
+        headers: aiHeaders(config, "application/json"),
+        signal: options?.signal,
+    });
+    const id = String(response.data?.asset?.id || "").trim();
+    if (!id) throw new Error(apiText("providerImageUploadFailed"));
+    return id;
+}
+
+async function resolveScenoraImageRefs(
+    config: AiConfig,
+    references: ReferenceImage[],
+    maxImages: number,
+    options?: RequestOptions,
+): Promise<{ urls: string[]; assetIds: string[] }> {
+    const urls: string[] = [];
+    const assetIds: string[] = [];
+    for (const image of references.slice(0, Math.max(0, maxImages))) {
+        const publicUrl = [image.url, image.dataUrl]
+            .map((value) => String(value || "").trim())
+            .find((value) => isPublicHttpUrl(value) && /^https:/i.test(value) && !value.startsWith("data:") && !/^blob:/i.test(value));
+        if (publicUrl) {
+            urls.push(publicUrl);
+            continue;
+        }
+        try {
+            let blob: Blob | null = null;
+            const dataUrl = await imageToDataUrl(image);
+            if (dataUrl?.startsWith("data:")) blob = await (await fetch(dataUrl)).blob();
+            if (!blob?.size) continue;
+            assetIds.push(await uploadScenoraAsset(config, blob, publicImageFilename(blob), options));
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn("[scenora] 参考图上传素材库失败，已跳过该条", error);
+        }
+    }
+    return { urls, assetIds };
+}
+
+async function resolveScenoraMediaAssetIds(
+    config: AiConfig,
+    items: Array<{ url?: string; storageKey?: string; name?: string; type?: string }>,
+    kind: "video" | "audio",
+    maxCount: number,
+    options?: RequestOptions,
+): Promise<{ urls: string[]; assetIds: string[] }> {
+    const urls: string[] = [];
+    const assetIds: string[] = [];
+    for (const item of items.slice(0, Math.max(0, maxCount))) {
+        const source = String(item.url || "").trim();
+        if (source && isPublicHttpUrl(source) && /^https:/i.test(source) && !/^blob:/i.test(source) && !source.startsWith("data:")) {
+            urls.push(source);
+            continue;
+        }
+        try {
+            let blob: Blob | null = null;
+            const storageKey = String(item.storageKey || "").trim();
+            if (storageKey.includes(":")) {
+                try {
+                    const { getMediaBlob } = await import("@/services/file-storage");
+                    blob = (await getMediaBlob(storageKey)) || null;
+                } catch {
+                    blob = null;
+                }
+            }
+            if (!blob && source) {
+                if (/^data:/i.test(source)) blob = await (await fetch(source)).blob();
+                else if (/^blob:/i.test(source) || source.startsWith("/")) blob = await (await fetch(source, { signal: options?.signal })).blob();
+            }
+            if (!blob?.size) continue;
+            const mime = blob.type || item.type || (kind === "video" ? "video/mp4" : "audio/mpeg");
+            const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
+            const filename = item.name || (kind === "video" ? "reference.mp4" : "reference.mp3");
+            assetIds.push(await uploadScenoraAsset(config, typed, filename, options));
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn(`[scenora] 参考${kind === "video" ? "视频" : "音频"}上传失败，已跳过`, error);
+        }
+    }
+    return { urls, assetIds };
+}
+
+function scenoraTaskId(payload: unknown) {
+    const root = readObject(payload) || {};
+    return String(root.id || root.task_id || "").trim();
+}
+
+async function createScenoraVideoTask(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+): Promise<VideoGenerationTask> {
+    const modelName = modelOptionName(model).trim();
+    const spec = scenoraCatalogVideoSpec(modelName);
+    assertVideoConfig(config, modelName);
+    if (!spec) throw new Error(apiText("videoTaskCreateFailed"));
+    if (!prompt.trim()) throw new Error(apiText("videoTaskCreateFailed"));
+
+    const submitModel = spec.submitModel;
+    const duration = scenoraCatalogDurationValue(modelName, config.videoSeconds || "");
+    const resolution = scenoraCatalogResolutionValue(modelName);
+    const ratio = scenoraCatalogRatioValue(modelName, config.size || "");
+    const imageRefs = await resolveScenoraImageRefs(config, references, spec.maxImages, options);
+    const videoRefs =
+        spec.maxVideos > 0
+            ? await resolveScenoraMediaAssetIds(config, options?.referenceVideos || [], "video", spec.maxVideos, options)
+            : { urls: [] as string[], assetIds: [] as string[] };
+    const audioRefs =
+        spec.maxAudios > 0
+            ? await resolveScenoraMediaAssetIds(config, options?.referenceAudios || [], "audio", spec.maxAudios, options)
+            : { urls: [] as string[], assetIds: [] as string[] };
+
+    const quoteBody = { model: submitModel, duration, resolution, ratio };
+    let quote: { price_units?: number; pricing_revision?: string };
+    try {
+        quote = (
+            await axios.post<{ price_units?: number; pricing_revision?: string }>(aiApiUrl(config, "/videos/quote"), quoteBody, {
+                headers: aiHeaders(config, "application/json"),
+                signal: options?.signal,
+            })
+        ).data;
+    } catch (error) {
+        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+    }
+    const priceUnits = Number(quote?.price_units);
+    const pricingRevision = String(quote?.pricing_revision || "").trim();
+    if (!Number.isFinite(priceUnits) || !pricingRevision) {
+        throw new Error(apiText("videoTaskCreateFailed"));
+    }
+
+    const orderId = newScenoraOrderId().slice(0, 100);
+    const assetIds = [...imageRefs.assetIds, ...videoRefs.assetIds, ...audioRefs.assetIds];
+    const createBody: Record<string, unknown> = {
+        model: submitModel,
+        prompt: prompt.trim().slice(0, 10000),
+        duration,
+        resolution,
+        ratio,
+        expected_price_units: priceUnits,
+        expected_pricing_revision: pricingRevision,
+        client_reference: orderId,
+    };
+    if (imageRefs.urls.length) createBody.reference_images = imageRefs.urls;
+    if (videoRefs.urls.length) createBody.reference_videos = videoRefs.urls;
+    if (audioRefs.urls.length) createBody.reference_audios = audioRefs.urls;
+    if (assetIds.length) createBody.reference_asset_ids = assetIds;
+
+    try {
+        const response = await axios.post<unknown>(aiApiUrl(config, "/videos/generations"), createBody, {
+            headers: {
+                ...aiHeaders(config, "application/json"),
+                "Idempotency-Key": orderId,
+            },
+            signal: options?.signal,
+            // 首次受理可能是 202。
+            validateStatus: (status) => (status >= 200 && status < 300) || status === 202,
+        });
+        const id = scenoraTaskId(response.data);
+        if (!id) throw new Error(apiText("noVideoTaskId"));
+        return { id, provider: "scenora", model };
+    } catch (error) {
+        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+    }
+}
+
+async function pollScenoraVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
+    let rawResponse: unknown;
+    try {
+        rawResponse = (await axios.get<unknown>(aiApiUrl(config, `/videos/${task.id}`), { headers: aiHeaders(config), signal: options?.signal })).data;
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+    }
+    const root = readObject(rawResponse) || {};
+    const status = String(root.status || "").toLowerCase();
+    if (status === "failed" || status === "canceled" || status === "cancelled") {
+        const detail = String(root.error || "").trim() || apiText("videoGenerationFailed");
+        return { status: "failed", error: detail };
+    }
+    if (status === "needs_review") {
+        return { status: "failed", error: apiText("scenoraNeedsReview") };
+    }
+    if (status !== "completed") return { status: "pending" };
+
+    // video_url / download_url 是相对路径，必须带本账户 Key 拉 /content，不能当公网直链。
+    const contentPath = buildApiUrl(config.baseUrl, `/videos/${task.id}/content?download=1`);
+    const targets = [...new Set([aiApiUrl(config, `/videos/${task.id}/content?download=1`), forceProxyApiUrl(contentPath)].filter(Boolean))];
+    let lastError: unknown;
+    for (const target of targets) {
+        try {
+            const response = await axios.get<Blob>(target, {
+                headers: aiHeaders(config),
+                responseType: "blob",
+                signal: options?.signal,
+                timeout: 150_000,
+            });
+            await assertVideoBlob(response.data);
+            return { status: "completed", result: { blob: response.data } };
+        } catch (error) {
+            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+            lastError = error;
+        }
+    }
+    const detail = describeVideoPayload(rawResponse);
+    console.warn("[scenora] 任务已完成但 /content 下载失败", lastError, rawResponse);
+    throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
 }
 
 // ── 通联平台（*.apipath.top）MiniMax-H3 系列：平台异步视频任务契约（2026-11-23）────────

@@ -406,6 +406,7 @@ export default {
             "Video service busy (503): the request reached the provider, but this video model has no available channel (No available channel) — channel disabled, quota exhausted, or upstream overloaded. Retry later; if it keeps failing, check the model's channel group in the relay console or switch to another video model on the same site.",
         metasoH3ImageRequired: "Metaso MiniMax-H3 (OpenAI protocol) requires one reference image. Connect an image node to the video config first.",
         apipathCatalogImageRequired: "Tonglian model \"{{model}}\" requires at least {{count}} reference image(s). Connect image node(s) to the video config first.",
+        scenoraNeedsReview: "Scenora marked this task as needs_review. Keep the original order and contact Scenora support; do not submit a new paid task.",
         metasoH3ImageUnreadable: "A reference image is connected but its bytes could not be read (often a stale local blob preview). Re-upload or drop the image, then generate again.",
         metasoH3PublicImageRequired: "Metaso H3 needs a public image URL. Uploading the local image to a temporary host failed. Retry, or use an image that is already an https link.",
         relayH3ImageRequired: "This MiniMax-H3 channel requires at least one reference image. Connect an image node to the video config first.",

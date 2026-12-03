@@ -49,6 +49,14 @@ import {
     isApipathH3VideoModel,
     isApipathVideoHost,
     isRelayMiniMaxH3Video,
+    isScenoraCatalogVideoModel,
+    isScenoraVideoHost,
+    scenoraCatalogDurationValue,
+    scenoraCatalogRatioValue,
+    scenoraCatalogResolutionValue,
+    scenoraCatalogSecondOptions,
+    scenoraCatalogSecondsMax,
+    scenoraCatalogVideoSpec,
 } from "@/services/api/video";
 import { WORK_FISHER_H3_COMFYUI_RESOLUTIONS, isSeedanceVideoHost, isWorkFisherH3ComfyuiModel, isWorkFisherVideoHost, normalizeWorkFisherH3ComfyuiRatio, normalizeWorkFisherResolution } from "@/services/api/video";
 import { JUSUANHUB_VIDEO_RESOLUTION_OPTIONS, isJusuanhubMediaBaseUrl, normalizeJusuanhubVideoQuality } from "@/services/api/jusuanhub-media";
@@ -262,6 +270,8 @@ export type VideoSettingFlags = {
     apipathH3: boolean;
     /** 通联目录视频（Seedance 2.5-全分辨率 / Magi-2-九尾狐 / Muse-Video-720-60S / Seedance2.0-fast-火影 等）。 */
     apipathCatalog: boolean;
+    /** 映流 scenora.ink（wan3-a-720p / magi-2.0-1080p）：报价 → generations → 鉴权下载。 */
+    scenoraCatalog: boolean;
     singularityRh: boolean;
     singularityLightRh: boolean;
     hdDynamicRh: boolean;
@@ -295,7 +305,10 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
     /** 通联目录视频：与 H3 同契约，但模型白名单独立（全分辨率 / 九尾狐 / Muse / 火影 等）。 */
     const apipathCatalog =
         !h3Comfy && !jusuanhubH3 && !apipathH3 && isApipathVideoHost(requestConfig.baseUrl) && isApipathCatalogVideoModel(model);
-    const relayH3 = !h3Comfy && !jusuanhubH3 && !apipathH3 && !apipathCatalog && isRelayMiniMaxH3Video(requestConfig, model);
+    /** 映流目录视频：独立 quote/generations 契约，必须先认出来。 */
+    const scenoraCatalog =
+        !h3Comfy && !jusuanhubH3 && !apipathH3 && !apipathCatalog && isScenoraVideoHost(requestConfig.baseUrl) && isScenoraCatalogVideoModel(model);
+    const relayH3 = !h3Comfy && !jusuanhubH3 && !apipathH3 && !apipathCatalog && !scenoraCatalog && isRelayMiniMaxH3Video(requestConfig, model);
     const singularityRh = !h3Comfy && isMinimaxH3SingularityWorkflowId(model);
     /** Singularity 形轻量 AI App（211575… MiniMax H3生成视频）。 */
     const singularityLightRh = !h3Comfy && isMinimaxH3SingularityLightAiAppId(model);
@@ -316,7 +329,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
     const wenxiLoraRh = !h3Comfy && isMinimaxH3WenxiLowWorkflowId(model);
     const nativeComfy = shouldUseNativeComfyUi(requestConfig.baseUrl, model, resolveModelScript(config, model));
     const nativeFamily: NativeVideoFamily = nativeComfy && !h3Comfy ? detectNativeVideoFamily(config) : "other";
-    return { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily };
+    return { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily };
 }
 
 /** 某一族的可选清晰度档位（AutoDL H3 单列，它的值是 workflow 自己的枚举）。 */
@@ -335,6 +348,11 @@ export function resolutionChoicesForFlags(flags: VideoSettingFlags, model = ""):
             value,
             label: /^4k$/i.test(value) ? "4K" : /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value,
         }));
+    }
+    // 映流分档 SKU 分辨率写死在模型名里（720p / 1080p），面板只露实际提交档。
+    if (flags.scenoraCatalog) {
+        const resolution = scenoraCatalogResolutionValue(model);
+        return [{ value: resolution, label: /^1080p$/i.test(resolution) ? "1080p" : /^720p$/i.test(resolution) ? "720p" : resolution }];
     }
     // H3 ComfyUI 系：值就是提交字符串（带 p），面板 / 提交 / 摘要共用这一套。
     if (flags.fisherComfyH3) return WORK_FISHER_H3_COMFYUI_RESOLUTIONS.map((value) => ({ value, label: value }));
@@ -380,6 +398,13 @@ export function sizeChoicesForFlags(flags: VideoSettingFlags, model = ""): Video
             return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
         });
     }
+    if (flags.scenoraCatalog) {
+        const ratios = scenoraCatalogVideoSpec(model)?.ratios || [];
+        return ratios.map((value) => {
+            const meta = APIPATH_CATALOG_SIZE_META[value] || { labelKey: "landscape", width: 1280, height: 720 };
+            return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
+        });
+    }
     if (flags.nativeComfy && !flags.h3Comfy) return sizeOptionsForFamily(flags.nativeFamily);
     return sizeOptions;
 }
@@ -406,6 +431,7 @@ export function secondsChoicesForFlags(flags: VideoSettingFlags, model = ""): nu
     // 通联 apipath H3：武庚纪 5–28 全区间（给常用六档），15S 只认 [4,6,8,12,15]，30S 固定 30。
     if (flags.apipathH3) return apipathH3SecondOptions(model);
     if (flags.apipathCatalog) return apipathCatalogSecondOptions(model);
+    if (flags.scenoraCatalog) return scenoraCatalogSecondOptions(model);
     if (flags.fisherRh || flags.fisherLightRh) return fisherSecondOptions;
     if (flags.singularityLightRh) return singularitySecondOptions;
     if (flags.wenxiRh) return wenxiSecondOptions;
@@ -420,6 +446,7 @@ export function secondsMaxForFlags(flags: VideoSettingFlags, model = ""): number
     // 通联 apipath H3：武庚纪 28；15S / 30S 用白名单末档。
     if (flags.apipathH3) return apipathH3SecondsMax(model);
     if (flags.apipathCatalog) return apipathCatalogSecondsMax(model);
+    if (flags.scenoraCatalog) return scenoraCatalogSecondsMax(model);
     // 默认档位现在顶到 30s（2026-11-14），自定义输入的上限必须跟着放开，否则点得了 30s 却填不了 30。
     return 30;
 }
@@ -486,7 +513,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const model = config.model || config.videoModel || "";
     // 族判定统一走 `resolveVideoSettingFlags`（与右键批量设置共用，见文件上半部分）。
     const flags = useMemo(() => resolveVideoSettingFlags(config), [config]);
-    const { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily } = flags;
+    const { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily } = flags;
     const fisherMode = normalizeFisherPipelineMode(config.videoFisherMode);
     const fisherLoraStrength = normalizeFisherLoraStrength(config.videoFisherLoraStrength);
     /** 「提交视觉风格字段」：只有显式 `on` 才算打开（默认 off = 整行不发，见 `H3_SCAFFOLD_STYLE_LABELS`）。 */
@@ -558,32 +585,38 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         );
     }
 
-    const seconds = apipathCatalog
-        ? String(apipathCatalogDurationValue(model, config.videoSeconds || "5"))
-        : config.videoSeconds || "6";
+    const seconds = scenoraCatalog
+        ? String(scenoraCatalogDurationValue(model, config.videoSeconds || ""))
+        : apipathCatalog
+          ? String(apipathCatalogDurationValue(model, config.videoSeconds || "5"))
+          : config.videoSeconds || "6";
     // H3 ComfyUI 系只收横/竖：`auto` 与 1:1 之类也在提交时被收敛，面板就按收敛后的值显示，
     // 免得出现「一个 pill 都不亮、实际却按 16:9 出片」。
     // 通联 apipath H3 同理：老配置里的 9:16 / 1:1 在 15S / 30S 上会被收成 16:9，按收敛值显示。
     const size = apipathH3
         ? apipathH3RatioValue(model, config.size)
-        : apipathCatalog
-          ? apipathCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
-          : fisherComfyH3
-            ? normalizeWorkFisherH3ComfyuiRatio(config.size)
-            : normalizeVideoSizeValue(config.size);
+        : scenoraCatalog
+          ? scenoraCatalogRatioValue(model, config.size)
+          : apipathCatalog
+            ? apipathCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
+            : fisherComfyH3
+              ? normalizeWorkFisherH3ComfyuiRatio(config.size)
+              : normalizeVideoSizeValue(config.size);
     const dimensions = readSizeDimensions(size);
     // 聚算 Hub 只有 544p / 768p：老配置里的 480/720/1080/2k 都要收敛，否则两个 pill 都不亮。
     // H3 ComfyUI 系同理：老配置里的 720/1080 要收敛到七档白名单，否则一个 pill 都不亮、提交还会 400。
     // 通联 apipath H3：分辨率由模型写死（武庚纪 2k；15S / 30S 不收 resolution）。
     const resolution = apipathH3
         ? apipathH3Resolution(model)
-        : apipathCatalog
-          ? apipathCatalogResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
-          : jusuanhubH3
-            ? normalizeJusuanhubVideoQuality(config.vquality)
-            : fisherComfyH3
-              ? normalizeWorkFisherResolution(config.vquality, model)
-              : normalizeVideoResolutionValue(config.vquality);
+        : scenoraCatalog
+          ? scenoraCatalogResolutionValue(model)
+          : apipathCatalog
+            ? apipathCatalogResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
+            : jusuanhubH3
+              ? normalizeJusuanhubVideoQuality(config.vquality)
+              : fisherComfyH3
+                ? normalizeWorkFisherResolution(config.vquality, model)
+                : normalizeVideoResolutionValue(config.vquality);
     const steps = config.videoSteps || "40";
     const refImageSize = (config.videoRefImageSize || "max") === "max" ? "max" : "match";
     const samplerName = config.videoSamplerName || "dpmpp_2m";
@@ -753,7 +786,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>
                 </SettingGroup>
                 {/* 通联冲锋号不发 resolution → qualityChoices 空，整组隐藏，别露出可手填的清晰度框。 */}
-                {!apipathCatalog || qualityChoices.length > 0 ? (
+                {!(apipathCatalog || scenoraCatalog) || qualityChoices.length > 0 ? (
                 <SettingGroup title={t("settingsPanels.video.quality")} color={theme.node.muted}>
                     {nativeFamily === "u06" ? (
                         <div className="rounded-xl border px-3 py-2 text-[11px] leading-5 opacity-70" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
@@ -791,20 +824,20 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 {item.label}
                             </OptionPill>
                         ))}
-                        {/* 通联目录：分辨率是白名单枚举，不提供自由输入，避免写出上游不认的档。 */}
-                        {apipathCatalog ? null : <ResolutionInput value={resolution} theme={theme} onChange={(value) => onConfigChange("vquality", value)} />}
+                        {/* 通联 / 映流目录：分辨率是白名单枚举，不提供自由输入，避免写出上游不认的档。 */}
+                        {apipathCatalog || scenoraCatalog ? null : <ResolutionInput value={resolution} theme={theme} onChange={(value) => onConfigChange("vquality", value)} />}
                     </div>
                 </SettingGroup>
                 ) : null}
                 {/* 通联蓝精灵不发 ratio → aspectChoices 空，整组隐藏。 */}
-                {!apipathCatalog || aspectChoices.length > 0 ? (
+                {!(apipathCatalog || scenoraCatalog) || aspectChoices.length > 0 ? (
                 <SettingGroup title={t("settingsPanels.video.size")} color={theme.node.muted}>
                     {nativeFamily === "selfLift" ? (
                         <div className="rounded-xl border px-3 py-2 text-[11px] leading-5 opacity-70" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                             {t("settingsPanels.video.selfLiftOrientationHint")}
                         </div>
                     ) : null}
-                    {apipathCatalog ? null : (
+                    {apipathCatalog || scenoraCatalog ? null : (
                     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
                         <DimensionInput prefix="W" value={dimensions.width} disabled={size === "auto" || size.includes(":")} theme={theme} onChange={(value) => updateDimension("width", value)} />
                         <span className="text-lg opacity-45">↔</span>
@@ -853,15 +886,17 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             onChange={(value) =>
                                 onConfigChange(
                                     "videoSeconds",
-                                    apipathCatalog
-                                        ? String(apipathCatalogDurationValue(model, value))
-                                        : fisherRh || fisherLightRh
-                                          ? String(Math.min(12, Math.max(2, Number(value) || 2)))
-                                          : singularityLightRh
-                                            ? String(Math.min(30, Math.max(2, Number(value) || 2)))
-                                            : wenxiRh
-                                              ? String(Math.min(15, Math.max(2, Number(value) || 2)))
-                                              : value,
+                                    scenoraCatalog
+                                        ? String(scenoraCatalogDurationValue(model, value))
+                                        : apipathCatalog
+                                          ? String(apipathCatalogDurationValue(model, value))
+                                          : fisherRh || fisherLightRh
+                                            ? String(Math.min(12, Math.max(2, Number(value) || 2)))
+                                            : singularityLightRh
+                                              ? String(Math.min(30, Math.max(2, Number(value) || 2)))
+                                              : wenxiRh
+                                                ? String(Math.min(15, Math.max(2, Number(value) || 2)))
+                                                : value,
                                 )
                             }
                         />
@@ -971,6 +1006,10 @@ export function videoSettingsSummary(config: AiConfig) {
     if (isApipathVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isApipathH3VideoModel(model)) {
         const resolution = apipathH3Resolution(model);
         return `${resolution === "2k" ? "2K" : "720p"} · ${videoSizeLabel(apipathH3RatioValue(model, config.size))} · ${apipathH3DurationValue(model, config.videoSeconds)}s`;
+    }
+    // 映流 scenora：按分档 SKU 实际提交值。
+    if (isScenoraVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isScenoraCatalogVideoModel(model)) {
+        return `${scenoraCatalogResolutionValue(model)} · ${videoSizeLabel(scenoraCatalogRatioValue(model, config.size))} · ${scenoraCatalogDurationValue(model, config.videoSeconds)}s`;
     }
     // 通联目录视频：同样按实际提交值（蓝精灵无画幅、冲锋号无分辨率）。
     if (isApipathVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isApipathCatalogVideoModel(model)) {
