@@ -39,18 +39,56 @@ export type AiTextMessage = {
     content: string | AiTextContentPart[];
 };
 
+/** Chat inline video ceiling — larger clips fall back to sampled frames instead of temp-host URLs. */
+const MAX_INLINE_CHAT_VIDEO_BYTES = 16 * 1024 * 1024;
+
 /**
- * 对话侧是否按「原样 video_url」传视频，而不是抽成单帧图。
- * Gemini 原生格式一律支持；OpenAI 兼容格式按模型名认常见多模态 / 视频理解型号。
+ * 对话侧是否按「原样 video_url」传视频。
+ * 只有 Gemini 原生格式能稳定吃视频字节；OpenAI 兼容里多数模型并不认 video_url，
+ * 以前按模型名误判后会把本地片上传成临时公开链（reference.mp4），远端模型环境又拉不到，
+ * 于是回复「无法下载视频」。强制公开 fileUri 的中转同理 —— 改走抽帧。
  */
-export function modelSupportsNativeChatVideo(config: Pick<AiConfig, "model" | "textModel" | "apiFormat"> | null | undefined) {
+export function modelSupportsNativeChatVideo(config: Pick<AiConfig, "model" | "textModel" | "apiFormat" | "baseUrl"> | null | undefined) {
     if (!config) return false;
-    if (config.apiFormat === "gemini") return true;
-    const model = String(config.model || config.textModel || "").toLowerCase();
-    if (!model) return false;
-    return /gemini|qwen[^\n]*vl|qwen2\.5-vl|qwen3-vl|gpt-4o|gpt-4\.1|gpt-5|o4-mini|o3(?!\.)|claude-3|claude-4|claude-sonnet-4|claude-opus-4|glm-4[.\-]?v|internvl|minicpm-v|step-1v|yi-vision|doubao[^\n]*(vision|seed)|seed-1[.\-]?6|seedance|video-preview|omni|multimodal/.test(
-        model,
-    );
+    if (config.apiFormat !== "gemini") return false;
+    if (isHfsyApiBaseUrl(config.baseUrl) || isToapisBaseUrl(config.baseUrl)) return false;
+    return true;
+}
+
+/**
+ * 把本地 / 可拉取的视频转成 data:video URL，供 Gemini inlineData 使用。
+ * 过大或读失败时返回空串 —— 调用方应改走抽帧，不要再上传临时公开站。
+ */
+export async function resolveInlineChatVideoDataUrl(url: string, signal?: AbortSignal): Promise<string> {
+    const value = String(url || "").trim();
+    if (!value) return "";
+    if (value.startsWith("data:video")) {
+        return dataUrlByteSize(value) <= MAX_INLINE_CHAT_VIDEO_BYTES ? value : "";
+    }
+    if (!(value.startsWith("blob:") || /^https?:\/\//i.test(value) || value.startsWith("data:application/octet-stream"))) {
+        return "";
+    }
+    const response = await fetch(value, { signal });
+    if (!response.ok) return "";
+    const blob = await response.blob();
+    if (!blob.size || blob.size > MAX_INLINE_CHAT_VIDEO_BYTES) return "";
+    const mime = blob.type && blob.type.startsWith("video/") ? blob.type : guessVideoMimeType(value);
+    const buffer = await blob.arrayBuffer();
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return `data:${mime};base64,${btoa(binary)}`;
+}
+
+function dataUrlByteSize(dataUrl: string) {
+    const base64 = dataUrl.split(",", 2)[1];
+    if (!base64) return 0;
+    const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+    return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
 /** 把本地 blob:/data:video 视频变成模型可拉的公开 https URL；已经是 http(s) 则原样返回。 */
@@ -3200,6 +3238,12 @@ async function toGeminiVideoPart(url: string, usePublicUrls = false): Promise<Ge
         return { inlineData: { mimeType: match[1] || "video/mp4", data: match[2] } };
     }
     if (url.startsWith("blob:")) {
+        // Prefer inline bytes for official Gemini; temp-host fileUri often unreachable from the model side.
+        if (!usePublicUrls) {
+            const inlineUrl = await resolveInlineChatVideoDataUrl(url);
+            const inlineMatch = inlineUrl.match(/^data:([^;,]+);base64,(.+)$/);
+            if (inlineMatch) return { inlineData: { mimeType: inlineMatch[1] || "video/mp4", data: inlineMatch[2] } };
+        }
         const publicUrl = await resolvePublicChatVideoUrl(url);
         if (!publicUrl) throw new Error(apiText("requestFailed"));
         return { fileData: { fileUri: publicUrl, mimeType: guessVideoMimeType(publicUrl) } };

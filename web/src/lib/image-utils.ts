@@ -273,57 +273,78 @@ export async function compressBodyImagesForProxy<T>(body: T, options?: { totalBu
     return replace(body) as T;
 }
 
+function drawVideoFrameDataUrl(video: HTMLVideoElement, quality = 0.85) {
+    const width = video.videoWidth || 640;
+    const height = video.videoHeight || 360;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.drawImage(video, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", quality);
+}
+
+function seekVideoRatio(video: HTMLVideoElement, seekRatio: number) {
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+    video.currentTime = Math.min(Math.max(0.05, duration * seekRatio), Math.max(0.05, duration - 0.05));
+}
+
 /** Grab a still frame from a video URL for multimodal chat / vision models. */
 export function captureVideoFrameDataUrl(url: string, seekRatio = 0.1): Promise<string | null> {
-    if (!url) return Promise.resolve(null);
+    return captureVideoFramesDataUrls(url, [seekRatio]).then((frames) => frames[0] || null);
+}
+
+/**
+ * Sample several frames from one video element (start / mid / end by default).
+ * Used by chat so vision models can still “see” linked clips when native video_url is unavailable.
+ */
+export function captureVideoFramesDataUrls(url: string, seekRatios: number[] = [0.12, 0.5, 0.82]): Promise<string[]> {
+    if (!url || !seekRatios.length) return Promise.resolve([]);
     return new Promise((resolve) => {
         const video = document.createElement("video");
         let settled = false;
-        const finish = (value: string | null) => {
+        const frames: string[] = [];
+        let index = 0;
+        const finish = (value: string[]) => {
             if (settled) return;
             settled = true;
             video.removeAttribute("src");
             video.load();
             resolve(value);
         };
-        const timer = window.setTimeout(() => finish(null), 8000);
-        video.crossOrigin = "anonymous";
+        const timer = window.setTimeout(() => finish(frames), 12000);
+        // blob:/data: 同源可直接画布取样；仅远程 http(s) 才需要 CORS，否则反而会因缺头而抽帧失败。
+        if (/^https?:\/\//i.test(url)) video.crossOrigin = "anonymous";
         video.muted = true;
         video.playsInline = true;
         video.preload = "auto";
+        const seekNext = () => {
+            if (index >= seekRatios.length) {
+                window.clearTimeout(timer);
+                finish(frames);
+                return;
+            }
+            try {
+                seekVideoRatio(video, seekRatios[index++]);
+            } catch {
+                window.clearTimeout(timer);
+                finish(frames);
+            }
+        };
         video.onerror = () => {
             window.clearTimeout(timer);
-            finish(null);
+            finish(frames);
         };
-        video.onloadeddata = () => {
-            try {
-                const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
-                video.currentTime = Math.min(Math.max(0.05, duration * seekRatio), Math.max(0.05, duration - 0.05));
-            } catch {
-                window.clearTimeout(timer);
-                finish(null);
-            }
-        };
+        video.onloadeddata = () => seekNext();
         video.onseeked = () => {
             try {
-                const width = video.videoWidth || 640;
-                const height = video.videoHeight || 360;
-                const canvas = document.createElement("canvas");
-                canvas.width = width;
-                canvas.height = height;
-                const context = canvas.getContext("2d");
-                if (!context) {
-                    window.clearTimeout(timer);
-                    finish(null);
-                    return;
-                }
-                context.drawImage(video, 0, 0, width, height);
-                window.clearTimeout(timer);
-                finish(canvas.toDataURL("image/jpeg", 0.85));
+                const frame = drawVideoFrameDataUrl(video);
+                if (frame) frames.push(frame);
             } catch {
-                window.clearTimeout(timer);
-                finish(null);
+                // keep going — later ratios may still succeed
             }
+            seekNext();
         };
         video.src = url;
     });

@@ -13,7 +13,7 @@ import {
     requestGeneration,
     requestImageQuestion,
     requestMidjourneyUpscale,
-    resolvePublicChatVideoUrl,
+    resolveInlineChatVideoDataUrl,
     type AiTextContentPart,
     type AiTextMessage,
     type GeneratedImageResult,
@@ -32,7 +32,7 @@ import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
-import { captureVideoFrameDataUrl, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { captureVideoFramesDataUrls, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
@@ -7804,42 +7804,42 @@ function AtelierCanvasPage() {
                 const uniqueVideos = Array.from(new Map(videoSources.map((item) => [item.id, item])).values());
                 const nativeChatVideo = modelSupportsNativeChatVideo(textConfig);
                 const videoParts: Extract<AiTextContentPart, { type: "video_url" }>[] = [];
-                let videoFrames: ReferenceImage[] = [];
-                if (uniqueVideos.length) {
-                    if (nativeChatVideo) {
-                        // 支持 video_url 的模型：原样传视频（本地 blob 先转成临时公开 URL）。
-                        for (const video of uniqueVideos) {
-                            try {
-                                const url = await resolvePublicChatVideoUrl(video.url, controller.signal);
-                                if (url) videoParts.push({ type: "video_url", video_url: { url } });
-                            } catch {
-                                // 单个视频上传失败时退回抽帧，不拖垮整次对话。
-                                const frame = await captureVideoFrameDataUrl(video.url);
-                                if (frame) {
-                                    videoFrames.push({
-                                        id: `video-frame:${video.id}`,
-                                        name: `${video.title}.jpg`,
-                                        type: "image/jpeg",
-                                        dataUrl: frame,
-                                    });
-                                }
+                // 始终抽多帧：多数 OpenAI 兼容模型不认 video_url；即便 Gemini 吃原片，抽帧也能兜底画面理解。
+                // 以前把本地片上传成临时公开链（reference.mp4）再塞 video_url，远端模型环境拉不到就会回「无法下载视频」。
+                const videoFrames: ReferenceImage[] = uniqueVideos.length
+                    ? (
+                          await Promise.all(
+                              uniqueVideos.map(async (video) => {
+                                  const frames = await captureVideoFramesDataUrls(video.url);
+                                  return frames.map(
+                                      (frame, index) =>
+                                          ({
+                                              id: `video-frame:${video.id}:${index}`,
+                                              name: `${video.title || video.id}-frame-${index + 1}.jpg`,
+                                              type: "image/jpeg",
+                                              dataUrl: frame,
+                                          }) satisfies ReferenceImage,
+                                  );
+                              }),
+                          )
+                      ).flat()
+                    : [];
+                if (nativeChatVideo && uniqueVideos.length) {
+                    for (const video of uniqueVideos) {
+                        try {
+                            // Gemini：内联 data:video，避免临时公开站 URL 被模型侧网络墙掉。
+                            const inlineUrl = await resolveInlineChatVideoDataUrl(video.url, controller.signal);
+                            if (inlineUrl) {
+                                videoParts.push({ type: "video_url", video_url: { url: inlineUrl } });
+                                continue;
                             }
+                            // 已是可直链的 https 且体积过大不便内联时，原样传 URL（由 Google 侧拉取）。
+                            if (/^https?:\/\//i.test(video.url)) {
+                                videoParts.push({ type: "video_url", video_url: { url: video.url } });
+                            }
+                        } catch {
+                            // 内联失败只靠上面的抽帧，不拖垮整次对话。
                         }
-                    } else {
-                        videoFrames = (
-                            await Promise.all(
-                                uniqueVideos.map(async (video) => {
-                                    const frame = await captureVideoFrameDataUrl(video.url);
-                                    if (!frame) return null;
-                                    return {
-                                        id: `video-frame:${video.id}`,
-                                        name: `${video.title}.jpg`,
-                                        type: "image/jpeg",
-                                        dataUrl: frame,
-                                    } satisfies ReferenceImage;
-                                }),
-                            )
-                        ).filter((item): item is ReferenceImage => Boolean(item));
                     }
                 }
 
@@ -7856,7 +7856,13 @@ function AtelierCanvasPage() {
 
                 const videoTitles = uniqueVideos.map((item) => item.title).join("、");
                 const videoNote = uniqueVideos.length
-                    ? `\n\n${videoParts.length ? t("canvas.chat.linkedVideoNativeNote", { count: videoParts.length, titles: videoTitles }) : t("canvas.chat.linkedVideoNote", { count: uniqueVideos.length, titles: videoTitles })}`
+                    ? `\n\n${
+                          videoParts.length
+                              ? t("canvas.chat.linkedVideoNativeNote", { count: videoParts.length, titles: videoTitles })
+                              : videoFrames.length
+                                ? t("canvas.chat.linkedVideoNote", { count: videoFrames.length, titles: videoTitles })
+                                : t("canvas.chat.linkedVideoNote", { count: uniqueVideos.length, titles: videoTitles })
+                      }`
                     : "";
                 const promptText = `${userText}${videoNote}`;
                 const mediaParts: AiTextContentPart[] = [...referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } })), ...videoParts];
@@ -7969,12 +7975,19 @@ function AtelierCanvasPage() {
                 const videoFrames = (
                     await Promise.all(
                         uniqueVideos.map(async (video) => {
-                            const frame = await captureVideoFrameDataUrl(video.url);
-                            if (!frame) return null;
-                            return { id: `video-frame:${video.id}`, name: `${video.title}.jpg`, type: "image/jpeg", dataUrl: frame } satisfies ReferenceImage;
+                            const frames = await captureVideoFramesDataUrls(video.url);
+                            return frames.map(
+                                (frame, index) =>
+                                    ({
+                                        id: `video-frame:${video.id}:${index}`,
+                                        name: `${video.title || video.id}-frame-${index + 1}.jpg`,
+                                        type: "image/jpeg",
+                                        dataUrl: frame,
+                                    }) satisfies ReferenceImage,
+                            );
                         }),
                     )
-                ).filter((item): item is ReferenceImage => Boolean(item));
+                ).flat();
                 const referenceImages = Array.from(
                     new Map([...composerLinkedImages, ...(resolvedMentions.length ? resolvedMentions : imageContext.referenceImages), ...videoFrames].filter((image) => Boolean(image?.dataUrl)).map((image) => [image.id || image.dataUrl, image])).values(),
                 );
