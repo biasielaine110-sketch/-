@@ -14,6 +14,32 @@
                 document.documentElement.style.colorScheme = t;
             } catch (e) {}
         </script>
+        <script>
+            // 发版后旧 tab / 缓存的 index.html 仍引用已删除的哈希 chunk 时，
+            // 服务器 SPA 回退会返回 HTML，模块脚本报 MIME text/html。自动硬刷一次恢复。
+            (function () {
+                var key = "nww-stale-asset-reload";
+                function recover() {
+                    try {
+                        if (sessionStorage.getItem(key)) return;
+                        sessionStorage.setItem(key, "1");
+                        location.reload();
+                    } catch (e) {}
+                }
+                window.addEventListener(
+                    "error",
+                    function (event) {
+                        var target = event && event.target;
+                        if (!target || String(target.tagName || "").toUpperCase() !== "SCRIPT") return;
+                        var src = String(target.src || "");
+                        if (!src || src.indexOf("/assets/") === -1) return;
+                        recover();
+                    },
+                    true,
+                );
+                window.addEventListener("vite:preloadError", recover);
+            })();
+        </script>
     </head>
     <body class="bg-background text-foreground antialiased">
         <div id="root"></div>

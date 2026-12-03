@@ -23,6 +23,19 @@ void primeLocalNetworkAccess();
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
+// 发版后懒加载 chunk 已换哈希：Vite 抛 vite:preloadError，硬刷一次拉新 index.html。
+window.addEventListener("vite:preloadError", (event) => {
+    event.preventDefault();
+    try {
+        const key = "nww-stale-asset-reload";
+        if (sessionStorage.getItem(key)) return;
+        sessionStorage.setItem(key, "1");
+        location.reload();
+    } catch {
+        location.reload();
+    }
+});
+
 createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
         <AppProviders>
