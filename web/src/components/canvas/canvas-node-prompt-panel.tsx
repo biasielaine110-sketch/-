@@ -173,6 +173,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
         violationOptimize: optimizeOptions.violationOptimize,
         promptEdit: optimizeOptions.promptEdit,
         changanFormat: optimizeOptions.changanFormat,
+        scheme04Format: optimizeOptions.scheme04Format,
     });
 
     const activeReferences = mentionReferences.filter((reference) => reference.active && reference.nodeId !== node.id);

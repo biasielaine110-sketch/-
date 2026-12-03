@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { ModelPicker } from "@/components/model-picker";
 import { CHANGAN_FORMAT_SYSTEM } from "@/lib/canvas/changan-prompt-format";
 import { resolveH3OptimizeSystemPrompt, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
+import { SCHEME04_FORMAT_SYSTEM } from "@/lib/canvas/scheme04-prompt-format";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 
@@ -14,11 +15,10 @@ type CanvasH3OptimizeDialogProps = {
     /**
      * 弹窗模式：
      *  - `h3`（缺省）= 多选右键的「h3 提示词优化」，instruction 从技能库 / 词库解析、模型可单独选；
-     *  - `changan` = 多选右键的「《长安异闻录》格式」（用户 2026-11-23 晚间第 03 条），
-     *    instruction **内置**（`CHANGAN_FORMAT_SYSTEM`，13 章节模板）、模型**恒跟偏好里的文本模型**
-     *    （不给选，与单节点弹窗里那条同口径）；「【资产锁定】」块不参与转换。
+     *  - `changan` = 多选右键的「《长安异闻录》格式」，instruction 内置、模型恒跟偏好文本模型；
+     *  - `scheme04` = 多选右键的「转为方案04格式」（仅视频），instruction 内置、模型恒跟偏好文本模型。
      */
-    mode?: "h3" | "changan";
+    mode?: "h3" | "changan" | "scheme04";
     /** 选区里可优化的目标（图片 / 视频节点，提示词非空），按画布顺序 */
     targets: H3OptimizeTarget[];
     /** capability=text 的配置；模型默认取 `config.textModel` */
@@ -47,12 +47,24 @@ export function CanvasH3OptimizeDialog({ open, mode = "h3", targets, config, onS
     const { t } = useTranslation();
     const { message } = App.useApp();
     const isChangan = mode === "changan";
+    const isScheme04 = mode === "scheme04";
+    const isBuiltinFormat = isChangan || isScheme04;
     const skillPacks = useChatSkillPacksStore((state) => state.packs);
     const textPrompts = useConfigStore((state) => state.config.textPrompts || []);
     const h3Source = useMemo(() => resolveH3OptimizeSystemPrompt(skillPacks, textPrompts), [skillPacks, textPrompts]);
-    // changan 的指令内置（用户点名的固定模板），不走技能库也不走词库
-    const source = isChangan ? { text: CHANGAN_FORMAT_SYSTEM, title: "", source: "skill" as const } : h3Source;
+    const source = isScheme04
+        ? { text: SCHEME04_FORMAT_SYSTEM, title: "", source: "skill" as const }
+        : isChangan
+          ? { text: CHANGAN_FORMAT_SYSTEM, title: "", source: "skill" as const }
+          : h3Source;
     const [model, setModel] = useState("");
+    const titleKey = isScheme04 ? "canvas.scheme04Format.title" : isChangan ? "canvas.changanFormat.title" : "canvas.h3Optimize.title";
+    const startKey = isScheme04 ? "canvas.scheme04Format.start" : isChangan ? "canvas.changanFormat.start" : "canvas.h3Optimize.start";
+    const hintKey = isScheme04 ? "canvas.scheme04Format.hint" : "canvas.changanFormat.hint";
+    const emptyKey = isScheme04 ? "canvas.scheme04Format.empty" : isChangan ? "canvas.changanFormat.empty" : "canvas.h3Optimize.empty";
+    const backgroundKey = isScheme04 ? "canvas.scheme04Format.backgroundHint" : isChangan ? "canvas.changanFormat.backgroundHint" : "canvas.h3Optimize.backgroundHint";
+    const modelLabelKey = isScheme04 ? "canvas.textEditDialog.scheme04FormatModel" : "canvas.textEditDialog.changanFormatModel";
+    const modelEmptyKey = isScheme04 ? "canvas.textEditDialog.scheme04FormatModelEmpty" : "canvas.textEditDialog.changanFormatModelEmpty";
 
     // 每次打开都把模型重置成「默认文本模型」，避免上一次挑的模型被顺延到另一批节点上。
     useEffect(() => {
@@ -76,7 +88,7 @@ export function CanvasH3OptimizeDialog({ open, mode = "h3", targets, config, onS
             width={560}
             zIndex={4200}
             destroyOnHidden
-            title={t(isChangan ? "canvas.changanFormat.title" : "canvas.h3Optimize.title")}
+            title={t(titleKey)}
             onCancel={onClose}
             footer={[
                 <Button key="cancel" onClick={onClose}>
@@ -85,28 +97,27 @@ export function CanvasH3OptimizeDialog({ open, mode = "h3", targets, config, onS
                 <Button
                     key="run"
                     type="primary"
-                    icon={isChangan ? <ScrollText className="size-3.5" /> : <WandSparkles className="size-3.5" />}
+                    icon={isBuiltinFormat ? <ScrollText className="size-3.5" /> : <WandSparkles className="size-3.5" />}
                     disabled={!targets.length}
                     onClick={start}
                 >
-                    {t(isChangan ? "canvas.changanFormat.start" : "canvas.h3Optimize.start")}
+                    {t(startKey)}
                 </Button>,
             ]}
         >
             <div className="space-y-3">
                 <p className="text-xs text-stone-500">
-                    {isChangan ? (
-                        t("canvas.changanFormat.hint", { count: targets.length })
+                    {isBuiltinFormat ? (
+                        t(hintKey, { count: targets.length })
                     ) : (
                         t(source.source === "skill" ? "canvas.h3Optimize.hintSkill" : "canvas.h3Optimize.hintLibrary", { count: targets.length, title: source.title })
                     )}
                 </p>
-                {/* changan：模型不给选（恒跟偏好里的文本模型），只读展示 —— 与单节点弹窗那条同口径。 */}
-                {isChangan ? (
+                {isBuiltinFormat ? (
                     <div className="flex items-center gap-2">
-                        <span className="shrink-0 text-xs text-stone-500">{t("canvas.textEditDialog.changanFormatModel")}</span>
+                        <span className="shrink-0 text-xs text-stone-500">{t(modelLabelKey)}</span>
                         <span className="min-w-0 flex-1 truncate text-xs tabular-nums text-stone-600 dark:text-stone-300">
-                            {config.textModel || config.model || t("canvas.textEditDialog.changanFormatModelEmpty")}
+                            {config.textModel || config.model || t(modelEmptyKey)}
                         </span>
                     </div>
                 ) : (
@@ -122,9 +133,9 @@ export function CanvasH3OptimizeDialog({ open, mode = "h3", targets, config, onS
                             <span className="min-w-0 flex-1 truncate">{target.title}</span>
                         </li>
                     ))}
-                    {!targets.length ? <li className="px-1 py-2 opacity-60">{t(isChangan ? "canvas.changanFormat.empty" : "canvas.h3Optimize.empty")}</li> : null}
+                    {!targets.length ? <li className="px-1 py-2 opacity-60">{t(emptyKey)}</li> : null}
                 </ul>
-                <p className="text-xs text-stone-500">{t(isChangan ? "canvas.changanFormat.backgroundHint" : "canvas.h3Optimize.backgroundHint")}</p>
+                <p className="text-xs text-stone-500">{t(backgroundKey)}</p>
             </div>
         </Modal>
     );

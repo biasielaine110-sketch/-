@@ -172,3 +172,11 @@ export function collectH3OptimizeTargets(nodes: readonly CanvasNodeData[] | null
     }
     return targets;
 }
+
+/** 「转为方案04格式」：只认选区里的**视频**节点，且提示词非空。 */
+export function collectScheme04FormatTargets(nodes: readonly CanvasNodeData[] | null | undefined, nodeIds: readonly string[] | null | undefined): H3OptimizeTarget[] {
+    return collectH3OptimizeTargets(nodes, nodeIds).filter((target) => {
+        const node = (nodes || []).find((item) => item.id === target.id);
+        return node?.type === CanvasNodeType.Video;
+    });
+}

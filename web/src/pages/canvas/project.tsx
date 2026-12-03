@@ -198,12 +198,13 @@ import { collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from 
 import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
-import { collectH3OptimizeTargets, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
+import { collectH3OptimizeTargets, collectScheme04FormatTargets, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
 import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
 import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
+import { SCHEME04_FORMAT_SYSTEM, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
 import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
 import { buildScriptBlockingPrompt, stripScriptBlockingAppearance, withScriptBlockingBlock } from "@/lib/canvas/script-blocking";
 import {
@@ -4783,7 +4784,7 @@ function AtelierCanvasPage() {
 
     const textEditOptimizeOptions = useMemo(() => {
         if (!textEditNode || textEditNode.type !== CanvasNodeType.Text) {
-            return { h3Optimize: null, violationOptimize: null, promptEdit: null, changanFormat: null };
+            return { h3Optimize: null, violationOptimize: null, promptEdit: null, changanFormat: null, scheme04Format: null };
         }
         const nodeId = textEditNode.id;
         return buildCanvasTextEditOptimizeOptions({
@@ -8394,6 +8395,52 @@ function AtelierCanvasPage() {
             });
         },
         [changanFormatSnapshot, handleH3OptimizeApply, h3OptimizeConfig, message, t],
+    );
+
+    /** 右键「转为方案04格式」：选区里的视频节点（提示词有正文），>=2 才出菜单。 */
+    const [scheme04FormatOpen, setScheme04FormatOpen] = useState(false);
+    const [scheme04FormatSnapshot, setScheme04FormatSnapshot] = useState<H3OptimizeTarget[]>([]);
+    const scheme04FormatTargets = useMemo(() => {
+        if (!contextMenu || contextMenu.type !== "node") return [];
+        return collectScheme04FormatTargets(nodes, Array.from(selectedNodeIds)).filter((target) => Boolean(splitChanganAssetLockBlock(target.text).rest.trim()));
+    }, [contextMenu, nodes, selectedNodeIds]);
+    const openScheme04Format = useCallback(() => {
+        if (isH3OptimizeQueueRunning()) {
+            message.warning(t("canvas.h3Optimize.busy"));
+            return;
+        }
+        if (scheme04FormatTargets.length < 2) {
+            message.warning(t("canvas.scheme04Format.empty"));
+            return;
+        }
+        setScheme04FormatSnapshot(scheme04FormatTargets);
+        setScheme04FormatOpen(true);
+    }, [message, scheme04FormatTargets, t]);
+    const runScheme04FormatBatch = useCallback(
+        (options: { model: string; systemPrompt: string }) => {
+            const targets = scheme04FormatSnapshot;
+            setScheme04FormatOpen(false);
+            if (!targets.length) return;
+            const config: AiConfig = { ...h3OptimizeConfig, model: options.model.trim() || h3OptimizeConfig.textModel || h3OptimizeConfig.model };
+            void startH3OptimizeQueue({
+                jobs: targets,
+                config,
+                systemPrompt: options.systemPrompt || SCHEME04_FORMAT_SYSTEM,
+                kind: "scheme04",
+                buildUserMessage: (job) => splitChanganAssetLockBlock(job.text).rest,
+                transform: finalizeScheme04Prompt,
+                onApply: handleH3OptimizeApply,
+            }).then((result) => {
+                if (!result.started) {
+                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busy"));
+                    return;
+                }
+                if (result.cancelled) message.info(t("canvas.scheme04Format.cancelled", { count: result.done }));
+                else if (result.failed > 0) message.warning(t("canvas.scheme04Format.doneWithFailed", { count: result.done, failed: result.failed }));
+                else message.success(t("canvas.scheme04Format.done", { count: result.done }));
+            });
+        },
+        [handleH3OptimizeApply, h3OptimizeConfig, message, scheme04FormatSnapshot, t],
     );
 
     /** 右键菜单顶部「一键生成」作用的节点：选区里至少 2 个图片 / 视频节点才算数。 */
@@ -14448,6 +14495,8 @@ function AtelierCanvasPage() {
                         onH3OptimizeSelected={openH3Optimize}
                         changanFormatCount={changanFormatTargets.length}
                         onChanganFormatSelected={openChanganFormat}
+                        scheme04FormatCount={scheme04FormatTargets.length}
+                        onScheme04FormatSelected={openScheme04Format}
                         imageBatchCount={imageBatchTargets.ids.length}
                         onImageBatchSettings={openImageBatch}
                         videoBatchCount={videoBatchTargets.ids.length}
@@ -14482,6 +14531,8 @@ function AtelierCanvasPage() {
                 {/* 右键「《长安异闻录》格式」（用户 2026-11-23 晚间第 03 条）：与 h3 批量同一个确认弹窗（mode=changan），
                     指令内置、模型恒跟偏好里的文本模型；「【资产锁定】」块不参与转换。 */}
                 {changanFormatOpen ? <CanvasH3OptimizeDialog mode="changan" open targets={changanFormatSnapshot} config={h3OptimizeConfig} onStart={runChanganFormatBatch} onClose={() => setChanganFormatOpen(false)} /> : null}
+
+                {scheme04FormatOpen ? <CanvasH3OptimizeDialog mode="scheme04" open targets={scheme04FormatSnapshot} config={h3OptimizeConfig} onStart={runScheme04FormatBatch} onClose={() => setScheme04FormatOpen(false)} /> : null}
 
                 {/* 右键「批量设置图片参数」：只在打开时渲染。档位与节点自己的设置面板同一份来源，
                     弹窗里的「不变」= 空串 = 不写该字段。 */}
@@ -14591,6 +14642,7 @@ function AtelierCanvasPage() {
                     violationOptimize={textEditOptimizeOptions.violationOptimize}
                     promptEdit={textEditOptimizeOptions.promptEdit}
                     changanFormat={textEditOptimizeOptions.changanFormat}
+                    scheme04Format={textEditOptimizeOptions.scheme04Format}
                     onClose={() => setTextEditNodeId(null)}
                     onSave={(content) => {
                         if (!textEditNode) return;

@@ -4,6 +4,7 @@ import type {
     CanvasTextEditDialogChanganFormat,
     CanvasTextEditDialogH3Optimize,
     CanvasTextEditDialogPromptEdit,
+    CanvasTextEditDialogScheme04Format,
     CanvasTextEditDialogViolationOptimize,
 } from "@/components/canvas/canvas-text-edit-dialog";
 import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
@@ -17,6 +18,7 @@ export type CanvasTextEditOptimizeOptions = {
     violationOptimize: CanvasTextEditDialogViolationOptimize | null;
     promptEdit: CanvasTextEditDialogPromptEdit | null;
     changanFormat: CanvasTextEditDialogChanganFormat | null;
+    scheme04Format: CanvasTextEditDialogScheme04Format | null;
 };
 
 const EMPTY_OPTIONS: CanvasTextEditOptimizeOptions = {
@@ -24,6 +26,7 @@ const EMPTY_OPTIONS: CanvasTextEditOptimizeOptions = {
     violationOptimize: null,
     promptEdit: null,
     changanFormat: null,
+    scheme04Format: null,
 };
 
 /**
@@ -77,6 +80,16 @@ export function buildCanvasTextEditOptimizeOptions(args: {
             job,
             applyOptimized,
         },
+        // 方案04 只对视频节点提示词有意义（多镜连拍 + 人物站位模板）。
+        scheme04Format:
+            node.type === CanvasNodeType.Video
+                ? {
+                      config: textModelConfig,
+                      modelName: promptEditModel,
+                      job,
+                      applyOptimized,
+                  }
+                : null,
     };
 }
 

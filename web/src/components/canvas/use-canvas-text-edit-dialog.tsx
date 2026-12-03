@@ -1,6 +1,6 @@
 import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 
-import { CanvasTextEditDialog, type CanvasTextEditDialogChanganFormat, type CanvasTextEditDialogH3Optimize, type CanvasTextEditDialogPromptEdit, type CanvasTextEditDialogViolationOptimize } from "./canvas-text-edit-dialog";
+import { CanvasTextEditDialog, type CanvasTextEditDialogChanganFormat, type CanvasTextEditDialogH3Optimize, type CanvasTextEditDialogPromptEdit, type CanvasTextEditDialogScheme04Format, type CanvasTextEditDialogViolationOptimize } from "./canvas-text-edit-dialog";
 
 type UseCanvasTextEditDialogOptions = {
     value: string;
@@ -18,6 +18,8 @@ type UseCanvasTextEditDialogOptions = {
     promptEdit?: CanvasTextEditDialogPromptEdit | null;
     /** 「长安异闻录格式」配置（转 14 章节模板，同样只在图片 / 视频节点提示词弹窗里传）。 */
     changanFormat?: CanvasTextEditDialogChanganFormat | null;
+    /** 「转为方案04格式」配置（仅视频节点提示词弹窗）。 */
+    scheme04Format?: CanvasTextEditDialogScheme04Format | null;
 };
 
 /** Shared double-click → popup text editor for any text field. */
@@ -33,6 +35,7 @@ export function useCanvasTextEditDialog({
     violationOptimize = null,
     promptEdit = null,
     changanFormat = null,
+    scheme04Format = null,
 }: UseCanvasTextEditDialogOptions): {
     open: boolean;
     openEditor: () => void;
@@ -63,6 +66,7 @@ export function useCanvasTextEditDialog({
             violationOptimize={violationOptimize}
             promptEdit={promptEdit}
             changanFormat={changanFormat}
+            scheme04Format={scheme04Format}
             onClose={closeEditor}
             onSave={readOnly ? undefined : onChange}
         />

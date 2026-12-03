@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent 
 import { createPortal } from "react-dom";
 import { App, Button, Input, Modal } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
-import { LoaderCircle, Minus, Plus, ScrollText, ShieldCheck, SquarePen, WandSparkles } from "lucide-react";
+import { Clapperboard, LoaderCircle, Minus, Plus, ScrollText, ShieldCheck, SquarePen, WandSparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { insertTextIntoInputElement, readClipboardEventText } from "@/lib/canvas/clipboard-paste";
 import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { EDIT_PROMPT_SYSTEM, buildEditPromptUserMessage, finalizeEditedPrompt } from "@/lib/canvas/edit-prompt";
 import { getH3OptimizeQueueState, startH3OptimizeQueue, stopH3OptimizeQueue, subscribeH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
+import { SCHEME04_FORMAT_SYSTEM, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
 import type { AiConfig } from "@/stores/use-config-store";
 import { ModelPicker } from "@/components/model-picker";
 import { useTextFindReplace } from "./canvas-text-find-replace";
@@ -101,6 +102,14 @@ export type CanvasTextEditDialogChanganFormat = {
     applyOptimized: (text: string) => void;
 };
 
+/** 「转为方案04格式」—— 视频节点提示词编辑窗（与长安异闻录同构：内置指令、固定文本模型）。 */
+export type CanvasTextEditDialogScheme04Format = {
+    config: AiConfig;
+    modelName: string;
+    job: { id: string; title: string; field: "prompt" | "composerContent" };
+    applyOptimized: (text: string) => void;
+};
+
 type CanvasTextEditDialogProps = {
     open: boolean;
     value: string;
@@ -117,11 +126,13 @@ type CanvasTextEditDialogProps = {
     promptEdit?: CanvasTextEditDialogPromptEdit | null;
     /** 传了才显示「长安异闻录格式」那一行（转 14 章节模板，模型固定跟随偏好里的文本模型）。 */
     changanFormat?: CanvasTextEditDialogChanganFormat | null;
+    /** 传了才显示「转为方案04格式」（视频节点；【资产锁定】不参与转换）。 */
+    scheme04Format?: CanvasTextEditDialogScheme04Format | null;
     onClose: () => void;
     onSave?: (content: string) => void;
 };
 
-export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize, readOnly = false, onFontSizeChange, h3Optimize = null, violationOptimize = null, promptEdit = null, changanFormat = null, onClose, onSave }: CanvasTextEditDialogProps) {
+export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize, readOnly = false, onFontSizeChange, h3Optimize = null, violationOptimize = null, promptEdit = null, changanFormat = null, scheme04Format = null, onClose, onSave }: CanvasTextEditDialogProps) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const textAreaRef = useRef<TextAreaRef>(null);
@@ -170,8 +181,17 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     const changanBusyElsewhere = queue.running && !changanRunning;
     const changanError = changanRunning ? queue.currentError : "";
     const changanModel = String(changanFormat?.config.textModel || changanFormat?.config.model || "").trim();
+
+    // 「转为方案04格式」：内置多镜连拍模板，仅视频节点；模型恒跟偏好文本模型。
+    const canScheme04Format = Boolean(scheme04Format && !readOnly);
+    const scheme04JobId = scheme04Format?.job.id || "";
+    const scheme04Running = queue.running && queue.currentKind === "scheme04" && queue.currentId === scheme04JobId;
+    const scheme04BusyElsewhere = queue.running && !scheme04Running;
+    const scheme04Error = scheme04Running ? queue.currentError : "";
+    const scheme04Model = String(scheme04Format?.config.textModel || scheme04Format?.config.model || "").trim();
+
     /** 任意一条优化正在转**这个**节点 —— 流式正文都要同步进编辑区。 */
-    const anyRunningHere = h3Running || violationRunning || promptEditRunning || changanRunning;
+    const anyRunningHere = h3Running || violationRunning || promptEditRunning || changanRunning || scheme04Running;
 
     draftRef.current = draft;
 
@@ -303,6 +323,30 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
             buildUserMessage: () => rest,
             transform: finalizeChanganPrompt,
             onApply: (_target, text) => changanFormat.applyOptimized(text),
+        });
+    };
+
+    const runScheme04Format = () => {
+        if (!scheme04Format || !canScheme04Format) return;
+        if (scheme04Running) {
+            stopH3OptimizeQueue();
+            return;
+        }
+        const original = draftRef.current;
+        const { rest } = splitChanganAssetLockBlock(original);
+        if (!original.trim()) return;
+        if (!rest.trim()) {
+            message.warning(t("canvas.textEditDialog.scheme04FormatEmptyBody"));
+            return;
+        }
+        void startH3OptimizeQueue({
+            jobs: [{ ...scheme04Format.job, text: original }],
+            config: scheme04Format.config,
+            systemPrompt: SCHEME04_FORMAT_SYSTEM,
+            kind: "scheme04",
+            buildUserMessage: () => rest,
+            transform: finalizeScheme04Prompt,
+            onApply: (_target, text) => scheme04Format.applyOptimized(text),
         });
     };
 
@@ -625,6 +669,32 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                         </span>
                         {changanRunning ? <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">{t("canvas.textEditDialog.h3OptimizeBackground")}</span> : null}
                         {changanError ? <span className="max-w-full truncate text-[11px] text-red-500">{changanError}</span> : null}
+                    </div>
+                ) : null}
+
+                {canScheme04Format && scheme04Format ? (
+                    <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 px-2 py-1.5 dark:border-stone-700" data-canvas-scheme04-format>
+                        <Button
+                            size="small"
+                            type="primary"
+                            ghost
+                            className="!h-7 !shrink-0 !rounded-full !px-2.5"
+                            icon={scheme04Running ? <LoaderCircle className="size-3.5 animate-spin" /> : <Clapperboard className="size-3.5" />}
+                            disabled={scheme04BusyElsewhere || (!scheme04Running && !draft.trim())}
+                            onClick={runScheme04Format}
+                            title={t("canvas.textEditDialog.scheme04FormatTitle")}
+                        >
+                            <span className="text-xs">{scheme04Running ? t("canvas.textEditDialog.scheme04FormatStop") : t("canvas.textEditDialog.scheme04Format")}</span>
+                        </Button>
+                        <span className="shrink-0 text-[11px] text-stone-500">{t("canvas.textEditDialog.scheme04FormatModel")}</span>
+                        <span className="shrink-0 text-[11px] tabular-nums text-stone-600 dark:text-stone-300">
+                            {scheme04Model || t("canvas.textEditDialog.scheme04FormatModelEmpty")}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-[11px] text-stone-400">
+                            {t("canvas.textEditDialog.scheme04FormatSource")}
+                        </span>
+                        {scheme04Running ? <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">{t("canvas.textEditDialog.h3OptimizeBackground")}</span> : null}
+                        {scheme04Error ? <span className="max-w-full truncate text-[11px] text-red-500">{scheme04Error}</span> : null}
                     </div>
                 ) : null}
 

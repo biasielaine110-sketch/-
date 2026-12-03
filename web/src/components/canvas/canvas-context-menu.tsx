@@ -62,6 +62,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可批量转《长安异闻录》格式的节点数（图片 / 视频且提示词非空）。>=1 就出现。 */
     changanFormatCount = 0,
     onChanganFormatSelected,
+    /** 选区里可批量转方案04格式的视频节点数。>=2 才出现。 */
+    scheme04FormatCount = 0,
+    onScheme04FormatSelected,
     /** 选区里可批量改图片参数的节点数（图片节点、且不在生成中）。>=2 才在菜单顶部出现。 */
     imageBatchCount = 0,
     onImageBatchSettings,
@@ -107,6 +110,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可批量转《长安异闻录》格式的节点数（图片 / 视频且提示词非空）。>=1 就出现。 */
     changanFormatCount?: number;
     onChanganFormatSelected?: () => void;
+    /** 选区里可批量转方案04格式的视频节点数（提示词非空）。>=2 才出现。 */
+    scheme04FormatCount?: number;
+    onScheme04FormatSelected?: () => void;
     /** 选区里可批量改视频参数的节点数（视频节点、且不在生成中）。>=2 才在菜单顶部出现。 */
     videoBatchCount?: number;
     onVideoBatchSettings?: () => void;
@@ -139,6 +145,8 @@ export function CanvasNodeContextMenu({
     const showH3Optimize = menu.type === "node" && Boolean(node) && h3OptimizeCount > 0 && Boolean(onH3OptimizeSelected);
     // 「《长安异闻录》格式」同样作用在选区上（多选右键批量转，用户 2026-11-23 晚间第 03 条）：>=1 就出现。
     const showChanganFormat = menu.type === "node" && Boolean(node) && changanFormatCount > 0 && Boolean(onChanganFormatSelected);
+    // 「转为方案04格式」：只对多选视频节点（>=2）出现。
+    const showScheme04Format = menu.type === "node" && Boolean(node) && scheme04FormatCount > 1 && Boolean(onScheme04FormatSelected);
     // 批量改图片参数作用在选区里的**图片节点**上：>=2 才叫批量（1 个直接用节点自己的设置面板）。
     // 与视频批量同一条门槛：只认目标类型、跳过生成中的节点，数字由调用方算好传进来。
     const showImageBatch = menu.type === "node" && Boolean(node) && imageBatchCount > 1 && Boolean(onImageBatchSettings);
@@ -146,7 +154,7 @@ export function CanvasNodeContextMenu({
     const showVideoBatch = menu.type === "node" && Boolean(node) && videoBatchCount > 1 && Boolean(onVideoBatchSettings);
     // 「资产关联」只对脚本节点有意义（多集 / 多分场共用一套角色场景图）：>=2 个脚本节点才出现。
     const showScriptAssetShare = menu.type === "node" && Boolean(node) && (scriptAssetShareCount ?? 0) > 1 && Boolean(onScriptAssetShare);
-    const showSelectionActions = showBatchGenerate || showGroup || showH3Optimize || showChanganFormat || showImageBatch || showVideoBatch || showScriptAssetShare;
+    const showSelectionActions = showBatchGenerate || showGroup || showH3Optimize || showChanganFormat || showScheme04Format || showImageBatch || showVideoBatch || showScriptAssetShare;
 
     const quickImageToolIds = useMemo(() => {
         const normalized = normalizeImageQuickToolIds(imageQuickTools?.ids || []);
@@ -432,6 +440,17 @@ export function CanvasNodeContextMenu({
                             onClick={() => {
                                 onBeforeAction?.();
                                 onChanganFormatSelected?.();
+                                onClose();
+                            }}
+                        />
+                    ) : null}
+                    {showScheme04Format ? (
+                        <MenuButton
+                            icon={<Clapperboard className="size-4" />}
+                            label={t("canvas.contextMenu.scheme04Format", { count: scheme04FormatCount })}
+                            onClick={() => {
+                                onBeforeAction?.();
+                                onScheme04FormatSelected?.();
                                 onClose();
                             }}
                         />
