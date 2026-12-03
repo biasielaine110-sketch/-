@@ -409,6 +409,13 @@ export type CanvasNodeMetadata = {
      */
     scriptAssetMountMode?: import("@/constant/story-script").ScriptAssetMountMode;
     /**
+     * 脚本生成器：铺视频链路时是否先把视频提示词**转为方案04格式**再写入节点（默认关）。
+     *
+     * 勾选后，`handleBuildScriptPipeline` 在落盘前对每段 `prompt` 跑一遍与右键
+     * 「转为方案04格式」相同的转换；不勾选 = 仍按原方案（合并多镜模板 / 单镜模板）直接写入。
+     */
+    scriptScheme04FormatPrompt?: boolean;
+    /**
      * 脚本生成器：**资产沿用来源**（另一个脚本节点的 id，一般就是上一集）。
      *
      * 只记录「这台机器的资产是从哪一集搬来的」，真正的搬运动作由

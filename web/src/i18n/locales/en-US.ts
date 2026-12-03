@@ -1130,6 +1130,13 @@ export default {
                 "Current: each shot only mounts the assets its own text actually names (recommended). When a role has no dedicated column the whole row text is scanned instead of linking every asset of that role; no single-candidate fallback; per-role caps (character 6 / scene 2 / prop 3 / blocking 1). Storyboard generation also gets a prompt telling the model not to list extras, background props or alternate scenes. Click to switch to All assets",
             assetMountAutoHint:
                 "Current: legacy behaviour (mount more when in doubt) — if a role has no dedicated column, every upstream asset of that role is linked to every shot; a single candidate is mounted even when the name does not match. Expect over-mounting; switch back to Lean assets",
+            scheme04FormatPrompt: "Scheme 04 prompts",
+            scheme04FormatPromptOnHint: "On: when laying the video chain, each video prompt is converted to Scheme 04 (director) format before writing into the node. Click to turn off.",
+            scheme04FormatPromptOffHint: "Off: video-chain prompts are written with the original scheme. Click to enable Scheme 04 conversion.",
+            scheme04FormatPromptConverting: "Converting video prompt {{current}}/{{total}} to Scheme 04…",
+            scheme04FormatPromptDone: "Converted {{count}} video prompt(s) to Scheme 04",
+            scheme04FormatPromptFailed: "{{failed}} conversion(s) failed; original prompts were kept",
+            scheme04FormatPromptConfirmHint: "“Scheme 04 prompts” is on: after you confirm, each video prompt will be converted with the text model before the nodes are created.",
             extraColumnAdd: "Asset column",
             extraColumnAddHint: "Add a custom asset column (e.g. pet, vehicle). It can hold images and locks, and links into image nodes when building the pipeline",
             extraColumnTitle: "Add asset column",

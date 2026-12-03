@@ -8,6 +8,8 @@
 
 import { STORY_SCRIPT_DIRECTOR_SOUND_NOTE } from "@/constant/story-script";
 import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
+import { requestH3PromptOptimize } from "@/lib/canvas/h3-prompt-optimize";
+import type { AiConfig } from "@/stores/use-config-store";
 
 const SCHEME04_TEMPLATE = `多镜头连续片段（共 N 镜）：
 
@@ -115,6 +117,24 @@ export function countScheme04SourceShots(text: string): number | null {
     if (shotNos.size) return Math.max(...shotNos);
 
     return null;
+}
+
+/**
+ * 单条提示词转方案04（铺视频链路勾选「转格式04提示词」时用）。
+ *
+ * 与右键 / 文本编辑窗同一套 system + finalize；不走后台队列，便于铺链路串行 await。
+ * 只有资产锁定、没有正文时原样返回。
+ */
+export async function convertPromptToScheme04Format(config: AiConfig, prompt: string, options?: { signal?: AbortSignal }): Promise<string> {
+    const original = String(prompt ?? "");
+    const { rest } = splitChanganAssetLockBlock(original);
+    if (!rest.trim()) return original;
+    return requestH3PromptOptimize(config, original, {
+        systemPrompt: SCHEME04_FORMAT_SYSTEM,
+        userText: buildScheme04FormatUserMessage(rest),
+        transform: finalizeScheme04Prompt,
+        signal: options?.signal,
+    });
 }
 
 /** 发给模型的 user：正文前写死原文镜数，避免扩镜 / 并镜。 */

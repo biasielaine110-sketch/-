@@ -1136,6 +1136,13 @@ export default {
                 "当前：每镜只挂这一镜文字里真的写到的资产（推荐）。没有对应资产列时按整行文字扫名字，不再「整类全挂」；名字对不上也不再拿唯一那张兜底；每类有上限（角色 6 / 场景 2 / 道具 3 / 站位 1）。生成分镜表时还会让模型别把群演、背景小物、备选场景写进资产列。点一下切到「资产全量」",
             assetMountAutoHint:
                 "当前：老口径（信息不足时宁可多挂）—— 某一类没有对应资产列时，上游同类素材全部挂到每一镜；名字对不上但有唯一候选也会挂上。资产容易挂多，建议切回「资产精简」",
+            scheme04FormatPrompt: "转格式04提示词",
+            scheme04FormatPromptOnHint: "当前：铺视频链路时会把每段视频提示词先转成方案04多镜导演格式再写入节点。点一下关闭。",
+            scheme04FormatPromptOffHint: "当前：铺视频链路按原方案直接写入视频提示词。点一下开启「转格式04提示词」。",
+            scheme04FormatPromptConverting: "正在将 {{current}}/{{total}} 段视频提示词转为方案04格式…",
+            scheme04FormatPromptDone: "已将 {{count}} 段视频提示词转为方案04格式",
+            scheme04FormatPromptFailed: "{{failed}} 段转换失败，已保留原提示词",
+            scheme04FormatPromptConfirmHint: "已勾选「转格式04提示词」：确认后会先调用文本模型，把各段视频提示词转成方案04格式再写入节点。",
             extraColumnAdd: "资产列",
             extraColumnAddHint: "手动添加一列资产（例：宠物、车辆），加完这一列就能挂图、能上锁，铺链路时会连进图片节点",
             extraColumnTitle: "添加资产列",

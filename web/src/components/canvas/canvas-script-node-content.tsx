@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragE
 import { createPortal } from "react-dom";
 import { App, InputNumber, Modal } from "antd";
 import copy from "copy-to-clipboard";
-import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Combine, Copy, CopyPlus, CornerDownRight, FileText, GripVertical, Image as ImageIcon, Layers, Loader2, Lock, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Clapperboard, Combine, Copy, CopyPlus, CornerDownRight, FileText, GripVertical, Image as ImageIcon, Layers, Loader2, Lock, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -607,6 +607,8 @@ export function CanvasScriptNodeContent({
      * 表格右上角那颗「资产精简 / 资产全量」按钮改的就是它；生成分镜表、铺链路、单镜铺视频三处都读同一个键。
      */
     const assetMountMode = resolveScriptAssetMountMode(node.metadata?.scriptAssetMountMode);
+    /** 铺视频链路前是否把提示词转成方案04（默认关 = 原方案直接写入）。 */
+    const scheme04FormatPrompt = Boolean(node.metadata?.scriptScheme04FormatPrompt);
     // 表格实际渲染的列 = 预设列 + 自建资产列（解析 / 导出仍只按预设列走，自建列是用户手填的）。
     const columns = useMemo(() => getStoryScriptColumnsWithExtras(presetId, extraColumns), [presetId, extraColumns]);
     /**
@@ -1193,6 +1195,33 @@ export function CanvasScriptNodeContent({
         >
             <Layers className="size-3" />
             {assetMountMode === "strict" ? t("canvas.scriptNode.assetMountStrict") : t("canvas.scriptNode.assetMountAuto")}
+        </button>
+    );
+
+    /**
+     * 「转格式04提示词」：铺视频链路时是否先跑一遍方案04转换再写入节点。
+     * 与资产挂载开关同形态，输入视图 / 表体 / 收起面板三处共用这份 JSX。
+     */
+    const scheme04FormatPromptControl = (
+        <button
+            type="button"
+            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[0.923em] transition"
+            style={{
+                borderColor: scheme04FormatPrompt ? theme.toolbar.activeText : theme.node.stroke,
+                color: scheme04FormatPrompt ? theme.toolbar.activeText : theme.node.text,
+                background: scheme04FormatPrompt ? `${theme.toolbar.activeText}14` : "transparent",
+                opacity: scheme04FormatPrompt ? 1 : 0.75,
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                event.stopPropagation();
+                patchMetadata({ scriptScheme04FormatPrompt: !scheme04FormatPrompt });
+            }}
+            title={scheme04FormatPrompt ? t("canvas.scriptNode.scheme04FormatPromptOnHint") : t("canvas.scriptNode.scheme04FormatPromptOffHint")}
+        >
+            <Clapperboard className="size-3" />
+            {t("canvas.scriptNode.scheme04FormatPrompt")}
         </button>
     );
 
@@ -2650,6 +2679,7 @@ export function CanvasScriptNodeContent({
                 所以输入视图这一处比表体工具条更要紧。 */}
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 {assetMountControl}
+                {scheme04FormatPromptControl}
             </div>
             <div className="flex shrink-0 items-center gap-2 text-[0.923em] opacity-60" style={{ color: theme.node.text }}>
                 <span>{t("canvas.scriptNode.sourceLabel")}</span>
@@ -3115,6 +3145,7 @@ export function CanvasScriptNodeContent({
                 靠右叠成两行反而把节点右下角堆满了；窄节点换行时每一行仍然贴右边。 */}
             <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
                 {assetMountControl}
+                {scheme04FormatPromptControl}
                 {shotsPerClipSelector}
                 {directAssetButton}
                 {buildVideoChainButton}
@@ -3715,6 +3746,7 @@ export function CanvasScriptNodeContent({
                  * ⚠️ 按钮本身在 `assetMountControl` 里（输入视图 / 收起面板也各挂一份），别在这儿再写一遍。
                  */}
                 {assetMountControl}
+                {scheme04FormatPromptControl}
                 {/* 手动添加资产列（「宠物」「车辆」…）：自建列的行为与内置资产列一致，铺链路会按分类把图连进图片节点。
                     常驻显示、到上限才禁用 —— 之前到 8 列直接消失，看起来像「这个功能没了 / 加不上」。 */}
                 <button
