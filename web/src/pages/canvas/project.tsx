@@ -4306,6 +4306,12 @@ function AtelierCanvasPage() {
 
             if (!isModifierShortcut && !event.altKey && !event.shiftKey && key === "f") {
                 event.preventDefault();
+                // 未选节点：视角回到画布原点中心（与缩放控件「重置」同一口径）。
+                // 选中恰好 1 个：最大化定位到该节点；多选仍提示先只留一个。
+                if (selectedNodeIdsRef.current.size === 0) {
+                    resetViewport();
+                    return;
+                }
                 if (selectedNodeIdsRef.current.size !== 1) {
                     message.warning(t("canvas.shortcut.selectNodeToFocus"));
                     return;
@@ -4432,6 +4438,7 @@ function AtelierCanvasPage() {
         redoCanvas,
         resetSelectedNodesToOriginalSize,
         resetSelectedNodesWindowSize,
+        resetViewport,
         selectedConnectionId,
         setConnecting,
         t,

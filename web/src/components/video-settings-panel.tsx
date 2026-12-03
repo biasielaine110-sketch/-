@@ -260,7 +260,7 @@ export type VideoSettingFlags = {
     relayH3: boolean;
     /** 通联平台（*.apipath.top）本次适配的三个 MiniMax-H3：ratio/duration 白名单口径。 */
     apipathH3: boolean;
-    /** 通联目录视频（Seedance2.5 无极 / Vidu-Q4 卡基米 / Magi-2 蓝精灵 / Seedance2.0-fast 冲锋号）。 */
+    /** 通联目录视频（Seedance 2.5-全分辨率 / Magi-2-九尾狐 / Muse-Video-720-60S / Seedance2.0-fast-火影 等）。 */
     apipathCatalog: boolean;
     singularityRh: boolean;
     singularityLightRh: boolean;
@@ -292,7 +292,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
      * 时长 / 画幅是各模型自己的白名单，不认 relay H3 那套 WxH 尺寸表，必须先认出来。
      */
     const apipathH3 = !h3Comfy && !jusuanhubH3 && isApipathVideoHost(requestConfig.baseUrl) && isApipathH3VideoModel(model);
-    /** 通联目录视频：与 H3 同契约，但模型白名单独立（无极 / 卡基米 / 蓝精灵 / 冲锋号）。 */
+    /** 通联目录视频：与 H3 同契约，但模型白名单独立（全分辨率 / 九尾狐 / Muse / 火影 等）。 */
     const apipathCatalog =
         !h3Comfy && !jusuanhubH3 && !apipathH3 && isApipathVideoHost(requestConfig.baseUrl) && isApipathCatalogVideoModel(model);
     const relayH3 = !h3Comfy && !jusuanhubH3 && !apipathH3 && !apipathCatalog && isRelayMiniMaxH3Video(requestConfig, model);
@@ -331,7 +331,10 @@ export function resolutionChoicesForFlags(flags: VideoSettingFlags, model = ""):
     if (flags.apipathCatalog) {
         const resolutions = apipathCatalogVideoSpec(model)?.resolutions;
         if (!resolutions?.length) return [];
-        return resolutions.map((value) => ({ value, label: /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : value }));
+        return resolutions.map((value) => ({
+            value,
+            label: /^4k$/i.test(value) ? "4K" : /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value,
+        }));
     }
     // H3 ComfyUI 系：值就是提交字符串（带 p），面板 / 提交 / 摘要共用这一套。
     if (flags.fisherComfyH3) return WORK_FISHER_H3_COMFYUI_RESOLUTIONS.map((value) => ({ value, label: value }));
@@ -360,6 +363,8 @@ const APIPATH_CATALOG_SIZE_META: Record<string, { labelKey: string; width: numbe
     "4:3": { labelKey: "landscape", width: 1024, height: 768 },
     "3:4": { labelKey: "tall", width: 768, height: 1024 },
     adaptive: { labelKey: "auto", width: 0, height: 0 },
+    // Seedance 2.5-全分辨率等收 `auto`（不是 adaptive）。
+    auto: { labelKey: "auto", width: 0, height: 0 },
 };
 
 export function sizeChoicesForFlags(flags: VideoSettingFlags, model = ""): VideoSizeChoice[] {
