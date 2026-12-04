@@ -76,13 +76,36 @@ export function buildScriptAssetNameLockPrompt(
  */
 export type ScriptAssetVoiceLookup = (name: string) => string | undefined;
 
-/** 把音色描述拼进人物锁定行：`…与温和神态` → `…与温和神态，音色：中年女声，语速偏慢。` */
+/**
+ * 音频 / 音色标题 → 查表用的角色名：`张曼的音色` / `张曼音色参考` → `张曼`。
+ * 查不到后缀就原样返回，交给 `createStoryScriptVoiceLookup` 的身份键兜底。
+ */
+function voiceLookupSubject(name: string) {
+    const raw = String(name || "").trim();
+    if (!raw) return "";
+    const stripped = raw.replace(/(的)?(音色|配音|声音|语音|声线)(参考)?$/u, "").trim();
+    return stripped || raw;
+}
+
+/**
+ * 把角色音色描述拼进锁定行（人物图 / 音色参考共用）：
+ * `…与温和神态` → `…与温和神态，声音设定：性别女，年龄四十上下，音色温和，语调平稳，语速偏慢。`
+ *
+ * 2026-12-04：描述本身应含「性别 / 年龄 / 音色 / 语调 / 语速」五要素；这里整段写入，不再只贴一句「音色：…」。
+ */
 function withVoiceText(text: string, voice: string | undefined | null) {
     const spoken = String(voice || "")
         .replace(/[。.；;]+$/, "")
         .trim();
     if (!spoken) return text;
-    return `${text.replace(/[。.]+$/, "")}，音色：${spoken}。`;
+    const body = /^(声音设定|音色|声音)[：:]/.test(spoken) ? spoken : `声音设定：${spoken}`;
+    return `${text.replace(/[。.]+$/, "")}，${body}。`;
+}
+
+/** 按资产名查音色：先裸名，再剥「的音色 / 音色参考」后缀。 */
+function lookupVoiceText(voiceOf: ScriptAssetVoiceLookup | undefined, name: string) {
+    if (!voiceOf || !name) return "";
+    return voiceOf(name) || voiceOf(voiceLookupSubject(name)) || "";
 }
 
 /** 一行「@图片N锁定为<什么>」的文案：按资产分类写死锁定内容（用户 2026-11-22 晚间给的两行模版）。 */
@@ -90,17 +113,18 @@ function scriptAssetNameLockText(item: ScriptAssetPromptItem, voiceOf?: ScriptAs
     const name = item.name;
     switch (item.role) {
         case "audio":
-            // 音色参考：`@参考音频 1锁定为张曼的音色参考。`（2026-11-15 口径不变）
-            return `${scriptAssetBindingName(item)}。`;
+            // 音色参考：`@参考音频 1锁定为张曼的音色参考，声音设定：性别…年龄…音色…语调…语速…。`
+            // 2026-12-04：锁定行也要带上角色音色描述五要素（表里「角色音色描述」格）。
+            return withVoiceText(`${scriptAssetBindingName(item)}`, lookupVoiceText(voiceOf, name));
         case "character":
             // `张园长人物参考，锁定角色面容、发型、服装、体型与温和神态。`
             // 名字本身已带「人物 / 角色」→ 不再叠一层，否则「李曼人物人物参考」。
-            // 2026-11-23 起再接一句角色音色（表里「角色音色描述」那一格，按角色名查）。
+            // 2026-11-23 起再接角色音色；2026-12-04 起描述须含性别/年龄/音色/语调/语速。
             return withVoiceText(
                 /(人物|角色)$/.test(name)
                     ? `${name}参考，锁定角色面容、发型、服装、体型与温和神态。`
                     : `${name}人物参考，锁定角色面容、发型、服装、体型与温和神态。`,
-                voiceOf?.(name),
+                lookupVoiceText(voiceOf, name),
             );
         case "scene":
             // `幼儿园一楼走廊场景参考，锁定场景布局，空间，光影氛围。`
@@ -238,14 +262,14 @@ function scriptAssetLockText(item: ScriptAssetPromptItem, voiceOf?: ScriptAssetV
     const name = item.name;
     switch (item.role) {
         case "audio":
-            // 音色参考：`@参考音频 1：张曼的音色参考。`（用户 2026-11-15 的原话口径）
-            return `${scriptAssetBindingName(item)}。`;
+            // 音色参考：`@参考音频 1：张曼的音色参考，声音设定：性别…年龄…音色…语调…语速…。`
+            return withVoiceText(`${scriptAssetBindingName(item)}`, lookupVoiceText(voiceOf, name));
         case "character":
             // 名字本身已经带「人物 / 角色」（「李曼人物」）→ 不再叠一层，否则「李曼人物人物参考」。
-            // 2026-11-23 起再接一句角色音色（与 `buildScriptAssetNameLockPrompt` 同口径）。
+            // 与 `buildScriptAssetNameLockPrompt` 同口径：锁定行带上五要素声音设定。
             return withVoiceText(
                 /(人物|角色)$/.test(name) ? `${name}参考，锁定面容、发型、服装、体型。` : `${name}人物参考，锁定面容、发型、服装、体型。`,
-                voiceOf?.(name),
+                lookupVoiceText(voiceOf, name),
             );
         case "scene":
             return /场景$/.test(name) ? `${name}参考，锁定空间结构、陈设与光线。` : `${name}场景参考，锁定空间结构、陈设与光线。`;
