@@ -6,3 +6,8 @@ pages_build_output_dir = "dist"
 # allow_custom_ports: seetacloud / ComfyUI pods use :8443; without this flag Workers
 # fetch() silently hits :443 and the edge returns HTTP 522.
 compatibility_flags = ["nodejs_compat", "allow_custom_ports"]
+#
+# Optional（通联参考素材全球可读托管，比 Cache API 稳）：
+# Cloudflare Dashboard → Pages → infinite-atelier → Settings → Bindings
+#   → Add → KV Namespace → Variable name: TEMP_MEDIA_KV
+# 或配置与 canvas-bridge 相同的 Upstash REST 环境变量。

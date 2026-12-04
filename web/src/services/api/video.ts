@@ -3747,11 +3747,30 @@ export function apipathVideoResultUrl(payload: unknown) {
 }
 
 /**
+ * 带签名/过期参数的对象存储链（火山 TOS、S3 预签名等）——浏览器代理偶尔还能拉，
+ * 通联任务机房稍后去拉时常已 403，绝不能当「可达」原样提交。
+ */
+function isExpiringSignedMediaUrl(url: string) {
+    try {
+        const parsed = new URL(url);
+        const query = parsed.search.toLowerCase();
+        if (/x-amz-|x-tos-|signature=|expires=|x-expires|q-sign-|auth_key=|ossaccesskeyid|token=/.test(query)) return true;
+        // 火山 TOS 域名基本都是短时签链。
+        if (/\.volces\.com$/i.test(parsed.hostname) || /\.volcengine\.com$/i.test(parsed.hostname) || /(^|\.)tos[-.]/i.test(parsed.hostname)) return true;
+        return false;
+    } catch {
+        return true;
+    }
+}
+
+/**
  * 通联任务机房能稳定拉到的公网素材域名。
- * 成片自己就落在 `*.myqcloud.com`；uguu/catbox/x0/tmpfiles 对 GPU 机房经常不可达，
- * 却正是旧兜底链最爱返回的地址——于是出现「无法读取您上传的参考素材…本次未扣费」。
+ * 成片自己就落在 `*.myqcloud.com`；uguu/catbox/x0/tmpfiles 对 GPU 机房经常不可达。
+ * 过期签链（含火山 TOS）一律不算可达。
  */
 function isApipathWorkerReachableMediaUrl(url: string) {
+    if (url.startsWith("data:image/")) return true;
+    if (isExpiringSignedMediaUrl(url)) return false;
     try {
         const host = new URL(url).hostname.toLowerCase();
         return (
@@ -3761,8 +3780,6 @@ function isApipathWorkerReachableMediaUrl(url: string) {
             host.endsWith(".qcloud.com") ||
             host.endsWith(".aliyuncs.com") ||
             host.endsWith(".aliyun.com") ||
-            host.endsWith(".volces.com") ||
-            host.endsWith(".volcengine.com") ||
             host.endsWith(".iili.io") ||
             host.endsWith(".ibb.co") ||
             host.endsWith(".pages.dev") ||
@@ -3779,12 +3796,13 @@ function isApipathWorkerReachableMediaUrl(url: string) {
 /**
  * 通联平台参考图。
  *
- * 实测 `online.apipath.top` / `www.apipath.top` 的 `/v1/files/upload`、`/v1/uploads/images`
- * 一律 404，渠道**没有**素材上传口；文档只收「公网可 GET 的 HTTPS 直链」。
- * 所以：
- *   1) 已是机房可达 CDN（通联 COS / 火山 / 阿里 / iili…）→ 原样用；
- *   2) 本地或不可达外链 → 读出字节，优先换到 CDN 图床（freeimage→iili.io）；
- *   3) **绝不**再把浏览器能拉、机房拉不到的 uguu/过期 TOS 原样塞进 reference_images。
+ * 实测 `online.apipath.top` 无 `/files/upload`（404）。文档只收公网 HTTPS；
+ * 线上 Pages 若未配 Upstash，本站托管会走 Cache API（跨机房可能 miss）。
+ * 策略：
+ *   1) 永久 CDN（通联 COS / 阿里 / pages.dev…）且无签名 → 原样用；
+ *   2) 本地或签链 → 读字节，优先本站临时托管（redis/kv）；
+ *   3) 托管不稳或落到 uguu 一类 → **改交压缩 data URL**（避免机房再去拉死链）；
+ *   4) 绝不把浏览器能开、机房拉不到的外链原样塞进 reference_images。
  */
 async function resolveApipathReferenceImages(config: AiConfig, references: ReferenceImage[], options?: RequestOptions, maxImages = 9) {
     const list = references.slice(0, Math.max(0, maxImages));
@@ -3799,7 +3817,7 @@ async function resolveApipathReferenceImages(config: AiConfig, references: Refer
             continue;
         }
         try {
-            const dataUrl = await imageToDataUrl({
+            let dataUrl = await imageToDataUrl({
                 ...image,
                 nodeId: image.id,
                 urls: image.fallbackUrls,
@@ -3808,42 +3826,52 @@ async function resolveApipathReferenceImages(config: AiConfig, references: Refer
             if (!dataUrl?.startsWith("data:image/")) {
                 throw new Error(apiText("referenceImageReadFailed"));
             }
+            // 压到请求体可承受的体积，既方便 data URL 兜底，也减轻临时托管负担。
+            try {
+                dataUrl = await compressReferenceDataUrl(dataUrl, list.length, { maxEdge: 1280, maxBytes: 650_000 });
+            } catch {
+                // 压缩失败就用原 data URL。
+            }
             const blob = await (await fetch(dataUrl)).blob();
             if (!blob.size) throw new Error(apiText("referenceImageReadFailed"));
             const filename = publicImageFilename(blob);
-            // 1) 本站临时托管（pages.dev + Upstash）——机房可达性最好，且不依赖第三方图床。
-            // 2) 再试 CDN 优先的公共图床。通联没有 /files/upload（404），别空撞。
+
             let hosted = "";
+            let storage: "redis" | "kv" | "cache" | "unknown" | "" = "";
             try {
-                hosted = await uploadSiteTempMedia(blob, filename, options?.signal);
+                const uploaded = await uploadSiteTempMedia(blob, filename, options?.signal);
+                hosted = uploaded.url;
+                storage = uploaded.storage;
             } catch (error) {
                 if (options?.signal?.aborted) throw error;
                 if (!isSiteTempMediaConfiguredError(error)) {
-                    console.warn("[apipath] 本站临时素材托管失败，改试 CDN 图床", error);
+                    console.warn("[apipath] 本站临时素材托管失败", error);
                 }
             }
-            if (!hosted) {
-                hosted = await uploadTemporaryPublicImage(blob, filename, {
-                    signal: options?.signal,
-                    prefer: "cdn-first",
-                });
+
+            // redis/kv 全球可读 → 用公网链；cache/未知/失败 → 直接交 data URL，别再赌 uguu。
+            if (hosted && (storage === "redis" || storage === "kv") && isApipathWorkerReachableMediaUrl(hosted)) {
+                urls.push(hosted);
+                console.info("[apipath] 参考图已换本站持久托管", { storage, host: new URL(hosted).hostname });
+                continue;
             }
-            if (!hosted) throw new Error(apiText("tempImageHostUnavailable"));
-            urls.push(hosted);
-            console.info("[apipath] 参考图已换机房可达公网链", {
-                from: remote ? "rehost" : "local",
-                host: (() => {
-                    try {
-                        return new URL(hosted).hostname;
-                    } catch {
-                        return "";
-                    }
-                })(),
+
+            urls.push(dataUrl);
+            console.info("[apipath] 参考图改交 data URL（避免机房拉不到外链）", {
+                bytes: getDataUrlByteSize(dataUrl),
+                skippedHost: hosted
+                    ? (() => {
+                          try {
+                              return new URL(hosted).hostname;
+                          } catch {
+                              return hosted.slice(0, 64);
+                          }
+                      })()
+                    : "",
+                storage: storage || "none",
             });
         } catch (error) {
             if (options?.signal?.aborted) throw error;
-            // 🔴 禁止回落 resolveFetchableReferenceUrl：它会把「浏览器能拉到的死链/uguu」
-            // 原样交出去，任务机房再报「无法读取您上传的参考素材」。
             throw new Error(readAxiosError(error, apiText("apipathReferenceUnreachable")));
         }
     }
@@ -4189,22 +4217,23 @@ async function resolveApipathReferenceMediaUrls(
             const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
             const filename = item.name || (kind === "video" ? "reference.mp4" : "reference.mp3");
             let uploaded = "";
+            let storage: "redis" | "kv" | "cache" | "unknown" | "" = "";
             try {
-                uploaded = await uploadSiteTempMedia(typed, filename, options?.signal);
+                const hosted = await uploadSiteTempMedia(typed, filename, options?.signal);
+                uploaded = hosted.url;
+                storage = hosted.storage;
             } catch (error) {
                 if (options?.signal?.aborted) throw error;
                 if (!isSiteTempMediaConfiguredError(error)) {
-                    console.warn(`[apipath] 本站临时${kind === "video" ? "视频" : "音频"}托管失败，改试公共图床`, error);
+                    console.warn(`[apipath] 本站临时${kind === "video" ? "视频" : "音频"}托管失败`, error);
                 }
             }
-            if (!uploaded) {
-                // 音视频走大文件图床梯队；freeimage 只收图，cdn-first 里后面还有 litterbox/catbox。
-                uploaded = await uploadTemporaryPublicImage(typed, filename, {
-                    signal: options?.signal,
-                    prefer: "cdn-first",
-                });
+            // 音视频体积大，不塞 data URL。redis/kv/cache 公网链都先试；cache miss 时任务会失败但未扣费可重试。
+            if (uploaded && (storage === "redis" || storage === "kv" || storage === "cache" || isApipathWorkerReachableMediaUrl(uploaded))) {
+                urls.push(uploaded);
+                continue;
             }
-            if (uploaded) urls.push(uploaded);
+            console.warn(`[apipath] 参考${kind === "video" ? "视频" : "音频"}无可用公网链，已跳过该条`, { storage });
         } catch (error) {
             if (options?.signal?.aborted) throw error;
             console.warn(`[apipath] 参考${kind === "video" ? "视频" : "音频"}换公网 URL 失败，已跳过该条`, error);

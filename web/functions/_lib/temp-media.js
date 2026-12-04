@@ -2,8 +2,10 @@
  * Short-lived public media hosting for providers that only accept HTTPS URLs
  * (e.g. apipath.top video reference_images) but offer no /files/upload.
  *
- * Backing store: same Upstash / Vercel KV REST env as canvas-bridge.
- * TTL default 2h — long enough for video queues, short enough to limit quota use.
+ * Backing store priority:
+ *   1) Upstash / Vercel KV REST（与 canvas-bridge 同一套环境变量）
+ *   2) Cloudflare KV binding `TEMP_MEDIA_KV`（Pages 控制台绑定即可）
+ *   3) Cache API（无绑定也能写；跨机房可能 miss，客户端应备 data URL）
  */
 
 const DEFAULT_TTL_SECONDS = 2 * 60 * 60;
@@ -27,6 +29,10 @@ function redisConfig(env = {}) {
         redisToken,
         useRedis: Boolean(redisUrl && redisToken),
     };
+}
+
+function kvBinding(env = {}) {
+    return env.TEMP_MEDIA_KV || env.TEMP_MEDIA || null;
 }
 
 async function redis(cfg, command) {
@@ -83,9 +89,21 @@ function corsHeaders() {
     };
 }
 
+function mediaResponse(bytes, mime) {
+    return new Response(bytes, {
+        status: 200,
+        headers: {
+            "Content-Type": String(mime || "application/octet-stream"),
+            "Cache-Control": `public, max-age=${DEFAULT_TTL_SECONDS}`,
+            "Content-Length": String(bytes.byteLength),
+            ...corsHeaders(),
+        },
+    });
+}
+
 /**
  * @param {Request} request
- * @param {Record<string, string | undefined>} env
+ * @param {Record<string, any>} env
  */
 export async function handleTempMediaRequest(request, env = {}) {
     if (request.method === "OPTIONS") {
@@ -94,7 +112,6 @@ export async function handleTempMediaRequest(request, env = {}) {
 
     const url = new URL(request.url);
     const parts = url.pathname.split("/").filter(Boolean);
-    // /api/temp-media or /api/temp-media/{id}
     const idIndex = parts.findIndex((part) => part === "temp-media");
     const mediaId = idIndex >= 0 ? parts[idIndex + 1] || "" : "";
 
@@ -110,15 +127,7 @@ export async function handleTempMediaRequest(request, env = {}) {
     });
 }
 
-async function storeTempMedia(request, env) {
-    const cfg = redisConfig(env);
-    if (!cfg.useRedis) {
-        return new Response(JSON.stringify({ error: "temp_media_store_unavailable", message: "KV/Upstash is not configured" }), {
-            status: 503,
-            headers: { "Content-Type": "application/json", ...corsHeaders() },
-        });
-    }
-
+async function readUploadBytes(request) {
     const contentType = request.headers.get("content-type") || "";
     let bytes;
     let mime = "application/octet-stream";
@@ -128,83 +137,124 @@ async function storeTempMedia(request, env) {
         const form = await request.formData();
         const file = form.get("file") || form.get("source") || form.get("image");
         if (!file || typeof file === "string") {
-            return new Response(JSON.stringify({ error: "file_required" }), {
+            return { error: new Response(JSON.stringify({ error: "file_required" }), {
                 status: 400,
                 headers: { "Content-Type": "application/json", ...corsHeaders() },
-            });
+            }) };
         }
-        const buffer = await file.arrayBuffer();
-        bytes = new Uint8Array(buffer);
+        bytes = new Uint8Array(await file.arrayBuffer());
         mime = file.type || mime;
         filename = file.name || filename;
     } else {
-        const buffer = await request.arrayBuffer();
-        bytes = new Uint8Array(buffer);
+        bytes = new Uint8Array(await request.arrayBuffer());
         mime = contentType.split(";")[0].trim() || mime;
         filename = request.headers.get("x-file-name") || filename;
     }
 
     if (!bytes.byteLength) {
-        return new Response(JSON.stringify({ error: "empty_file" }), {
+        return { error: new Response(JSON.stringify({ error: "empty_file" }), {
             status: 400,
             headers: { "Content-Type": "application/json", ...corsHeaders() },
-        });
+        }) };
     }
     if (bytes.byteLength > MAX_BYTES) {
-        return new Response(JSON.stringify({ error: "file_too_large", maxBytes: MAX_BYTES }), {
+        return { error: new Response(JSON.stringify({ error: "file_too_large", maxBytes: MAX_BYTES }), {
             status: 413,
             headers: { "Content-Type": "application/json", ...corsHeaders() },
-        });
+        }) };
     }
+    return { bytes, mime, filename };
+}
+
+async function storeTempMedia(request, env) {
+    const parsed = await readUploadBytes(request);
+    if (parsed.error) return parsed.error;
+    const { bytes, mime, filename } = parsed;
 
     const id = randomId();
+    const origin = publicOrigin(request);
+    const publicUrl = `${origin}/api/temp-media/${id}`;
     const payload = JSON.stringify({
         mime,
         filename,
         b64: bytesToBase64(bytes),
         createdAt: Date.now(),
     });
-    await redis(cfg, ["SET", `${KEY_PREFIX}:${id}`, payload, "EX", String(DEFAULT_TTL_SECONDS)]);
 
-    const publicUrl = `${publicOrigin(request)}/api/temp-media/${id}`;
-    return new Response(JSON.stringify({ url: publicUrl, id, expiresIn: DEFAULT_TTL_SECONDS }), {
-        status: 200,
+    const cfg = redisConfig(env);
+    if (cfg.useRedis) {
+        await redis(cfg, ["SET", `${KEY_PREFIX}:${id}`, payload, "EX", String(DEFAULT_TTL_SECONDS)]);
+        return new Response(JSON.stringify({ url: publicUrl, id, expiresIn: DEFAULT_TTL_SECONDS, storage: "redis" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders() },
+        });
+    }
+
+    const kv = kvBinding(env);
+    if (kv && typeof kv.put === "function") {
+        await kv.put(`${KEY_PREFIX}:${id}`, payload, { expirationTtl: DEFAULT_TTL_SECONDS });
+        return new Response(JSON.stringify({ url: publicUrl, id, expiresIn: DEFAULT_TTL_SECONDS, storage: "kv" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders() },
+        });
+    }
+
+    // Cache API：无绑定也能写；跨 colo 可能 miss，返回 storage:"cache" 让客户端备 data URL。
+    if (typeof caches !== "undefined" && caches.default) {
+        const cacheKey = new Request(publicUrl, { method: "GET" });
+        await caches.default.put(cacheKey, mediaResponse(bytes, mime));
+        return new Response(JSON.stringify({ url: publicUrl, id, expiresIn: DEFAULT_TTL_SECONDS, storage: "cache" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json", ...corsHeaders() },
+        });
+    }
+
+    return new Response(JSON.stringify({ error: "temp_media_store_unavailable", message: "KV/Upstash is not configured" }), {
+        status: 503,
         headers: { "Content-Type": "application/json", ...corsHeaders() },
     });
 }
 
 async function serveTempMedia(request, env, id) {
-    const cfg = redisConfig(env);
-    if (!cfg.useRedis) {
-        return new Response("temp media store unavailable", { status: 503, headers: corsHeaders() });
-    }
     if (!/^[a-zA-Z0-9_-]{8,128}$/.test(id)) {
         return new Response("not found", { status: 404, headers: corsHeaders() });
     }
 
-    const raw = await redis(cfg, ["GET", `${KEY_PREFIX}:${id}`]);
-    if (!raw) {
-        return new Response("gone", { status: 404, headers: corsHeaders() });
+    const cfg = redisConfig(env);
+    if (cfg.useRedis) {
+        const raw = await redis(cfg, ["GET", `${KEY_PREFIX}:${id}`]);
+        const served = decodeStoredPayload(raw);
+        if (served) return served;
     }
 
+    const kv = kvBinding(env);
+    if (kv && typeof kv.get === "function") {
+        const raw = await kv.get(`${KEY_PREFIX}:${id}`);
+        const served = decodeStoredPayload(raw);
+        if (served) return served;
+    }
+
+    if (typeof caches !== "undefined" && caches.default) {
+        const cached = await caches.default.match(request);
+        if (cached) return cached;
+        // 也试规范化 key（去掉 query）
+        const clean = new URL(request.url);
+        clean.search = "";
+        const cachedClean = await caches.default.match(new Request(clean.toString(), { method: "GET" }));
+        if (cachedClean) return cachedClean;
+    }
+
+    return new Response("gone", { status: 404, headers: corsHeaders() });
+}
+
+function decodeStoredPayload(raw) {
+    if (!raw) return null;
     let parsed;
     try {
         parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     } catch {
-        return new Response("corrupt", { status: 500, headers: corsHeaders() });
+        return null;
     }
-    if (!parsed?.b64) {
-        return new Response("corrupt", { status: 500, headers: corsHeaders() });
-    }
-
-    const bytes = base64ToBytes(String(parsed.b64));
-    return new Response(bytes, {
-        status: 200,
-        headers: {
-            "Content-Type": String(parsed.mime || "application/octet-stream"),
-            "Cache-Control": "public, max-age=3600",
-            "Content-Length": String(bytes.byteLength),
-            ...corsHeaders(),
-        },
-    });
+    if (!parsed?.b64) return null;
+    return mediaResponse(base64ToBytes(String(parsed.b64)), parsed.mime);
 }

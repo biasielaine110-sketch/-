@@ -1,15 +1,20 @@
 import axios from "axios";
 
+export type SiteTempMediaResult = {
+    url: string;
+    /** redis/kv = 全球可读；cache = 同边缘可读，跨机房可能 404，通联应备 data URL */
+    storage: "redis" | "kv" | "cache" | "unknown";
+};
+
 /**
- * 把本地素材托管到本站 `/api/temp-media`（Upstash/Vercel KV），拿到公网 HTTPS 直链。
- * 给通联一类「只要公网 URL、自己却没有 /files/upload」的渠道用：直链落在当前部署域名
- * （pages.dev / 自定义域），机房一般比 uguu/catbox 好拉。
+ * 把本地素材托管到本站 `/api/temp-media`，拿到公网 HTTPS 直链。
+ * 给通联一类「只要公网 URL、自己却没有 /files/upload」的渠道用。
  */
-export async function uploadSiteTempMedia(blob: Blob, filename = "reference.bin", signal?: AbortSignal): Promise<string> {
+export async function uploadSiteTempMedia(blob: Blob, filename = "reference.bin", signal?: AbortSignal): Promise<SiteTempMediaResult> {
     if (!blob?.size) throw new Error("empty temp media");
     const form = new FormData();
     form.append("file", blob, filename || "reference.bin");
-    const response = await axios.post<{ url?: string; error?: string; message?: string }>(
+    const response = await axios.post<{ url?: string; storage?: string; error?: string; message?: string }>(
         "/api/temp-media",
         form,
         { signal, timeout: 120_000 },
@@ -18,7 +23,10 @@ export async function uploadSiteTempMedia(blob: Blob, filename = "reference.bin"
     if (!/^https?:\/\//i.test(url)) {
         throw new Error(response.data?.message || response.data?.error || "site temp media upload failed");
     }
-    return url;
+    const storageRaw = String(response.data?.storage || "unknown").toLowerCase();
+    const storage: SiteTempMediaResult["storage"] =
+        storageRaw === "redis" || storageRaw === "kv" || storageRaw === "cache" ? storageRaw : "unknown";
+    return { url, storage };
 }
 
 export function isSiteTempMediaConfiguredError(error: unknown) {
