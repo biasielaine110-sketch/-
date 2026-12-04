@@ -75,7 +75,7 @@ type CanvasReverseVideoNodeContentProps = {
     linkedTexts?: ReverseVideoLinkedText[];
     /**
      * 反推（看片）的**默认**文本模型（编码值 `channelId::model`，空 = 画布上找不到该模型）。
-     * 由 `project.tsx` 解析（默认 `gemini-3.8-flash（API）`），节点自己只负责显示 / 覆盖：
+     * 由 `project.tsx` 解析（默认 `gemini-3.8-flash (toapis)`），节点自己只负责显示 / 覆盖：
      * 用户在这里选过 → 写 `metadata.reverseVideoChatModel`；没选过 → 用它兜底。
      * 真正生效的判断在 `project.tsx: runVideoReverse`（`input.chatModel → metadata → 默认 → 偏好`）。
      */
@@ -820,7 +820,7 @@ export function CanvasReverseVideoNodeContent({
                 </div>
 
                 {/* ④ 反推模型（用户 2026-11-12 第 05 条）：「反推视频的那个模型也需要能够选择」。
-                    默认 gemini-3.8-flash（API 渠道）；不选就不写 metadata，以后改默认老节点跟着换。
+                    默认 gemini-3.8-flash（toapis 渠道）；不选就不写 metadata，以后改默认老节点跟着换。
                     ⚠️ 与「生成设置」里的视频模型是**两个键**：一个负责看片反推（`reverseVideoChatModel`），
                     一个负责出片（`reverseVideoTarget.model`）—— 合成一个键会出现「换反推模型把出片模型改了」。 */}
                 <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>
@@ -835,7 +835,7 @@ export function CanvasReverseVideoNodeContent({
                             value={effectiveReverseModel || undefined}
                             onChange={(model) => onConfigChange(node.id, { reverseVideoChatModel: model })}
                             capability="text"
-                            placeholder="反推模型（默认 gemini-3.8-flash（API））"
+                            placeholder="反推模型（默认 gemini-3.8-flash (toapis)）"
                             onMissingConfig={() => openConfigDialog(true)}
                             className="max-w-[220px]"
                         />
@@ -854,7 +854,7 @@ export function CanvasReverseVideoNodeContent({
                         ) : null}
                     </div>
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        只影响「看片反推」这一步（真正跑反推的那个 AI 对话节点），默认 gemini-3.8-flash（API 渠道）。生视频用什么模型在下面的「生成设置」里选，两者互不覆盖。
+                        只影响「看片反推」这一步（真正跑反推的那个 AI 对话节点），默认 gemini-3.8-flash（toapis 渠道）。生视频用什么模型在下面的「生成设置」里选，两者互不覆盖。
                     </div>
                 </div>
 
