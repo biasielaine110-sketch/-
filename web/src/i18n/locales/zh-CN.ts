@@ -390,7 +390,7 @@ export default {
         providerImageUploadFailed: "参考图上传到接口失败，无法进行图生图。请检查渠道是否支持 /v1/uploads/images，或稍后重试",
         providerImageUploadUnsupported: "当前渠道不支持 /v1/uploads/images（如 New API）。已尝试改用标准改图接口；若仍失败，请换支持参考图上传的渠道，或使用无参考图的文生图。",
         tempImageHostUnavailable: "临时图床（用来把本地参考图转成公网链接）当前不可用，无法提交带参考图的任务。请稍后重试，或改用已经是 https 链接的参考图。",
-        apipathReferenceUnreachable: "通联渠道读不到参考素材：该站没有素材上传口，且当前参考图公网链对任务机房不可达。请重新连接本地图片节点后再试（系统会改托管到可拉取的地址）。",
+        apipathReferenceUnreachable: "通联要求参考素材必须是可直接下载的公网 HTTPS 文件链接（不能是 data/本地路径，也不能带账号密码或 # 片段）。请重新连接本地图片节点后再试，系统会自动托管成 https 直链。",
         referenceUrlUnreachable: "上游无法读取参考图：参考图链接返回的不是图片内容（链接可能已失效或被防盗链拦截）。请删除失效的参考图节点并重新上传图片后重试，或换一个生图渠道。",
         t2iModelIgnoresReferences: "当前模型「{{model}}」是文生图（t2i）模型，按设计不参考输入的图片，所以出图不会带上你的参考图。请把模型切换为同系列的图生图（i2i）版本，例如「{{suggestion}}」，再重新生成。",
         noContent: "没有返回内容",
