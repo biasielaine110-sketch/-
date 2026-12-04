@@ -609,8 +609,8 @@ export function CanvasScriptNodeContent({
     const assetMountMode = resolveScriptAssetMountMode(node.metadata?.scriptAssetMountMode);
     /** 铺视频链路前是否按方案04排版写入（缺省开；显式 `false` 才关）。 */
     const scheme04FormatPrompt = node.metadata?.scriptScheme04FormatPrompt !== false;
-    /** 铺视频链路是否写入人物站位描述（缺省关；显式 `true` 才开）。 */
-    const includeBlockingPrompt = node.metadata?.scriptIncludeBlockingPrompt === true;
+    /** 铺视频链路是否写入人物站位描述（缺省开；显式 `false` 才关）。 */
+    const includeBlockingPrompt = node.metadata?.scriptIncludeBlockingPrompt !== false;
     // 表格实际渲染的列 = 预设列 + 自建资产列（解析 / 导出仍只按预设列走，自建列是用户手填的）。
     const columns = useMemo(() => getStoryScriptColumnsWithExtras(presetId, extraColumns), [presetId, extraColumns]);
     /**
@@ -1227,7 +1227,7 @@ export function CanvasScriptNodeContent({
         </button>
     );
 
-    /** 「人物站位」：铺视频链路是否把人物站位描述写入提示词（默认关）。 */
+    /** 「人物站位」：铺视频链路是否把人物站位描述写入提示词（默认开）。 */
     const includeBlockingPromptControl = (
         <button
             type="button"

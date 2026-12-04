@@ -382,16 +382,16 @@ export function normalizeReverseVideoTarget(raw: Partial<CanvasReverseVideoTarge
     const novelChars = Number(String(source.episodeNovelChars ?? "").trim());
     if (Number.isFinite(novelChars) && novelChars > 0) target.episodeNovelChars = String(Math.round(novelChars));
     /**
-     * 01 / 02 / 03「小说转剧本」中间步：默认关，只在勾选时落 `true`
-     * （与 autoStages 同口径 —— 缺省不写盘，以后改默认对老节点仍生效）。
+     * 01 / 02 / 03「小说转剧本」中间步：默认开，只在取消勾选时落 `false`
+     * （与 scheme04 / 人物站位同口径 —— 缺省不写盘，以后改默认对老节点仍生效）。
      */
-    if (source.novelToScript === true) target.novelToScript = true;
+    if (source.novelToScript === false) target.novelToScript = false;
     return target;
 }
 
-/** 读「反推后是否再跑小说转剧本」：缺省 / 脏值 → false（跳过）。 */
+/** 读「反推后是否再跑小说转剧本」：缺省 → true（跑）；显式 `false` 才跳过。 */
 export function readReverseVideoNovelToScript(metadata: { reverseVideoTarget?: Partial<CanvasReverseVideoTarget> | null } | null | undefined): boolean {
-    return metadata?.reverseVideoTarget?.novelToScript === true;
+    return metadata?.reverseVideoTarget?.novelToScript !== false;
 }
 
 /** 读 metadata 上的目标参数，永远给出一个「秒数有值、其它可能为空」的对象（UI 直接拿去渲染）。 */
@@ -784,7 +784,7 @@ export function buildVideoReversePrompt({ videoUrl, mode, requirement, targetSec
  * 反推节点 / 脚本节点共用的两枚提示词开关（生效值，不是「有没有写过」）。
  *
  * - `scheme04FormatPrompt`：**默认开**（显式 `false` 才关）；
- * - `includeBlockingPrompt`：**默认关**（显式 `true` 才开）。
+ * - `includeBlockingPrompt`：**默认开**（显式 `false` 才关）。
  */
 export function readReverseVideoPromptFlags(metadata: CanvasNodeMetadata | undefined): {
     scheme04FormatPrompt: boolean;
@@ -792,7 +792,7 @@ export function readReverseVideoPromptFlags(metadata: CanvasNodeMetadata | undef
 } {
     return {
         scheme04FormatPrompt: metadata?.scriptScheme04FormatPrompt !== false,
-        includeBlockingPrompt: metadata?.scriptIncludeBlockingPrompt === true,
+        includeBlockingPrompt: metadata?.scriptIncludeBlockingPrompt !== false,
     };
 }
 

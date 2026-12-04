@@ -11813,8 +11813,8 @@ function AtelierCanvasPage() {
             const assetMountStrict = resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict";
             /** 勾选「转格式04提示词」：直接按方案04排版写入（缺省开；显式 `false` 才关）。 */
             const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt !== false;
-            /** 勾选「人物站位」：提示词写入人物站位描述（缺省关；显式 `true` 才开）。 */
-            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt === true;
+            /** 勾选「人物站位」：提示词写入人物站位描述（缺省开；显式 `false` 才关）。 */
+            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
             // 手动追加的资产列（「宠物」「车辆」…）：它们的图位也要参与铺链路，所以一路带到 refs 里。
             const scriptExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const segmentSeconds = source.metadata?.scriptSegmentSeconds;
@@ -13192,8 +13192,8 @@ function AtelierCanvasPage() {
              * 01 不碰它（01 只反推，不建脚本节点）。
              */
             const stages = cascadeReverseVideoStages(input.stages ?? target.autoStages);
-            /** 反推写进文本节点后，是否再跑「15秒-小说转剧本分镜」（默认关）。 */
-            const novelToScript = input.novelToScript === true || (input.novelToScript == null && readReverseVideoNovelToScript(reverseNode?.metadata));
+            /** 反推写进文本节点后，是否再跑「15秒-小说转剧本分镜」（默认开）。 */
+            const novelToScript = input.novelToScript != null ? input.novelToScript === true : readReverseVideoNovelToScript(reverseNode?.metadata);
             /**
              * 反推技能（用户 2026-11-12 第 02 条：节点可切换「视频反推-分镜提示词」/「SS视频反推」）。
              *
@@ -14299,7 +14299,7 @@ function AtelierCanvasPage() {
             // 站位首句场景名统一成资产名并补 `（锁定@图片N）`（用户 2026-11-25 第 04 条）：
             // 放在 `buildScriptBlockingPrompt` **之后**（它内部会先剥长相/穿着，场景名不受影响，
             // 但顺序固定下来后面加清洗规则时不容易踩错）。
-            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt === true;
+            const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
             const blockingBlock = includeBlockingPrompt
                 ? withScriptSceneAssetLock(
                       withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),

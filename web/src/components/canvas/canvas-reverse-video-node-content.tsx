@@ -107,7 +107,7 @@ type CanvasReverseVideoNodeContentProps = {
              * `patchTarget` 还没落库 —— 同 `scriptScheme` / `chatModel` 那个坑。
              */
             stages?: ReverseVideoStages;
-            /** 01 / 02 / 03：反推写进文本后是否再跑「小说转剧本」（默认关）。 */
+            /** 01 / 02 / 03：反推写进文本后是否再跑「小说转剧本」（默认开）。 */
             novelToScript?: boolean;
             /**
              * 04 的输入剧本。显式带过去同理：用户粘贴完就点 04，metadata 可能还没写进去。
@@ -257,7 +257,7 @@ export function CanvasReverseVideoNodeContent({
     const compactShots = shotsChoice;
     /**
      * 「转格式04提示词 / 人物站位」：与脚本生成器同一对键、同一套默认
-     * （04 排版默认开、人物站位默认关）。点开关联脚本也会一起变。
+     * （04 排版默认开、人物站位默认开）。点开关联脚本也会一起变。
      */
     const promptFlags = useMemo(() => readReverseVideoPromptFlags(node.metadata), [node.metadata]);
     const scheme04FormatPrompt = promptFlags.scheme04FormatPrompt;
@@ -448,14 +448,14 @@ export function CanvasReverseVideoNodeContent({
         [patchTarget, stages],
     );
     /**
-     * 01 / 02 / 03「小说转剧本」中间步（用户 2026-12-05）：默认关。
+     * 01 / 02 / 03「小说转剧本」中间步（用户 2026-12-05）：默认开。
      * 勾上 → 反推写进文本节点后，用「15秒-小说转剧本分镜」再改写一遍，再进分镜 / 生图 / 生视频。
      */
     const novelToScript = useMemo(() => readReverseVideoNovelToScript(node.metadata), [node.metadata]);
     const toggleNovelToScript = useCallback(
         (checked: boolean) => {
-            // 默认关：勾选写 true；取消勾选把键丢掉（与 autoStages 全勾不落盘同口径）。
-            patchTarget({ novelToScript: checked ? true : undefined });
+            // 默认开：取消勾选写 false；勾回时把键丢掉（与 scheme04 / 人物站位同口径）。
+            patchTarget({ novelToScript: checked ? undefined : false });
         },
         [patchTarget],
     );
@@ -1065,13 +1065,13 @@ export function CanvasReverseVideoNodeContent({
                     02 / 03 / 04 之后自动执行：{stagePlanLabel}
                     （点命令时可在弹窗里取消勾选；取消上游会自动取消下游）
                 </div>
-                {/* 小说转剧本（用户 2026-12-05）：默认关；勾选后 01/02/03 反推出文本再跑文本节点同款命令。 */}
+                {/* 小说转剧本（用户 2026-12-05）：默认开；勾选后 01/02/03 反推出文本再跑文本节点同款命令。 */}
                 <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>
                     <Checkbox checked={novelToScript} onChange={(event) => toggleNovelToScript(event.target.checked)} title={`勾选后，01 / 02 / 03 反推出的剧本会先用「${EPISODE_SPLIT_SKILL_LABEL}」技能改写（与文本节点「小说转剧本」按钮相同），再进入分镜 / 生图 / 生视频；不勾则跳过`}>
                         <span className="inline-flex items-center gap-1 text-xs">
                             <BookOpen size={12} className="shrink-0 opacity-70" />
                             小说转剧本
-                            <span className="opacity-45">（01 / 02 / 03 · 默认关）</span>
+                            <span className="opacity-45">（01 / 02 / 03 · 默认开）</span>
                         </span>
                     </Checkbox>
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
@@ -1402,7 +1402,7 @@ export function CanvasReverseVideoNodeContent({
                             <Checkbox checked={novelToScript} onChange={(event) => toggleNovelToScript(event.target.checked)}>
                                 <span className="inline-flex items-center gap-1 text-xs">
                                     <BookOpen size={12} className="shrink-0 opacity-70" />
-                                    小说转剧本（反推后 · 默认关）
+                                    小说转剧本（反推后 · 默认开）
                                 </span>
                             </Checkbox>
                             <div className="text-[11px] leading-relaxed opacity-50">
