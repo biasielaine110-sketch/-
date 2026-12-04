@@ -645,9 +645,9 @@ export function mountScriptAssetToCells(input: {
 
 /**
  * 参与「参考图直接挂载」的分类（用户 2026-12-04 口径）：
- *  - **角色**：资产名相近 → 挂到该角色；对不上 → 挂男主 / 女主；
+ *  - **角色**：资产名相近 → 挂到该角色；对不上且标题带男主/女主倾向 → 挂对应侧；
  *  - **道具**：相近名优先；对不上 → 挂出现最多的主要道具，并作为剧本「主要产品展示主题」；
- *  - **场景**：同角色原理（相近名 → 挂；对不上 → 挂出现最多的主场景）。
+ *  - **场景**：相近名 → 挂；对不上 → 挂出现最多的主场景。
  *
  * 以前只认道具（2026-11-09 产品图口径）；现在三类一起认，匹配 / 挂载 / 跳过生成三条路共用这份名单。
  */
@@ -768,7 +768,8 @@ function isDuplicateOfClaimedReference(reference: ScriptAssetReference, claimedN
  *     并保留旧的「包含 / 被包含」三档，避免 `口红产品图` 这种后缀写法掉出相似门槛。
  *     用户声明过分类时只跟同类格比；一张资产只认第一张参考图（先连的优先）。
  *  ② **主资产兜底**（默认开）：名字完全对不上时 ——
- *     角色 → 男主 / 女主；道具 → 出现最多的主要道具；场景 → 出现最多的主场景。
+ *     角色 → **仅当标题带男主/女主倾向**才挂对应侧（不再按「出现最多」乱塞，避免老板图挂进男主）；
+ *     道具 → 出现最多的主要道具；场景 → 出现最多的主场景。
  *     未声明分类的图：先从标题推断；仍猜不出 → 只走道具兜底（兼容 2026-11-09 产品图口径）。
  *
  * @returns `matches`：带 `mounts` 与 `via`（`name` / `hero` / `lead`）；
@@ -889,15 +890,17 @@ export function matchScriptAssetReferences(
         let next = ranked.find((candidate) => !claimed.has(candidate.key)) || null;
         let via: "hero" | "lead" = "hero";
         if (fallbackRole === "character") {
+            /**
+             * 角色兜底必须「标题里带男主/女主倾向」才挂 —— 否则「老板」图会按出现频次
+             * 被塞进「男主」，同一名字在不同镜下又被名字匹配挂上另一张图（用户 2026-12-04）。
+             * 没性别提示的角色图对不上名字就保持 unmatched，交给用户改名或手动挂。
+             */
             const hint = inferScriptCharacterLeadKind(reference.title) || inferScriptCharacterLeadKind(reference.prompt);
             const male = ranked.find((candidate) => candidate.lead === "male" && !claimed.has(candidate.key));
             const female = ranked.find((candidate) => candidate.lead === "female" && !claimed.has(candidate.key));
             if (hint === "male" && male) next = male;
             else if (hint === "female" && female) next = female;
-            else if (male && !female) next = male;
-            else if (female && !male) next = female;
-            else if (male) next = male;
-            // 表里角色名没写「男主/女主」时，仍按出现频次最高的未占用角色挂（via 仍标 lead，提示用户这是主角兜底）。
+            else next = null;
             via = "lead";
         }
         if (!next) {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
-import { ChevronDown, Clapperboard, Combine, Download, Ellipsis, FolderPlus, Highlighter, Image as ImageIcon, Info, MessageSquare, MessageSquareText, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Type, Upload, Video } from "lucide-react";
+import { BookOpen, ChevronDown, Clapperboard, Combine, Download, Ellipsis, FolderPlus, Highlighter, Image as ImageIcon, Info, MessageSquare, MessageSquareText, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Type, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { TextExportFormat } from "@/lib/canvas/document-text";
@@ -25,6 +25,7 @@ type CanvasNodeHoverToolbarProps = {
     onToggleDialog: (node: CanvasNodeData) => void;
     onGenerateImage: (node: CanvasNodeData) => void;
     onCreateChat: (node: CanvasNodeData) => void;
+    onNovelToScript?: (node: CanvasNodeData) => void;
     onEditText: (node: CanvasNodeData) => void;
     onUpload: (node: CanvasNodeData) => void;
     onDownload: (node: CanvasNodeData, options?: { textFormat?: TextExportFormat }) => void;
@@ -81,6 +82,7 @@ export function CanvasNodeHoverToolbar({
     onToggleDialog,
     onGenerateImage,
     onCreateChat,
+    onNovelToScript,
     onEditText,
     onUpload,
     onDownload,
@@ -231,6 +233,9 @@ export function CanvasNodeHoverToolbar({
         ...(isVideo ? [{ id: "edit", title: t("common.edit"), label: t("common.edit"), icon: <MessageSquare className="size-[10px]" />, onClick: () => onToggleDialog(node) }] : []),
         ...(isText ? [{ id: "editText", title: t("canvas.nodeToolbar.editTextTitle"), label: t("canvas.nodeToolbar.editText"), icon: <Type className="size-[10px]" />, onClick: () => onEditText(node) }] : []),
         ...(isText ? [{ id: "createChat", title: t("canvas.node.createChatTitle"), label: t("canvas.node.createChat"), icon: <MessageSquareText className="size-[10px]" />, onClick: () => onCreateChat(node) }] : []),
+        ...(isText && onNovelToScript
+            ? [{ id: "novelToScript", title: t("canvas.node.novelToScriptTitle"), label: t("canvas.node.novelToScript"), icon: <BookOpen className="size-[10px]" />, onClick: () => onNovelToScript(node) }]
+            : []),
         ...(isText ? [{ id: "generateImage", title: t("canvas.node.generateImage"), label: t("canvas.node.generate"), icon: <ImageIcon className="size-[10px]" />, onClick: () => onGenerateImage(node) }] : []),
         ...(isConfig ? [{ id: "config", title: t("canvas.configNode.title"), label: t("canvas.configNode.title"), icon: <Settings2 className="size-[10px]" />, onClick: () => onToggleDialog(node) }] : []),
         ...(node.type === CanvasNodeType.Director ? [{ id: "director", title: t("canvas.director.title"), label: t("canvas.director.title"), icon: <Clapperboard className="size-[10px]" />, onClick: () => onToggleDialog(node) }] : []),

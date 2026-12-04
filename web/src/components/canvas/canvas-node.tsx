@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { App, Dropdown } from "antd";
-import { ChevronDown, ChevronRight, Clapperboard, Clock, Combine, Copy, Download, FolderSearch, Grid2x2, Group, Highlighter, Image as ImageIcon, Maximize2, MessageSquareText, Minus, Music2, Pause, Play, Plus, Puzzle, RefreshCw, ScrollText, Square, Star, Trash2, Video, Wand2 } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, Clapperboard, Clock, Combine, Copy, Download, FolderSearch, Grid2x2, Group, Highlighter, Image as ImageIcon, Maximize2, MessageSquareText, Minus, Music2, Pause, Play, Plus, Puzzle, RefreshCw, ScrollText, Square, Star, Trash2, Video, Wand2 } from "lucide-react";
 
 import { CanvasDisplayImage, CANVAS_DISPLAY_MAX_EDGE } from "@/lib/canvas/canvas-display-image";
 import { CanvasLazyMedia } from "@/lib/canvas/canvas-lazy-media";
@@ -106,6 +106,8 @@ type CanvasNodeProps = {
     onCancelGeneration?: (nodeId: string) => void;
     onGenerateImage?: (node: CanvasNodeData) => void;
     onCreateChat?: (node: CanvasNodeData) => void;
+    /** 文本节点：「15秒-小说转剧本分镜」一键改写。 */
+    onNovelToScript?: (node: CanvasNodeData) => void;
     onExportDocument?: (node: CanvasNodeData, options?: { textFormat?: TextExportFormat }) => void;
     onSendChat?: (nodeId: string, text: string, options?: import("@/lib/canvas/canvas-chat-helpers").ChatSendOptions) => void;
     onChatModelChange?: (nodeId: string, model: string) => void;
@@ -145,6 +147,8 @@ type NodeContentRendererProps = {
     onCancelGeneration?: (nodeId: string) => void;
     onGenerateImage?: (node: CanvasNodeData) => void;
     onCreateChat?: (node: CanvasNodeData) => void;
+    /** 文本节点：「15秒-小说转剧本分镜」一键改写。 */
+    onNovelToScript?: (node: CanvasNodeData) => void;
     onExportDocument?: (node: CanvasNodeData, options?: { textFormat?: TextExportFormat }) => void;
     onSendChat?: (nodeId: string, text: string, options?: import("@/lib/canvas/canvas-chat-helpers").ChatSendOptions) => void;
     onChatModelChange?: (nodeId: string, model: string) => void;
@@ -207,6 +211,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onCancelGeneration,
     onGenerateImage,
     onCreateChat,
+    onNovelToScript,
     onExportDocument,
     onSendChat,
     onChatModelChange,
@@ -457,7 +462,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     return (
         <div
             data-node-id={data.id}
-            className={`node-element absolute flex select-none flex-col transition-shadow duration-200 ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"}`}
+            className={`node-element absolute flex flex-col transition-shadow duration-200 ${data.type === CanvasNodeType.Text || data.type === CanvasNodeType.Script || data.type === CanvasNodeType.Chat ? "" : "select-none"} ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"}`}
             style={{
                 // --node-drag-x/y are set during live DOM drag so React position commits cannot wipe the preview.
                 transform: `translate(calc(${data.position.x + (previewOffset?.x || 0)}px + var(--node-drag-x, 0px)), calc(${data.position.y + (previewOffset?.y || 0)}px + var(--node-drag-y, 0px)))`,
@@ -609,6 +614,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onCancelGeneration={onCancelGeneration}
                         onGenerateImage={onGenerateImage}
                         onCreateChat={onCreateChat}
+                        onNovelToScript={onNovelToScript}
                         onExportDocument={onExportDocument}
                         onSendChat={onSendChat}
                         onChatModelChange={onChatModelChange}
@@ -1051,7 +1057,7 @@ function MissingPluginContent({ theme, type }: Pick<NodeContentRendererProps, "t
     );
 }
 
-function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, onContentChange, onStopEditing, onGenerateImage, onCreateChat, onExportDocument, onEditText, onFontSizeChange }: NodeContentRendererProps) {
+function TextContent({ node, theme, isEditingContent, textareaRef, mentionReferences, onContentChange, onStopEditing, onGenerateImage, onCreateChat, onNovelToScript, onExportDocument, onEditText, onFontSizeChange }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const fontSize = Math.max(10, Math.min(48, node.metadata?.fontSize || DEFAULT_CANVAS_FONT_SIZE));
     const textStyle = { fontSize: `${fontSize}px`, lineHeight: `${Math.round(fontSize * 1.65)}px`, color: theme.node.text, boxSizing: "border-box" } as React.CSSProperties;
@@ -1245,6 +1251,25 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                     <MessageSquareText className="size-3.5 shrink-0" />
                     {t("canvas.node.createChat")}
                 </button>
+                {onNovelToScript ? (
+                    <button
+                        type="button"
+                        className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[11px] font-medium opacity-85 backdrop-blur-md transition hover:scale-[1.02] hover:opacity-100 disabled:opacity-35"
+                        style={actionButtonStyle}
+                        disabled={!exportContent}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onNovelToScript(node);
+                        }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        title={t("canvas.node.novelToScriptTitle")}
+                        aria-label={t("canvas.node.novelToScript")}
+                    >
+                        <BookOpen className="size-3.5 shrink-0" />
+                        {t("canvas.node.novelToScript")}
+                    </button>
+                ) : null}
                 <button
                     type="button"
                     className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[11px] font-medium opacity-85 backdrop-blur-md transition hover:scale-[1.02] hover:opacity-100"

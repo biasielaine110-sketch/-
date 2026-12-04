@@ -3432,6 +3432,79 @@ export function normalizeStoryScriptCellAssetMap(
     return next;
 }
 
+/**
+ * 清掉「格子名字已是空 / 无，却还挂着图」的脏 `scriptCellAssets`。
+ *
+ * 参考图挂载曾用描述冒充空名格的标题，会留下 `4:character_2 → [女主图]` 这类键；
+ * 表上就显示「无 + 缩略图」。格子正文（名字 / 站位描述）空了就不该再认这些图。
+ */
+export function pruneEmptyNameScriptCellAssets(
+    map: unknown,
+    rows: readonly StoryScriptRow[] | null | undefined,
+    extras?: readonly StoryScriptExtraColumn[] | null,
+): StoryScriptCellAssetMap {
+    const normalized = normalizeStoryScriptCellAssetMap(map, extras);
+    if (!rows?.length) return normalized;
+    const byShot = new Map<number, StoryScriptRow>();
+    rows.forEach((row, index) => {
+        const no = Math.round(Number(row.shot_no)) || index + 1;
+        if (!byShot.has(no)) byShot.set(no, row);
+    });
+    const next: StoryScriptCellAssetMap = {};
+    for (const [key, ids] of Object.entries(normalized)) {
+        const parsed = parseScriptCellAssetKey(key, extras);
+        if (!parsed) continue;
+        const row = byShot.get(parsed.shotNo);
+        if (!row) {
+            next[key] = ids;
+            continue;
+        }
+        if (!isScriptAssetColumn(parsed.columnKey, extras)) {
+            next[key] = ids;
+            continue;
+        }
+        // 角色 / 道具 / 场景：看名字；站位等无独立名字列：看格子正文。空 /「无」都算没资产。
+        const hasAssetLabel = isMultiNameAssetColumn(parsed.columnKey, extras)
+            ? splitScriptAssetNames(row[parsed.columnKey]).length > 0
+            : Boolean(scriptNameLockName(row[parsed.columnKey]) || storyScriptCellText(row[parsed.columnKey]));
+        if (!hasAssetLabel) continue;
+        next[key] = ids;
+    }
+    return next;
+}
+
+/**
+ * 单名字格：若该名字已有唯一锁图，把这一格的 `scriptCellAssets` 收成那一张。
+ *
+ * 解决「同名跨镜挂不同图」：格子图优先于名字锁时，错误兜底写进某一镜的 cell 图会盖住锁，
+ * 其它镜仍显示锁图 —— 看起来就像同一个「男主」挂了两张脸。收口后同名只认锁上的那一张。
+ * 一格多名不动（本来就该挂多张）。
+ */
+export function syncSingletonNameCellAssetsToLocks(
+    map: unknown,
+    locks: unknown,
+    rows: readonly StoryScriptRow[] | null | undefined,
+    extras?: readonly StoryScriptExtraColumn[] | null,
+    preset?: StoryScriptPresetId | string | null,
+): StoryScriptCellAssetMap {
+    let next = pruneEmptyNameScriptCellAssets(map, rows, extras);
+    if (!rows?.length) return next;
+    rows.forEach((row, index) => {
+        const shotNo = Math.round(Number(row.shot_no)) || index + 1;
+        for (const column of getStoryScriptAssetColumns(preset, extras)) {
+            if (!isScriptAssetColumn(column.key, extras)) continue;
+            const names = isMultiNameAssetColumn(column.key, extras) ? splitScriptAssetNames(row[column.key]) : [scriptNameLockName(row[column.key])].filter(Boolean);
+            if (names.length !== 1) continue;
+            const locked = scriptNameLockIds(locks, names[0]).slice(0, 1);
+            if (!locked.length) continue;
+            const current = scriptCellAssetIds(next, shotNo, column.key, extras);
+            if (current.length === 1 && current[0] === locked[0]) continue;
+            next = setStoryScriptCellAssetIds(next, shotNo, column.key, locked, extras);
+        }
+    });
+    return next;
+}
+
 /** 删掉第 `deletedShotNo` 镜之后把键里的镜号整体前移一位（理由同 `shiftStoryScriptRowAssetsAfterDelete`）。 */
 export function shiftStoryScriptCellAssetsAfterDelete(
     map: unknown,
@@ -3869,11 +3942,15 @@ export function scriptShotPreciseAssetRefs(
     for (const column of getStoryScriptAssetColumns(preset, extras)) {
         const role = scriptAssetColumnRole(column.key, extras) || "character";
         const name = scriptNameLockName(row[column.key]);
+        const splitNames = isMultiNameAssetRole(role) ? splitScriptAssetNames(row[column.key]) : [];
+        // 名字列写着空 /「无」→ 这一格没有资产，忽略残留的 scriptCellAssets（与表头展示同口径）。
+        const hasAssetLabel = splitNames.length > 0 || Boolean(name) || Boolean(storyScriptCellText(row[column.key]));
+        if (!hasAssetLabel) continue;
         const cellIds = scriptCellAssetIds(cells, shotNo, column.key, extras);
         const lockedIds = scriptCellNameLockIds(locks, column.key, row[column.key], extras);
         // 一格多值（角色 / 道具都算）：格子图 + 各名字的锁**并起来**（这一格本来就该挂好几个资产）；
         // 单名字沿用老口径：格子自己挂了图就只听格子的（锁是同名跨镜兜底，不往这一格叠）。
-        const multiName = isMultiNameAssetRole(role) && splitScriptAssetNames(row[column.key]).length > 1;
+        const multiName = splitNames.length > 1;
         const ids = multiName ? Array.from(new Set([...cellIds, ...lockedIds])) : cellIds;
         if (ids.length) {
             out.push({ columnKey: column.key, role, name, ids, source: cellIds.length ? "cell" : "lock" });
@@ -4482,6 +4559,15 @@ export function collectScriptAssetCellTargets(role: unknown, rows?: readonly Sto
             const name = spec.nameKey ? storyScriptCellText(row[spec.nameKey]) : "";
             const text = joinStoryScriptPromptParts(spec.textKeys.map((key) => storyScriptCellText(row[key])));
             /**
+             * 有名字列（角色 / 场景 / 道具）而名字是空 /「无」→ **这一格没有资产**，绝不能拿描述冒充标题。
+             *
+             * 用户 2026-12-04 报障：角色列写着「无」却挂上角色缩略图。根因是模型常在 `character_2=无`
+             * 时仍填 `character_description_2`，旧逻辑 `title = name || text.slice(0, 24)` 把描述前缀
+             * 当成资产名，参考图一对上就把图写进 `scriptCellAssets`——表上就出现「无 + 角色图」。
+             * 没有名字列的站位等仍可用描述当 title。
+             */
+            if (spec.nameKey && !name) continue;
+            /**
              * 一格写了多个资产（角色 / 道具都算）→ **每个资产各占一个格位**。
              *
              * 群体镜头在表里只有一个 `character_1` 格，但它挂着 5 个人；道具格同理，一格可能写着
@@ -4593,6 +4679,9 @@ export function collectScriptAssetPromptCandidates(
         for (const spec of specs) {
             const name = spec.nameKey ? storyScriptCellText(row[spec.nameKey]) : "";
             const text = joinStoryScriptPromptParts(spec.textKeys.map((key) => storyScriptCellText(row[key])));
+            // 与 `collectScriptAssetCellTargets` 同口径：有名字列却写着空 /「无」→ 不产出候选，
+            // 否则描述前缀会冒充资产名，参考图挂载 / 批量生图都会往「无」格塞图。
+            if (spec.nameKey && !name) continue;
             /**
              * 一格多值 → **逐个一条候选**（`苏晚、阿杰、小雨` 出三条；`宁宁的智能手机、佳佳的智能手机` 出两条）。
              *
@@ -4663,6 +4752,8 @@ export function collectScriptCellPromptCandidate(
     if (!spec) return null;
     const name = spec.nameKey ? storyScriptCellText(row[spec.nameKey]) : "";
     const text = joinStoryScriptPromptParts(spec.textKeys.map((key) => storyScriptCellText(row[key])));
+    // 名字列是空 /「无」→ 这一格没有可生成的资产（别拿描述冒充，见 `collectScriptAssetCellTargets`）。
+    if (spec.nameKey && !name) return null;
     // 「资产描述只在首现镜写全」之后，后面几镜这一格是空的 —— 直接拿名字当提示词去生图，
     // 出来的角色会走样。这里回填**全表首现镜**的描述（见 `findStoryScriptAssetDescription`）。
     const inherited = !text && !extra && spec.nameKey ? findStoryScriptAssetDescription(rows, spec, name, row) : "";

@@ -76,6 +76,20 @@ export function extractClipboardRemoteImage(html: string): string {
     return "";
 }
 
+/** 纯文本 / html 里像不像一条可下载的视频地址（含常见扩展名或明确的视频路径）。 */
+export function extractClipboardRemoteVideo(text: string): string {
+    const raw = String(text || "").trim();
+    if (!raw) return "";
+    // html 里的 <video src> / <source src>
+    const fromHtml = /<(?:video|source)[^>]+src\s*=\s*["'](https?:\/\/[^"']+)["']/i.exec(raw);
+    if (fromHtml?.[1]) return fromHtml[1];
+    // 整段就是一条 http(s) 视频链接（资源管理器 / 浏览器「复制链接」常见）
+    const direct = /^(https?:\/\/\S+\.(?:mp4|mov|webm|mkv|m4v|avi|mpe?g|ts)(?:\?\S*)?)$/i.exec(raw);
+    if (direct?.[1]) return direct[1];
+    const embedded = /(https?:\/\/\S+\.(?:mp4|mov|webm|mkv|m4v|avi|mpe?g|ts)(?:\?\S*)?)/i.exec(raw);
+    return embedded?.[1] || "";
+}
+
 /**
  * 文件的媒体种类（粘贴 / 拖拽落节点时分流用）。
  *

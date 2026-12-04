@@ -28,7 +28,7 @@ import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNa
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
-import { resolveMediaUrl, resolvePlayableVideoUrl, uploadMediaFile } from "@/services/file-storage";
+import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, uploadMediaFile } from "@/services/file-storage";
 import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
@@ -108,6 +108,8 @@ import {
     scriptRowAudioIds,
     scriptShotPreciseAssetRefs,
     appendScriptCellAssetToSameNameRows,
+    normalizeStoryScriptCellAssetMap,
+    syncSingletonNameCellAssetsToLocks,
     setStoryScriptCellAssetIds,
     setStoryScriptNameLock,
     setStoryScriptRowAssetIds,
@@ -326,7 +328,7 @@ import {
 import { isMediaMissingDetail, needsMediaRecovery, recoverMissingMedia, recoverNodeMedia } from "@/lib/canvas/media-recovery";
 import { dropStaleSchedules, isScheduleDueToRun } from "@/lib/canvas/schedule-guard";
 import { buildDocxBlob, buildMarkdownBlob, isDocumentFile, readDocumentAsText, type TextExportFormat } from "@/lib/canvas/document-text";
-import { clipboardTextSnapshot, extractClipboardRemoteImage, isPasteableNodeFile, mediaFileFromClipboardText, resolveClipboardMediaKind } from "@/lib/canvas/clipboard-paste";
+import { clipboardTextSnapshot, extractClipboardRemoteImage, extractClipboardRemoteVideo, isPasteableNodeFile, mediaFileFromClipboardText, resolveClipboardMediaKind } from "@/lib/canvas/clipboard-paste";
 import { getNodeDefinition, isBuiltinNodeType as isBuiltinType } from "@/lib/canvas/node-registry";
 import { convertNodeType, convertedNodeKeptMedia, nodeConversionTargets } from "@/lib/canvas/node-type-conversion";
 import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
@@ -2347,10 +2349,77 @@ function AtelierCanvasPage() {
         // 失败（iframe / 未授权）不影响内部 Ctrl+V —— `clipboardFingerprintRef.at` 还有一段宽限窗口。
         const snapshot = clipboardTextSnapshot(copiedNodes);
         clipboardFingerprintRef.current = { text: snapshot, at: Date.now() };
-        void navigator.clipboard?.writeText(snapshot).catch(() => {
-            // 写入失败时不清空指纹：宽限窗口内的粘贴仍按内部复制处理。
-        });
-    }, []);
+
+        /**
+         * 单选图片 / 视频时，尽量把真实媒体写进系统剪贴板，方便在外部应用粘贴。
+         * 浏览器对 video/* 支持很差，失败时至少保留 text 指纹（画布内 Ctrl+V 仍可用）。
+         */
+        const only = copiedNodes.length === 1 ? copiedNodes[0] : null;
+        void (async () => {
+            try {
+                if (only?.type === CanvasNodeType.Image && only.metadata?.content) {
+                    const primary = only.metadata.images?.find((image) => image.id === (only.metadata?.primaryImageId || only.metadata?.images?.[0]?.id) && image.content) || null;
+                    const dataUrl = await imageToDataUrl({
+                        url: primary?.content || only.metadata.content,
+                        storageKey: primary?.storageKey || only.metadata.storageKey,
+                    });
+                    const sourceBlob = await (await fetch(dataUrl)).blob();
+                    const clipboardBlob = await ensureClipboardImageBlob(sourceBlob);
+                    try {
+                        await navigator.clipboard.write([new ClipboardItem({ [clipboardBlob.type]: clipboardBlob })]);
+                    } catch {
+                        await navigator.clipboard.writeText(snapshot);
+                    }
+                    message.success(t("canvas.projectPage.clipboardMediaCopied"));
+                    return;
+                }
+                if (only?.type === CanvasNodeType.Video && (only.metadata?.content || only.metadata?.storageKey)) {
+                    const playUrl = await resolvePlayableVideoUrl({
+                        url: only.metadata.content,
+                        storageKey: only.metadata.storageKey,
+                    });
+                    let videoBlob: Blob | null = null;
+                    if (only.metadata.storageKey) {
+                        try {
+                            videoBlob = await getMediaBlob(only.metadata.storageKey);
+                        } catch {
+                            videoBlob = null;
+                        }
+                    }
+                    if (!videoBlob && playUrl) {
+                        try {
+                            videoBlob = await (await fetch(playUrl)).blob();
+                        } catch {
+                            videoBlob = null;
+                        }
+                    }
+                    if (videoBlob && videoBlob.size > 0) {
+                        try {
+                            const type = videoBlob.type.startsWith("video/") ? videoBlob.type : "video/mp4";
+                            await navigator.clipboard.write([new ClipboardItem({ [type]: videoBlob })]);
+                            message.success(t("canvas.projectPage.clipboardMediaCopied"));
+                            return;
+                        } catch {
+                            // 多数浏览器不支持 video/* 剪贴板，退回 URL 文本。
+                        }
+                    }
+                    await navigator.clipboard.writeText(playUrl || snapshot);
+                    message.success(t("canvas.projectPage.clipboardMediaCopied"));
+                    return;
+                }
+                await navigator.clipboard?.writeText(snapshot);
+            } catch {
+                try {
+                    await navigator.clipboard?.writeText(snapshot);
+                } catch {
+                    // 写入失败时不清空指纹：宽限窗口内的粘贴仍按内部复制处理。
+                }
+                if (only?.type === CanvasNodeType.Image || only?.type === CanvasNodeType.Video) {
+                    message.warning(t("canvas.projectPage.clipboardMediaCopyFailed"));
+                }
+            }
+        })();
+    }, [message, t]);
 
     const copyNodeImageToClipboard = useCallback(
         async (nodeId: string) => {
@@ -3995,30 +4064,6 @@ function AtelierCanvasPage() {
         [createAudioFileNode, createDocumentTextNode, createImageFileNode, createVideoFileNode, message, t],
     );
 
-    const pasteSystemClipboard = useCallback(async () => {
-        if (!navigator.clipboard?.read) return;
-        try {
-            const items = await navigator.clipboard.read();
-            const imageItem = items.find((item) => item.types.some((type) => type.startsWith("image/")));
-            if (imageItem) {
-                const imageType = imageItem.types.find((type) => type.startsWith("image/"));
-                if (!imageType) return;
-                const blob = await imageItem.getType(imageType);
-                const file = new File([blob], "clipboard-image.png", { type: imageType });
-                pasteClipboardImageFile(file);
-                return;
-            }
-
-            const text = await navigator.clipboard.readText();
-            if (createTextNodeFromClipboard(text)) message.success(t("canvas.projectPage.clipboardTextAdded"));
-        } catch (error) {
-            // `clipboard.read()` 在 Firefox 没实现、在 iframe / 未授权时抛 NotAllowedError。
-            // 这里只当兜底，失败不该静默：至少让用户知道该用 Ctrl+V 或拖拽。
-            console.warn("[canvas] async clipboard read failed", error);
-            message.warning(t("canvas.projectPage.clipboardReadBlocked"));
-        }
-    }, [createTextNodeFromClipboard, message, pasteClipboardImageFile, t]);
-
     /**
      * 剪贴板 html 里只有远程图地址时，把图抓回来落成图片节点。
      *
@@ -4040,6 +4085,67 @@ function AtelierCanvasPage() {
         },
         [createImageFileNode, getPastePosition, message, t],
     );
+
+    /** 剪贴板里的远程视频地址 → 下载后落成视频节点。 */
+    const pasteRemoteVideo = useCallback(
+        async (url: string, position: Position = getPastePosition()) => {
+            try {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const blob = await response.blob();
+                const mime = blob.type || "video/mp4";
+                const extension = mime.split("/")[1]?.split(";")[0] || url.split("?")[0].split(".").pop() || "mp4";
+                const file = new File([blob], `clipboard-video.${extension}`, { type: mime.startsWith("video/") ? mime : "video/mp4" });
+                await createVideoFileNode(file, position);
+                message.success(t("canvas.projectPage.clipboardVideoAdded"));
+            } catch (error) {
+                console.warn("[canvas] clipboard remote video failed", url, error);
+                message.error(t("canvas.projectPage.clipboardVideoFailed"));
+            }
+        },
+        [createVideoFileNode, getPastePosition, message, t],
+    );
+
+    const pasteSystemClipboard = useCallback(async () => {
+        if (!navigator.clipboard?.read) return;
+        try {
+            const items = await navigator.clipboard.read();
+            const imageItem = items.find((item) => item.types.some((type) => type.startsWith("image/")));
+            if (imageItem) {
+                const imageType = imageItem.types.find((type) => type.startsWith("image/"));
+                if (!imageType) return;
+                const blob = await imageItem.getType(imageType);
+                const file = new File([blob], "clipboard-image.png", { type: imageType });
+                pasteClipboardImageFile(file);
+                return;
+            }
+            const videoItem = items.find((item) => item.types.some((type) => type.startsWith("video/")));
+            if (videoItem) {
+                const videoType = videoItem.types.find((type) => type.startsWith("video/"));
+                if (videoType) {
+                    const blob = await videoItem.getType(videoType);
+                    const extension = videoType.split("/")[1]?.split(";")[0] || "mp4";
+                    const file = new File([blob], `clipboard-video.${extension}`, { type: videoType });
+                    await createVideoFileNode(file, getPastePosition());
+                    message.success(t("canvas.projectPage.clipboardVideoAdded"));
+                    return;
+                }
+            }
+
+            const text = await navigator.clipboard.readText();
+            const remoteVideo = extractClipboardRemoteVideo(text);
+            if (remoteVideo) {
+                await pasteRemoteVideo(remoteVideo, getPastePosition());
+                return;
+            }
+            if (createTextNodeFromClipboard(text)) message.success(t("canvas.projectPage.clipboardTextAdded"));
+        } catch (error) {
+            // `clipboard.read()` 在 Firefox 没实现、在 iframe / 未授权时抛 NotAllowedError。
+            // 这里只当兜底，失败不该静默：至少让用户知道该用 Ctrl+V 或拖拽。
+            console.warn("[canvas] async clipboard read failed", error);
+            message.warning(t("canvas.projectPage.clipboardReadBlocked"));
+        }
+    }, [createTextNodeFromClipboard, createVideoFileNode, getPastePosition, message, pasteClipboardImageFile, pasteRemoteVideo, t]);
 
     const resetSelectedNodesToOriginalSize = useCallback(
         (explicitIds?: Iterable<string>) => {
@@ -4199,7 +4305,17 @@ function AtelierCanvasPage() {
             }
 
             if (isModifierShortcut && (key === "c" || key === "v" || key === "x" || key === "a") && isCanvasTextInteractionTarget(event.target)) return;
-            if (isModifierShortcut && key === "c" && window.getSelection()?.toString()) return;
+            /**
+             * 画布内选中的文字优先走系统复制：节点根上曾有 select-none，部分浏览器选区可见但
+             * Ctrl+C 仍被节点复制抢走。这里主动 writeText，并**不** preventDefault。
+             */
+            if (isModifierShortcut && !event.altKey && key === "c") {
+                const selectedText = window.getSelection()?.toString() || "";
+                if (selectedText.trim()) {
+                    void navigator.clipboard?.writeText(selectedText).catch(() => undefined);
+                    return;
+                }
+            }
 
             if (isModifierShortcut && !event.altKey && key === "z") {
                 event.preventDefault();
@@ -4575,6 +4691,14 @@ function AtelierCanvasPage() {
                 return;
             }
 
+            // 4b) 远程 / 纯文本视频链接（浏览器「复制视频地址」、画布复制视频失败时的 URL 回退）。
+            const remoteVideo = extractClipboardRemoteVideo(plain) || extractClipboardRemoteVideo(html);
+            if (remoteVideo && (!plainText || plainText === remoteVideo || onlyImageSource(remoteVideo))) {
+                event.preventDefault();
+                void pasteRemoteVideo(remoteVideo, position);
+                return;
+            }
+
             // 5) 文本 / 富文本。纯文本本身就是 data: 媒体时按媒体节点落，别塞成一段 base64 文字。
             const text = plain.trim() ? plain : clipboardHtmlToText(html);
             const mediaFile = mediaFileFromClipboardText(text.trim());
@@ -4599,7 +4723,7 @@ function AtelierCanvasPage() {
 
         window.addEventListener("paste", handlePaste);
         return () => window.removeEventListener("paste", handlePaste);
-    }, [createNodesFromFiles, createTextNodeFromClipboard, getPastePosition, message, pasteClipboardImageFile, pasteCopiedNodes, pasteRemoteImage, pasteSystemClipboard, t]);
+    }, [createNodesFromFiles, createTextNodeFromClipboard, getPastePosition, message, pasteClipboardImageFile, pasteCopiedNodes, pasteRemoteImage, pasteRemoteVideo, pasteSystemClipboard, t]);
 
     const handleConnectStart = useCallback(
         (event: ReactMouseEvent, nodeId: string, handleType: "source" | "target") => {
@@ -8125,6 +8249,102 @@ function AtelierCanvasPage() {
         [effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, startGenerationRequest, t],
     );
 
+    /**
+     * 文本节点「小说转剧本」：调用 AI 对话技能「15秒-小说转剧本分镜」，
+     * 把当前正文改写成剧本，落到右侧新文本节点（对话节点保留过程）。
+     */
+    const convertNovelToScriptFromTextNode = useCallback(
+        async (node: CanvasNodeData) => {
+            const sourceNode = nodesRef.current.find((item) => item.id === node.id);
+            if (!sourceNode) return;
+            const scriptText = (sourceNode.metadata?.content || sourceNode.metadata?.prompt || "").trim();
+            if (!scriptText) {
+                message.warning(t("canvas.node.novelToScriptEmpty"));
+                return;
+            }
+            const splitSkill = pickVideoReverseSkill(listChatSkills(), EPISODE_SPLIT_SKILL_HINTS);
+            if (!splitSkill) {
+                message.error(t("canvas.node.novelToScriptNoSkill", { skill: EPISODE_SPLIT_SKILL_LABEL }));
+                return;
+            }
+            const chatSpec = getNodeSpec(CanvasNodeType.Chat);
+            const textSpec = getNodeSpec(CanvasNodeType.Text);
+            const chatModel = resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
+            const chatNode = createCanvasNode(
+                CanvasNodeType.Chat,
+                {
+                    x: sourceNode.position.x + sourceNode.width + 96 + chatSpec.width / 2,
+                    y: sourceNode.position.y + sourceNode.height / 2,
+                },
+                {
+                    status: NODE_STATUS_IDLE,
+                    messages: [],
+                    chatTextEnabled: true,
+                    chatImageEnabled: false,
+                    model: chatModel,
+                    imageModel: resolveModelForCapability(effectiveConfig, effectiveConfig.imageModel, "image"),
+                    chatSkillIds: [splitSkill.id],
+                },
+            );
+            const linkToChat = { id: nanoid(), fromNodeId: sourceNode.id, toNodeId: chatNode.id };
+            nodesRef.current = [...nodesRef.current, chatNode];
+            connectionsRef.current = [...connectionsRef.current, linkToChat];
+            setNodes(nodesRef.current);
+            setConnections(connectionsRef.current);
+            setSelectedNodeIds(new Set([chatNode.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(null);
+
+            const hide = message.loading(t("canvas.node.novelToScriptRunning", { skill: splitSkill.name || EPISODE_SPLIT_SKILL_LABEL }), 0);
+            try {
+                let body = (
+                    await sendChatMessage(
+                        chatNode.id,
+                        buildEpisodeSplitPrompt({
+                            script: scriptText,
+                            skillLabel: splitSkill.name || EPISODE_SPLIT_SKILL_LABEL,
+                            languageRule: VIDEO_REVERSE_LANGUAGE_RULE,
+                            sourceType: "novel",
+                        }),
+                        { text: true, image: false },
+                    )
+                ).trim();
+                if (body && needsChineseRewrite(body)) {
+                    const rewritten = (await sendChatMessage(chatNode.id, VIDEO_REVERSE_REWRITE_PROMPT, { text: true, image: false })).trim();
+                    if (rewritten) body = rewritten;
+                }
+                if (!body) throw new Error("empty");
+
+                const resultNode = {
+                    ...createCanvasNode(
+                        CanvasNodeType.Text,
+                        {
+                            x: chatNode.position.x + chatSpec.width / 2 + 96 + textSpec.width / 2,
+                            y: chatNode.position.y,
+                        },
+                        {
+                            content: body,
+                            status: NODE_STATUS_SUCCESS,
+                        },
+                    ),
+                    title: `${sourceNode.title || t("canvas.node.novelToScript")} · 剧本`,
+                };
+                const linkToText = { id: nanoid(), fromNodeId: chatNode.id, toNodeId: resultNode.id };
+                nodesRef.current = [...nodesRef.current, resultNode];
+                connectionsRef.current = [...connectionsRef.current, linkToText];
+                setNodes(nodesRef.current);
+                setConnections(connectionsRef.current);
+                setSelectedNodeIds(new Set([resultNode.id]));
+                message.success(t("canvas.node.novelToScriptDone"));
+            } catch (error) {
+                message.error(t("canvas.node.novelToScriptFailed", { error: error instanceof Error ? error.message : String(error) }));
+            } finally {
+                hide();
+            }
+        },
+        [effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.textModel, message, sendChatMessage, t],
+    );
+
     const insertAssistantImage = useCallback(
         async (image: CanvasAssistantImage) => {
             const storedImage = image.storageKey ? { url: image.dataUrl, storageKey: image.storageKey, width: 1, height: 1, bytes: 0, mimeType: "image/png" } : await uploadGeneratedImage(image);
@@ -10365,7 +10585,18 @@ function AtelierCanvasPage() {
                 skipNames: source.metadata?.scriptAssetAlignSkip,
             });
             const names = Array.from(new Set(plan.matches.map((match) => match.name)));
-            if (!shouldApplyScriptAssetAlignment(plan)) return names;
+            const extras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
+            const preset = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
+            // 顺手清掉「无」格脏图，并把单名字格与名字锁对齐（连接图片留下的历史错挂）。
+            const beforeCells = normalizeStoryScriptCellAssetMap(source.metadata?.scriptCellAssets, extras);
+            const nextLocks = plan.metadata.scriptNameLocks || source.metadata?.scriptNameLocks;
+            const syncedCells = syncSingletonNameCellAssetsToLocks(beforeCells, nextLocks, rows, extras, preset);
+            const cellsChanged =
+                Object.keys(beforeCells).length !== Object.keys(syncedCells).length ||
+                Object.keys(beforeCells).some((key) => beforeCells[key]?.join() !== syncedCells[key]?.join()) ||
+                Object.keys(syncedCells).some((key) => beforeCells[key]?.join() !== syncedCells[key]?.join());
+            const applied = shouldApplyScriptAssetAlignment(plan);
+            if (!applied && !cellsChanged) return names;
             const patch = (item: CanvasNodeData): CanvasNodeData =>
                 item.id === nodeId
                     ? {
@@ -10374,14 +10605,15 @@ function AtelierCanvasPage() {
                               ...item.metadata,
                               ...(plan.metadata.scriptNameLocks ? { scriptNameLocks: plan.metadata.scriptNameLocks } : {}),
                               ...(plan.metadata.scriptAssetRoles ? { scriptAssetRoles: plan.metadata.scriptAssetRoles } : {}),
+                              ...(cellsChanged ? { scriptCellAssets: syncedCells } : {}),
                           },
                       }
                     : item;
             nodesRef.current = nodesRef.current.map(patch);
             setNodes((prev) => prev.map(patch));
-            if (names.length) message.success(t("canvas.scriptNode.alignLinkedMounted", { count: names.length, names: names.join("、") }));
+            if (applied && names.length) message.success(t("canvas.scriptNode.alignLinkedMounted", { count: names.length, names: names.join("、") }));
             const unmatched = plan.unmatched.map((item) => item.title).filter(Boolean);
-            if (unmatched.length) message.warning(t("canvas.scriptNode.alignLinkedUnmatched", { names: unmatched.join("、") }));
+            if (applied && unmatched.length) message.warning(t("canvas.scriptNode.alignLinkedUnmatched", { names: unmatched.join("、") }));
             return names;
         },
         [message, setNodes, t],
@@ -12374,6 +12606,8 @@ function AtelierCanvasPage() {
             }
             roles[match.reference.nodeId] = match.role;
         }
+        // 清掉「无」格脏图，并把单名字格的逐格图收成与名字锁一致（同名跨镜同一张脸）。
+        cells = syncSingletonNameCellAssetsToLocks(cells, locks, rows, extras, resolveStoryScriptPresetId(source.metadata?.scriptPreset));
         const patch = (item: CanvasNodeData): CanvasNodeData =>
             item.id === scriptNodeId
                 ? {
@@ -14476,6 +14710,7 @@ function AtelierCanvasPage() {
                             onCancelGeneration={stopGenerationForNode}
                             onGenerateImage={generateImageFromTextNode}
                             onCreateChat={createChatFromTextNode}
+                            onNovelToScript={convertNovelToScriptFromTextNode}
                             onExportDocument={downloadNodeImage}
                             onSendChat={sendChatMessage}
                             onChatModelChange={handleChatModelChange}
@@ -14535,6 +14770,7 @@ function AtelierCanvasPage() {
                     onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
                     onGenerateImage={generateImageFromTextNode}
                     onCreateChat={createChatFromTextNode}
+                    onNovelToScript={convertNovelToScriptFromTextNode}
                     onEditText={(node) => setTextEditNodeId(node.id)}
                     onUpload={(node) => handleUploadRequest(node.id)}
                     onDownload={downloadNodeImage}

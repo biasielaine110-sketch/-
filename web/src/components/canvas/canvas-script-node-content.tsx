@@ -3367,7 +3367,18 @@ export function CanvasScriptNodeContent({
                                      * 格子自己挂的图不截断 —— 用户手动挂几张就显示几张。
                                      */
                                     const multiName = cellNameList.length > 1;
-                                    const cellDisplayIds = multiName ? Array.from(new Set([...cellIds, ...cellLockIds])) : cellIds.length ? cellIds : cellLockIds;
+                                    /**
+                                     * 名字是空 /「无」→ 不展示挂图（即使用户或旧逻辑在 `scriptCellAssets`
+                                     * 里留下了脏 id）。否则会出现「角色列写着无，下面却挂着角色缩略图」。
+                                     * 站位等无独立名字、格子正文本身即内容的列：`cellNameList` 会带上正文，不受影响。
+                                     */
+                                    const cellDisplayIds = !cellNameList.length
+                                        ? []
+                                        : multiName
+                                          ? Array.from(new Set([...cellIds, ...cellLockIds]))
+                                          : cellIds.length
+                                            ? cellIds
+                                            : cellLockIds;
                                     return (
                                         <Fragment key={column.key}>
                                             <td

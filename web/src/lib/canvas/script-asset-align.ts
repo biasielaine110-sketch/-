@@ -266,7 +266,7 @@ export function planScriptAssetAlignment(params: {
 
     /**
      * ⑤ 名字对不上时的主资产兜底（用户 2026-12-04）：
-     *  - 角色图 → 挂男主 / 女主（标题带性别倾向时对上对应侧，否则取表里出现最多的未锁角色）；
+     *  - 角色图 → **仅当标题带男主/女主倾向**才挂对应侧（不再按频次乱塞）；
      *  - 道具图 → 挂出现最多的主要道具；
      *  - 场景图 → 挂出现最多的主场景。
      * 只对**用户声明过分类**的图做（引用条胶囊点过）；没分类的仍留给名字匹配，避免一张随手拍的图误锁男主。
@@ -290,7 +290,7 @@ export function planScriptAssetAlignment(params: {
         unmatched.length = 0;
         for (const item of leftovers) {
             const declared = roleMap[item.nodeId] ? resolveScriptAssetRole(roleMap[item.nodeId]) : null;
-            if (!declared || declared === "audio" || declared === "pose") {
+            if (!declared || declared === "audio") {
                 unmatched.push(item);
                 continue;
             }
@@ -304,14 +304,17 @@ export function planScriptAssetAlignment(params: {
             }
             let picked = ranked[0];
             if (declared === "character") {
+                // 与 `matchScriptAssetReferences` 同口径：角色兜底只认标题里的男主/女主倾向，
+                // 绝不把「老板」之类无关图按频次塞进男主（否则同名跨镜会挂上不同图）。
                 const hint = pickLeadKind(item.title);
                 const male = ranked.find((entry) => pickLeadKind(entry.name) === "male");
                 const female = ranked.find((entry) => pickLeadKind(entry.name) === "female");
                 if (hint === "male" && male) picked = male;
                 else if (hint === "female" && female) picked = female;
-                else if (male && !female) picked = male;
-                else if (female && !male) picked = female;
-                else if (male) picked = male;
+                else {
+                    unmatched.push(item);
+                    continue;
+                }
             }
             const lockedIds = nextLocks[picked.name] || [];
             if (lockedIds.length && !lockedIds.includes(item.nodeId)) {
