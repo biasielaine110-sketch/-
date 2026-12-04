@@ -156,7 +156,14 @@ export function buildDefaultVideoReverseRequirement(imageMentions: readonly stri
     const tail = "只要剧本正文，不要提示词、分析和任何注释";
     const mentions = Array.from(new Set((imageMentions || []).map((item) => String(item || "").trim()).filter(Boolean))).map((item) => (item.startsWith("@") ? item : `@${item}`));
     if (!mentions.length) return `${head}，${tail}`;
-    return `${head}，同时使用${mentions.join("、")}作为文案中的道具，${tail}`;
+    /**
+     * 用户 2026-12-04：连进来的图可能是角色 / 场景 / 道具。
+     *  - 道具图 = **主要产品展示主题**（剧本围着它写）；
+     *  - 角色图 = 角色名对得上就用图名，对不上当男主 / 女主；
+     *  - 场景图 = 同角色原理，对不上当主场景。
+     * 分镜表出来后还会按相近名挂到相近资产表（见 `matchScriptAssetReferences`）。
+     */
+    return `${head}，同时使用${mentions.join("、")}作为文案中的参考资产（角色 / 场景 / 道具）：道具图作为主要产品展示主题来写，角色与场景按图中主体命名（名对不上时角色作男主或女主、场景作主场景），${tail}`;
 }
 
 /** 没有任何参考图时的默认文案（也用作输入框 placeholder）。02 是默认档，取它的口径。 */
@@ -577,8 +584,8 @@ export const VIDEO_REVERSE_REWRITE_PROMPT = "上一次的输出没有按要求�
  * 所以 02 / 03 的差别**只在这条创作口径**（以及下面那条尾钉）：
  *  - 02 = 把这条片本身写成剧本（人物 / 场景 / 事件 / 台词 / 镜头都照原片）；
  *  - 03 = 把它当同类型样本，另写一个故事（见 `VIDEO_REVERSE_NEW_STORY_RULE`）。
- * 其余全部共用：只输出正文、中文强制、时长、参考图当道具、连进对话、建脚本节点 + 一键视频、
- * 参考图挂道具并进跳过表 —— 一条都不许分叉。
+ * 其余全部共用：只输出正文、中文强制、时长、参考图当角色/场景/道具、连进对话、建脚本节点 + 一键视频、
+ * 参考图按相近名挂资产并进跳过表 —— 一条都不许分叉。
  *
  * ⚠️ 与另外两条规则同规格：首尾各钉一次（尾部用 `VIDEO_REVERSE_COPY_STORY_ECHO`），且 **01 / 03 都不带**。
  */
@@ -731,7 +738,7 @@ export function buildVideoReversePrompt({ videoUrl, mode, requirement, targetSec
          *
          * 2026-11-12（第 04 条）再按 mode 拆开：**02 = 复刻同款**（把这条片写成剧本）、
          * **03 = 同类型新故事**。两个分支只换「创作口径」这三行，其余（特殊要求 / 时长 / 链接 /
-         * 语言规则 / 只输出正文 / 中文兜底 / 建脚本节点 + 一键视频 / 参考图挂道具）**完全共用**。
+         * 语言规则 / 只输出正文 / 中文兜底 / 建脚本节点 + 一键视频 / 参考图挂资产）**完全共用**。
          * 别在这里给某一条加额外的形式约束 —— 那正是「02 与 03 悄悄分叉」的入口。
          */
         const copy = mode === 2;

@@ -63,8 +63,9 @@ type CanvasReverseVideoNodeContentProps = {
     attachSource?: "connection" | "manual" | null;
     /**
      * 除视频以外连进来的参考图（目前只认图片节点）。
-     * 02/03 跑一键视频时，**名字对上分镜表里道具**的那几张会被直接挂成道具资产、
-     * 并且不再单独生成该道具的资产图（见 `project.tsx: mountReferenceAssetsToScript`）。
+     * 02/03 跑一键视频时，按相近名挂到角色 / 场景 / 道具格（对不上则角色兜底男主女主、
+     * 道具挂主道具并作为产品主题、场景挂主场景），已挂上的不再单独生成资产图
+     * （见 `project.tsx: mountReferenceAssetsToScript`）。
      */
     referenceImages?: ReverseVideoOption[];
     /**
@@ -631,7 +632,7 @@ export function CanvasReverseVideoNodeContent({
                 return;
             }
             // 02 / 03：先弹特殊要求。默认文案按 mode 取（02 = 复刻同款 / 03 = 另写同类型新剧本），
-            // 两者都自带「参考图当道具 + 只要剧本正文」。
+            // 两者都自带「参考图当角色/场景/道具 + 只要剧本正文」。
             setRequirementText(requirementDefault(mode));
             setRequirementMode(mode);
         },
@@ -717,14 +718,14 @@ export function CanvasReverseVideoNodeContent({
                         </div>
                     ) : null}
 
-                    {/* 参考图（连进来的图片节点）：02 / 03 会一起带进对话（`@图片N`），并按其名字把对得上的挂到分镜表道具格 */}
+                    {/* 参考图：02 / 03 带进对话（`@图片N`），分镜表出来后按相近名挂角色/场景/道具（对不上再兜底） */}
                     {referenceImages?.length ? (
                         <div className="mt-2 rounded-md px-2 py-1.5" style={{ border: softBorder }}>
                             <div className="flex items-start gap-1.5 text-[11px] leading-relaxed opacity-70">
                                 <Images size={11} className="mt-0.5 shrink-0" />
                                 <span className="min-w-0 flex-1">
                                     参考图 {referenceImages.length} 张：执行 02 / 03 时会一起带进 AI 对话（{referenceImages.map((_, index) => imageReferenceLabel(index)).slice(0, 3).join("、")}
-                                    {referenceImages.length > 3 ? "…" : ""}，按连线顺序），其中名字对上分镜表「道具」的那几张会直接挂成道具素材，并且不再生成该道具的资产图。
+                                    {referenceImages.length > 3 ? "…" : ""}，按连线顺序）。相近名优先挂到角色 / 场景 / 道具；对不上时角色作男主或女主、道具作主要产品主题与主道具、场景作主场景，已挂上的不再单独生成资产图。
                                 </span>
                             </div>
                             <div className="mt-1 flex flex-wrap gap-1">

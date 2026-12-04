@@ -11,6 +11,8 @@ import {
     SCRIPT_ASSET_GENERATABLE_ROLE_IDS,
     setStoryScriptCellAssetIds,
     setStoryScriptNameLock,
+    storyScriptAssetNameSimilarity,
+    STORY_SCRIPT_ASSET_MATCH_THRESHOLD,
     type ScriptAssetRole,
     type StoryScriptExtraColumn,
     type StoryScriptRow,
@@ -639,21 +641,20 @@ export function mountScriptAssetToCells(input: {
     return { cells, locks };
 }
 
-// ── 参考图直接挂载：反推节点上连进来的「产品图」不用再生，直接挂成道具资产 ──────────────────
+// ── 参考图直接挂载：反推 / 脚本节点上连进来的角色·场景·道具图，按相近名挂进相近资产表 ────────
 
 /**
- * 参与「参考图直接挂载」的分类 —— 目前**只认道具**（用户 2026-11-09 口径：
- * 「若参考图是产品则需要将该产品道具在执行一键视频时直接挂载到具体的产品道具中」）。
+ * 参与「参考图直接挂载」的分类（用户 2026-12-04 口径）：
+ *  - **角色**：资产名相近 → 挂到该角色；对不上 → 挂男主 / 女主；
+ *  - **道具**：相近名优先；对不上 → 挂出现最多的主要道具，并作为剧本「主要产品展示主题」；
+ *  - **场景**：同角色原理（相近名 → 挂；对不上 → 挂出现最多的主场景）。
  *
- * 为什么不连角色 / 场景一起认：反推节点上连的参考图，用户心里那张「产品图」是**替代资产图**用的；
- * 角色 / 场景有自己的定妆版式与空景要求（见 `SCRIPT_ASSET_VIEW_TEMPLATE_RULES` /
- * `SCRIPT_ASSET_EMPTY_PLATE_ROLES`），拿一张随手拍的产品图去顶，出图口径会歪。
- * 要放开就在这一个数组里加，匹配 / 挂载 / 跳过生成三条路自动跟着变。
+ * 以前只认道具（2026-11-09 产品图口径）；现在三类一起认，匹配 / 挂载 / 跳过生成三条路共用这份名单。
  */
-export const SCRIPT_ASSET_REFERENCE_ROLE_IDS: ScriptAssetRole[] = ["prop"];
+export const SCRIPT_ASSET_REFERENCE_ROLE_IDS: ScriptAssetRole[] = ["character", "scene", "prop"];
 
-/** 反推节点上连进来的参考图（`title` 是图片节点标题，用来和分镜表里的资产名对齐）。 */
-export type ScriptAssetReference = { nodeId: string; title: string; prompt?: string };
+/** 反推 / 脚本节点上连进来的参考图（`title` 用来和分镜表资产名对齐；`role` 是用户在引用条上点的分类）。 */
+export type ScriptAssetReference = { nodeId: string; title: string; prompt?: string; role?: ScriptAssetRole | null };
 
 /** 一条命中的参考图 → 分镜表里的具体资产。 */
 export type ScriptAssetReferenceMatch = {
@@ -666,11 +667,11 @@ export type ScriptAssetReferenceMatch = {
     mounts: ScriptAssetBatchMount[];
     /**
      * 这条是怎么认上的：
-     *  - `name`：名字对上（`口红产品图` → `口红`）；
-     *  - `hero`：名字对不上，按「表里出现镜数最多」兜底认成主角道具（用户 2026-11-09 口径）。
-     * 调用方据此给用户一句不同的提示 —— 自动认的要让人看得见，别以为是名字对上了。
+     *  - `name`：相近名命中（`口红产品图` → `口红` / `林晚定妆` → `林晚`）；
+     *  - `hero`：名字对不上，按「表里出现镜数最多」兜底（道具 / 场景的主资产）；
+     *  - `lead`：角色名字对不上，按男主 / 女主兜底挂上。
      */
-    via?: "name" | "hero";
+    via?: "name" | "hero" | "lead";
 };
 
 /**
@@ -698,34 +699,80 @@ function scriptAssetReferenceTexts(reference: ScriptAssetReference): string[] {
     return prompt && prompt.length <= 120 ? [title, prompt].filter(Boolean) : [title].filter(Boolean);
 }
 
-export type ScriptAssetReferenceMatchOptions = {
-    /**
-     * 名字对不上的参考图，是否兜底认成「主角道具」（用户 2026-11-09 口径：
-     * 「优先将我提供的这个道具图作为分镜表中**出现频率最高**的道具资产链接到道具资产表格中，
-     * 注意链接了之后生成资产图时就别生成这个道具资产了」）。默认 **开**。
-     *
-     * 关掉它 = 回到「名字对不上就什么都不做」的老行为（探针里用得到）。
-     */
-    heroPropFallback?: boolean;
-};
+/** 从标题 / 提示词里猜男女主倾向（只用于角色兜底，猜不出就返回 null）。 */
+export function inferScriptCharacterLeadKind(value: unknown): "male" | "female" | null {
+    const text = String(value ?? "");
+    if (/女主|女一号|女主角|女主人公|女一/.test(text)) return "female";
+    if (/男主|男一号|男主角|男主人公|男一/.test(text)) return "male";
+    return null;
+}
 
 /**
- * 把「反推节点上连进来的参考图」对齐到分镜表里的资产，并算出每张图要挂到哪些格。
+ * 标题里暗示的资产分类（反推节点上没点过胶囊时用）。
+ * 明确写了「角色 / 定妆 / 场景 / 产品」才认；认不出就交给名字匹配 + 道具兜底。
+ */
+export function inferScriptAssetReferenceRole(reference: Pick<ScriptAssetReference, "title" | "prompt" | "role">): ScriptAssetRole | null {
+    if (reference.role) return resolveScriptAssetRole(reference.role);
+    const text = `${reference.title || ""} ${reference.prompt || ""}`;
+    if (/定妆|角色卡|人物参考|角色参考|男主|女主|男一|女一/.test(text)) return "character";
+    if (/空景|场景参考|背景板|环境参考|主场景/.test(text)) return "scene";
+    if (/产品|道具|商品|主推|卖点|实物/.test(text)) return "prop";
+    return null;
+}
+
+export type ScriptAssetReferenceMatchOptions = {
+    /**
+     * 名字对不上时，是否按分类做「主资产」兜底（默认 **开**）：
+     *  - 道具 → 出现镜数最多的主要道具（兼剧本产品主题）；
+     *  - 角色 → 男主 / 女主（标题带性别倾向时对上对应侧，否则按出现频次）；
+     *  - 场景 → 出现镜数最多的主场景。
+     * 关掉 = 回到「名字对不上就什么都不做」（探针用）。
+     */
+    heroPropFallback?: boolean;
+    /** 与 `heroPropFallback` 同义的总开关；缺省跟 `heroPropFallback`。 */
+    heroFallback?: boolean;
+};
+
+type ReferenceCandidate = {
+    role: ScriptAssetRole;
+    title: string;
+    key: string;
+    norm: string;
+    matchable: boolean;
+    lead: "male" | "female" | null;
+};
+
+function rankReferenceCandidates(
+    candidates: readonly ReferenceCandidate[],
+    mountsByKey: Record<string, ScriptAssetBatchMount[]>,
+    role: ScriptAssetRole,
+    claimed: ReadonlySet<string>,
+) {
+    return candidates
+        .filter((candidate) => candidate.role === role && !claimed.has(candidate.key))
+        .map((candidate) => ({ ...candidate, shots: mountsByKey[candidate.key]?.length || 0 }))
+        .filter((candidate) => candidate.shots > 0)
+        .sort((left, right) => right.shots - left.shots || right.norm.length - left.norm.length);
+}
+
+function isDuplicateOfClaimedReference(reference: ScriptAssetReference, claimedNorms: readonly string[]) {
+    const texts = scriptAssetReferenceTexts(reference);
+    return texts.some((text) => claimedNorms.some((norm) => text === norm || text.includes(norm) || norm.includes(text)));
+}
+
+/**
+ * 把「反推 / 脚本节点上连进来的参考图」对齐到分镜表里的资产，并算出每张图要挂到哪些格。
  *
- * 两段判定：
- *  ① **按名字**（主路）：参考图名字里包含资产名（或反过来包含），取命中最长的那条 ——
- *     `口红产品图` 同时含 `口红` 与 `口红膏` 时命中 `口红膏`（更具体的那件）。
- *     一张资产只认第一张参考图（先连的优先）。
- *  ② **主角道具兜底**（`heroPropFallback`，默认开）：名字完全对不上的图，按「表里出现镜数」从多到少
- *     挂到还没被占用的道具上。理由：用户既然在反推节点上连了这张图，它就是这条片子的主角道具，
- *     剧本本来就是围着它写的 —— 名字对不上（`产品图.png` / `IMG_2031` / 表里叫 `复古怀表` 而图叫 `老怀表`）
- *     是常态，静默不挂等于让用户白给一张图、还多花一次资产图的钱。
- *     ⚠️ 明显是「已占用资产的第二张图」（名字里含那件资产名，如 `口红实物图` vs 已挂的 `口红`）**不参与兜底** ——
- *     否则会挤掉另一件道具的资产图。挂上之后调用方把它塞进 `skipAssetKeys`，该道具就不再生成资产图。
+ * 两段判定（用户 2026-12-04：**优先相近名**，对不上再按分类兜底）：
+ *  ① **相近名**（主路）：与铺链路同一个 `storyScriptAssetNameSimilarity`（≥ 0.5），
+ *     并保留旧的「包含 / 被包含」三档，避免 `口红产品图` 这种后缀写法掉出相似门槛。
+ *     用户声明过分类时只跟同类格比；一张资产只认第一张参考图（先连的优先）。
+ *  ② **主资产兜底**（默认开）：名字完全对不上时 ——
+ *     角色 → 男主 / 女主；道具 → 出现最多的主要道具；场景 → 出现最多的主场景。
+ *     未声明分类的图：先从标题推断；仍猜不出 → 只走道具兜底（兼容 2026-11-09 产品图口径）。
  *
- * @returns `matches`：按参考图顺序，每条带好 `mounts`（`buildScriptAssetBatchMounts` 的同一份格位）
- *          与 `via`（`name` = 名字命中 / `hero` = 兜底认的主角道具）；
- *          `unmatched`：没对上、也没兜底成的参考图（**不阻塞**流程，只是不参与挂载）。
+ * @returns `matches`：带 `mounts` 与 `via`（`name` / `hero` / `lead`）；
+ *          `unmatched`：没对上、也没兜底成的参考图（**不阻塞**流程）。
  */
 export function matchScriptAssetReferences(
     rows: readonly StoryScriptRow[] | null | undefined,
@@ -735,60 +782,81 @@ export function matchScriptAssetReferences(
 ): { matches: ScriptAssetReferenceMatch[]; unmatched: ScriptAssetReference[] } {
     const refs = (references || []).filter((item) => Boolean(item?.nodeId));
     if (!refs.length || !rows?.length) return { matches: [], unmatched: refs };
-    const candidates: Array<{ role: ScriptAssetRole; title: string; key: string; norm: string; matchable: boolean }> = [];
-    for (const role of roles) {
+    const roleSet = new Set(roles.map((role) => resolveScriptAssetRole(role)));
+    const candidates: ReferenceCandidate[] = [];
+    for (const role of roleSet) {
         /**
          * 🔴 `allProps: true` —— **参考图挂载必须看到表里写过的每一件道具**。
          * 道具资产「只给跨 2 镜的单独出图」的收口（`planScriptPropAssets`）是**生成侧**口径；
          * 这里要的是「用户连进来的这张图对应表里哪件道具」，与是否值得生成无关。
-         * 用收口后的清单 → 只在 1 镜出现的道具认不到图（图白给，那件道具还会被照旧生图）。
          */
         for (const item of collectScriptAssetPromptCandidates(role, rows, { allProps: true })) {
             const norm = normalizeScriptAssetReferenceName(item.title);
             if (!norm) continue;
-            /**
-             * 单字名字（「刀」「碗」）**不参与名字匹配** —— `text.includes("刀")` 几乎必然误命中，
-             * 那种还是老实生图。
-             *
-             * ⚠️ 但它必须留在候选里：下面「主角道具兜底」**根本不看名字**（用户连进来的图就要挂到
-             * 出现镜数最多的那件道具上），以前这里直接 `continue` 掉，导致表里道具叫「刀」「剑」时
-             * 参考图永远挂不上、那件道具也照旧被生图（用户 2026-11-09 报障的一种形态）。
-             */
-            candidates.push({ role, title: item.title, key: scriptAssetBatchKey(role, item.title), norm, matchable: norm.length >= 2 });
+            // 单字名不参与名字匹配（误命中高），但仍留在候选里给主资产兜底用。
+            candidates.push({
+                role,
+                title: item.title,
+                key: scriptAssetBatchKey(role, item.title),
+                norm,
+                matchable: norm.length >= 2,
+                lead: role === "character" ? inferScriptCharacterLeadKind(item.title) : null,
+            });
         }
     }
     if (!candidates.length) return { matches: [], unmatched: refs };
     const mountsByKey = buildScriptAssetBatchMounts(rows, { allProps: true });
     const claimed = new Set<string>();
-    /** 已被认领的资产名（归一化）—— 用来识别「同一件道具的第二张图」，别把它兜底到别的道具上。 */
     const claimedNorms: string[] = [];
     const matches: ScriptAssetReferenceMatch[] = [];
     const unmatched: ScriptAssetReference[] = [];
+
     for (const reference of refs) {
         const texts = scriptAssetReferenceTexts(reference);
+        const rawTitle = scriptNameLockName(reference.title) || String(reference.title || "").trim();
+        const declared = inferScriptAssetReferenceRole(reference);
         /**
-         * 三档命中，取最高档、同档取名字最长的：
-         *  3 = 完全相同（`口红` ↔ `口红`）；
-         *  2 = 参考图标题里含资产名（`口红产品图` → `口红`，最常见的一档）；
-         *  1 = 资产名里含参考图标题（表里写 `口红膏`、用户只写 `口红`）—— 兜底，档位最低。
-         * ⚠️ 档位必须分开：只按「双向包含 + 最长」选，表里同时有 `口红` / `口红膏` 时
-         * 一张叫 `口红` 的产品图会被判成 `口红膏`（探针 `reference-picks-longest` 那条的场景反过来）。
+         * 分档：完全同名(3) > 包含(2) > 被包含(1) > 相似门槛内的模糊分(0.5~0.99)。
+         * 同档取名字更长 / 分更高的；声明过分类时只跟同类比。
          */
-        let best: (typeof candidates)[number] | null = null;
+        let best: ReferenceCandidate | null = null;
         let bestTier = 0;
+        let bestScore = 0;
         for (const candidate of candidates) {
             if (!candidate.matchable) continue;
             if (claimed.has(candidate.key)) continue;
+            if (declared && candidate.role !== declared) continue;
             let tier = 0;
+            let score = 0;
             for (const text of texts) {
-                if (text === candidate.norm) tier = Math.max(tier, 3);
-                else if (text.includes(candidate.norm)) tier = Math.max(tier, 2);
-                else if (candidate.norm.includes(text)) tier = Math.max(tier, 1);
+                if (text === candidate.norm) {
+                    tier = Math.max(tier, 3);
+                    score = Math.max(score, 1);
+                } else if (text.includes(candidate.norm)) {
+                    tier = Math.max(tier, 2);
+                    score = Math.max(score, 0.9);
+                } else if (candidate.norm.includes(text) && text.length >= 2) {
+                    tier = Math.max(tier, 1);
+                    score = Math.max(score, 0.85);
+                }
+            }
+            if (rawTitle) {
+                const soft = storyScriptAssetNameSimilarity(rawTitle, candidate.title);
+                if (soft >= STORY_SCRIPT_ASSET_MATCH_THRESHOLD) {
+                    // 模糊相似落在「不足包含」的档；分数本身用来同档决胜。
+                    if (tier < 1) tier = soft;
+                    score = Math.max(score, soft);
+                }
             }
             if (!tier) continue;
-            if (!best || tier > bestTier || (tier === bestTier && candidate.norm.length > best.norm.length)) {
+            if (
+                !best ||
+                tier > bestTier ||
+                (tier === bestTier && (score > bestScore || (score === bestScore && candidate.norm.length > best.norm.length)))
+            ) {
                 best = candidate;
                 bestTier = tier;
+                bestScore = score;
             }
         }
         if (!best) {
@@ -800,43 +868,63 @@ export function matchScriptAssetReferences(
         matches.push({ reference, role: best.role, title: best.title, key: best.key, mounts: mountsByKey[best.key] || [], via: "name" });
     }
 
-    /**
-     * ② 主角道具兜底。排序口径必须与「道具资产表」看得到的频率一致：`mountsByKey[key].length`
-     * = 这件道具在表里占了几格（道具是一镜一格，所以就是**出现在几镜**）。
-     * 只在「道具」上兜底 —— 角色 / 场景有定妆版式与空景要求，拿一张随手拍的产品图去顶会歪。
-     */
-    const heroFallback = options.heroPropFallback !== false;
-    if (heroFallback && unmatched.length) {
-        const ranked = candidates
-            .filter((candidate) => candidate.role === "prop" && !claimed.has(candidate.key))
-            .map((candidate) => ({ ...candidate, shots: mountsByKey[candidate.key]?.length || 0 }))
-            .filter((candidate) => candidate.shots > 0)
-            // 出现镜数多的优先；同频次取名字更长的（更具体的那件），与名字命中的同档口径一致。
-            .sort((left, right) => right.shots - left.shots || right.norm.length - left.norm.length);
-        if (ranked.length) {
-            const leftovers = unmatched.slice();
-            unmatched.length = 0;
-            for (const reference of leftovers) {
-                const texts = scriptAssetReferenceTexts(reference);
-                // 已认领道具的第二张图（`口红实物图` vs 已挂的 `口红`）：退回去当 unmatched，
-                // 不能挤掉别的道具的资产图。
-                const duplicateOfClaimed = texts.some((text) => claimedNorms.some((norm) => text === norm || text.includes(norm) || norm.includes(text)));
-                if (duplicateOfClaimed) {
-                    unmatched.push(reference);
-                    continue;
-                }
-                const next = ranked.find((candidate) => !claimed.has(candidate.key));
-                if (!next) {
-                    unmatched.push(reference);
-                    continue;
-                }
-                claimed.add(next.key);
-                claimedNorms.push(next.norm);
-                matches.push({ reference, role: next.role, title: next.title, key: next.key, mounts: mountsByKey[next.key] || [], via: "hero" });
-            }
+    const heroFallback = options.heroFallback ?? options.heroPropFallback !== false;
+    if (!heroFallback || !unmatched.length) return { matches, unmatched };
+
+    const leftovers = unmatched.slice();
+    unmatched.length = 0;
+    for (const reference of leftovers) {
+        if (isDuplicateOfClaimedReference(reference, claimedNorms)) {
+            unmatched.push(reference);
+            continue;
         }
+        const declared = inferScriptAssetReferenceRole(reference);
+        const fallbackRole: ScriptAssetRole = declared || "prop";
+        const ranked = rankReferenceCandidates(candidates, mountsByKey, fallbackRole, claimed);
+        if (!ranked.length) {
+            unmatched.push(reference);
+            continue;
+        }
+
+        let next = ranked.find((candidate) => !claimed.has(candidate.key)) || null;
+        let via: "hero" | "lead" = "hero";
+        if (fallbackRole === "character") {
+            const hint = inferScriptCharacterLeadKind(reference.title) || inferScriptCharacterLeadKind(reference.prompt);
+            const male = ranked.find((candidate) => candidate.lead === "male" && !claimed.has(candidate.key));
+            const female = ranked.find((candidate) => candidate.lead === "female" && !claimed.has(candidate.key));
+            if (hint === "male" && male) next = male;
+            else if (hint === "female" && female) next = female;
+            else if (male && !female) next = male;
+            else if (female && !male) next = female;
+            else if (male) next = male;
+            // 表里角色名没写「男主/女主」时，仍按出现频次最高的未占用角色挂（via 仍标 lead，提示用户这是主角兜底）。
+            via = "lead";
+        }
+        if (!next) {
+            unmatched.push(reference);
+            continue;
+        }
+        claimed.add(next.key);
+        claimedNorms.push(next.norm);
+        matches.push({ reference, role: next.role, title: next.title, key: next.key, mounts: mountsByKey[next.key] || [], via });
     }
     return { matches, unmatched };
+}
+
+/** 已挂上的参考图里，作为「主要产品展示主题」写进剧本任务书的道具名（相近名命中 + 主道具兜底都算）。 */
+export function collectScriptProductThemeTitles(matches: readonly ScriptAssetReferenceMatch[]): string[] {
+    const titles: string[] = [];
+    const seen = new Set<string>();
+    for (const match of matches) {
+        if (match.role !== "prop") continue;
+        const title = scriptNameLockName(match.title) || match.title;
+        if (!title) continue;
+        const key = title.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        titles.push(title);
+    }
+    return titles;
 }
 
 // ── 排布：脚本节点**左侧**的「资产图阵」─────────────────────────────────────────────

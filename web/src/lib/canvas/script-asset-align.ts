@@ -264,6 +264,82 @@ export function planScriptAssetAlignment(params: {
         }
     }
 
+    /**
+     * ⑤ 名字对不上时的主资产兜底（用户 2026-12-04）：
+     *  - 角色图 → 挂男主 / 女主（标题带性别倾向时对上对应侧，否则取表里出现最多的未锁角色）；
+     *  - 道具图 → 挂出现最多的主要道具；
+     *  - 场景图 → 挂出现最多的主场景。
+     * 只对**用户声明过分类**的图做（引用条胶囊点过）；没分类的仍留给名字匹配，避免一张随手拍的图误锁男主。
+     */
+    if (unmatched.length) {
+        const frequency = new Map<string, { role: ScriptAssetRole; hits: number; order: number }>();
+        for (const slot of slots) {
+            const key = `${slot.role}\0${slot.name}`;
+            const prev = frequency.get(key);
+            if (prev) prev.hits += 1;
+            else frequency.set(key, { role: slot.role, hits: 1, order: slot.order });
+        }
+        const lockedNames = new Set(Object.keys(nextLocks).filter((name) => (nextLocks[name] || []).length));
+        const pickLeadKind = (value: unknown): "male" | "female" | null => {
+            const text = String(value ?? "");
+            if (/女主|女一号|女主角|女主人公|女一/.test(text)) return "female";
+            if (/男主|男一号|男主角|男主人公|男一/.test(text)) return "male";
+            return null;
+        };
+        const leftovers = unmatched.slice();
+        unmatched.length = 0;
+        for (const item of leftovers) {
+            const declared = roleMap[item.nodeId] ? resolveScriptAssetRole(roleMap[item.nodeId]) : null;
+            if (!declared || declared === "audio" || declared === "pose") {
+                unmatched.push(item);
+                continue;
+            }
+            const ranked = [...frequency.entries()]
+                .map(([key, info]) => ({ name: key.slice(key.indexOf("\0") + 1), role: info.role, hits: info.hits, order: info.order }))
+                .filter((entry) => entry.role === declared && !lockedNames.has(entry.name))
+                .sort((left, right) => right.hits - left.hits || left.order - right.order);
+            if (!ranked.length) {
+                unmatched.push(item);
+                continue;
+            }
+            let picked = ranked[0];
+            if (declared === "character") {
+                const hint = pickLeadKind(item.title);
+                const male = ranked.find((entry) => pickLeadKind(entry.name) === "male");
+                const female = ranked.find((entry) => pickLeadKind(entry.name) === "female");
+                if (hint === "male" && male) picked = male;
+                else if (hint === "female" && female) picked = female;
+                else if (male && !female) picked = male;
+                else if (female && !male) picked = female;
+                else if (male) picked = male;
+            }
+            const lockedIds = nextLocks[picked.name] || [];
+            if (lockedIds.length && !lockedIds.includes(item.nodeId)) {
+                conflicts.push({ nodeId: item.nodeId, title: item.title, name: picked.name, lockedIds: [...lockedIds] });
+                unmatched.push(item);
+                continue;
+            }
+            if (!lockedIds.includes(item.nodeId)) {
+                nextLocks[picked.name] = [...(nextLocks[picked.name] || []), item.nodeId];
+                newLockCount += 1;
+            }
+            lockedNames.add(picked.name);
+            const currentRole = resolveScriptAssetRole(roleMap[item.nodeId]);
+            if (currentRole !== declared) {
+                roleMap[item.nodeId] = declared;
+                roleFixCount += 1;
+            }
+            matches.push({
+                nodeId: item.nodeId,
+                title: item.title,
+                name: picked.name,
+                role: declared,
+                currentRole,
+                hits: 1,
+            });
+        }
+    }
+
     const metadata: Partial<CanvasNodeMetadata> = {};
     if (newLockCount) metadata.scriptNameLocks = nextLocks;
     if (roleFixCount) metadata.scriptAssetRoles = roleMap;

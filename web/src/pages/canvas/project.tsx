@@ -215,6 +215,7 @@ import {
     buildScriptAssetBatchItems,
     collectScriptAssetOccupied,
     describeScriptAssetAspectMismatch,
+    collectScriptProductThemeTitles,
     filterScriptAssetItemsLockedByName,
     matchScriptAssetReferences,
     mountScriptAssetToCells,
@@ -9035,18 +9036,33 @@ function AtelierCanvasPage() {
             // 场景 / 道具 / 站位图同样作为多模态输入喂给模型，但**不写进角色参考名单**，免得模型把
             // 「办公室」当成一个人物。
             const assetRoleOf = (assetNodeId: string) => resolveScriptAssetRole(sourceNode.metadata?.scriptAssetRoles?.[assetNodeId]);
-            const characterRefs = buildNodeGenerationInputs(nodeId, nodesRef.current, connectionsRef.current)
-                .filter((input) => input.type === "image" && assetRoleOf(input.nodeId) === "character")
+            const linkedImageInputs = buildNodeGenerationInputs(nodeId, nodesRef.current, connectionsRef.current).filter((input) => input.type === "image");
+            const characterRefs = linkedImageInputs
+                .filter((input) => assetRoleOf(input.nodeId) === "character")
                 .map((input) => input.title.trim())
                 .filter(Boolean)
                 .join("、");
+            /**
+             * 道具图 = 剧本「主要产品展示主题」（用户 2026-12-04）：
+             * 连进来并标成道具的图，名字写进任务书，要求模型围着这些产品写展示向剧本。
+             * 未分类的图不塞进来 —— 避免角色定妆图被误当成产品。
+             */
+            const productThemeRefs = linkedImageInputs
+                .filter((input) => assetRoleOf(input.nodeId) === "prop")
+                .map((input) => input.title.trim())
+                .filter(Boolean);
+            const userPrompt = (overrides?.scriptPrompt ?? sourceNode.metadata?.scriptPrompt ?? "").trim();
+            const productThemeBlock = productThemeRefs.length
+                ? `主要产品展示主题（请以这些道具作为剧本核心产品 / 展示主体，道具列优先使用完全一致的名字）：${productThemeRefs.join("、")}`
+                : "";
+            const mergedPrompt = [userPrompt, productThemeBlock].filter(Boolean).join("\n\n");
             if (!sourceText && !context.referenceImages.length) {
                 message.warning(t("canvas.scriptNode.sourceRequired"));
                 return { ok: false, cancelled: true };
             }
             const task = buildStoryScriptTask({
                 sourceText,
-                prompt: overrides?.scriptPrompt ?? sourceNode.metadata?.scriptPrompt,
+                prompt: mergedPrompt || undefined,
                 characterRefs,
                 preset: presetId,
                 segmentSeconds,
@@ -12312,58 +12328,50 @@ function AtelierCanvasPage() {
     }, []);
 
     /**
-     * 「参考图直接当资产」：把反推节点上连进来的产品图挂到分镜表的道具格（用户 2026-11-09 口径）。
+     * 「参考图直接当资产」：把反推 / 脚本节点上连进来的图挂进相近资产表（用户 2026-12-04 口径）。
      *
-     * 为什么要有这一步：用户拍/画好的产品图已经在手上了，再让模型照着分镜表描述生一张「差不多的口红」
-     * 既是白花钱，也会让真产品在视频里走形。所以：
-     *  ① 按名字把参考图对齐到表里的道具（`matchScriptAssetReferences`，只认道具）；
-     *  ② 名字对不上时**兜底认成主角道具**：按「这件道具在表里出现几镜」从多到少挂上去 ——
-     *     用户连这张图的意思就是「片子围着它拍」（用户 2026-11-09 口径：「优先把这个道具图作为
-     *     分镜表中出现频率最高的道具资产」）。`via` 会标出是名字命中还是兜底认的；
-     *  ③ 对齐上的 → 走 `mountScriptAssetToCells` 直接挂进那一格（`scriptCellAssets` 精准指定 +
-     *     `scriptNameLocks` 按名兜底 + `scriptAssetRoles` 标成道具），铺链路时这一镜的视频节点就直连这张图；
-     *  ④ 顺手把参考图连到脚本节点 —— 与「一键直接生图」出来的资产图同一个位置，用户看得出它是本表素材。
-     * 返回命中资产的键（`分类:标题`），调用方把它交给 `handleDirectGenerateScriptAssets`
-     * 的 `skipAssetKeys`，于是**已经挂上的产品不再生图**（这是「已经用了这个道具」的关键一步）。
-     *
-     * ⚠️ 表里一件道具都没有（或全被占满）才**什么都不做**：不挂、也不跳过生成。
+     *  ① **优先相近名**：角色 / 场景 / 道具三类都认（`matchScriptAssetReferences`）；
+     *  ② 名字对不上时按分类兜底 —— 角色→男主/女主，道具→出现最多的主要道具，场景→主场景；
+     *  ③ 对齐上的 → `mountScriptAssetToCells`（格位 + 名字锁 + 分类），并连到脚本节点；
+     *  ④ 返回 `skipAssetKeys`，已挂上的资产不再生图。
+     * 道具命中名还会作为「主要产品展示主题」写进后续剧本任务书（见 `runScriptGeneration`）。
      */
     const mountReferenceAssetsToScript = useCallback((scriptNodeId: string, references: readonly ScriptAssetReference[]) => {
         const source = nodesRef.current.find((item) => item.id === scriptNodeId);
+        type MountedRef = { nodeId: string; title: string; via: "name" | "hero" | "lead"; role: ScriptAssetRole };
         const unmatchedAll: ScriptAssetReference[] = [];
-        if (!source) return { matched: [] as Array<{ nodeId: string; title: string; via: "name" | "hero" }>, skipAssetKeys: [] as string[], unmatched: unmatchedAll };
+        if (!source) return { matched: [] as MountedRef[], skipAssetKeys: [] as string[], unmatched: unmatchedAll, productThemes: [] as string[] };
         const rows = source.metadata?.scriptRows;
-        const { matches, unmatched } = references.length ? matchScriptAssetReferences(rows, references) : { matches: [], unmatched: [] as ScriptAssetReference[] };
+        // 脚本节点上已经点过分类的图，把 role 带进匹配，避免角色图被当成道具挂走。
+        const roleMap = source.metadata?.scriptAssetRoles || {};
+        const enriched = references.map((item) => ({
+            ...item,
+            role: item.role || (roleMap[item.nodeId] ? resolveScriptAssetRole(roleMap[item.nodeId]) : item.role),
+        }));
+        const { matches, unmatched } = enriched.length ? matchScriptAssetReferences(rows, enriched) : { matches: [], unmatched: [] as ScriptAssetReference[] };
         unmatchedAll.push(...unmatched);
         const skipAssetKeys = matches.map((match) => match.key);
+        const productThemes = collectScriptProductThemeTitles(matches);
         if (!matches.length) {
-            /**
-             * 一张都没挂上（含「这次根本没传参考图」）也要把上一次的挂载清单**清掉**：
-             * 那份清单是「这些道具不许再生图」的唯一依据，留着会让用户把参考图删了以后
-             * 那件道具永远不出图（改了剧本也照样不出）。
-             */
             if (source.metadata?.scriptReferenceAssetKeys?.length) {
                 const clear = (item: CanvasNodeData): CanvasNodeData => (item.id === scriptNodeId ? { ...item, metadata: { ...item.metadata, scriptReferenceAssetKeys: [] } } : item);
                 nodesRef.current = nodesRef.current.map(clear);
                 setNodes((prev) => prev.map(clear));
             }
-            return { matched: [] as Array<{ nodeId: string; title: string; via: "name" | "hero" }>, skipAssetKeys: [] as string[], unmatched: unmatchedAll };
+            return { matched: [] as MountedRef[], skipAssetKeys: [] as string[], unmatched: unmatchedAll, productThemes };
         }
         const extras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
         let cells = source.metadata?.scriptCellAssets;
         let locks = source.metadata?.scriptNameLocks;
         const roles: Record<string, ScriptAssetRole> = {};
-        const mounted: Array<{ nodeId: string; title: string; via: "name" | "hero" }> = [];
+        const mounted: MountedRef[] = [];
         for (const match of matches) {
-            // 表里查不到格位（名字被道具上限截掉之类）：跳过生成就够，不硬写一个空挂载。
             if (match.mounts.length) {
                 const next = mountScriptAssetToCells({ cells, locks, mounts: match.mounts, nodeId: match.reference.nodeId, extras });
                 cells = next.cells;
                 locks = next.locks;
-                mounted.push({ nodeId: match.reference.nodeId, title: match.title, via: match.via || "name" });
+                mounted.push({ nodeId: match.reference.nodeId, title: match.title, via: match.via || "name", role: match.role });
             }
-            // 角色标记必须写：铺链路拼「资产绑定」文案时靠它认分类，缺了会被 `resolveScriptAssetRole`
-            // 兜成「角色」，提示词里就会写成「XX人物参考」。
             roles[match.reference.nodeId] = match.role;
         }
         const patch = (item: CanvasNodeData): CanvasNodeData =>
@@ -12375,12 +12383,10 @@ function AtelierCanvasPage() {
                           scriptCellAssets: cells,
                           scriptNameLocks: locks,
                           scriptAssetRoles: { ...(item.metadata?.scriptAssetRoles || {}), ...roles },
-                          // 落库：之后任何一轮「批量生成资产图」都靠它跳过这些道具（见 metadata 注释）。
                           scriptReferenceAssetKeys: skipAssetKeys,
                       },
                   }
                 : item;
-        // state 与 ref 同时写：紧接着的 `handleDirectGenerateScriptAssets` / 铺链路读的都是 ref。
         nodesRef.current = nodesRef.current.map(patch);
         setNodes((prev) => prev.map(patch));
         const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
@@ -12392,7 +12398,7 @@ function AtelierCanvasPage() {
             connectionsRef.current = [...connectionsRef.current, ...additions];
             setConnections((prev) => [...prev, ...additions]);
         }
-        return { matched: mounted, skipAssetKeys, unmatched: unmatchedAll };
+        return { matched: mounted, skipAssetKeys, unmatched: unmatchedAll, productThemes };
     }, []);
 
     const handleOneClickVideo = useCallback(
@@ -12643,8 +12649,8 @@ function AtelierCanvasPage() {
                 if (options?.referenceAssets) {
                     const result = mountReferenceAssetsToScript(nodeId, options.referenceAssets);
                     skipAssetKeys = result.skipAssetKeys;
-                    const named = result.matched.filter((item) => item.via !== "hero").map((item) => item.title);
-                    const heroes = result.matched.filter((item) => item.via === "hero").map((item) => item.title);
+                    const named = result.matched.filter((item) => item.via === "name" || !item.via).map((item) => item.title);
+                    const heroes = result.matched.filter((item) => item.via === "hero" || item.via === "lead").map((item) => item.title);
                     if (named.length) message.success(t("canvas.scriptNode.oneClickReferenceMounted", { names: named.join("、") }));
                     if (heroes.length) message.info(t("canvas.scriptNode.oneClickReferenceHeroMounted", { names: heroes.join("、") }));
                     /**
@@ -13153,7 +13159,7 @@ function AtelierCanvasPage() {
              */
             const stagePlan = describeReverseVideoStages(stages);
             const stageBudget = stages.video ? "，最长约 45 分钟" : "";
-            const stageRefs = referenceAssets.length && stages.image ? `参考图 ${referenceAssets.length} 张会先按名字挂到道具格，` : "";
+            const stageRefs = referenceAssets.length && stages.image ? `参考图 ${referenceAssets.length} 张会先按相近名挂到角色/场景/道具格（对不上再兜底男主女主或主道具主场景），` : "";
             report(`开始执行：${stagePlan}（${stageRefs}进度见脚本节点${stageBudget}）…`);
             await handleOneClickVideo(scriptNode.id, { referenceAssets, stages });
             return { ok: true, chatNodeId: chatNode.id, textNodeId: textNode.id, scriptNodeId: scriptNode.id };
