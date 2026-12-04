@@ -22,7 +22,7 @@ import { chatSkillsSystemHint, executeChatSkillTool, resolveChatSkillIds, resolv
 import { buildCanvasAgentSystemPrompt, resolveCanvasAgent } from "@/constant/canvas-agents";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
-import { requestVideoGeneration, requestVideoUpscale, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
+import { requestVideoGeneration, requestVideoUpscale, resolveUpscaleSourceVideoUrl, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
 import { defaultConfig, encodeChannelModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
@@ -5606,9 +5606,10 @@ function AtelierCanvasPage() {
         async (result: VideoToolsUpscaleResult, signal?: AbortSignal) => {
             const source = videoToolsNode;
             if (!source?.metadata?.content) return;
-            const blob = await loadVideoBlob(source.metadata.content);
+            const blob = await loadVideoBlob(source.metadata.content, source.metadata.storageKey);
             const upscaleConfig = { ...effectiveConfig, model: result.model, videoModel: result.model };
-            const publicUrl = /^https?:\/\//i.test(source.metadata.content) ? source.metadata.content : await uploadProviderMediaFile(upscaleConfig, blob, "source.mp4", { signal });
+            // hfsyapi video-upscale：公网链路径必须带 .mp4 等后缀；本地 / 无后缀 / 过期链一律重传成 source.mp4。
+            const publicUrl = await resolveUpscaleSourceVideoUrl(upscaleConfig, source.metadata.content, { signal, blob });
             const generated = await requestVideoUpscale(upscaleConfig, { videoUrl: publicUrl, resolution: result.resolution, signal });
             const stored = await storeGeneratedVideo(generated);
             await createAdjacentVideoNode(source, stored, t("canvas.videoTools.upscaleSuccess"));

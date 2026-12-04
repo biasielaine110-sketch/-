@@ -69,7 +69,7 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
     /** `火山-超分-720p` 这类档位模型名里写死了输出分辨率：锁住档位选择，别让用户白点。 */
     const lockedResolution = useMemo(() => upscaleResolutionFromModelName(upscaleModel), [upscaleModel]);
     const preferredUpscaler = useMemo(() => {
-        const fromPreferred = findPreferredModelOption(config.channels, "video", ["zhenzhen-upscaler"]);
+        const fromPreferred = findPreferredModelOption(config.channels, "video", ["video-upscale", "zhenzhen-upscaler"]);
         if (fromPreferred) return fromPreferred;
         const match = videoModels.find((model) => isVideoUpscalerModel(model));
         return match || videoModels[0] || "";

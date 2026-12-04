@@ -1461,18 +1461,92 @@ export function isVolcEnhanceUpscaleModel(model: string) {
 }
 
 /**
+ * hfsyapi / 88API 的 `video-upscale`（https://www.hfsyapi.cn/pricing/model?name=video-upscale）。
+ * 契约与火山超分同形：`POST /v1/videos` + `{ model, video_url, resolution }`，可选 `seconds` 预扣；
+ * 源链路径必须以 `.mp4` 等视频后缀结尾，否则 400。
+ */
+export function isHfsyVideoUpscaleModel(model: string) {
+    return /^video[-_]?upscale$/i.test(modelOptionName(model).trim());
+}
+
+/** 走顶层 `video_url`（不要塞方舟 `metadata.content[]`）的超分模型族。 */
+export function usesJsonVideoUrlUpscaleBody(model: string, baseUrl = "") {
+    const name = modelOptionName(model);
+    return isHfsyVideoUpscaleModel(name) || isVolcEnhanceUpscaleModel(name) || isAicostJsonVideoHost(baseUrl);
+}
+
+const UPSCALE_SOURCE_VIDEO_EXT = /\.(mp4|flv|mov|3gp|avi|mpg|mpeg|asf|wmv|mkv|ts|webm|mxf)(?:$|\?)/i;
+
+function hasUpscaleSourceVideoExtension(url: string) {
+    try {
+        const path = new URL(url).pathname;
+        return UPSCALE_SOURCE_VIDEO_EXT.test(path);
+    } catch {
+        return UPSCALE_SOURCE_VIDEO_EXT.test(String(url || "").split("?")[0] || "");
+    }
+}
+
+/**
+ * 超分源视频公网地址：路径必须带视频后缀（hfsyapi `video-upscale` 硬校验）。
+ * 无后缀 / 本地 blob → 先上传成 `source.mp4`（渠道 `/files/upload`，失败再临时图床）。
+ */
+export async function resolveUpscaleSourceVideoUrl(
+    config: AiConfig,
+    videoUrl: string,
+    options?: RequestOptions & { blob?: Blob },
+): Promise<string> {
+    const source = String(videoUrl || "").trim();
+    if (isPublicHttpUrl(source) && hasUpscaleSourceVideoExtension(source)) return source;
+
+    let blob = options?.blob || null;
+    if (!blob && source) {
+        if (source.startsWith("blob:") || source.startsWith("data:")) {
+            blob = await (await fetch(source, { signal: options?.signal })).blob();
+        } else if (isPublicHttpUrl(source)) {
+            try {
+                const response = await axios.get<Blob>(proxyMediaUrl(source), { responseType: "blob", signal: options?.signal });
+                blob = response.data;
+            } catch (error) {
+                if (options?.signal?.aborted) throw error;
+                blob = null;
+            }
+        }
+    }
+    if (!blob?.size) throw new Error(apiText("videoTaskCreateFailed"));
+    const typed = blob.type.startsWith("video/") ? blob : new Blob([blob], { type: "video/mp4" });
+    try {
+        return await uploadProviderMediaFile(config, typed, "source.mp4", options);
+    } catch (error) {
+        if (options?.signal?.aborted) throw error;
+        return uploadTemporaryPublicImage(typed, "source.mp4", options?.signal);
+    }
+}
+
+/**
  * 纯函数：超分请求体。**请求形状跟着模型族走，不跟渠道走**——
- * 火山档位模型无论挂哪个中转都收 `video_url`；aicost 文档也只列顶层 `video` / `videos` / `video_url`，
- * 老代码的 `metadata.content[]` 是方舟形状，在那边直接 400。
+ * `video-upscale` / 火山档位 / aicost 都收顶层 `video_url`；
+ * 老代码的 `metadata.content[]` 是方舟形状，在 hfsyapi 上会参数错误。
  *
  * 分辨率优先取模型名自带的后缀（`-720p` / `-1080p`）：这类档位模型固定输出，
  * UI 上选了别的档位也不该发出去（发错档等于直接参数错误）。
+ * `video-upscale` 本身无后缀，用面板选的 `resolution`（720p/1080p/2k/4k）。
  */
-export function buildVideoUpscaleRequestBody(input: { model: string; videoUrl: string; resolution?: string; baseUrl?: string }): Record<string, unknown> {
-    const modelName = modelOptionName(input.model) || "zhenzhen-upscaler";
+export function buildVideoUpscaleRequestBody(input: {
+    model: string;
+    videoUrl: string;
+    resolution?: string;
+    baseUrl?: string;
+    seconds?: number;
+}): Record<string, unknown> {
+    const modelName = modelOptionName(input.model) || "video-upscale";
     const resolution = resolutionFromModelName(modelName) || normalizeUpscaleResolution(input.resolution || "1080p");
-    if (isVolcEnhanceUpscaleModel(modelName) || isAicostJsonVideoHost(input.baseUrl || "")) {
-        return { model: modelName, video_url: input.videoUrl, resolution };
+    if (usesJsonVideoUrlUpscaleBody(modelName, input.baseUrl || "")) {
+        const body: Record<string, unknown> = { model: modelName, video_url: input.videoUrl, resolution };
+        // hfsyapi / 88API：可选 seconds 只影响预扣，让预估更接近实际成片时长。
+        if (isHfsyVideoUpscaleModel(modelName) && Number.isFinite(input.seconds) && (input.seconds || 0) > 0) {
+            body.seconds = Math.max(1, Math.round(input.seconds || 0));
+        }
+        return body;
     }
     return {
         model: modelName,
@@ -1484,17 +1558,19 @@ export function buildVideoUpscaleRequestBody(input: { model: string; videoUrl: s
     };
 }
 
-/** 视频超分：Seedance zhenzhen-upscaler / 火山 MediaKit 画质增强，统一 `POST /v1/videos` + 轮询。 */
+/** 视频超分：video-upscale / Seedance / 火山 MediaKit，统一 `POST /v1/videos` + 轮询。 */
 export async function requestVideoUpscale(config: AiConfig, options: VideoUpscaleOptions): Promise<VideoGenerationResult> {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.videoModel);
-    const modelName = modelOptionName(requestConfig.model || "zhenzhen-upscaler") || "zhenzhen-upscaler";
+    const modelName = modelOptionName(requestConfig.model || "video-upscale") || "video-upscale";
     assertVideoConfig(requestConfig, modelName);
     if (!options.videoUrl || !/^https?:\/\//i.test(options.videoUrl)) {
         throw new Error(apiText("videoTaskCreateFailed"));
     }
+    // video-upscale 要求路径带 .mp4 等后缀；过期 TOS / 无扩展名直链一律重传成 source.mp4。
+    const videoUrl = await resolveUpscaleSourceVideoUrl(requestConfig, options.videoUrl, { signal: options.signal });
     const payload = buildVideoUpscaleRequestBody({
         model: modelName,
-        videoUrl: options.videoUrl,
+        videoUrl,
         resolution: options.resolution,
         baseUrl: requestConfig.baseUrl,
     });
@@ -1524,8 +1600,8 @@ function normalizeUpscaleResolution(value: string) {
     const raw = value.trim().toLowerCase();
     if (raw === "720" || raw === "720p") return "720p";
     if (raw === "1080" || raw === "1080p") return "1080p";
-    if (raw === "2k") return "2k";
-    if (raw === "4k") return "4k";
+    if (raw === "2k" || raw === "1440" || raw === "1440p") return "2k";
+    if (raw === "4k" || raw === "2160" || raw === "2160p") return "4k";
     return "1080p";
 }
 

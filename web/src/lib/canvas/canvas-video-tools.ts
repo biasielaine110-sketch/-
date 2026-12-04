@@ -44,11 +44,11 @@ export const VIDEO_SCALE_SHORTCUT_PERCENT = 60;
 /**
  * 「这个视频模型能不能拿来超分」——只用来**预选**下拉框，不限制可选范围。
  *
- * 三种都被认：Seedance 的 `zhenzhen-upscaler`、new-api 火山 MediaKit 的
- * `volc-enhance-video-*`、以及渠道侧给它们起的中文别名（aicost 的「火山-超分-720p」）。
+ * 认：hfsyapi / 88API 的 `video-upscale`、Seedance `zhenzhen-upscaler`、
+ * new-api 火山 MediaKit `volc-enhance-video-*`，以及渠道中文别名（「火山-超分-720p」）。
  */
 export function isVideoUpscalerModel(model: string) {
-    return /upscaler|zhenzhen-upscaler|volc[-_]?enhance|enhance[-_]?video|超分|视频增强|画质增强/i.test(model.trim());
+    return /video[-_]?upscale|upscaler|zhenzhen-upscaler|volc[-_]?enhance|enhance[-_]?video|超分|视频增强|画质增强/i.test(model.trim());
 }
 
 /**
