@@ -347,6 +347,12 @@ function captureVideoFramesFromSrc(url: string, seekRatios: number[]): Promise<s
 }
 
 /**
+ * 对话看片兜底：原片传不上去时沿时间轴密采样（约 10 帧），避免只有头/中/尾三帧像「单帧识别」。
+ * 生图参考等仍用默认稀疏抽帧即可。
+ */
+export const CHAT_VIDEO_UNDERSTANDING_FRAME_RATIOS = [0.06, 0.16, 0.26, 0.36, 0.46, 0.56, 0.66, 0.76, 0.86, 0.94];
+
+/**
  * Sample several frames from one video element (start / mid / end by default).
  * Used by chat so vision models can still “see” linked clips when native video_url is unavailable.
  * Remote https that fails CORS / expired signature is retried once via the same-origin media proxy.

@@ -9,7 +9,8 @@
  */
 
 const DEFAULT_TTL_SECONDS = 2 * 60 * 60;
-const MAX_BYTES = 8 * 1024 * 1024;
+/** 对齐对话侧大视频内联上限，方便反推把整段原片挂到本站公网直链。 */
+const MAX_BYTES = 20 * 1024 * 1024;
 const KEY_PREFIX = "temp-media";
 
 function redisConfig(env = {}) {

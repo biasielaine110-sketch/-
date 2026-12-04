@@ -1365,7 +1365,7 @@ export default {
             linkedInputLabel: "链接文本（可直接发送）",
             linkedMediaLabel: "链接媒体",
             reorderHint: "拖动手柄可调整引用图顺序",
-            linkedVideoNote: "已附带 {{count}} 个链接视频的画面帧（{{titles}}）供理解内容。",
+            linkedVideoNote: "原片暂无法整段上传，已沿时间轴密采样 {{count}} 帧（{{titles}}）供理解运镜与情节；若需音频与连续动作，请换更小的视频或直连上游。",
             linkedVideoNativeNote: "已附带 {{count}} 个链接视频原片（{{titles}}），请按完整视频理解，不要只看单帧。",
             linkedVideoUnreadableNote: "链接视频（{{titles}}）的远程地址已失效或无法读取，本地也没有可用副本，因此本次未能附带画面。请重新生成/上传该视频后再试。",
             defaultMediaPrompt: "请结合链接的图片或视频内容进行说明。",

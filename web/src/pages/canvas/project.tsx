@@ -32,7 +32,7 @@ import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, uploadMediaFile
 import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
-import { captureVideoFramesDataUrls, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { captureVideoFramesDataUrls, CHAT_VIDEO_UNDERSTANDING_FRAME_RATIOS, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
@@ -7961,7 +7961,7 @@ function AtelierCanvasPage() {
                     ? (
                           await Promise.all(
                               playableVideos.map(async (video) => {
-                                  const frames = await captureVideoFramesDataUrls(video.playUrl);
+                                  const frames = await captureVideoFramesDataUrls(video.playUrl, CHAT_VIDEO_UNDERSTANDING_FRAME_RATIOS);
                                   return frames.map(
                                       (frame, index) =>
                                           ({

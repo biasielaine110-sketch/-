@@ -1359,7 +1359,7 @@ export default {
             linkedInputLabel: "Linked text (ready to send)",
             linkedMediaLabel: "Linked media",
             reorderHint: "Drag the handle to reorder references",
-            linkedVideoNote: "Attached {{count}} linked video frame(s) ({{titles}}) for understanding.",
+            linkedVideoNote: "Full clip could not be attached; densely sampled {{count}} frame(s) along the timeline ({{titles}}). For audio and continuous motion, use a smaller clip or direct API transport.",
             linkedVideoNativeNote: "Attached {{count}} linked video(s) as native video ({{titles}}). Analyze the full clip, not a single frame.",
             linkedVideoUnreadableNote: "Linked video(s) ({{titles}}) could not be read — the remote URL is expired/unreachable and no local copy is available. Regenerate or re-upload the video, then try again.",
             defaultMediaPrompt: "Please analyze the linked image or video content.",
