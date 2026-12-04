@@ -15,6 +15,7 @@ import { isMioraQueueBaseUrl, mediaUrlToDataUrl, runMioraGeneration } from "@/li
 import { withModelQuotaGuard } from "@/lib/model-quota-lockout";
 import { isMioraImageFamilyModel, isUnsupportedImageSizeError, resolveMioraImageSize } from "@/constant/image-size-presets";
 import { uploadTemporaryPublicImage, uploadTemporaryPublicImageFromDataUrl } from "@/lib/temp-public-image";
+import { isSiteTempMediaConfiguredError, uploadSiteTempMedia } from "@/lib/site-temp-media";
 import { fetchRemoteImageBlob, imageToDataUrl } from "@/services/image-storage";
 import {
     buildJusuanhubImageRequestBody,
@@ -112,8 +113,8 @@ export async function resolveInlineChatVideoDataUrl(url: string, signal?: AbortS
 /**
  * 对话附件：优先完整视频。
  * 1) 小文件 → data:video 内联（模型直接吃字节，反推最稳）
- * 2) 大文件 / 内联失败 → 公网 https（含临时图床），让模型拉整段
- * 3) 都失败 → 空串，由调用方抽帧兜底
+ * 2) 大文件 / 内联失败 → **本站临时托管**公网 https（toapis / hfsy 常拉不到 tmpfiles）
+ * 3) 都失败 → 空串，由调用方抽帧兜底（绝不把 tmpfiles 等脆弱外链硬塞给模型）
  */
 export async function resolveChatVideoAttachmentUrl(url: string, signal?: AbortSignal): Promise<string> {
     const value = String(url || "").trim();
@@ -122,20 +123,69 @@ export async function resolveChatVideoAttachmentUrl(url: string, signal?: AbortS
     const proxySafeInline = await resolveInlineChatVideoDataUrl(value, signal, { maxBytes: MAX_PROXY_SAFE_INLINE_VIDEO_BYTES });
     if (proxySafeInline) return proxySafeInline;
 
-    // 已是公网直链（非同源代理）：原样交给模型拉取完整文件。
+    // 已是稳定公网直链：原样交给模型。脆弱临时图床则尽量换成本站托管。
     if (/^https?:\/\//i.test(value) && !/\/api\/proxy\?/i.test(value)) {
-        return value;
+        if (!isFragilePublicMediaHost(value)) return value;
+        try {
+            const rehosted = await rehostVideoToSiteTemp(value, signal);
+            if (rehosted) return rehosted;
+        } catch (error) {
+            if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+        }
+        // 脆弱外链且本站托管失败 → 空串，让对话改抽帧，避免模型回「无法访问 tmpfiles」。
+        return "";
     }
 
     try {
         const publicUrl = await resolvePublicChatVideoUrl(value, signal);
-        if (publicUrl) return publicUrl;
+        if (publicUrl) {
+            if (!isFragilePublicMediaHost(publicUrl)) return publicUrl;
+            // resolvePublicChatVideoUrl 已优先本站；若仍落到脆弱主机，同样不硬塞。
+            return "";
+        }
     } catch (error) {
         if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
     }
 
     // 直连上游、代理体积极限不适用时：再试更大的内联。
     return resolveInlineChatVideoDataUrl(value, signal, { maxBytes: MAX_INLINE_CHAT_VIDEO_BYTES });
+}
+
+/** tmpfiles / uguu 一类：国内中转（toapis）机房经常拉不到，模型会回「无法访问外部链接」。 */
+function isFragilePublicMediaHost(url: string) {
+    return /tmpfiles\.org|uguu\.se|\bx0\.at\b|catbox\.moe|litterbox\.catbox|0x0\.st|freeimage\.host|\biili\.io\b/i.test(String(url || ""));
+}
+
+async function rehostVideoToSiteTemp(url: string, signal?: AbortSignal): Promise<string> {
+    const value = String(url || "").trim();
+    if (!value) return "";
+    const candidates = value.startsWith("blob:") || value.startsWith("data:")
+        ? [value]
+        : [...new Set([value, forceProxyMediaUrl(value), proxyMediaUrl(value)].filter(Boolean))];
+    let blob: Blob | null = null;
+    for (const candidate of candidates) {
+        try {
+            const response = await fetch(candidate, { signal });
+            if (!response.ok) continue;
+            const next = await response.blob();
+            if (next.size) {
+                blob = next;
+                break;
+            }
+        } catch (error) {
+            if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+        }
+    }
+    if (!blob?.size) return "";
+    const filename = guessVideoFilename(blob.type || "", value);
+    try {
+        const hosted = await uploadSiteTempMedia(blob, filename, signal);
+        return String(hosted.url || "").trim();
+    } catch (error) {
+        if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+        if (isSiteTempMediaConfiguredError(error)) return "";
+        throw error;
+    }
 }
 
 function dataUrlByteSize(dataUrl: string) {
@@ -145,18 +195,33 @@ function dataUrlByteSize(dataUrl: string) {
     return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
-/** 把本地 blob:/data:video 视频变成模型可拉的公开 https URL；已经是 http(s) 则原样返回。 */
+/**
+ * 把本地 blob:/data:video 视频变成模型可拉的公开 https URL。
+ * **优先本站 `/api/temp-media`**（toapis 能拉到自家域名，却经常拉不到 tmpfiles）；
+ * 本站不可用时再退回临时图床。已经是稳定 http(s) 则原样返回。
+ */
 export async function resolvePublicChatVideoUrl(url: string, signal?: AbortSignal): Promise<string> {
     const value = String(url || "").trim();
     if (!value) return "";
-    if (/^https?:\/\//i.test(value)) return value;
+    if (/^https?:\/\//i.test(value)) {
+        if (!isFragilePublicMediaHost(value)) return value;
+        const rehosted = await rehostVideoToSiteTemp(value, signal);
+        return rehosted || value;
+    }
     if (!(value.startsWith("blob:") || value.startsWith("data:video") || value.startsWith("data:application/octet-stream"))) {
-        // file: / 其它协议：尝试当普通地址用；不行就空
         return /^https?:\/\//i.test(value) ? value : "";
     }
     const response = await fetch(value, { signal });
     const blob = await response.blob();
     const filename = guessVideoFilename(blob.type || "", value);
+    try {
+        const hosted = await uploadSiteTempMedia(blob, filename, signal);
+        const siteUrl = String(hosted.url || "").trim();
+        if (/^https?:\/\//i.test(siteUrl)) return siteUrl;
+    } catch (error) {
+        if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+        // 未配 KV 等：继续试临时图床（调用方若在 toapis 路径会再过滤脆弱主机）。
+    }
     return uploadTemporaryPublicImage(blob, filename, signal);
 }
 
@@ -3291,8 +3356,16 @@ async function toGeminiVideoPart(url: string, usePublicUrls = false): Promise<Ge
     const match = url.match(/^data:([^;,]+);base64,(.+)$/);
     if (match) {
         if (usePublicUrls) {
-            const publicUrl = await resolvePublicChatVideoUrl(url);
-            if (publicUrl) return { fileData: { fileUri: publicUrl, mimeType: match[1] || guessVideoMimeType(url) } };
+            // toapis / hfsy：优先本站临时链；临时图床（tmpfiles）它们经常拉不到。
+            // 本站也失败时改回 inlineData —— 视频比图片更常被接受，总好过塞一条死链。
+            try {
+                const publicUrl = await resolvePublicChatVideoUrl(url);
+                if (publicUrl && !isFragilePublicMediaHost(publicUrl)) {
+                    return { fileData: { fileUri: publicUrl, mimeType: match[1] || guessVideoMimeType(url) } };
+                }
+            } catch {
+                // fall through to inline
+            }
         }
         return { inlineData: { mimeType: match[1] || "video/mp4", data: match[2] } };
     }
@@ -3303,9 +3376,30 @@ async function toGeminiVideoPart(url: string, usePublicUrls = false): Promise<Ge
             const inlineMatch = inlineUrl.match(/^data:([^;,]+);base64,(.+)$/);
             if (inlineMatch) return { inlineData: { mimeType: inlineMatch[1] || "video/mp4", data: inlineMatch[2] } };
         }
-        const publicUrl = await resolvePublicChatVideoUrl(url);
-        if (!publicUrl) throw new Error(apiText("requestFailed"));
-        return { fileData: { fileUri: publicUrl, mimeType: guessVideoMimeType(publicUrl) } };
+        try {
+            const publicUrl = await resolvePublicChatVideoUrl(url);
+            if (publicUrl && !isFragilePublicMediaHost(publicUrl)) {
+                return { fileData: { fileUri: publicUrl, mimeType: guessVideoMimeType(publicUrl) } };
+            }
+        } catch {
+            // try inline below
+        }
+        const inlineUrl = await resolveInlineChatVideoDataUrl(url);
+        const inlineMatch = inlineUrl.match(/^data:([^;,]+);base64,(.+)$/);
+        if (inlineMatch) return { inlineData: { mimeType: inlineMatch[1] || "video/mp4", data: inlineMatch[2] } };
+        throw new Error(apiText("requestFailed"));
+    }
+    // 已是 https：脆弱主机（tmpfiles 等）先换本站；换不成再 inline；再不行才原样（非脆弱主机）。
+    if (usePublicUrls && isFragilePublicMediaHost(url)) {
+        try {
+            const rehosted = await rehostVideoToSiteTemp(url);
+            if (rehosted) return { fileData: { fileUri: rehosted, mimeType: guessVideoMimeType(rehosted) } };
+        } catch {
+            // fall through
+        }
+        const inlineUrl = await resolveInlineChatVideoDataUrl(url);
+        const inlineMatch = inlineUrl.match(/^data:([^;,]+);base64,(.+)$/);
+        if (inlineMatch) return { inlineData: { mimeType: inlineMatch[1] || "video/mp4", data: inlineMatch[2] } };
     }
     return { fileData: { fileUri: url, mimeType: guessVideoMimeType(url) } };
 }
