@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Modal, Select, Tag } from "antd";
-import { CircleAlert, Clapperboard, Cpu, FileText, Images, Layers, Link2, Loader2, MapPinned, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
+import { BookOpen, CircleAlert, Clapperboard, Cpu, FileText, Images, Layers, Link2, Loader2, MapPinned, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, describeReverseVideoStages, normalizeReverseVideoTarget, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
+import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, describeReverseVideoStages, normalizeReverseVideoTarget, readReverseVideoNovelToScript, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
 import { DEFAULT_EPISODE_SECONDS, DEFAULT_EPISODE_SOURCE_TYPE, DEFAULT_NOVEL_CHARS_PER_EPISODE, EPISODE_DEFAULT_REQUIREMENT, EPISODE_SECONDS_MAX, EPISODE_SECONDS_MIN, EPISODE_SPLIT_SKILL_LABEL, NOVEL_CHARS_BASE_SECONDS, novelCharsForEpisodeSeconds, planNovelSplit, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, type EpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 import { asScriptSchemeId, SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
 import { SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
@@ -107,6 +107,8 @@ type CanvasReverseVideoNodeContentProps = {
              * `patchTarget` 还没落库 —— 同 `scriptScheme` / `chatModel` 那个坑。
              */
             stages?: ReverseVideoStages;
+            /** 01 / 02 / 03：反推写进文本后是否再跑「小说转剧本」（默认关）。 */
+            novelToScript?: boolean;
             /**
              * 04 的输入剧本。显式带过去同理：用户粘贴完就点 04，metadata 可能还没写进去。
              */
@@ -445,6 +447,18 @@ export function CanvasReverseVideoNodeContent({
         },
         [patchTarget, stages],
     );
+    /**
+     * 01 / 02 / 03「小说转剧本」中间步（用户 2026-12-05）：默认关。
+     * 勾上 → 反推写进文本节点后，用「15秒-小说转剧本分镜」再改写一遍，再进分镜 / 生图 / 生视频。
+     */
+    const novelToScript = useMemo(() => readReverseVideoNovelToScript(node.metadata), [node.metadata]);
+    const toggleNovelToScript = useCallback(
+        (checked: boolean) => {
+            // 默认关：勾选写 true；取消勾选把键丢掉（与 autoStages 全勾不落盘同口径）。
+            patchTarget({ novelToScript: checked ? true : undefined });
+        },
+        [patchTarget],
+    );
     /** 02 / 03 弹窗里那行「本次会执行：…」的文案（与真正传给执行器的是同一份级联结果）。 */
     const stagePlanLabel = useMemo(() => describeReverseVideoStages(stages), [stages]);
     /**
@@ -574,6 +588,8 @@ export function CanvasReverseVideoNodeContent({
                         chatModel: effectiveReverseModel || undefined,
                         // 三颗勾只对 02 / 03 / 04 有意义（01 只反推、不碰脚本生成器），01 不带。
                         stages: mode === 1 ? undefined : stages,
+                        // 01 / 02 / 03 共用「小说转剧本」中间步；04 自己在拆集里已经用同技能，不再套一层。
+                        ...(mode !== 4 ? { novelToScript } : {}),
                         ...(mode === 4 ? { script: extra?.script ?? scriptDraft, episodeSeconds: extra?.episodeSeconds ?? episodeSeconds, sourceType: extra?.sourceType ?? episodeSourceType, novelChars: extra?.novelChars ?? novelChars } : {}),
                     },
                     (text) => patchRun({ status: "running", mode, stage: text, at: Date.now() }),
@@ -596,7 +612,7 @@ export function CanvasReverseVideoNodeContent({
                 message.error(detail);
             }
         },
-        [attached, effectiveReverseModel, effectiveStyleTemplateId, episodeSeconds, episodeSourceType, message, node.id, novelChars, onRun, patchRun, scriptDraft, skillOption.id, stages, target.scriptScheme, target.shotsPerClip],
+        [attached, effectiveReverseModel, effectiveStyleTemplateId, episodeSeconds, episodeSourceType, message, node.id, novelChars, novelToScript, onRun, patchRun, scriptDraft, skillOption.id, stages, target.scriptScheme, target.shotsPerClip],
     );
 
     const handleCommand = useCallback(
@@ -1044,7 +1060,24 @@ export function CanvasReverseVideoNodeContent({
                 {/* ⑥ 四条命令
                     上面那行小字是 02 / 03 / 04 的**自动执行计划**（用户 2026-11-17 的三颗勾）：
                     不点开弹窗也能一眼看到「这次会跑到哪一步」，取消勾选后这里立刻跟着变。 */}
-                <div className="px-1 text-[10px] leading-relaxed opacity-45">02 / 03 / 04 之后自动执行：{stagePlanLabel}（点命令时可在弹窗里取消勾选；取消上游会自动取消下游）</div>
+                <div className="px-1 text-[10px] leading-relaxed opacity-45">
+                    01 / 02 / 03{novelToScript ? "：反推后先「小说转剧本」→ " : "："}
+                    02 / 03 / 04 之后自动执行：{stagePlanLabel}
+                    （点命令时可在弹窗里取消勾选；取消上游会自动取消下游）
+                </div>
+                {/* 小说转剧本（用户 2026-12-05）：默认关；勾选后 01/02/03 反推出文本再跑文本节点同款命令。 */}
+                <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>
+                    <Checkbox checked={novelToScript} onChange={(event) => toggleNovelToScript(event.target.checked)} title={`勾选后，01 / 02 / 03 反推出的剧本会先用「${EPISODE_SPLIT_SKILL_LABEL}」技能改写（与文本节点「小说转剧本」按钮相同），再进入分镜 / 生图 / 生视频；不勾则跳过`}>
+                        <span className="inline-flex items-center gap-1 text-xs">
+                            <BookOpen size={12} className="shrink-0 opacity-70" />
+                            小说转剧本
+                            <span className="opacity-45">（01 / 02 / 03 · 默认关）</span>
+                        </span>
+                    </Checkbox>
+                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">
+                        勾选后：反推写进文本节点 → 调用「{EPISODE_SPLIT_SKILL_LABEL}」改写并写回该文本 → 再按上面的自动执行计划继续。不勾选则跳过改写，直接进后续步骤。
+                    </div>
+                </div>
                 <div className="flex flex-col gap-1.5">
                     {VIDEO_REVERSE_MODES.map((item) => {
                         const Icon = MODE_ICON[item.mode];
@@ -1364,6 +1397,19 @@ export function CanvasReverseVideoNodeContent({
                         </div>
                         <div className="text-[11px] leading-relaxed opacity-50">取消「生成分镜」→ 生图与生视频一起取消；取消「一键生图」→ 生视频一起取消。取消的那一步在脚本生成器里不会执行（节点照建、剧本照写，之后随时可以在脚本节点上手动点）。</div>
                     </div>
+                    {requirementMode === 1 || requirementMode === 2 || requirementMode === 3 ? (
+                        <div className="flex flex-col gap-1 rounded-md px-2 py-1.5" style={{ border: `1px solid ${theme.node.stroke}` }}>
+                            <Checkbox checked={novelToScript} onChange={(event) => toggleNovelToScript(event.target.checked)}>
+                                <span className="inline-flex items-center gap-1 text-xs">
+                                    <BookOpen size={12} className="shrink-0 opacity-70" />
+                                    小说转剧本（反推后 · 默认关）
+                                </span>
+                            </Checkbox>
+                            <div className="text-[11px] leading-relaxed opacity-50">
+                                勾选后会在反推写进文本节点之后，先用「{EPISODE_SPLIT_SKILL_LABEL}」改写（与文本节点按钮相同），再{requirementMode === 1 ? "结束（01 只出文案）" : `按「${stagePlanLabel}」继续`}。
+                            </div>
+                        </div>
+                    ) : null}
                     {requirementMode === 4 ? (
                         <div className="text-[11px] leading-relaxed opacity-50">
                             {stages.script || stages.image || stages.video

@@ -252,6 +252,13 @@ export type CanvasReverseVideoTarget = {
      * 缺省即跟随每集秒数自动换算（`novelCharsForEpisodeSeconds` 唯一换算点）。
      */
     episodeNovelChars?: string;
+    /**
+     * 01 / 02 / 03：反推出剧本写进文本节点后，是否再跑一遍「15秒-小说转剧本分镜」
+     * （与文本节点上的「小说转剧本」按钮同命令），再进入生成分镜 / 生图 / 生视频。
+     *
+     * **默认关**；只在勾选时写 `true`（缺省不落盘 = 跳过这一步）。
+     */
+    novelToScript?: boolean;
 };
 
 /**

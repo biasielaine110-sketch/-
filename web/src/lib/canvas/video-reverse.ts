@@ -381,7 +381,17 @@ export function normalizeReverseVideoTarget(raw: Partial<CanvasReverseVideoTarge
      */
     const novelChars = Number(String(source.episodeNovelChars ?? "").trim());
     if (Number.isFinite(novelChars) && novelChars > 0) target.episodeNovelChars = String(Math.round(novelChars));
+    /**
+     * 01 / 02 / 03「小说转剧本」中间步：默认关，只在勾选时落 `true`
+     * （与 autoStages 同口径 —— 缺省不写盘，以后改默认对老节点仍生效）。
+     */
+    if (source.novelToScript === true) target.novelToScript = true;
     return target;
+}
+
+/** 读「反推后是否再跑小说转剧本」：缺省 / 脏值 → false（跳过）。 */
+export function readReverseVideoNovelToScript(metadata: { reverseVideoTarget?: Partial<CanvasReverseVideoTarget> | null } | null | undefined): boolean {
+    return metadata?.reverseVideoTarget?.novelToScript === true;
 }
 
 /** 读 metadata 上的目标参数，永远给出一个「秒数有值、其它可能为空」的对象（UI 直接拿去渲染）。 */

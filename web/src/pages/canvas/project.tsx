@@ -202,7 +202,7 @@ import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
 import { collectH3OptimizeTargets, collectScheme04FormatTargets, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
-import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
+import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
@@ -8250,31 +8250,33 @@ function AtelierCanvasPage() {
     );
 
     /**
-     * 文本节点「小说转剧本」：调用 AI 对话技能「15秒-小说转剧本分镜」，
-     * 把当前正文改写成剧本，落到右侧新文本节点（对话节点保留过程）。
+     * 「15秒-小说转剧本分镜」共用执行体：建带技能的对话 → 改写 → 可选写回指定文本节点 / 新建文本节点。
+     * 文本节点按钮与反推 01/02/03「小说转剧本」勾选共用这一份，避免两套提示词 / 技能口径。
      */
-    const convertNovelToScriptFromTextNode = useCallback(
-        async (node: CanvasNodeData) => {
-            const sourceNode = nodesRef.current.find((item) => item.id === node.id);
-            if (!sourceNode) return;
-            const scriptText = (sourceNode.metadata?.content || sourceNode.metadata?.prompt || "").trim();
-            if (!scriptText) {
-                message.warning(t("canvas.node.novelToScriptEmpty"));
-                return;
-            }
+    const runNovelToScriptSkill = useCallback(
+        async (params: {
+            scriptText: string;
+            anchorNode: CanvasNodeData;
+            chatModel?: string;
+            /** 写回已有文本节点（反推链路）；不传 = 右侧新建一份（节点按钮）。 */
+            writeToTextNodeId?: string;
+            resultTitle?: string;
+            quiet?: boolean;
+        }): Promise<{ ok: true; body: string; chatNodeId: string; textNodeId: string } | { ok: false; error: string }> => {
+            const scriptText = params.scriptText.trim();
+            if (!scriptText) return { ok: false, error: t("canvas.node.novelToScriptEmpty") };
             const splitSkill = pickVideoReverseSkill(listChatSkills(), EPISODE_SPLIT_SKILL_HINTS);
-            if (!splitSkill) {
-                message.error(t("canvas.node.novelToScriptNoSkill", { skill: EPISODE_SPLIT_SKILL_LABEL }));
-                return;
-            }
+            if (!splitSkill) return { ok: false, error: t("canvas.node.novelToScriptNoSkill", { skill: EPISODE_SPLIT_SKILL_LABEL }) };
+
             const chatSpec = getNodeSpec(CanvasNodeType.Chat);
             const textSpec = getNodeSpec(CanvasNodeType.Text);
-            const chatModel = resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
+            const chatModel =
+                (params.chatModel || "").trim() || resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
             const chatNode = createCanvasNode(
                 CanvasNodeType.Chat,
                 {
-                    x: sourceNode.position.x + sourceNode.width + 96 + chatSpec.width / 2,
-                    y: sourceNode.position.y + sourceNode.height / 2,
+                    x: params.anchorNode.position.x + params.anchorNode.width + 96 + chatSpec.width / 2,
+                    y: params.anchorNode.position.y + params.anchorNode.height / 2,
                 },
                 {
                     status: NODE_STATUS_IDLE,
@@ -8286,16 +8288,12 @@ function AtelierCanvasPage() {
                     chatSkillIds: [splitSkill.id],
                 },
             );
-            const linkToChat = { id: nanoid(), fromNodeId: sourceNode.id, toNodeId: chatNode.id };
+            const linkToChat = { id: nanoid(), fromNodeId: params.anchorNode.id, toNodeId: chatNode.id };
             nodesRef.current = [...nodesRef.current, chatNode];
             connectionsRef.current = [...connectionsRef.current, linkToChat];
             setNodes(nodesRef.current);
             setConnections(connectionsRef.current);
-            setSelectedNodeIds(new Set([chatNode.id]));
-            setSelectedConnectionId(null);
-            setDialogNodeId(null);
 
-            const hide = message.loading(t("canvas.node.novelToScriptRunning", { skill: splitSkill.name || EPISODE_SPLIT_SKILL_LABEL }), 0);
             try {
                 let body = (
                     await sendChatMessage(
@@ -8313,7 +8311,28 @@ function AtelierCanvasPage() {
                     const rewritten = (await sendChatMessage(chatNode.id, VIDEO_REVERSE_REWRITE_PROMPT, { text: true, image: false })).trim();
                     if (rewritten) body = rewritten;
                 }
-                if (!body) throw new Error("empty");
+                if (!body) return { ok: false, error: "empty" };
+
+                if (params.writeToTextNodeId) {
+                    const patch = buildTextNodeBodyPatch(body);
+                    const writeId = params.writeToTextNodeId;
+                    const apply = (item: CanvasNodeData): CanvasNodeData =>
+                        item.id === writeId
+                            ? {
+                                  ...item,
+                                  title: params.resultTitle || item.title,
+                                  metadata: { ...item.metadata, ...patch, status: NODE_STATUS_SUCCESS },
+                              }
+                            : item;
+                    nodesRef.current = nodesRef.current.map(apply);
+                    setNodes((prev) => prev.map(apply));
+                    const linkChatToText = { id: nanoid(), fromNodeId: chatNode.id, toNodeId: writeId };
+                    if (!connectionsRef.current.some((conn) => conn.fromNodeId === chatNode.id && conn.toNodeId === writeId)) {
+                        connectionsRef.current = [...connectionsRef.current, linkChatToText];
+                        setConnections(connectionsRef.current);
+                    }
+                    return { ok: true, body, chatNodeId: chatNode.id, textNodeId: writeId };
+                }
 
                 const resultNode = {
                     ...createCanvasNode(
@@ -8323,11 +8342,11 @@ function AtelierCanvasPage() {
                             y: chatNode.position.y,
                         },
                         {
-                            content: body,
+                            ...buildTextNodeBodyPatch(body),
                             status: NODE_STATUS_SUCCESS,
                         },
                     ),
-                    title: `${sourceNode.title || t("canvas.node.novelToScript")} · 剧本`,
+                    title: params.resultTitle || `${params.anchorNode.title || t("canvas.node.novelToScript")} · 剧本`,
                 };
                 const linkToText = { id: nanoid(), fromNodeId: chatNode.id, toNodeId: resultNode.id };
                 nodesRef.current = [...nodesRef.current, resultNode];
@@ -8335,14 +8354,44 @@ function AtelierCanvasPage() {
                 setNodes(nodesRef.current);
                 setConnections(connectionsRef.current);
                 setSelectedNodeIds(new Set([resultNode.id]));
-                message.success(t("canvas.node.novelToScriptDone"));
+                return { ok: true, body, chatNodeId: chatNode.id, textNodeId: resultNode.id };
             } catch (error) {
-                message.error(t("canvas.node.novelToScriptFailed", { error: error instanceof Error ? error.message : String(error) }));
+                return { ok: false, error: error instanceof Error ? error.message : String(error) };
+            }
+        },
+        [effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.textModel, sendChatMessage, t],
+    );
+
+    /**
+     * 文本节点「小说转剧本」按钮：调用技能后在右侧新建剧本文本节点。
+     */
+    const convertNovelToScriptFromTextNode = useCallback(
+        async (node: CanvasNodeData) => {
+            const sourceNode = nodesRef.current.find((item) => item.id === node.id);
+            if (!sourceNode) return;
+            const scriptText = (sourceNode.metadata?.content || sourceNode.metadata?.prompt || "").trim();
+            if (!scriptText) {
+                message.warning(t("canvas.node.novelToScriptEmpty"));
+                return;
+            }
+            setDialogNodeId(null);
+            const hide = message.loading(t("canvas.node.novelToScriptRunning", { skill: EPISODE_SPLIT_SKILL_LABEL }), 0);
+            try {
+                const outcome = await runNovelToScriptSkill({
+                    scriptText,
+                    anchorNode: sourceNode,
+                    resultTitle: `${sourceNode.title || t("canvas.node.novelToScript")} · 剧本`,
+                });
+                if (!outcome.ok) {
+                    message.error(t("canvas.node.novelToScriptFailed", { error: outcome.error }));
+                    return;
+                }
+                message.success(t("canvas.node.novelToScriptDone"));
             } finally {
                 hide();
             }
         },
-        [effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.textModel, message, sendChatMessage, t],
+        [message, runNovelToScriptSkill, t],
     );
 
     const insertAssistantImage = useCallback(
@@ -13092,6 +13141,11 @@ function AtelierCanvasPage() {
                 chatModel?: string;
                 /** 02 / 03 自动接着跑哪三步（用户 2026-11-17，默认全勾；级联见 `cascadeReverseVideoStages`） */
                 stages?: Partial<ReverseVideoStages> | null;
+                /**
+                 * 反推出剧本后是否再跑「小说转剧本」（与文本节点按钮同技能）。
+                 * 显式带过来：弹窗刚勾完 metadata 可能还没落库。
+                 */
+                novelToScript?: boolean;
             },
             report: (stage: string) => void = () => undefined,
         ): Promise<VideoReverseResult> => {
@@ -13138,6 +13192,8 @@ function AtelierCanvasPage() {
              * 01 不碰它（01 只反推，不建脚本节点）。
              */
             const stages = cascadeReverseVideoStages(input.stages ?? target.autoStages);
+            /** 反推写进文本节点后，是否再跑「15秒-小说转剧本分镜」（默认关）。 */
+            const novelToScript = input.novelToScript === true || (input.novelToScript == null && readReverseVideoNovelToScript(reverseNode?.metadata));
             /**
              * 反推技能（用户 2026-11-12 第 02 条：节点可切换「视频反推-分镜提示词」/「SS视频反推」）。
              *
@@ -13306,6 +13362,32 @@ function AtelierCanvasPage() {
             pushNodes([textNode]);
 
             /**
+             * 可选中间步（用户 2026-12-05）：勾选「小说转剧本」→ 对刚写出的文本节点执行与按钮同款命令
+             * （技能「15秒-小说转剧本分镜」），**写回同一文本节点**，再进后续分镜 / 生图 / 生视频。
+             * 不勾 = 跳过，正文原样进脚本生成器。
+             */
+            if (novelToScript) {
+                report(`小说转剧本（技能「${EPISODE_SPLIT_SKILL_LABEL}」）…`);
+                const converted = await runNovelToScriptSkill({
+                    scriptText: body,
+                    anchorNode: textNode,
+                    chatModel,
+                    writeToTextNodeId: textNode.id,
+                    resultTitle: `${textNode.title} · 剧本`,
+                    quiet: true,
+                });
+                if (!converted.ok) {
+                    return {
+                        ok: false,
+                        error: `小说转剧本失败：${converted.error}（技能「${EPISODE_SPLIT_SKILL_LABEL}」是否已安装、文本模型是否可用）`,
+                        chatNodeId: chatNode.id,
+                        textNodeId: textNode.id,
+                    };
+                }
+                body = converted.body;
+            }
+
+            /**
              * 01 到此为止；**02 与 03 的执行流程完全相同**（用户 2026-11-12 第 04 条：
              * 「02 跟 03 除了输出的剧本内容不一样，其他执行和约束完全一样」）。
              *
@@ -13398,7 +13480,7 @@ function AtelierCanvasPage() {
             await handleOneClickVideo(scriptNode.id, { referenceAssets, stages });
             return { ok: true, chatNodeId: chatNode.id, textNodeId: textNode.id, scriptNodeId: scriptNode.id };
         },
-        [chatSkillPacks, effectiveConfig.imageModel, effectiveConfig.textModel, effectiveConfig.textPrompts, handleOneClickVideo, resolveModelForCapability, reverseVideoModel, sendChatMessage, stampReverseVideoLinkedScripts],
+        [chatSkillPacks, effectiveConfig.imageModel, effectiveConfig.textModel, effectiveConfig.textPrompts, handleOneClickVideo, resolveModelForCapability, reverseVideoModel, runNovelToScriptSkill, sendChatMessage, stampReverseVideoLinkedScripts],
     );
 
     /**
