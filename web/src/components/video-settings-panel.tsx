@@ -40,6 +40,14 @@ import {
     aicostSeedance25SecondOptions,
     aicostSeedance25SecondsMax,
     aicostSeedance25VideoSpec,
+    isXingqiaoCatalogVideoModel,
+    isXingqiaoVideoHost,
+    xingqiaoCatalogDurationValue,
+    xingqiaoCatalogRatioValue,
+    xingqiaoCatalogResolutionValue,
+    xingqiaoCatalogSecondOptions,
+    xingqiaoCatalogSecondsMax,
+    xingqiaoCatalogVideoSpec,
     apipathCatalogDurationValue,
     apipathCatalogRatioValue,
     apipathCatalogResolutionValue,
@@ -282,6 +290,8 @@ export type VideoSettingFlags = {
     scenoraCatalog: boolean;
     /** aicost.me Seedance2.5（seedance2.5-af-720p / seedance2.5-mm-720p）：JSON /v1/videos + 多模态参考。 */
     aicostSeedance25: boolean;
+    /** 星桥目录视频（KL-magi-2-1080p-2 / seedance2.0-fast-oy-720p / seedance2.5-ip-720p）。 */
+    xingqiaoCatalog: boolean;
     singularityRh: boolean;
     singularityLightRh: boolean;
     hdDynamicRh: boolean;
@@ -327,8 +337,25 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !scenoraCatalog &&
         isAicostJsonVideoHost(requestConfig.baseUrl) &&
         isAicostSeedance25VideoModel(model);
+    /** 星桥目录：KL-magi / seedance2.0-oy / seedance2.5-ip，时长与参考上限按型号白名单。 */
+    const xingqiaoCatalog =
+        !h3Comfy &&
+        !jusuanhubH3 &&
+        !apipathH3 &&
+        !apipathCatalog &&
+        !scenoraCatalog &&
+        !aicostSeedance25 &&
+        isXingqiaoVideoHost(requestConfig.baseUrl || "") &&
+        isXingqiaoCatalogVideoModel(model);
     const relayH3 =
-        !h3Comfy && !jusuanhubH3 && !apipathH3 && !apipathCatalog && !scenoraCatalog && !aicostSeedance25 && isRelayMiniMaxH3Video(requestConfig, model);
+        !h3Comfy &&
+        !jusuanhubH3 &&
+        !apipathH3 &&
+        !apipathCatalog &&
+        !scenoraCatalog &&
+        !aicostSeedance25 &&
+        !xingqiaoCatalog &&
+        isRelayMiniMaxH3Video(requestConfig, model);
     const singularityRh = !h3Comfy && isMinimaxH3SingularityWorkflowId(model);
     /** Singularity 形轻量 AI App（211575… MiniMax H3生成视频）。 */
     const singularityLightRh = !h3Comfy && isMinimaxH3SingularityLightAiAppId(model);
@@ -349,7 +376,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
     const wenxiLoraRh = !h3Comfy && isMinimaxH3WenxiLowWorkflowId(model);
     const nativeComfy = shouldUseNativeComfyUi(requestConfig.baseUrl, model, resolveModelScript(config, model));
     const nativeFamily: NativeVideoFamily = nativeComfy && !h3Comfy ? detectNativeVideoFamily(config) : "other";
-    return { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, aicostSeedance25, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily };
+    return { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, aicostSeedance25, xingqiaoCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily };
 }
 
 /** 某一族的可选清晰度档位（AutoDL H3 单列，它的值是 workflow 自己的枚举）。 */
@@ -377,6 +404,14 @@ export function resolutionChoicesForFlags(flags: VideoSettingFlags, model = ""):
     // aicost Seedance2.5：AF/MM 固定 720p，面板只露会提交的那一档。
     if (flags.aicostSeedance25) {
         const resolutions = aicostSeedance25VideoSpec(model)?.resolutions || ["720p"];
+        return resolutions.map((value) => ({
+            value,
+            label: /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value,
+        }));
+    }
+    // 星桥目录：分辨率写死在型号名（720p / 1080p）。
+    if (flags.xingqiaoCatalog) {
+        const resolutions = xingqiaoCatalogVideoSpec(model)?.resolutions || ["720p"];
         return resolutions.map((value) => ({
             value,
             label: /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value,
@@ -440,6 +475,13 @@ export function sizeChoicesForFlags(flags: VideoSettingFlags, model = ""): Video
             return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
         });
     }
+    if (flags.xingqiaoCatalog) {
+        const ratios = xingqiaoCatalogVideoSpec(model)?.ratios || [];
+        return ratios.map((value) => {
+            const meta = APIPATH_CATALOG_SIZE_META[value] || { labelKey: "landscape", width: 1280, height: 720 };
+            return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
+        });
+    }
     if (flags.nativeComfy && !flags.h3Comfy) return sizeOptionsForFamily(flags.nativeFamily);
     return sizeOptions;
 }
@@ -468,6 +510,7 @@ export function secondsChoicesForFlags(flags: VideoSettingFlags, model = ""): nu
     if (flags.apipathCatalog) return apipathCatalogSecondOptions(model);
     if (flags.scenoraCatalog) return scenoraCatalogSecondOptions(model);
     if (flags.aicostSeedance25) return aicostSeedance25SecondOptions(model);
+    if (flags.xingqiaoCatalog) return xingqiaoCatalogSecondOptions(model);
     if (flags.fisherRh || flags.fisherLightRh) return fisherSecondOptions;
     if (flags.singularityLightRh) return singularitySecondOptions;
     if (flags.wenxiRh) return wenxiSecondOptions;
@@ -484,6 +527,7 @@ export function secondsMaxForFlags(flags: VideoSettingFlags, model = ""): number
     if (flags.apipathCatalog) return apipathCatalogSecondsMax(model);
     if (flags.scenoraCatalog) return scenoraCatalogSecondsMax(model);
     if (flags.aicostSeedance25) return aicostSeedance25SecondsMax(model);
+    if (flags.xingqiaoCatalog) return xingqiaoCatalogSecondsMax(model);
     // 默认档位现在顶到 30s（2026-11-14），自定义输入的上限必须跟着放开，否则点得了 30s 却填不了 30。
     return 30;
 }
@@ -550,8 +594,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const model = config.model || config.videoModel || "";
     // 族判定统一走 `resolveVideoSettingFlags`（与右键批量设置共用，见文件上半部分）。
     const flags = useMemo(() => resolveVideoSettingFlags(config), [config]);
-    const { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, aicostSeedance25, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily } = flags;
-    const catalogStylePanel = apipathCatalog || scenoraCatalog || aicostSeedance25;
+    const { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, aicostSeedance25, xingqiaoCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily } = flags;
+    const catalogStylePanel = apipathCatalog || scenoraCatalog || aicostSeedance25 || xingqiaoCatalog;
     const fisherMode = normalizeFisherPipelineMode(config.videoFisherMode);
     const fisherLoraStrength = normalizeFisherLoraStrength(config.videoFisherLoraStrength);
     /** 「提交视觉风格字段」：只有显式 `on` 才算打开（默认 off = 整行不发，见 `H3_SCAFFOLD_STYLE_LABELS`）。 */
@@ -629,7 +673,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
           ? String(apipathCatalogDurationValue(model, config.videoSeconds || "5"))
           : aicostSeedance25
             ? String(aicostSeedance25DurationValue(model, config.videoSeconds || "5"))
-            : config.videoSeconds || "6";
+            : xingqiaoCatalog
+              ? String(xingqiaoCatalogDurationValue(model, config.videoSeconds || "5"))
+              : config.videoSeconds || "6";
     // H3 ComfyUI 系只收横/竖：`auto` 与 1:1 之类也在提交时被收敛，面板就按收敛后的值显示，
     // 免得出现「一个 pill 都不亮、实际却按 16:9 出片」。
     // 通联 apipath H3 同理：老配置里的 9:16 / 1:1 在 15S / 30S 上会被收成 16:9，按收敛值显示。
@@ -641,9 +687,11 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
             ? apipathCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
             : aicostSeedance25
               ? aicostSeedance25RatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
-              : fisherComfyH3
-                ? normalizeWorkFisherH3ComfyuiRatio(config.size)
-                : normalizeVideoSizeValue(config.size);
+              : xingqiaoCatalog
+                ? xingqiaoCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
+                : fisherComfyH3
+                  ? normalizeWorkFisherH3ComfyuiRatio(config.size)
+                  : normalizeVideoSizeValue(config.size);
     const dimensions = readSizeDimensions(size);
     // 聚算 Hub 只有 544p / 768p：老配置里的 480/720/1080/2k 都要收敛，否则两个 pill 都不亮。
     // H3 ComfyUI 系同理：老配置里的 720/1080 要收敛到七档白名单，否则一个 pill 都不亮、提交还会 400。
@@ -656,11 +704,13 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
             ? apipathCatalogResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
             : aicostSeedance25
               ? aicostSeedance25ResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
-              : jusuanhubH3
-                ? normalizeJusuanhubVideoQuality(config.vquality)
-                : fisherComfyH3
-                  ? normalizeWorkFisherResolution(config.vquality, model)
-                  : normalizeVideoResolutionValue(config.vquality);
+              : xingqiaoCatalog
+                ? xingqiaoCatalogResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
+                : jusuanhubH3
+                  ? normalizeJusuanhubVideoQuality(config.vquality)
+                  : fisherComfyH3
+                    ? normalizeWorkFisherResolution(config.vquality, model)
+                    : normalizeVideoResolutionValue(config.vquality);
     const steps = config.videoSteps || "40";
     const refImageSize = (config.videoRefImageSize || "max") === "max" ? "max" : "match";
     const samplerName = config.videoSamplerName || "dpmpp_2m";
@@ -936,13 +986,15 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                           ? String(apipathCatalogDurationValue(model, value))
                                           : aicostSeedance25
                                             ? String(aicostSeedance25DurationValue(model, value))
-                                            : fisherRh || fisherLightRh
-                                              ? String(Math.min(12, Math.max(2, Number(value) || 2)))
-                                              : singularityLightRh
-                                                ? String(Math.min(30, Math.max(2, Number(value) || 2)))
-                                                : wenxiRh
-                                                  ? String(Math.min(15, Math.max(2, Number(value) || 2)))
-                                                  : value,
+                                            : xingqiaoCatalog
+                                              ? String(xingqiaoCatalogDurationValue(model, value))
+                                              : fisherRh || fisherLightRh
+                                                ? String(Math.min(12, Math.max(2, Number(value) || 2)))
+                                                : singularityLightRh
+                                                  ? String(Math.min(30, Math.max(2, Number(value) || 2)))
+                                                  : wenxiRh
+                                                    ? String(Math.min(15, Math.max(2, Number(value) || 2)))
+                                                    : value,
                                 )
                             }
                         />
@@ -1070,6 +1122,10 @@ export function videoSettingsSummary(config: AiConfig) {
     // aicost.me Seedance2.5：按型号白名单写摘要（AF/MM 固定 720p、时长夹到 4–30 / 5–30）。
     if (isAicostJsonVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isAicostSeedance25VideoModel(model)) {
         return `${aicostSeedance25ResolutionValue(model, config.vquality)} · ${videoSizeLabel(aicostSeedance25RatioValue(model, config.size))} · ${aicostSeedance25DurationValue(model, config.videoSeconds)}s`;
+    }
+    // 星桥目录：按型号白名单写摘要（oy 4–15、ip/magi 4–30）。
+    if (isXingqiaoVideoHost(resolveModelRequestConfig(config, model).baseUrl || "") && isXingqiaoCatalogVideoModel(model)) {
+        return `${xingqiaoCatalogResolutionValue(model, config.vquality)} · ${videoSizeLabel(xingqiaoCatalogRatioValue(model, config.size))} · ${xingqiaoCatalogDurationValue(model, config.videoSeconds)}s`;
     }
     // 聚算 Hub 只有 544p / 768p 两档，摘要必须按「实际会被提交的档位」写。
     if (isJusuanhubMediaBaseUrl(resolveModelRequestConfig(config, model).baseUrl)) {

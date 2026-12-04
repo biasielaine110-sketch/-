@@ -739,6 +739,13 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createSeedanceH3ComfyuiVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
+    // 星桥目录模型（KL-magi / seedance2.0-fast-oy / seedance2.5-ip）：JSON `/v1/videos` +
+    // `images`/`videos`/`audios` 字符串数组，时长/画幅/分辨率按型号白名单；落到 OpenAI multipart
+    // 会被 Go 端 bool 反序列化炸掉，且 Seedance 2.5 会被通用路径误夹到 4–15 秒。
+    if (isXingqiaoVideoHost(requestConfig.baseUrl || "") && isXingqiaoCatalogVideoModel(selectedModel)) {
+        assertVideoConfig(requestConfig, requestConfig.model);
+        return createJsonReferenceVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     // 星桥（xingqiaoai.top）的 `minimaxh3`：`/v1/videos` 契约 —— 参考图走 JSON `images`（**字符串数组**，
     // URL 或 Data URL）或 multipart 重复 `input_reference` 文件；查询响应里**没有直链**，完成后
     // 必须下载 `/v1/videos/{id}/content`。落到下面的 relay-H3 形状参考图会被整包丢掉（`input_reference`
@@ -811,9 +818,11 @@ async function pollVideoGenerationTaskInner(config: AiConfig, task: VideoGenerat
     if (isSeedanceVideoHost(requestConfig.baseUrl) && isWorkFisherH3ComfyuiModel(task.model)) return pollMuseVideoTask(requestConfig, task, options);
     // APIMart muse 查的是 `/tasks/{id}`（`data.result.videos[0].url[0]`）。
     if (isApimartMuseVideoModel(task.model)) return pollApimartMuseVideoTask(requestConfig, task, options);
-    // 星桥 minimaxh3：查询响应只有状态字段（completed_at / created_at / id / model / object /
-    // progress / status），**视频直链不在响应里**，completed 后必须下载 `/videos/{id}/content`。
-    if (isXingqiaoH3Video(requestConfig, task.model)) return pollXingqiaoH3VideoTask(requestConfig, task, options);
+    // 星桥（H3 + 目录模型）：查询响应通常没有直链，completed 后必须下载 `/videos/{id}/content`
+    // （含 CORS 代理兜底）；别落到通用 poll 只试一次直连 content。
+    if (isXingqiaoVideoHost(requestConfig.baseUrl || "") && (isXingqiaoH3Video(requestConfig, task.model) || isXingqiaoCatalogVideoModel(task.model))) {
+        return pollXingqiaoH3VideoTask(requestConfig, task, options);
+    }
     return pollOpenAIVideoTask(requestConfig, task, options);
 }
 
@@ -2242,6 +2251,10 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     if (isAicostJsonVideoHost(config.baseUrl)) {
         return createJsonReferenceVideoTask(config, model, prompt, references, options);
     }
+    // 星桥目录模型：同上 JSON 契约（多模态 images/videos/audios），勿走 multipart。
+    if (isXingqiaoVideoHost(config.baseUrl) && isXingqiaoCatalogVideoModel(model)) {
+        return createJsonReferenceVideoTask(config, model, prompt, references, options);
+    }
 
     const ratio = normalizeVideoRatio(config.size);
     const seedance = isSeedanceVideoModel(model);
@@ -2429,30 +2442,19 @@ export function isAicostSeedance25VideoModel(model: string) {
 export function aicostSeedance25DurationValue(model: string, seconds: string) {
     const spec = aicostSeedance25VideoSpec(model);
     if (!spec) return Math.max(4, Math.min(15, Math.floor(Number(seconds) || 5)));
-    const raw = Math.floor(Number(seconds) || spec.durationFallback);
-    return Math.max(spec.durationMin, Math.min(spec.durationMax, raw));
+    return clampCatalogDuration(spec, seconds);
 }
 
 export function aicostSeedance25RatioValue(model: string, size: string) {
     const spec = aicostSeedance25VideoSpec(model);
-    if (!spec?.ratios?.length) return normalizeVideoRatio(size);
-    const raw = (size || "").trim();
-    if ((!raw || raw === "auto" || raw === "adaptive") && spec.ratios.includes("auto")) return "auto";
-    if (spec.ratios.includes(raw)) return raw;
-    const ratio = normalizeVideoRatio(raw);
-    if (spec.ratios.includes(ratio)) return ratio;
-    return spec.ratios.find((item) => item !== "auto") || spec.ratios[0];
+    if (!spec) return normalizeVideoRatio(size);
+    return pickCatalogRatio(spec, size);
 }
 
 export function aicostSeedance25ResolutionValue(model: string, quality: string) {
     const spec = aicostSeedance25VideoSpec(model);
-    if (!spec?.resolutions?.length) return resolutionFromModelName(model) || normalizeVideoResolution(quality);
-    if (spec.resolutions.length === 1) return spec.resolutions[0];
-    const fromName = resolutionFromModelName(model);
-    if (fromName && spec.resolutions.includes(fromName)) return fromName;
-    const normalized = normalizeVideoResolution(quality);
-    if (spec.resolutions.includes(normalized)) return normalized;
-    return spec.resolutions[0];
+    if (!spec) return resolutionFromModelName(model) || normalizeVideoResolution(quality);
+    return pickCatalogResolution(spec, model, quality);
 }
 
 export function aicostSeedance25SecondOptions(model: string) {
@@ -2477,10 +2479,19 @@ function resolutionFromModelName(model: string) {
 }
 
 /**
- * 纯函数：aicost.me / New API 系「JSON 视频」请求体。
+ * JSON 多模态视频白名单：aicost Seedance2.5 与星桥目录模型共用同一请求体形状
+ * （`seconds` 数字 + `aspect_ratio` + `resolution` + images/videos/audios）。
+ */
+function multimodalJsonVideoSpec(model: string): AicostSeedance25Spec | null {
+    return aicostSeedance25VideoSpec(model) || xingqiaoCatalogVideoSpec(model);
+}
+
+/**
+ * 纯函数：aicost.me / 星桥 / New API 系「JSON 视频」请求体。
  * 只发文档里有的字段，且 `seconds` 是**数字**——Go 端 `json.Unmarshal` 不会帮我们做
  * `"6"` → `6` 的转换，类型不对就是 400。
  */
+
 export function buildJsonVideoRequestBody(
     config: Pick<AiConfig, "size" | "vquality" | "videoSeconds">,
     model: string,
@@ -2490,25 +2501,50 @@ export function buildJsonVideoRequestBody(
     audios: string[] = [],
 ): JsonVideoRequestBody {
     const name = modelOptionName(model);
-    const seedance25 = aicostSeedance25VideoSpec(name);
-    const maxImages = seedance25?.maxImages ?? 7;
-    const maxVideos = seedance25?.maxVideos ?? 0;
-    const maxAudios = seedance25?.maxAudios ?? 0;
+    const catalog = multimodalJsonVideoSpec(name);
+    const maxImages = catalog?.maxImages ?? 7;
+    const maxVideos = catalog?.maxVideos ?? 0;
+    const maxAudios = catalog?.maxAudios ?? 0;
     const body: JsonVideoRequestBody = {
         model: name,
         prompt,
-        seconds: seedance25
-            ? aicostSeedance25DurationValue(name, config.videoSeconds || "")
+        seconds: catalog
+            ? clampCatalogDuration(catalog, config.videoSeconds || "")
             : Math.max(4, Math.min(15, Math.floor(Number(config.videoSeconds) || 5))),
-        aspect_ratio: seedance25 ? aicostSeedance25RatioValue(name, config.size || "") : normalizeVideoRatio(config.size),
-        resolution: seedance25
-            ? aicostSeedance25ResolutionValue(name, config.vquality || "")
+        aspect_ratio: catalog ? pickCatalogRatio(catalog, config.size || "") : normalizeVideoRatio(config.size),
+        resolution: catalog
+            ? pickCatalogResolution(catalog, name, config.vquality || "")
             : resolutionFromModelName(name) || normalizeVideoResolution(config.vquality),
     };
     if (images.length) body.images = images.slice(0, maxImages);
     if (videos.length && maxVideos > 0) body.videos = videos.slice(0, maxVideos);
     if (audios.length && maxAudios > 0) body.audios = audios.slice(0, maxAudios);
     return body;
+}
+
+function clampCatalogDuration(spec: AicostSeedance25Spec, seconds: string) {
+    const raw = Math.floor(Number(seconds) || spec.durationFallback);
+    return Math.max(spec.durationMin, Math.min(spec.durationMax, raw));
+}
+
+function pickCatalogRatio(spec: AicostSeedance25Spec, size: string) {
+    if (!spec.ratios?.length) return normalizeVideoRatio(size);
+    const raw = (size || "").trim();
+    if ((!raw || raw === "auto" || raw === "adaptive") && spec.ratios.includes("auto")) return "auto";
+    if (spec.ratios.includes(raw)) return raw;
+    const ratio = normalizeVideoRatio(raw);
+    if (spec.ratios.includes(ratio)) return ratio;
+    return spec.ratios.find((item) => item !== "auto") || spec.ratios[0];
+}
+
+function pickCatalogResolution(spec: AicostSeedance25Spec, model: string, quality: string) {
+    if (!spec.resolutions?.length) return resolutionFromModelName(model) || normalizeVideoResolution(quality);
+    if (spec.resolutions.length === 1) return spec.resolutions[0];
+    const fromName = resolutionFromModelName(model);
+    if (fromName && spec.resolutions.includes(fromName)) return fromName;
+    const normalized = normalizeVideoResolution(quality);
+    if (spec.resolutions.includes(normalized)) return normalized;
+    return spec.resolutions[0];
 }
 
 async function createJsonReferenceVideoTask(
@@ -2520,16 +2556,16 @@ async function createJsonReferenceVideoTask(
 ): Promise<VideoGenerationTask> {
     if (!prompt.trim()) throw new Error(apiText("videoTaskCreateFailed"));
     const modelName = modelOptionName(model);
-    const seedance25 = aicostSeedance25VideoSpec(modelName);
-    const maxImages = seedance25?.maxImages ?? 7;
+    const catalog = multimodalJsonVideoSpec(modelName);
+    const maxImages = catalog?.maxImages ?? 7;
     const images = await buildJsonReferenceImages(references, maxImages);
     const videos =
-        seedance25 && seedance25.maxVideos > 0
-            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceVideos || [], "video", seedance25.maxVideos, options)
+        catalog && catalog.maxVideos > 0
+            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceVideos || [], "video", catalog.maxVideos, options)
             : [];
     const audios =
-        seedance25 && seedance25.maxAudios > 0
-            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceAudios || [], "audio", seedance25.maxAudios, options)
+        catalog && catalog.maxAudios > 0
+            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceAudios || [], "audio", catalog.maxAudios, options)
             : [];
     const payload = buildJsonVideoRequestBody(config, modelName, prompt, images, videos, audios);
     // 参考图是 data URL 时 body 会很大：交给 aiUrlForBody 决定是否绕开站点代理。
@@ -2955,6 +2991,87 @@ async function createRelayMiniMaxH3VideoTask(config: AiConfig, model: string, pr
 export function isXingqiaoVideoHost(baseUrl: string) {
     const hostname = videoHostname(baseUrl);
     return hostname === "xingqiaoai.top" || hostname.endsWith(".xingqiaoai.top");
+}
+
+/**
+ * 星桥模型广场目录视频（openai-video /v1/videos，2026-12-04 定价页）：
+ * - `KL-magi-2-1080p-2`：4–30s · 1080p · 六种画幅 · Magi 系参考上限 10/5/5
+ * - `seedance2.0-fast-oy-720p`：4–15s · 720p · 六种画幅 · 9 图 / 3 视频 / 3 音频
+ * - `seedance2.5-ip-720p`：4–30s · 720p · 六种画幅 · 30 图 / 10 视频 / 10 音频
+ * 提交 JSON；查询无直链时走 `/videos/{id}/content`（与 minimaxh3 相同）。
+ */
+const XINGQIAO_CATALOG_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
+
+const XINGQIAO_CATALOG_VIDEO_SPECS: Record<string, AicostSeedance25Spec> = {
+    "KL-magi-2-1080p-2": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 5,
+        ratios: [...XINGQIAO_CATALOG_RATIOS],
+        resolutions: ["1080p"],
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+    },
+    "seedance2.0-fast-oy-720p": {
+        durationMin: 4,
+        durationMax: 15,
+        durationFallback: 5,
+        ratios: [...XINGQIAO_CATALOG_RATIOS],
+        resolutions: ["720p"],
+        maxImages: 9,
+        maxVideos: 3,
+        maxAudios: 3,
+    },
+    "seedance2.5-ip-720p": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 5,
+        ratios: [...XINGQIAO_CATALOG_RATIOS],
+        resolutions: ["720p"],
+        maxImages: 30,
+        maxVideos: 10,
+        maxAudios: 10,
+    },
+};
+
+/** 取星桥目录视频白名单；未知模型返回 null。 */
+export function xingqiaoCatalogVideoSpec(model: string): AicostSeedance25Spec | null {
+    const name = modelOptionName(model).trim();
+    return XINGQIAO_CATALOG_VIDEO_SPECS[name] || null;
+}
+
+export function isXingqiaoCatalogVideoModel(model: string) {
+    return Boolean(xingqiaoCatalogVideoSpec(model));
+}
+
+export function xingqiaoCatalogDurationValue(model: string, seconds: string) {
+    const spec = xingqiaoCatalogVideoSpec(model);
+    if (!spec) return Math.max(4, Math.min(15, Math.floor(Number(seconds) || 5)));
+    return clampCatalogDuration(spec, seconds);
+}
+
+export function xingqiaoCatalogRatioValue(model: string, size: string) {
+    const spec = xingqiaoCatalogVideoSpec(model);
+    if (!spec) return normalizeVideoRatio(size);
+    return pickCatalogRatio(spec, size);
+}
+
+export function xingqiaoCatalogResolutionValue(model: string, quality: string) {
+    const spec = xingqiaoCatalogVideoSpec(model);
+    if (!spec) return resolutionFromModelName(model) || normalizeVideoResolution(quality);
+    return pickCatalogResolution(spec, model, quality);
+}
+
+export function xingqiaoCatalogSecondOptions(model: string) {
+    const spec = xingqiaoCatalogVideoSpec(model);
+    if (!spec) return [4, 5, 6, 8, 10, 12, 15];
+    const presets = [4, 5, 6, 8, 10, 12, 15, 20, 24, 30];
+    return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
+}
+
+export function xingqiaoCatalogSecondsMax(model: string) {
+    return xingqiaoCatalogVideoSpec(model)?.durationMax || 15;
 }
 
 /** 星桥渠道下的 MiniMax H3 系模型（`minimaxh3`、`minimax-h3…`）。 */
