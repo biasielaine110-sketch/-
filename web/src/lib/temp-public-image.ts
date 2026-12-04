@@ -35,6 +35,30 @@ async function uploadTmpFilesImage(blob: Blob, filename: string, signal?: AbortS
     return raw.replace(/^http:\/\//i, "https://");
 }
 
+/**
+ * freeimage.host → 直链多在 `iili.io` CDN。
+ * 通联 / 星桥一类「任务机房去拉参考图」的渠道，经常拉不到 uguu/catbox/x0，
+ * 但 iili.io 这类 CDN 更稳；公开 demo key 来自官方文档示例。
+ */
+async function uploadFreeimageHostImage(blob: Blob, filename: string, signal?: AbortSignal) {
+    const form = new FormData();
+    form.append("key", "6d207e02198a847aa98d0a2a901485a5");
+    form.append("action", "upload");
+    form.append("format", "json");
+    form.append("source", blob, filename);
+    const response = await axios.post<{
+        status_code?: number;
+        success?: { message?: string };
+        image?: { url?: string; display_url?: string; url_viewer?: string };
+        error?: { message?: string };
+    }>(proxyMediaUrl("https://freeimage.host/api/v1/upload"), form, { signal });
+    const url = String(response.data?.image?.url || response.data?.image?.display_url || "").trim();
+    if (!isPublicHttpUrl(url)) {
+        throw new Error(String(response.data?.error?.message || response.data?.success?.message || "temporary image host rejected the upload"));
+    }
+    return url.replace(/^http:\/\//i, "https://");
+}
+
 async function uploadUguuImage(blob: Blob, filename: string, signal?: AbortSignal) {
     const form = new FormData();
     form.append("files[]", blob, filename);
@@ -77,12 +101,44 @@ async function uploadNullPointerImage(blob: Blob, filename: string, signal?: Abo
     return readPlainPublicUrl(await axios.post<string>(proxyMediaUrl("https://0x0.st"), form, { signal, responseType: "text" }), "temporary image host rejected the upload");
 }
 
+export type TemporaryPublicImageOptions = {
+    signal?: AbortSignal;
+    /**
+     * `cdn-first`：优先 freeimage/iili 等 CDN（给通联 GPU 拉参考图用）。
+     * `default`：保留旧顺序，兼容其它渠道既有探测结果。
+     */
+    prefer?: "default" | "cdn-first";
+};
+
 /** Upload a local image blob to a short-lived public host (needed when providers reject data URLs). */
-export async function uploadTemporaryPublicImage(blob: Blob, filename = "reference.png", signal?: AbortSignal) {
+export async function uploadTemporaryPublicImage(blob: Blob, filename = "reference.png", signalOrOptions?: AbortSignal | TemporaryPublicImageOptions) {
+    const options: TemporaryPublicImageOptions =
+        signalOrOptions && typeof signalOrOptions === "object" && !("aborted" in signalOrOptions)
+            ? signalOrOptions
+            : { signal: signalOrOptions as AbortSignal | undefined };
+    const signal = options.signal;
     const name = filename || publicImageFilename(blob);
-    // Order: hosts verified reachable first (uguu/x0.at, probed 2026-09), then the rest.
-    // These free hosts rate-limit / block automated uploads intermittently, so keep several.
-    const attempts = [() => uploadUguuImage(blob, name, signal), () => uploadX0AtImage(blob, name, signal), () => uploadLitterboxImage(blob, name, signal), () => uploadCatboxImage(blob, name, signal), () => uploadTmpFilesImage(blob, name, signal), () => uploadNullPointerImage(blob, name, signal)];
+    // cdn-first：通联机房经常拉不到 uguu/catbox/x0（用户侧却能经代理上传成功），
+    // 先走 freeimage→iili.io，再落回其它图床。
+    const cdnFirst = [
+        () => uploadFreeimageHostImage(blob, name, signal),
+        () => uploadLitterboxImage(blob, name, signal),
+        () => uploadCatboxImage(blob, name, signal),
+        () => uploadTmpFilesImage(blob, name, signal),
+        () => uploadNullPointerImage(blob, name, signal),
+        () => uploadUguuImage(blob, name, signal),
+        () => uploadX0AtImage(blob, name, signal),
+    ];
+    const legacyFirst = [
+        () => uploadUguuImage(blob, name, signal),
+        () => uploadX0AtImage(blob, name, signal),
+        () => uploadLitterboxImage(blob, name, signal),
+        () => uploadCatboxImage(blob, name, signal),
+        () => uploadFreeimageHostImage(blob, name, signal),
+        () => uploadTmpFilesImage(blob, name, signal),
+        () => uploadNullPointerImage(blob, name, signal),
+    ];
+    const attempts = options.prefer === "cdn-first" ? cdnFirst : legacyFirst;
     let lastError: unknown;
     for (const attempt of attempts) {
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -101,8 +157,8 @@ export async function uploadTemporaryPublicImage(blob: Blob, filename = "referen
     throw err;
 }
 
-export async function uploadTemporaryPublicImageFromDataUrl(dataUrl: string, signal?: AbortSignal) {
+export async function uploadTemporaryPublicImageFromDataUrl(dataUrl: string, signalOrOptions?: AbortSignal | TemporaryPublicImageOptions) {
     if (!dataUrl?.startsWith("data:image/")) throw new Error("temporary image host upload failed");
     const blob = await (await fetch(dataUrl)).blob();
-    return uploadTemporaryPublicImage(blob, publicImageFilename(blob), signal);
+    return uploadTemporaryPublicImage(blob, publicImageFilename(blob), signalOrOptions);
 }

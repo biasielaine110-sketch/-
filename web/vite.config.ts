@@ -10,6 +10,7 @@ import { defineConfig, type Plugin } from "vite";
 import { outboundFetch } from "./api/outbound-fetch.js";
 import { handleCanvasBridge } from "./api/canvas-bridge.js";
 import { handleMioraQueue } from "./api/miora-queue.js";
+import { handleTempMediaRequest } from "./functions/_lib/temp-media.js";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 
@@ -220,6 +221,57 @@ function mioraQueuePlugin(): Plugin {
     };
 }
 
+/** Local `/api/temp-media` — same handler as Pages/Vercel, for apipath reference rehosting. */
+function tempMediaPlugin(): Plugin {
+    const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
+        const pathname = (req.url || "").split("?")[0] || "";
+        if (!pathname.startsWith("/api/temp-media")) {
+            next();
+            return;
+        }
+        void (async () => {
+            const proto = "http";
+            const host = req.headers.host || "localhost";
+            const url = `${proto}://${host}${req.url || "/api/temp-media"}`;
+            const headers = new Headers();
+            for (const [key, value] of Object.entries(req.headers || {})) {
+                if (value == null) continue;
+                if (Array.isArray(value)) value.forEach((item) => headers.append(key, String(item)));
+                else headers.set(key, String(value));
+            }
+            const method = req.method || "GET";
+            let request: Request;
+            if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+                request = new Request(url, { method, headers });
+            } else {
+                const body = await readRequestBody(req);
+                request = new Request(url, { method, headers, body: body || undefined });
+            }
+            const response = await handleTempMediaRequest(request, process.env as Record<string, string | undefined>);
+            res.statusCode = response.status;
+            response.headers.forEach((value, key) => {
+                if (key.toLowerCase() === "transfer-encoding") return;
+                res.setHeader(key, value);
+            });
+            const buf = Buffer.from(await response.arrayBuffer());
+            res.end(buf);
+        })().catch((error: unknown) => {
+            if (res.headersSent) return;
+            res.statusCode = 500;
+            res.end(error instanceof Error ? error.message : String(error));
+        });
+    };
+    return {
+        name: "temp-media",
+        configureServer(server) {
+            server.middlewares.stack.unshift({ route: "", handle: handler });
+        },
+        configurePreviewServer(server) {
+            server.middlewares.stack.unshift({ route: "", handle: handler });
+        },
+    };
+}
+
 function readRequestBody(req: IncomingMessage): Promise<Buffer | undefined> {
     return new Promise((resolveBody) => {
         const chunks: Buffer[] = [];
@@ -254,7 +306,7 @@ function manualChunks(id: string) {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), apiProxyPlugin(), canvasBridgePlugin(), mioraQueuePlugin()],
+    plugins: [react(), apiProxyPlugin(), canvasBridgePlugin(), mioraQueuePlugin(), tempMediaPlugin()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),
