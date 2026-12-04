@@ -25,7 +25,7 @@ import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audi
 import { requestVideoGeneration, requestVideoUpscale, resolveUpscaleSourceVideoUrl, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
 import { defaultConfig, encodeChannelModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
-import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
+import { autodlH3DurationSeconds, isAutodlH3ComfyVideoModel, normalizeAutodlH3Resolution, resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
 import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, uploadMediaFile } from "@/services/file-storage";
@@ -8258,7 +8258,7 @@ function AtelierCanvasPage() {
             scriptText: string;
             anchorNode: CanvasNodeData;
             chatModel?: string;
-            /** 写回已有文本节点（反推链路）；不传 = 右侧新建一份（节点按钮）。 */
+            /** 写回已有文本节点；不传 = 在小说转剧本对话窗口右侧新建一份（反推链路 / 节点按钮同口径）。 */
             writeToTextNodeId?: string;
             resultTitle?: string;
             quiet?: boolean;
@@ -11900,11 +11900,27 @@ function AtelierCanvasPage() {
              */
             const useMochianiVideo = isMochianiVideoEngine(source.metadata?.scriptVideoEngine);
             const mochianiPreference = useMochianiVideo ? resolveMochianiPreference(effectiveConfig) : null;
-            const scriptVideoMeta = {
-                ...(scriptVideoModel && !useMochianiVideo ? { model: scriptVideoModel } : {}),
-                ...(scriptVideoSize ? { size: scriptVideoSize } : {}),
-                ...(scriptVideoQuality ? { vquality: scriptVideoQuality } : {}),
-            };
+            /**
+             * AutoDL H3（反推默认三模型）：不能把通用档 `720` / 成片秒数原样写进节点 ——
+             * 上游只要 `768p横` 这类枚举、时长 ≤ 15。数字档 + 16:9 要先归一，否则第一段视频常直接「参数错误」。
+             * 探测不依赖渠道 baseUrl（铺链路时还没 resolve），用假的 autodl.art 只为过名字检测。
+             */
+            const scriptVideoIsAutodl = Boolean(scriptVideoModel) && isAutodlH3ComfyVideoModel(scriptVideoModel, "https://autodl.art");
+            const scriptVideoMeta = scriptVideoIsAutodl && !useMochianiVideo
+                ? {
+                      model: scriptVideoModel,
+                      ...(scriptVideoSize ? { size: scriptVideoSize } : {}),
+                      vquality: normalizeAutodlH3Resolution(
+                          scriptVideoQuality || resolveAutodlH3VideoSettingDefaults(scriptVideoModel).vquality || "",
+                          scriptVideoModel,
+                          scriptVideoSize,
+                      ),
+                  }
+                : {
+                      ...(scriptVideoModel && !useMochianiVideo ? { model: scriptVideoModel } : {}),
+                      ...(scriptVideoSize ? { size: scriptVideoSize } : {}),
+                      ...(scriptVideoQuality ? { vquality: scriptVideoQuality } : {}),
+                  };
             const imageSpec = nodeSizeFromRatio(scriptImageSize, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width, NODE_DEFAULT_SIZE[CanvasNodeType.Image].height) || NODE_DEFAULT_SIZE[CanvasNodeType.Image];
             const imageWidth = imageSpec.width;
             const imageHeight = imageSpec.height;
@@ -12240,7 +12256,11 @@ function AtelierCanvasPage() {
                 // 5 秒 = 上限（表里更短就按表里）。合并模式仍按本段各镜 duration 累加。
                 // ⚠️ 判据是 `merged`（本段真的有多镜）而**不是**档位：手动合并组在「单镜」档位下也是多镜，
                 // 只看档位会把 3 镜合一的视频切成「第一镜的 5 秒」，画面却是三段连续动作。
-                const seconds = !merged && mergeMode === "shot" ? resolveStoryScriptShotSeconds(first.row.duration, segmentSeconds) : Math.min(20, storyScriptGroupDuration({ rows: members.map((member) => member.row) }));
+                const rawSeconds = !merged && mergeMode === "shot" ? resolveStoryScriptShotSeconds(first.row.duration, segmentSeconds) : Math.min(20, storyScriptGroupDuration({ rows: members.map((member) => member.row) }));
+                // AutoDL 上限 15 秒：合并多镜累加常到 20，原样写入会在提交时被夹，但部分上游对超限秒数直接报参数错误。
+                const seconds = scriptVideoIsAutodl && rawSeconds
+                    ? autodlH3DurationSeconds(String(rawSeconds), scriptVideoModel)
+                    : rawSeconds;
                 const videoNode: CanvasNodeData = {
                     // 视频节点同样继承脚本节点选的风格模板（用户 2026-11-08 第 05 条）：铺完点生成时
                     // `composeStyledPrompt` 会把它拼到提示词尾部；窗口里的风格按钮显示同一档，可随时改。
@@ -13376,17 +13396,18 @@ function AtelierCanvasPage() {
             pushNodes([textNode]);
 
             /**
-             * 可选中间步（用户 2026-12-05）：勾选「小说转剧本」→ 对刚写出的文本节点执行与按钮同款命令
-             * （技能「15秒-小说转剧本分镜」），**写回同一文本节点**，再进后续分镜 / 生图 / 生视频。
+             * 可选中间步（用户 2026-12-05；落位 2026-12-05 改）：勾选「小说转剧本」→
+             * 对刚写出的文本跑与按钮同款命令，**在小说转剧本的 AI 对话窗口右侧新建剧本文本**
+             * （不再写回原反推文本 —— 否则后面脚本生成器仍落在原规划位，会压到对话窗口上）。
              * 不勾 = 跳过，正文原样进脚本生成器。
              */
+            let scriptSourceText = textNode;
             if (novelToScript) {
                 report(`小说转剧本（技能「${EPISODE_SPLIT_SKILL_LABEL}」）…`);
                 const converted = await runNovelToScriptSkill({
                     scriptText: body,
                     anchorNode: textNode,
                     chatModel,
-                    writeToTextNodeId: textNode.id,
                     resultTitle: `${textNode.title} · 剧本`,
                     quiet: true,
                 });
@@ -13399,6 +13420,21 @@ function AtelierCanvasPage() {
                     };
                 }
                 body = converted.body;
+                const createdText = nodesRef.current.find((item) => item.id === converted.textNodeId);
+                if (createdText) {
+                    // 反推资产关联组跟到新剧本节点，后续脚本生成器才能进同一个池子。
+                    if (reverseGroupId && !createdText.metadata?.scriptAssetGroup) {
+                        const withGroup = {
+                            ...createdText,
+                            metadata: { ...createdText.metadata, scriptAssetGroup: reverseGroupId },
+                        };
+                        nodesRef.current = nodesRef.current.map((item) => (item.id === withGroup.id ? withGroup : item));
+                        setNodes(nodesRef.current);
+                        scriptSourceText = withGroup;
+                    } else {
+                        scriptSourceText = createdText;
+                    }
+                }
             }
 
             /**
@@ -13409,10 +13445,22 @@ function AtelierCanvasPage() {
              * 「只出文案不铺链路」，与用户口径直接冲突（而且两处判据一改一漏，就会出现
              * 「02 建了脚本节点但不跑一键视频」这种半截状态）。
              */
-            if (input.mode === 1) return { ok: true, chatNodeId: chatNode.id, textNodeId: textNode.id };
+            if (input.mode === 1) return { ok: true, chatNodeId: chatNode.id, textNodeId: scriptSourceText.id };
 
             // ④ 02 / 03：文本节点 → 脚本生成器（新节点，右接），然后一键视频
             report("创建脚本生成器节点并接上文案…");
+            /**
+             * 跑过「小说转剧本」后链路上多了对话 + 新文本，原先相对反推文本预留的 `scriptSlot`
+             * 会压在那颗对话窗口上。这里以**实际接脚本的文本**为锚，再往右找空位落脚本生成器。
+             */
+            const [scriptPlace] = novelToScript
+                ? planRightwardChainSlots({
+                      source: { position: scriptSourceText.position, width: scriptSourceText.width, height: scriptSourceText.height },
+                      sizes: [NODE_DEFAULT_SIZE[CanvasNodeType.Script]],
+                      occupied: collectCanvasOccupied(nodesRef.current),
+                      gap,
+                  })
+                : [scriptSlot];
             /**
              * 脚本节点**一建出来就带上目标参数**（用户 2026-11-09）：
              *  - `scriptTotalSeconds`：写剧本时按这个秒数规划镜数与台词量；
@@ -13449,12 +13497,20 @@ function AtelierCanvasPage() {
                  */
                 scriptTotalSeconds: resolveScriptTotalSeconds({ scriptTotalSeconds: target.seconds }),
                 scriptImageSize: resolveReverseVideoSize(target),
-                scriptVideoSize: resolveReverseVideoSize(target),
-                scriptVideoQuality: resolveReverseVideoQuality(target),
-                // 视频模型：节点显式选过优先；否则用反推默认三模型（adl_int8 / zm_u30 / zm_nono），再空才跟偏好。
+                // 视频模型 / 画幅 / 分辨率：AutoDL 默认三模型要把通用 `720` 归一成 `768p横`（连同 16:9），
+                // 否则一键生视频第一段常直接被上游打回「参数错误」。
                 ...(() => {
                     const genModel = String(target.model || "").trim() || reverseVideoGenModel;
-                    return genModel ? { scriptVideoModel: genModel } : {};
+                    const size = resolveReverseVideoSize(target);
+                    const quality = resolveReverseVideoQuality(target);
+                    const autodl = genModel && isAutodlH3ComfyVideoModel(genModel, "https://autodl.art");
+                    return {
+                        scriptVideoSize: size,
+                        scriptVideoQuality: autodl
+                            ? normalizeAutodlH3Resolution(quality || resolveAutodlH3VideoSettingDefaults(genModel).vquality || "", genModel, size)
+                            : quality,
+                        ...(genModel ? { scriptVideoModel: genModel } : {}),
+                    };
                 })(),
                 // 反推节点里选了「MochiAni 生视频节点」→ 02/03 建脚本节点时记住引擎，铺链路时才知道建哪种窗口
                 // （用户 2026-11-10 第 02 条：「同上，后续在脚本生成器执行生视频时，也铺的是该节点」）。
@@ -13482,8 +13538,8 @@ function AtelierCanvasPage() {
              */
             const chosenScheme = asScriptSchemeId(input.scriptScheme) ?? asScriptSchemeId(target.scriptScheme);
             const scriptSchemeSeed = buildScriptSchemeSeed({ scheme: chosenScheme || undefined, explicit: Boolean(chosenScheme), textPrompts: effectiveConfig.textPrompts, skills: chatSkillPacks }) || {};
-            const scriptNode = createCanvasNode(CanvasNodeType.Script, scriptSlot, { status: NODE_STATUS_IDLE, scriptSource: "", scriptPrompt: "", scriptRows: [], ...scriptSchemeSeed, ...scriptTargetMeta });
-            pushNodes([scriptNode], resolveConnectionPairs(textNode.id, scriptNode.id, [...nodesRef.current, scriptNode], "source"));
+            const scriptNode = createCanvasNode(CanvasNodeType.Script, scriptPlace, { status: NODE_STATUS_IDLE, scriptSource: "", scriptPrompt: "", scriptRows: [], ...scriptSchemeSeed, ...scriptTargetMeta });
+            pushNodes([scriptNode], resolveConnectionPairs(scriptSourceText.id, scriptNode.id, [...nodesRef.current, scriptNode], "source"));
             stampReverseVideoLinkedScripts(input.reverseNodeId, [scriptNode.id]);
 
             /**
@@ -13496,7 +13552,7 @@ function AtelierCanvasPage() {
             const stageRefs = referenceAssets.length && stages.image ? `参考图 ${referenceAssets.length} 张会先按相近名挂到角色/场景/道具格（对不上再兜底男主女主或主道具主场景），` : "";
             report(`开始执行：${stagePlan}（${stageRefs}进度见脚本节点${stageBudget}）…`);
             await handleOneClickVideo(scriptNode.id, { referenceAssets, stages });
-            return { ok: true, chatNodeId: chatNode.id, textNodeId: textNode.id, scriptNodeId: scriptNode.id };
+            return { ok: true, chatNodeId: chatNode.id, textNodeId: scriptSourceText.id, scriptNodeId: scriptNode.id };
         },
         [chatSkillPacks, effectiveConfig.imageModel, effectiveConfig.textModel, effectiveConfig.textPrompts, handleOneClickVideo, resolveModelForCapability, reverseVideoGenModel, reverseVideoModel, runNovelToScriptSkill, sendChatMessage, stampReverseVideoLinkedScripts],
     );
@@ -13796,12 +13852,19 @@ function AtelierCanvasPage() {
                 styleTemplateId: episodeStyleTemplateId,
                 scriptTotalSeconds: ownSeconds,
                 scriptImageSize: resolveReverseVideoSize(target),
-                scriptVideoSize: resolveReverseVideoSize(target),
-                scriptVideoQuality: resolveReverseVideoQuality(target),
                 scriptAssetGroup: episodeGroupId,
                 ...(() => {
                     const genModel = String(target.model || "").trim() || reverseVideoGenModel;
-                    return genModel ? { scriptVideoModel: genModel } : {};
+                    const size = resolveReverseVideoSize(target);
+                    const quality = resolveReverseVideoQuality(target);
+                    const autodl = genModel && isAutodlH3ComfyVideoModel(genModel, "https://autodl.art");
+                    return {
+                        scriptVideoSize: size,
+                        scriptVideoQuality: autodl
+                            ? normalizeAutodlH3Resolution(quality || resolveAutodlH3VideoSettingDefaults(genModel).vquality || "", genModel, size)
+                            : quality,
+                        ...(genModel ? { scriptVideoModel: genModel } : {}),
+                    };
                 })(),
                 ...(isMochianiVideoEngine(target.videoEngine) ? { scriptVideoEngine: MOCHIANI_VIDEO_ENGINE } : {}),
                 scriptShotsPerClip: episodeShotsPerClip,

@@ -914,7 +914,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
         : isSeedanceVideoModel(model)
           ? normalizeSeedanceSeconds(config.videoSeconds)
           : normalizeVideoSeconds(config.videoSeconds);
-    const resolution = h3Comfy ? normalizeAutodlH3Resolution(config.vquality, model) : normalizeVideoResolution(config.vquality);
+    const resolution = h3Comfy ? normalizeAutodlH3Resolution(config.vquality, model, config.size) : normalizeVideoResolution(config.vquality);
     // Seedance / Doubao scripts often bind `size` into the API `ratio` field by mistake.
     // For those models, pass the ratio enum in both `ratio` and `size`.
     const seedance = isSeedanceVideoModel(model);
@@ -1247,7 +1247,8 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
     const token = String(config.apiKey || "").replace(/^Bearer\s+/i, "").trim();
     const headers = { Authorization: token, "Content-Type": "application/json" };
     const duration = autodlH3DurationSeconds(config.videoSeconds, workflowId);
-    const resolution = normalizeAutodlH3Resolution(config.vquality, workflowId);
+    // 画质数字档（720）要连同节点 `size`（16:9）一起归一，否则会默认竖屏、上游报参数错误。
+    const resolution = normalizeAutodlH3Resolution(config.vquality, workflowId, config.size);
     const maxImages = autodlH3MaxRefImages(workflowId);
     const refs = await Promise.all(
         references.slice(0, maxImages).map((image) => resolveAutodlComfyReferenceUrl(image, Math.min(maxImages, references.length || 1))),

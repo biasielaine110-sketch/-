@@ -1073,7 +1073,7 @@ export function CanvasReverseVideoNodeContent({
                 </div>
                 {/* 小说转剧本（用户 2026-12-05）：默认开；勾选后 01/02/03 反推出文本再跑文本节点同款命令。 */}
                 <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>
-                    <Checkbox checked={novelToScript} onChange={(event) => toggleNovelToScript(event.target.checked)} title={`勾选后，01 / 02 / 03 反推出的剧本会先用「${EPISODE_SPLIT_SKILL_LABEL}」技能改写（与文本节点「小说转剧本」按钮相同），再进入分镜 / 生图 / 生视频；不勾则跳过`}>
+                    <Checkbox checked={novelToScript} onChange={(event) => toggleNovelToScript(event.target.checked)} title={`勾选后，01 / 02 / 03 反推出的剧本会先用「${EPISODE_SPLIT_SKILL_LABEL}」技能改写，并在对话窗口右侧新建剧本文本（与文本节点按钮相同），再进入分镜 / 生图 / 生视频；不勾则跳过`}>
                         <span className="inline-flex items-center gap-1 text-xs">
                             <BookOpen size={12} className="shrink-0 opacity-70" />
                             小说转剧本
@@ -1081,7 +1081,7 @@ export function CanvasReverseVideoNodeContent({
                         </span>
                     </Checkbox>
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        勾选后：反推写进文本节点 → 调用「{EPISODE_SPLIT_SKILL_LABEL}」改写并写回该文本 → 再按上面的自动执行计划继续。不勾选则跳过改写，直接进后续步骤。
+                        勾选后：反推写进文本节点 → 调用「{EPISODE_SPLIT_SKILL_LABEL}」在对话窗口右侧新建剧本文本 → 再按上面的自动执行计划继续。不勾选则跳过改写，直接进后续步骤。
                     </div>
                 </div>
                 <div className="flex flex-col gap-1.5">
@@ -1412,7 +1412,7 @@ export function CanvasReverseVideoNodeContent({
                                 </span>
                             </Checkbox>
                             <div className="text-[11px] leading-relaxed opacity-50">
-                                勾选后会在反推写进文本节点之后，先用「{EPISODE_SPLIT_SKILL_LABEL}」改写（与文本节点按钮相同），再{requirementMode === 1 ? "结束（01 只出文案）" : `按「${stagePlanLabel}」继续`}。
+                                勾选后会在反推写进文本节点之后，先用「{EPISODE_SPLIT_SKILL_LABEL}」改写，并在对话窗口右侧新建剧本文本（与文本节点按钮相同），再{requirementMode === 1 ? "结束（01 只出文案）" : `按「${stagePlanLabel}」继续`}。
                             </div>
                         </div>
                     ) : null}

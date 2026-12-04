@@ -297,18 +297,42 @@ function clampToOptions(candidate: string, options: readonly string[], prefer108
     return anyTier || options[0] || (prefer1088 ? DEFAULT_Z09_RESOLUTION : DEFAULT_H3_RESOLUTION);
 }
 
-export function normalizeAutodlH3Resolution(value: string, model = ""): AutodlH3Resolution {
+/**
+ * @param sizeHint 画布比例（`16:9` / `9:16`…）。画质只写了 `720` 这类数字时，靠它决定横/竖，
+ *   否则会默认竖屏 —— 反推默认 16:9 + AutoDL 一键生视频时就会错成 `768p竖` 甚至被上游拒。
+ */
+export function normalizeAutodlH3Resolution(value: string, model = "", sizeHint = ""): AutodlH3Resolution {
     const options = autodlH3ResolutionOptions(model);
     const prefer1088 = isAutodlH3Z09Workflow(model);
     const raw = String(value || "").trim();
+    const size = String(sizeHint || "").trim();
     if (!raw) {
         const familyDefault = resolveAutodlH3VideoSettingDefaults(model).vquality;
-        if (familyDefault && options.includes(familyDefault)) return familyDefault;
+        if (familyDefault) {
+            // 空画质：族默认再按画幅掰一次方向（族默认已是横时与 16:9 一致，竖屏画幅则改竖）。
+            if (size) return normalizeAutodlH3Resolution(familyDefault, model, size);
+            if (options.includes(familyDefault)) return familyDefault;
+        }
     }
-    if (options.includes(raw)) return raw;
+    if (options.includes(raw)) {
+        // 已是合法枚举，但仍可用画幅纠正横竖（`768p竖` + `16:9` → `768p横`）。
+        if (!size) return raw;
+        const want = pickOrientation(size);
+        const prefix = optionPrefix(raw);
+        if (want === "横" && /竖$/.test(prefix)) {
+            const flipped = options.find((item) => optionPrefix(item) === prefix.replace(/竖$/, "横"));
+            if (flipped) return flipped;
+        }
+        if (want === "竖" && /横$/.test(prefix)) {
+            const flipped = options.find((item) => optionPrefix(item) === prefix.replace(/横$/, "竖"));
+            if (flipped) return flipped;
+        }
+        return raw;
+    }
 
     // Short forms / legacy values → workflow-specific enum label.
-    let remapped = raw;
+    // 把画幅拼进判据：`720` + `16:9` → 横；单看 `720` 会落到默认竖。
+    let remapped = [raw, size].filter(Boolean).join(" ");
     if (prefer1088) {
         remapped = remapped.replace(/1080p/gi, "1088p");
     } else {
@@ -316,12 +340,12 @@ export function normalizeAutodlH3Resolution(value: string, model = ""): AutodlH3
     }
     remapped = remapped.replace(/2k/gi, "1440p");
 
-    if (options.includes(remapped)) return remapped;
-    const prefixHit = options.find((item) => optionPrefix(item) === remapped || optionPrefix(item) === optionPrefix(remapped));
+    if (options.includes(raw)) return raw;
+    const prefixHit = options.find((item) => optionPrefix(item) === raw || optionPrefix(item) === optionPrefix(raw));
     if (prefixHit) return prefixHit;
 
     const orientation = pickOrientation(remapped);
-    const tier = pickTier(remapped.toLowerCase(), prefer1088);
+    const tier = pickTier(raw.toLowerCase() || remapped.toLowerCase(), prefer1088);
     const candidate = orientation === "(1:1)" ? `${tier}p(1:1)` : `${tier}p${orientation}`;
     return clampToOptions(candidate, options, prefer1088);
 }
