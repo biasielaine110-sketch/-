@@ -2331,12 +2331,15 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
 }
 
 /**
- * JSON + `images: string[]` 提交：aicost.me 的 Seedance 契约（https://www.aicost.me/api-docs），
+ * JSON + `images` / `videos` / `audios` 提交：aicost.me 的 Seedance 契约（https://www.aicost.me/api-docs），
  * 同时作为 New API 系中转「multipart 字段被字符串化」的兜底形状。
  *
  *   POST /v1/videos   application/json
- *   { model, prompt, seconds, aspect_ratio, resolution, images?: string[] }
+ *   { model, prompt, seconds, aspect_ratio, resolution, images?, videos?, audios? }
  *   查询 GET /v1/videos/{id}（结果在 `result_url`），下载 GET /v1/videos/{id}/content
+ *
+ * Seedance2.5（`seedance2.5-af-720p` / `seedance2.5-mm-720p` 等）额外支持最多 30 图 / 10 视频 / 10 音频，
+ * 时长按型号白名单（AF 4–30、MM 5–30）；旧 Seedance 2.0 仍按 4–15 + 仅图片。
  *
  * 🔴 关键：**一个字符串化的 bool 都不能发**。Go 端 `generate_audio bool` / `watermark bool`
  *    收到 `"true"` 会直接 unmarshal 失败；`seconds` 也发数字而不是 `"5"`。文档里没有的
@@ -2349,7 +2352,119 @@ export type JsonVideoRequestBody = {
     aspect_ratio: string;
     resolution: string;
     images?: string[];
+    videos?: string[];
+    audios?: string[];
 };
+
+/**
+ * aicost.me Seedance2.5 型号能力（模型广场 / api-docs §5 + boyesir 列表）：
+ * - `seedance2.5-af-720p`：4–30s · 固定 720p · 30 图 / 10 视频 / 10 音频
+ * - `seedance2.5-mm-720p`：5–30s · 固定 720p · 30 图 / 10 视频 / 10 音频
+ */
+export type AicostSeedance25Spec = {
+    durationMin: number;
+    durationMax: number;
+    durationFallback: number;
+    ratios: string[];
+    resolutions: string[];
+    maxImages: number;
+    maxVideos: number;
+    maxAudios: number;
+};
+
+const AICOST_SEEDANCE25_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "auto"] as const;
+
+const AICOST_SPEC_SEEDANCE25_AF_720P: AicostSeedance25Spec = {
+    durationMin: 4,
+    durationMax: 30,
+    durationFallback: 5,
+    ratios: [...AICOST_SEEDANCE25_RATIOS],
+    resolutions: ["720p"],
+    maxImages: 30,
+    maxVideos: 10,
+    maxAudios: 10,
+};
+
+const AICOST_SPEC_SEEDANCE25_MM_720P: AicostSeedance25Spec = {
+    durationMin: 5,
+    durationMax: 30,
+    durationFallback: 5,
+    ratios: [...AICOST_SEEDANCE25_RATIOS],
+    resolutions: ["720p"],
+    maxImages: 30,
+    maxVideos: 10,
+    maxAudios: 10,
+};
+
+const AICOST_SEEDANCE25_SPECS: Record<string, AicostSeedance25Spec> = {
+    "seedance2.5-af-720p": AICOST_SPEC_SEEDANCE25_AF_720P,
+    "seedance2.5-mm-720p": AICOST_SPEC_SEEDANCE25_MM_720P,
+};
+
+/** 其它 `seedance2.5-*` 的兜底：docs §5 写 1–30（按型号）、30/10/10；分辨率跟模型名后缀。 */
+const AICOST_SPEC_SEEDANCE25_DEFAULT: AicostSeedance25Spec = {
+    durationMin: 4,
+    durationMax: 30,
+    durationFallback: 5,
+    ratios: [...AICOST_SEEDANCE25_RATIOS],
+    resolutions: ["720p"],
+    maxImages: 30,
+    maxVideos: 10,
+    maxAudios: 10,
+};
+
+/** 取 aicost Seedance2.5 白名单；非 2.5 返回 null。 */
+export function aicostSeedance25VideoSpec(model: string): AicostSeedance25Spec | null {
+    const name = modelOptionName(model).trim();
+    if (AICOST_SEEDANCE25_SPECS[name]) return AICOST_SEEDANCE25_SPECS[name];
+    if (!/^seedance2\.5/i.test(name)) return null;
+    const resolution = resolutionFromModelName(name) || "720p";
+    return { ...AICOST_SPEC_SEEDANCE25_DEFAULT, resolutions: [resolution] };
+}
+
+export function isAicostSeedance25VideoModel(model: string) {
+    return Boolean(aicostSeedance25VideoSpec(model));
+}
+
+export function aicostSeedance25DurationValue(model: string, seconds: string) {
+    const spec = aicostSeedance25VideoSpec(model);
+    if (!spec) return Math.max(4, Math.min(15, Math.floor(Number(seconds) || 5)));
+    const raw = Math.floor(Number(seconds) || spec.durationFallback);
+    return Math.max(spec.durationMin, Math.min(spec.durationMax, raw));
+}
+
+export function aicostSeedance25RatioValue(model: string, size: string) {
+    const spec = aicostSeedance25VideoSpec(model);
+    if (!spec?.ratios?.length) return normalizeVideoRatio(size);
+    const raw = (size || "").trim();
+    if ((!raw || raw === "auto" || raw === "adaptive") && spec.ratios.includes("auto")) return "auto";
+    if (spec.ratios.includes(raw)) return raw;
+    const ratio = normalizeVideoRatio(raw);
+    if (spec.ratios.includes(ratio)) return ratio;
+    return spec.ratios.find((item) => item !== "auto") || spec.ratios[0];
+}
+
+export function aicostSeedance25ResolutionValue(model: string, quality: string) {
+    const spec = aicostSeedance25VideoSpec(model);
+    if (!spec?.resolutions?.length) return resolutionFromModelName(model) || normalizeVideoResolution(quality);
+    if (spec.resolutions.length === 1) return spec.resolutions[0];
+    const fromName = resolutionFromModelName(model);
+    if (fromName && spec.resolutions.includes(fromName)) return fromName;
+    const normalized = normalizeVideoResolution(quality);
+    if (spec.resolutions.includes(normalized)) return normalized;
+    return spec.resolutions[0];
+}
+
+export function aicostSeedance25SecondOptions(model: string) {
+    const spec = aicostSeedance25VideoSpec(model);
+    if (!spec) return [4, 5, 6, 8, 10, 12, 15];
+    const presets = [4, 5, 6, 8, 10, 12, 15, 20, 24, 30];
+    return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
+}
+
+export function aicostSeedance25SecondsMax(model: string) {
+    return aicostSeedance25VideoSpec(model)?.durationMax || 15;
+}
 
 /**
  * 模型名自带分辨率后缀时以它为准：aicost 的模型广场就按这个规则命名
@@ -2371,15 +2486,28 @@ export function buildJsonVideoRequestBody(
     model: string,
     prompt: string,
     images: string[] = [],
+    videos: string[] = [],
+    audios: string[] = [],
 ): JsonVideoRequestBody {
+    const name = modelOptionName(model);
+    const seedance25 = aicostSeedance25VideoSpec(name);
+    const maxImages = seedance25?.maxImages ?? 7;
+    const maxVideos = seedance25?.maxVideos ?? 0;
+    const maxAudios = seedance25?.maxAudios ?? 0;
     const body: JsonVideoRequestBody = {
-        model: modelOptionName(model),
+        model: name,
         prompt,
-        seconds: Math.max(4, Math.min(15, Math.floor(Number(config.videoSeconds) || 5))),
-        aspect_ratio: normalizeVideoRatio(config.size),
-        resolution: resolutionFromModelName(model) || normalizeVideoResolution(config.vquality),
+        seconds: seedance25
+            ? aicostSeedance25DurationValue(name, config.videoSeconds || "")
+            : Math.max(4, Math.min(15, Math.floor(Number(config.videoSeconds) || 5))),
+        aspect_ratio: seedance25 ? aicostSeedance25RatioValue(name, config.size || "") : normalizeVideoRatio(config.size),
+        resolution: seedance25
+            ? aicostSeedance25ResolutionValue(name, config.vquality || "")
+            : resolutionFromModelName(name) || normalizeVideoResolution(config.vquality),
     };
-    if (images.length) body.images = images;
+    if (images.length) body.images = images.slice(0, maxImages);
+    if (videos.length && maxVideos > 0) body.videos = videos.slice(0, maxVideos);
+    if (audios.length && maxAudios > 0) body.audios = audios.slice(0, maxAudios);
     return body;
 }
 
@@ -2391,8 +2519,19 @@ async function createJsonReferenceVideoTask(
     options?: RequestOptions,
 ): Promise<VideoGenerationTask> {
     if (!prompt.trim()) throw new Error(apiText("videoTaskCreateFailed"));
-    const images = await buildJsonReferenceImages(references);
-    const payload = buildJsonVideoRequestBody(config, model, prompt, images);
+    const modelName = modelOptionName(model);
+    const seedance25 = aicostSeedance25VideoSpec(modelName);
+    const maxImages = seedance25?.maxImages ?? 7;
+    const images = await buildJsonReferenceImages(references, maxImages);
+    const videos =
+        seedance25 && seedance25.maxVideos > 0
+            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceVideos || [], "video", seedance25.maxVideos, options)
+            : [];
+    const audios =
+        seedance25 && seedance25.maxAudios > 0
+            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceAudios || [], "audio", seedance25.maxAudios, options)
+            : [];
+    const payload = buildJsonVideoRequestBody(config, modelName, prompt, images, videos, audios);
     // 参考图是 data URL 时 body 会很大：交给 aiUrlForBody 决定是否绕开站点代理。
     const { url: postUrl, bypass } = aiUrlForBody(config, "/videos", payload);
     try {
@@ -2410,12 +2549,13 @@ async function createJsonReferenceVideoTask(
  * 参考图 → `images[]`：公网 URL 原样用，本地图转 data URL（aicost 明确接受
  * `data:image/...;base64,...`）并按张数压体积，别把 body 顶到对方 413 线上。
  */
-async function buildJsonReferenceImages(references: ReferenceImage[]): Promise<string[]> {
-    if (!references.length) return [];
-    const count = Math.max(1, references.length);
+async function buildJsonReferenceImages(references: ReferenceImage[], maxCount = 7): Promise<string[]> {
+    if (!references.length || maxCount <= 0) return [];
+    const selected = references.slice(0, maxCount);
+    const count = Math.max(1, selected.length);
     const maxBytes = Math.min(650_000, Math.floor(2_200_000 / count));
     const images: string[] = [];
-    for (const image of references.slice(0, 7)) {
+    for (const image of selected) {
         const remote = [image.url, image.dataUrl]
             .map((value) => String(value || "").trim())
             .find((value) => isPublicHttpUrl(value) && !value.startsWith("data:") && !/^blob:/i.test(value));
@@ -2432,6 +2572,60 @@ async function buildJsonReferenceImages(references: ReferenceImage[]): Promise<s
         }
     }
     return images;
+}
+
+/**
+ * aicost Seedance2.5 参考视频 / 音频 → 公网 URL。
+ * JSON 契约收 HTTPS / Data URI，但音视频体积大，优先公网直链，本地素材走 `/files/upload`。
+ */
+async function resolveAicostJsonReferenceMediaUrls(
+    config: AiConfig,
+    items: Array<{ url?: string; storageKey?: string; name?: string; type?: string }>,
+    kind: "video" | "audio",
+    maxCount: number,
+    options?: RequestOptions,
+): Promise<string[]> {
+    if (maxCount <= 0 || !items.length) return [];
+    const urls: string[] = [];
+    for (const item of items.slice(0, maxCount)) {
+        const source = String(item.url || "").trim();
+        const storageKey = String(item.storageKey || "").trim();
+        if (source && isPublicHttpUrl(source) && !/^blob:/i.test(source) && !source.startsWith("data:")) {
+            urls.push(source);
+            continue;
+        }
+        try {
+            let blob: Blob | null = null;
+            if (storageKey.includes(":")) {
+                try {
+                    const { getMediaBlob } = await import("@/services/file-storage");
+                    blob = (await getMediaBlob(storageKey)) || null;
+                } catch {
+                    blob = null;
+                }
+            }
+            if (!blob && source) {
+                if (/^data:/i.test(source)) {
+                    blob = await (await fetch(source)).blob();
+                } else if (/^blob:/i.test(source) || source.startsWith("/")) {
+                    blob = await (await fetch(source, { signal: options?.signal })).blob();
+                } else if (isPublicHttpUrl(source)) {
+                    const response = await axios.get<Blob>(proxyMediaUrl(source), { responseType: "blob", signal: options?.signal });
+                    blob = response.data;
+                }
+            }
+            if (!blob?.size) continue;
+            const mime = blob.type || item.type || (kind === "video" ? "video/mp4" : "audio/mpeg");
+            const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
+            const filename = item.name || (kind === "video" ? "reference.mp4" : "reference.mp3");
+            const uploaded = await uploadProviderMediaFile(config, typed, filename, options);
+            if (uploaded) urls.push(uploaded);
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn(`[aicost] 参考${kind === "video" ? "视频" : "音频"}换公网 URL 失败，已跳过该条`, error);
+        }
+    }
+    return urls;
 }
 
 /** 识别「multipart 表单值被字符串化后再反序列化进 bool 字段」这一类 Go 中转错误。 */
