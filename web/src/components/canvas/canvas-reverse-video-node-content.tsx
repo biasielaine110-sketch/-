@@ -80,6 +80,12 @@ type CanvasReverseVideoNodeContentProps = {
      * 真正生效的判断在 `project.tsx: runVideoReverse`（`input.chatModel → metadata → 默认 → 偏好`）。
      */
     reverseModelDefault?: string;
+    /**
+     * 生成设置的**默认**视频模型（编码值 `channelId::model`）。
+     * 由 `project.tsx` 解析（优先 `minimax_h3_adl_int8` / `zm_u30` / `zm_nono` · auto）；
+     * 节点没选过 → 显示并按它出片；都找不到再回落偏好视频模型。
+     */
+    videoModelDefault?: string;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     /**
      * 「转格式04提示词 / 人物站位」开关变更：写回本节点，并同步到关联出的脚本生成器。
@@ -168,6 +174,7 @@ export function CanvasReverseVideoNodeContent({
     referenceImages,
     linkedTexts,
     reverseModelDefault,
+    videoModelDefault,
     onConfigChange,
     onScriptPromptFlagsChange,
     onCreateVideoFromUrl,
@@ -270,19 +277,18 @@ export function CanvasReverseVideoNodeContent({
         [node.id, onConfigChange, onScriptPromptFlagsChange],
     );
     /**
-     * 有效出片参数：窗口里没选过时给 9:16 / 720p / 冷暖对比。
+     * 有效出片参数：窗口里没选过时给 16:9 / 720p / 冷暖对比。
      * 02 / 03 搬给脚本节点的是**同一份**（`project.tsx` 里也调这些函数），所以摘要写的就是实际会用的。
      */
     const effectiveSize = resolveReverseVideoSize(target);
     const effectiveQuality = resolveReverseVideoQuality(target);
     const effectiveStyleTemplateId = resolveReverseVideoStyleTemplateId(target);
     /**
-     * 视频模型：没选过 = 跟随偏好里的视频模型 —— 这里把它解析出来**显示**出来（而不是留一行
-     * 「跟随全局」），用户一眼能看到这次会用哪个模型；只要不手动改，metadata 里仍然是空的，
-     * 偏好改了它也跟着改。
+     * 视频模型：没选过 → 反推默认三模型（adl_int8 / zm_u30 / zm_nono · auto）→ 再回落偏好。
+     * 显示「实际会用的那个」；只要不手动改，metadata 里仍然是空的，默认名单改了它也跟着换。
      */
     const preferredVideoModel = useMemo(() => resolveModelForCapability(globalConfig, globalConfig.videoModel, "video"), [globalConfig]);
-    const effectiveVideoModel = target.model || preferredVideoModel;
+    const effectiveVideoModel = target.model || videoModelDefault || preferredVideoModel;
     /**
      * 出片参数摘要（弹窗里给用户确认「按什么出片」用）。
      * 秒数单独拆出来：04 的摘要那行已经写了「每集 N 秒」，再拼一次秒数就会出现两套数字并排
@@ -879,7 +885,7 @@ export function CanvasReverseVideoNodeContent({
                                 else patchTarget({ videoEngine: undefined, model });
                             }}
                             capability="video"
-                            placeholder="视频模型（跟随偏好）"
+                            placeholder="视频模型（默认 AutoDL H3）"
                             onMissingConfig={() => openConfigDialog(true)}
                             className="max-w-[168px]"
                             extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: "MochiAni 生视频节点", title: "铺链路时改成 MochiAni 生视频窗口（模型/渠道取偏好里的 MochiAni 配置）" }]}
@@ -903,7 +909,7 @@ export function CanvasReverseVideoNodeContent({
                         <Select size="small" className="!w-[124px]" value={effectiveQuality} onChange={(quality) => patchTarget({ quality })} options={QUALITY_OPTIONS} popupMatchSelectWidth={false} aria-label="视频分辨率" />
                     </div>
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        秒数 = 成片总时长：02 / 03 写剧本按它规划镜头数与台词量（默认 {DEFAULT_REVERSE_VIDEO_SECONDS} 秒），04 则是「每集时长」（默认 {DEFAULT_EPISODE_SECONDS} 秒）—— <span className="opacity-90">两个位置写的是同一个值，改哪边都一样</span>；生视频用这里的模型 / 比例 / 分辨率 / 风格（默认 9:16 · 720p · 冷暖对比，模型跟偏好里的视频模型）。
+                        秒数 = 成片总时长：02 / 03 写剧本按它规划镜头数与台词量（默认 {DEFAULT_REVERSE_VIDEO_SECONDS} 秒），04 则是「每集时长」（默认 {DEFAULT_EPISODE_SECONDS} 秒）—— <span className="opacity-90">两个位置写的是同一个值，改哪边都一样</span>；生视频用这里的模型 / 比例 / 分辨率 / 风格（默认 16:9 · 720p · 冷暖对比；模型优先 minimax_h3_adl_int8 / zm_u30 / zm_nono · auto）。
                     </div>
                     {/* 第三行：「每 2 / 3 / 4 个镜头合一个视频」。
                         三颗单选：默认每 4 镜亮着；点哪颗就按哪颗（02 / 03 / 04 同一套）。 */}
@@ -1318,7 +1324,7 @@ export function CanvasReverseVideoNodeContent({
                                             else patchTarget({ videoEngine: undefined, model });
                                         }}
                                         capability="video"
-                                        placeholder="视频模型（跟随偏好）"
+                                        placeholder="视频模型（默认 AutoDL H3）"
                                         onMissingConfig={() => openConfigDialog(true)}
                                         className="max-w-[168px]"
                                         extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: "MochiAni 生视频节点", title: "铺链路时改成 MochiAni 生视频窗口（模型/渠道取偏好里的 MochiAni 配置）" }]}

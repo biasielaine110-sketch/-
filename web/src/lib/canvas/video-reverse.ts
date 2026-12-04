@@ -183,23 +183,31 @@ export const REVERSE_VIDEO_SECONDS_MIN = 5;
 export const REVERSE_VIDEO_SECONDS_MAX = 300;
 
 /**
- * 反推视频窗口的**默认出片参数**（用户 2026-11-11 第 02 条；2026-11-22 改默认画幅）：
- * 「比例默认选 9x16（竖屏），视频模型跟随偏好的视频模型，分辨率也优先 720p。」
+ * 反推视频窗口的**默认出片参数**（用户 2026-11-11 第 02 条；2026-12-05 改默认画幅）：
+ * 「比例默认选 16x9（横屏），视频模型优先 AutoDL 三模型，分辨率也优先 720p。」
  *
  * 为什么是「默认值」而不是「归一化时写死」：写进 metadata 就变成「用户已经选过」，
  * 比例 / 分辨率就再也没法表达「我不改、按默认走」，老节点也会被无端改写。
  * 所以 metadata 里空着，**读取时**由 `resolveReverseVideoSize / resolveReverseVideoQuality`
  * 给出有效值 —— UI 显示的、和 02 / 03 搬给脚本节点的是同一份。
  */
-export const DEFAULT_REVERSE_VIDEO_SIZE = "9:16";
+export const DEFAULT_REVERSE_VIDEO_SIZE = "16:9";
 export const DEFAULT_REVERSE_VIDEO_QUALITY = "720";
+
+/**
+ * 反推「生成设置」视频模型的默认候选（用户 2026-12-05）：
+ * 优先 `minimax_h3_adl_int8 (auto)`，找不到再试 `zm_u30` / `zm_nono`（同渠道）。
+ * 调用方走 `pickOneClickModel`，渠道名提示 `"auto"`。
+ */
+export const REVERSE_VIDEO_DEFAULT_GEN_MODEL_NAMES = ["minimax_h3_adl_int8", "minimax_h3_zm_u30", "minimax_h3_zm_nono"] as const;
+export const REVERSE_VIDEO_DEFAULT_GEN_MODEL_CHANNEL_HINTS = ["auto"] as const;
 
 /** 分辨率档位白名单（与 `QUALITY_OPTIONS` / 视频节点的 `vquality` 同一套）。 */
 export const REVERSE_VIDEO_QUALITIES = ["480", "720", "1080", "2k"] as const;
 
 /**
  * 有效比例：窗口里选过就用它（含 `auto` 与用户手输的 `21:9` 这类自定义值），
- * 没选过 → `9:16`（用户 2026-11-22 改默认竖屏）。
+ * 没选过 → `16:9`（用户 2026-12-05 改默认横屏）。
  */
 export function resolveReverseVideoSize(target: Partial<CanvasReverseVideoTarget> | null | undefined): string {
     return String(target?.size ?? "").trim() || DEFAULT_REVERSE_VIDEO_SIZE;

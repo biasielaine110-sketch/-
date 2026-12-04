@@ -48,9 +48,12 @@ const AUTODL_H3_ZM_RESOLUTIONS = ["480p竖", "480p横", "480p(1:1)", "768p竖", 
 
 /**
  * minimax_h3_zm_u30 / zm_nono：480/768/960 竖横，无 1:1（AutoDL input_rules 实测 2026-11-22，
- * schema：GET /api/v1/comfyui/workflows/{id}，resolution enum 恰好这六项，默认 768p竖）。
+ * schema：GET /api/v1/comfyui/workflows/{id}，resolution enum 恰好这六项）。
+ * 画布默认改为 **768p横 · 15s**（用户 2026-12-05：与反推默认 16:9 横屏对齐）。
  */
 const AUTODL_H3_ZM960_RESOLUTIONS = ["480p竖", "480p横", "768p竖", "768p横", "960p竖", "960p横"] as const;
+const AUTODL_H3_ZM960_DEFAULT_RESOLUTION = "768p横";
+const AUTODL_H3_ZM960_DEFAULT_DURATION = "15";
 
 /** minimax_h3_z0902 / z0903 / h3_803 — exact enum labels from AutoDL input_rules. */
 const AUTODL_H3_Z09_RESOLUTIONS = [
@@ -150,7 +153,7 @@ export function isAutodlH3AdlInt8Workflow(model = ""): boolean {
 
 /**
  * AutoDL H3 按工作流族给出的画布默认（切模型时写入节点；空值归一化时兜底）。
- * adl_int8_1080p → 1080p竖 · 15s；adl_int8 → 768p横 · 15s。
+ * adl_int8_1080p → 1080p竖 · 15s；adl_int8 → 768p横 · 15s；zm_u30 / zm_nono → 768p横 · 15s。
  */
 export function resolveAutodlH3VideoSettingDefaults(model = ""): { vquality?: string; videoSeconds?: string } {
     if (isAutodlH3AdlInt8_1080Workflow(model)) {
@@ -158,6 +161,9 @@ export function resolveAutodlH3VideoSettingDefaults(model = ""): { vquality?: st
     }
     if (isAutodlH3AdlInt8Workflow(model)) {
         return { vquality: AUTODL_H3_ADL_INT8_DEFAULT_RESOLUTION, videoSeconds: AUTODL_H3_ADL_INT8_DEFAULT_DURATION };
+    }
+    if (isAutodlH3Zm960Workflow(model)) {
+        return { vquality: AUTODL_H3_ZM960_DEFAULT_RESOLUTION, videoSeconds: AUTODL_H3_ZM960_DEFAULT_DURATION };
     }
     return {};
 }
