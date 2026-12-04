@@ -1148,11 +1148,12 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
         };
     }, [exportOpen]);
 
-    // Align with Chat: chrome/empty areas drag the node; only real text widgets block bubbling.
+    // Align with Chat / Script: chrome/empty areas drag the node; text widgets + selectable
+    // copy regions block bubbling so drag does not steal the selection (Ctrl+C would otherwise fail).
     const stopIfInteractive = (event: React.MouseEvent | React.PointerEvent) => {
         const target = event.target;
         if (!(target instanceof Element)) return;
-        if (target.closest("[data-canvas-text-input],textarea,button,input,[contenteditable='true']")) {
+        if (target.closest("[data-canvas-text-input],[data-canvas-selectable-text],textarea,button,input,[contenteditable='true']")) {
             event.stopPropagation();
         }
     };

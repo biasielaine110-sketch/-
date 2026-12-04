@@ -3383,7 +3383,7 @@ export function CanvasScriptNodeContent({
                                         <Fragment key={column.key}>
                                             <td
                                                 data-canvas-selectable-text
-                                                className={`cursor-text border-b px-2 py-0.5 ${column.numeric ? "text-right tabular-nums" : ""}`}
+                                                className={`cursor-text select-text border-b px-2 py-0.5 ${column.numeric ? "text-right tabular-nums" : ""}`}
                                                 style={{ borderColor: theme.node.stroke }}
                                                 title={value || t("canvas.scriptNode.noContent")}
                                                 onDoubleClick={(event) => {
