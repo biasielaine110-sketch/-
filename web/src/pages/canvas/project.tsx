@@ -8270,12 +8270,14 @@ function AtelierCanvasPage() {
 
             const chatSpec = getNodeSpec(CanvasNodeType.Chat);
             const textSpec = getNodeSpec(CanvasNodeType.Text);
+            /** 小说转剧本：对话窗 ↔ 剧本文本窗；先前误用「半宽 + gap」当右缘，两窗会叠半个身位。 */
+            const novelScriptGapX = 200;
             const chatModel =
                 (params.chatModel || "").trim() || resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
             const chatNode = createCanvasNode(
                 CanvasNodeType.Chat,
                 {
-                    x: params.anchorNode.position.x + params.anchorNode.width + 96 + chatSpec.width / 2,
+                    x: params.anchorNode.position.x + params.anchorNode.width + novelScriptGapX + chatSpec.width / 2,
                     y: params.anchorNode.position.y + params.anchorNode.height / 2,
                 },
                 {
@@ -8334,12 +8336,13 @@ function AtelierCanvasPage() {
                     return { ok: true, body, chatNodeId: chatNode.id, textNodeId: writeId };
                 }
 
+                // createCanvasNode 入参是中心点；chatNode.position 已是左上角，右缘 = left + width。
                 const resultNode = {
                     ...createCanvasNode(
                         CanvasNodeType.Text,
                         {
-                            x: chatNode.position.x + chatSpec.width / 2 + 96 + textSpec.width / 2,
-                            y: chatNode.position.y,
+                            x: chatNode.position.x + chatNode.width + novelScriptGapX + textSpec.width / 2,
+                            y: chatNode.position.y + chatNode.height / 2,
                         },
                         {
                             ...buildTextNodeBodyPatch(body),
@@ -13458,7 +13461,8 @@ function AtelierCanvasPage() {
                       source: { position: scriptSourceText.position, width: scriptSourceText.width, height: scriptSourceText.height },
                       sizes: [NODE_DEFAULT_SIZE[CanvasNodeType.Script]],
                       occupied: collectCanvasOccupied(nodesRef.current),
-                      gap,
+                      // 与小说转剧本对话/文本窗同样加大间距，避免脚本生成器再压回去。
+                      gap: Math.max(gap, 200),
                   })
                 : [scriptSlot];
             /**

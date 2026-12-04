@@ -902,7 +902,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
     if (!config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
     const refs = await Promise.all(
         references.slice(0, 9).map(async (image, _index, list) => {
-            const resolved = await resolveAutodlComfyReferenceUrl(image, Math.min(9, list.length || 1));
+            const resolved = await resolveAutodlComfyReferenceUrl(image, Math.min(9, list.length || 1), options?.signal);
             return resolved;
         }),
     );
@@ -1250,19 +1250,25 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
     // 画质数字档（720）要连同节点 `size`（16:9）一起归一，否则会默认竖屏、上游报参数错误。
     const resolution = normalizeAutodlH3Resolution(config.vquality, workflowId, config.size);
     const maxImages = autodlH3MaxRefImages(workflowId);
-    const refs = await Promise.all(
-        references.slice(0, maxImages).map((image) => resolveAutodlComfyReferenceUrl(image, Math.min(maxImages, references.length || 1))),
-    );
+    // AutoDL 多数 H3 工作流强制 ref_image_0 为可拉取的 https；本地 data:/blob: 会被上游当成「缺参」。
+    const refs = (
+        await Promise.all(
+            references.slice(0, maxImages).map((image) => resolveAutodlComfyReferenceUrl(image, Math.min(maxImages, references.length || 1), options?.signal)),
+        )
+    )
+        .map((item) => String(item || "").trim())
+        .filter((url) => /^https?:\/\//i.test(url));
+    if (!refs.length) {
+        throw new Error(apiText(references.length ? "metasoH3PublicImageRequired" : "autodlRefImageRequired"));
+    }
     const audioUrls = await resolveAutodlComfyAudioUrls(options?.referenceAudios || [], options?.signal);
     // AutoDL body: duration must be an integer (seconds), see https://autodl.art/docs/comfyui_api/
     const body: Record<string, unknown> = { prompt, duration, resolution };
     const adlInt8 = isAutodlH3AdlInt8Workflow(workflowId);
-    refs.forEach((item, index) => {
-        const url = String(item || "").trim();
-        if (!url) return;
+    refs.forEach((url, index) => {
         body[`ref_image_${index}`] = url;
         // adl_int8 input_rules only declare ref_image_* — skip legacy image / image_url aliases.
-        if (!adlInt8 && index === 0 && /^https?:\/\//i.test(url)) {
+        if (!adlInt8 && index === 0) {
             body.image = url;
             body.image_url = url;
         }
@@ -4589,14 +4595,46 @@ function publicImageFilename(blob: Blob) {
     return "reference.jpg";
 }
 
-/** Prefer remote URLs; otherwise compress data URLs so /api/proxy stays under Vercel ~4.5MB. */
-async function resolveAutodlComfyReferenceUrl(image: ReferenceImage, referenceCount = 1) {
-    if (image.url && isPublicHttpUrl(image.url) && !/^blob:/i.test(image.url)) return image.url.trim();
-    if (image.dataUrl && isPublicHttpUrl(image.dataUrl) && !/^blob:/i.test(image.dataUrl)) return image.dataUrl.trim();
+/**
+ * AutoDL ComfyUI 参考图：必须是服务端可拉的 **https 直链**。
+ * 官方 input_rules 写的是 URL；提交 data:image 时常被校验成「缺少必填参数:ref_image_0」。
+ * 本地 / IndexedDB 图 → 压缩 → 本站 `/api/temp-media`（优先）→ 临时图床兜底。
+ */
+async function resolveAutodlComfyReferenceUrl(image: ReferenceImage, referenceCount = 1, signal?: AbortSignal) {
+    const existing = [image.url, image.dataUrl]
+        .map((value) => String(value || "").trim())
+        .find((value) => isPublicHttpUrl(value) && !value.startsWith("data:") && !/^blob:/i.test(value));
+    if (existing) return existing;
+
     const dataUrl = await imageToDataUrl(image);
     if (!dataUrl) throw new Error(apiText("metasoH3ImageUnreadable"));
-    if (isPublicHttpUrl(dataUrl)) return dataUrl.trim();
-    return compressReferenceDataUrl(dataUrl, referenceCount, { maxEdge: 1280, maxBytes: Math.min(650_000, Math.floor(2_200_000 / Math.max(1, referenceCount))) });
+    if (isPublicHttpUrl(dataUrl) && !dataUrl.startsWith("data:")) return dataUrl.trim();
+
+    let compressed = dataUrl;
+    try {
+        compressed = await compressReferenceDataUrl(dataUrl, referenceCount, {
+            maxEdge: 1280,
+            maxBytes: Math.min(650_000, Math.floor(2_200_000 / Math.max(1, referenceCount))),
+        });
+    } catch {
+        // keep original data URL
+    }
+    const blob = await (await fetch(compressed)).blob();
+    if (!blob.size) throw new Error(apiText("metasoH3ImageUnreadable"));
+    const filename = publicImageFilename(blob);
+    try {
+        const hosted = await uploadSiteTempMedia(blob, filename, signal);
+        const siteUrl = String(hosted.url || "").trim();
+        if (/^https?:\/\//i.test(siteUrl) && hosted.storage !== "cache") return siteUrl;
+    } catch (error) {
+        if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+    }
+    try {
+        return await uploadTemporaryPublicImage(blob, filename, signal);
+    } catch (error) {
+        if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+        throw new Error(apiText("metasoH3PublicImageRequired"));
+    }
 }
 
 async function resolveAutodlComfyAudioUrls(audios: ReferenceAudio[], signal?: AbortSignal): Promise<string[]> {

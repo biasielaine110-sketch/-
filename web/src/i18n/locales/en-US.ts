@@ -412,6 +412,7 @@ export default {
         metasoH3PublicImageRequired: "Metaso H3 needs a public image URL. Uploading the local image to a temporary host failed. Retry, or use an image that is already an https link.",
         relayH3ImageRequired: "This MiniMax-H3 channel requires at least one reference image. Connect an image node to the video config first.",
         autodlWorkflowRequired: "Set the model name to the AutoDL workflow_id (e.g. minimax_h3_lightx2v_no_pic)",
+        autodlRefImageRequired: "This AutoDL video workflow requires at least one reference image (ref_image_0). Connect an asset/image node to the video node, then generate again.",
         autodlNoTaskId: "AutoDL did not return a task_id",
         autodlTaskFailed: "AutoDL ComfyUI task failed",
         autodlNoResults: "AutoDL task succeeded but results is empty",

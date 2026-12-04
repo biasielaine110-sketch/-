@@ -412,6 +412,7 @@ export default {
         metasoH3PublicImageRequired: "秘塔 H3 需要公网参考图。自动上传临时图床失败，请稍后重试，或改用已经是 https 链接的图片。",
         relayH3ImageRequired: "该 MiniMax-H3 渠道需要至少一张参考图。请把图片节点连到视频配置后再生成。",
         autodlWorkflowRequired: "请把模型名设为 AutoDL 的 workflow_id（例如 minimax_h3_lightx2v_no_pic）",
+        autodlRefImageRequired: "AutoDL 视频工作流需要至少一张参考图（ref_image_0）。请把资产图 / 图片节点连到该视频节点后再生成。",
         autodlNoTaskId: "AutoDL 未返回 task_id",
         autodlTaskFailed: "AutoDL ComfyUI 任务失败",
         autodlNoResults: "AutoDL 任务成功但 results 为空",
