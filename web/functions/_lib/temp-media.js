@@ -4,8 +4,8 @@
  *
  * Backing store priority:
  *   1) Upstash / Vercel KV REST（与 canvas-bridge 同一套环境变量）
- *   2) Cloudflare KV binding `TEMP_MEDIA_KV`（Pages 控制台绑定即可）
- *   3) Cache API（无绑定也能写；跨机房可能 miss，客户端应备 data URL）
+ *   2) Cloudflare KV binding `TEMP_MEDIA_KV`（wrangler.toml 已绑定）
+ *   3) Cache API（仅同边缘可读；通联等跨机房拉取会 404，客户端应拒绝）
  */
 
 const DEFAULT_TTL_SECONDS = 2 * 60 * 60;

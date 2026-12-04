@@ -4,6 +4,7 @@ import { forceProxyMediaUrl, isLocalNetworkUrl, proxyMediaUrl } from "@/lib/api-
 import { supportsFileSystemAccess, writeBlobToDraftDirectory } from "@/lib/canvas/canvas-draft";
 import { isLocalGatewayPublicUrl, downgradePublicGatewayUrl } from "@/lib/local-gateway";
 import { localNetworkAccessState, probeLoopbackReachability } from "@/lib/local-network-access";
+import { fetchMediaBlobByRange } from "@/lib/media-range-fetch";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { getMediaBlob } from "@/services/file-storage";
 
@@ -199,6 +200,16 @@ async function storedMediaOrThrow(storageKey: string | null | undefined, reason:
 const MEDIA_FETCH_TIMEOUT_MS = 120_000;
 
 async function fetchBlobOrThrow(url: string, onProgress?: (percent: number | null) => void) {
+    const input = String(url || "").trim();
+    // 大文件整段经 /api/proxy 易中途 reset；先 Range 分片（TOS ~20MB 成片常见）。
+    if (input && !input.startsWith("blob:") && !input.startsWith("data:")) {
+        try {
+            const ranged = await fetchMediaBlobByRange(input, { onProgress });
+            if (ranged?.size) return ranged;
+        } catch {
+            // 退回整段 GET
+        }
+    }
     let signal: AbortSignal | undefined;
     try {
         if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
@@ -207,7 +218,7 @@ async function fetchBlobOrThrow(url: string, onProgress?: (percent: number | nul
     } catch {
         signal = undefined;
     }
-    const response = await fetch(url, signal ? { signal } : undefined);
+    const response = await fetch(input, signal ? { signal } : undefined);
     // A refused or dead proxy hop answers with an HTML error body; without this check that body
     // would be saved as the media file, turning a visible failure into a corrupt download.
     if (!response.ok) throw new Error(`HTTP ${response.status}`);

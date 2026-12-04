@@ -3857,8 +3857,12 @@ async function resolveApipathReferenceImages(config: AiConfig, references: Refer
             if (!blob.size) throw new Error(apiText("referenceImageReadFailed"));
             const filename = publicImageFilename(blob);
 
-            // 通联不要 data URL：必须换干净的 https 直链（本站临时托管，含 Cache/KV/Redis）。
+            // 通联不要 data URL：必须换干净的 https 直链。
+            // 只用 redis/kv（全球一致）；Cache API 同 colo 可读、通联机房常 404 →「参考素材已失效」。
             const uploaded = await uploadSiteTempMedia(blob, filename, options?.signal);
+            if (uploaded.storage !== "redis" && uploaded.storage !== "kv") {
+                throw new Error(apiText("apipathReferenceUnreachable"));
+            }
             const hosted = String(uploaded.url || "").trim();
             if (!isApipathPublicHttpsFileUrl(hosted)) {
                 throw new Error(apiText("apipathReferenceUnreachable"));
@@ -4216,6 +4220,9 @@ async function resolveApipathReferenceMediaUrls(
             const filename = item.name || (kind === "video" ? "reference.mp4" : "reference.mp3");
             try {
                 const hosted = await uploadSiteTempMedia(typed, filename, options?.signal);
+                if (hosted.storage !== "redis" && hosted.storage !== "kv") {
+                    throw new Error(apiText("apipathReferenceUnreachable"));
+                }
                 const uploaded = String(hosted.url || "").trim();
                 if (!isApipathPublicHttpsFileUrl(uploaded)) {
                     throw new Error(apiText("apipathReferenceUnreachable"));

@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 
 import { forceProxyMediaUrl, proxyMediaUrl } from "@/lib/api-proxy";
 import { describeVideoContainer, readVideoContainer, videoMimeForContainer, type VideoContainerInfo } from "@/lib/media-container";
+import { fetchMediaBlobByRange } from "@/lib/media-range-fetch";
 import { decodeDurableBlob, deleteOpfsBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
 import { deleteDurableMediaBlob, getDurableMediaBlob, listDurableMediaKeys, putDurableMediaBlob, registerLegacyMediaStore } from "@/services/durable-idb";
 import { deleteLocalMediaBlob, isLocalMediaLibraryReady, readLocalMediaBlob, writeLocalMediaBlob } from "@/services/local-media-library";
@@ -35,7 +36,8 @@ function proxyRemoteMediaUrl(url: string) {
  * `<video>` 能播（媒体元素不做 CORS 校验），入库失败留下 `storageKey: ""`，一点下载就报
  * 「链接已失效或被跨域拦截…本地也没有可用的副本」。
  *
- * 顺序：同源代理 → 原链 → 强制代理；每档最多两轮，吸收中继抖动。
+ * 顺序：代理 Range 分片 → 同源代理整段 → 原链 → 强制代理；每档最多两轮。
+ * TOS / COS 成片 10–20MB 整段经 CF 常中途 reset（控制台 `net::ERR_FAILED`），分片优先。
  */
 async function fetchRemoteMediaBlob(url: string): Promise<Blob> {
     const input = String(url || "").trim();
@@ -47,9 +49,17 @@ async function fetchRemoteMediaBlob(url: string): Promise<Blob> {
         if (!blob.size) throw new Error("Empty media file");
         return blob;
     }
+    try {
+        const ranged = await fetchMediaBlobByRange(input);
+        if (ranged?.size) return ranged;
+    } catch (error) {
+        // 分片失败再退整段；别在这里抛，保留下面的多跳梯子。
+        console.warn("[media] range download failed, falling back to full GET", error);
+    }
     const primary = proxyRemoteMediaUrl(input);
     const forced = forceProxyMediaUrl(input);
-    const targets = [...new Set([primary, input, forced].filter(Boolean))];
+    // TOS 等无 ACAO 桶：原链只会产生 CORS 红字，排在代理之后；仍保留作最后兜底。
+    const targets = [...new Set([primary, forced, input].filter(Boolean))];
     let lastError: unknown;
     for (const target of targets) {
         for (let attempt = 0; attempt < 2; attempt += 1) {
