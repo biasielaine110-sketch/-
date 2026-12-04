@@ -7,6 +7,7 @@
  * - lightx2v-style: 480p竖 / 1080p横 / 768p(1:1)
  * - image+audio (v2_15s): 480p竖 / 768p横 only
  * - adl_int8 (minimax_h3_adl_int8): 768p竖 / 768p横 only（官方 INT8 多图多音）
+ * - adl_int8_1080p (minimax_h3_adl_int8_1080p): 1080p竖 / 1080p横，最多 7 图 + 3 音
  * - z09xx (e.g. minimax_h3_z0903): 1088p横(1920*1088) — includes pixel size, uses 1088 not 1080
  */
 
@@ -33,6 +34,14 @@ const AUTODL_H3_IMAGE_AUDIO_RESOLUTIONS = ["480p竖", "480p横", "768p竖", "768
 const AUTODL_H3_ADL_INT8_RESOLUTIONS = ["768p竖", "768p横"] as const;
 const AUTODL_H3_ADL_INT8_DEFAULT_RESOLUTION = "768p横";
 const AUTODL_H3_ADL_INT8_DEFAULT_DURATION = "15";
+
+/**
+ * minimax_h3_adl_int8_1080p（docs 2026-12-04）：1080p竖 / 1080p横，默认 1080p竖；
+ * 最多 7 张参考图（ref_image_0…6）+ 可选 3 段音频。
+ * https://www.autodl.art/large-model/comfyui/minimax_h3_adl_int8_1080p
+ */
+const AUTODL_H3_ADL_INT8_1080_RESOLUTIONS = ["1080p竖", "1080p横"] as const;
+const AUTODL_H3_ADL_INT8_1080_DEFAULT_RESOLUTION = "1080p竖";
 
 /** minimax_h3_zm_u24 等：480/768 + 1:1，无 1080/1088/1440。 */
 const AUTODL_H3_ZM_RESOLUTIONS = ["480p竖", "480p横", "480p(1:1)", "768p竖", "768p横", "768p(1:1)"] as const;
@@ -125,8 +134,15 @@ export function isAutodlH3Zm960Workflow(model = ""): boolean {
 }
 
 /**
+ * minimax_h3_adl_int8_1080p：1080p 档 INT8；须排在普通 adl_int8 判断之前。
+ */
+export function isAutodlH3AdlInt8_1080Workflow(model = ""): boolean {
+    return /adl[_-]?int8[_-]?1080p(?:[_-]|$)/i.test(workflowId(model));
+}
+
+/**
  * minimax_h3_adl_int8：官方 INT8 非剪枝版；resolution 仅 768p竖/横，音画可选。
- * 正则锚定 adl_int8，避免误伤其它 adl_* 工作流。
+ * 正则锚定 adl_int8，避免误伤其它 adl_* 工作流（含 1080p 变体）。
  */
 export function isAutodlH3AdlInt8Workflow(model = ""): boolean {
     return /adl[_-]?int8(?:[_-]|$)/i.test(workflowId(model));
@@ -134,9 +150,12 @@ export function isAutodlH3AdlInt8Workflow(model = ""): boolean {
 
 /**
  * AutoDL H3 按工作流族给出的画布默认（切模型时写入节点；空值归一化时兜底）。
- * 目前只钉 adl_int8：768p横 + 15s；其它族仍走全局 / 通用 H3 默认。
+ * adl_int8_1080p → 1080p竖 · 15s；adl_int8 → 768p横 · 15s。
  */
 export function resolveAutodlH3VideoSettingDefaults(model = ""): { vquality?: string; videoSeconds?: string } {
+    if (isAutodlH3AdlInt8_1080Workflow(model)) {
+        return { vquality: AUTODL_H3_ADL_INT8_1080_DEFAULT_RESOLUTION, videoSeconds: AUTODL_H3_ADL_INT8_DEFAULT_DURATION };
+    }
     if (isAutodlH3AdlInt8Workflow(model)) {
         return { vquality: AUTODL_H3_ADL_INT8_DEFAULT_RESOLUTION, videoSeconds: AUTODL_H3_ADL_INT8_DEFAULT_DURATION };
     }
@@ -171,14 +190,16 @@ export function autodlH3RequiresRefAudio(model = ""): boolean {
 /** AutoDL blank wav used as workflow default when no reference audio is connected. */
 export const AUTODL_H3_BLANK_AUDIO_URL = "https://codewithgpu.ks3-cn-beijing.ksyuncs.com/comfyui_api/blank/blank.wav";
 
-/** Max `ref_image_N` slots for the workflow (adl_int8 = 0…5). */
+/** Max `ref_image_N` slots for the workflow（1080p INT8 = 0…6；768 INT8 = 0…5）。 */
 export function autodlH3MaxRefImages(model = ""): number {
+    if (isAutodlH3AdlInt8_1080Workflow(model)) return 7;
     if (isAutodlH3AdlInt8Workflow(model)) return 6;
     return 9;
 }
 
 /** Allowed resolution strings for the given workflow. */
 export function autodlH3ResolutionOptions(model = ""): readonly string[] {
+    if (isAutodlH3AdlInt8_1080Workflow(model)) return AUTODL_H3_ADL_INT8_1080_RESOLUTIONS;
     if (isAutodlH3AdlInt8Workflow(model)) return AUTODL_H3_ADL_INT8_RESOLUTIONS;
     if (isAutodlH3Z09Workflow(model)) return AUTODL_H3_Z09_RESOLUTIONS;
     if (isAutodlH3Zm960Workflow(model)) return AUTODL_H3_ZM960_RESOLUTIONS;

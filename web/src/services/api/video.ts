@@ -3359,12 +3359,45 @@ export function apipathVideoResultUrl(payload: unknown) {
     return "";
 }
 
-/** 通联平台参考图：公网直链原样用，本地图走四级兜底拿公网 URL（按调用方上限切片）。 */
+/**
+ * 通联平台参考图：优先上传到渠道 `/v1/files/upload`，让**同一家**算力能拉到素材。
+ *
+ * 以前走临时图床（uguu / x0 / catbox…）或过期 TOS 直链时，任务侧经常回
+ * 「无法读取您上传的参考素材…本次未扣费」——图床对 GPU 机房不可达、签名链已失效都会中招。
+ * `/uploads/images` 在 apipath 上 404，所以这里用视频侧同款的 `/files/upload`。
+ */
 async function resolveApipathReferenceImages(config: AiConfig, references: ReferenceImage[], options?: RequestOptions, maxImages = 9) {
     const list = references.slice(0, Math.max(0, maxImages));
     if (!list.length) return [] as string[];
     const urls: string[] = [];
     for (const image of list) {
+        const remote = [image.url, image.dataUrl].map((value) => String(value || "").trim()).find((value) => isPublicHttpUrl(value) && !value.startsWith("data:"));
+        // 已经是通联自己托管的直链 → 原样用，避免重复上传。
+        if (remote && /apipath\.top/i.test(remote)) {
+            urls.push(remote);
+            continue;
+        }
+        try {
+            const dataUrl = await imageToDataUrl({
+                ...image,
+                nodeId: image.id,
+                urls: image.fallbackUrls,
+                storageKeys: image.storageKeys,
+            });
+            if (dataUrl?.startsWith("data:image/")) {
+                const blob = await (await fetch(dataUrl)).blob();
+                if (blob.size) {
+                    const uploaded = await uploadProviderMediaFile(config, blob, publicImageFilename(blob), options);
+                    if (uploaded) {
+                        urls.push(uploaded);
+                        continue;
+                    }
+                }
+            }
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn("[apipath] 参考图 /files/upload 失败，回落临时图床", error);
+        }
         urls.push(await resolveFetchableReferenceUrl(config, image, list.length, { ...options, allowProviderUpload: true }));
     }
     return urls.map((url) => String(url || "").trim()).filter(Boolean);
@@ -3518,19 +3551,8 @@ const APIPATH_CATALOG_VIDEO_SPECS: Record<string, ApipathCatalogVideoSpec> = {
     // 后台编码与显示名不一致：同步下来可能是 10S 这一档，按同一套规格走。
     "Muse-Video-720-10S": { ...APIPATH_SPEC_MUSE_720_60S, submitModel: "Muse-Video-720-10S" },
 
-    // ── 旧编码保留（画布上还可能挂着）──────────────────────────────────────
-    "Seedance2.5-满血满参-无极": {
-        durationOptions: null,
-        durationMin: 4,
-        durationMax: 30,
-        durationFallback: 5,
-        ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
-        resolutions: ["720p"],
-        maxImages: 30,
-        minImages: 0,
-        maxVideos: 10,
-        maxAudios: 10,
-    },
+    // ── 旧编码保留（画布上还可能挂着；能力与「Seedance 2.5-全分辨率」对齐）──
+    "Seedance2.5-满血满参-无极": APIPATH_SPEC_SEEDANCE25_FULL,
     "Vidu-Q4-卡基米": {
         durationOptions: null,
         durationMin: 2,
@@ -3690,7 +3712,8 @@ async function resolveApipathReferenceMediaUrls(
     for (const item of items.slice(0, maxCount)) {
         const source = String(item.url || "").trim();
         const storageKey = String(item.storageKey || "").trim();
-        if (source && isPublicHttpUrl(source) && !/^blob:/i.test(source) && !source.startsWith("data:")) {
+        // 通联自托管直链可原样用；其它公网链（临时图床 / 过期 TOS）一律重新上传到 /files/upload。
+        if (source && isPublicHttpUrl(source) && !/^blob:/i.test(source) && !source.startsWith("data:") && /apipath\.top/i.test(source)) {
             urls.push(source);
             continue;
         }
