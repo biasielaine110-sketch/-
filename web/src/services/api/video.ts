@@ -746,6 +746,13 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createJsonReferenceVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
+    // 满血 manxueapi.com 目录（`1ren-dance-2.5-2` 等）：JSON `/v1/videos`，字段是
+    // `duration`/`ratio`/`mode`（不是 seconds/aspect_ratio）；参考素材只要 HTTPS 直链。
+    // 落到通用 multipart / aicost 形状会 400（缺 mode、字段名不对）。
+    if (isManxueVideoHost(requestConfig.baseUrl || "") && isManxueCatalogVideoModel(selectedModel)) {
+        assertVideoConfig(requestConfig, requestConfig.model);
+        return createManxueCatalogVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     // 星桥（xingqiaoai.top）的 `minimaxh3`：`/v1/videos` 契约 —— 参考图走 JSON `images`（**字符串数组**，
     // URL 或 Data URL）或 multipart 重复 `input_reference` 文件；查询响应里**没有直链**，完成后
     // 必须下载 `/v1/videos/{id}/content`。落到下面的 relay-H3 形状参考图会被整包丢掉（`input_reference`
@@ -2255,6 +2262,10 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     if (isXingqiaoVideoHost(config.baseUrl) && isXingqiaoCatalogVideoModel(model)) {
         return createJsonReferenceVideoTask(config, model, prompt, references, options);
     }
+    // 满血目录：字段是 duration/ratio/mode，勿走 multipart 或 aicost seconds 形状。
+    if (isManxueVideoHost(config.baseUrl || "") && isManxueCatalogVideoModel(model)) {
+        return createManxueCatalogVideoTask(config, model, prompt, references, options);
+    }
 
     const ratio = normalizeVideoRatio(config.size);
     const seedance = isSeedanceVideoModel(model);
@@ -3072,6 +3083,240 @@ export function xingqiaoCatalogSecondOptions(model: string) {
 
 export function xingqiaoCatalogSecondsMax(model: string) {
     return xingqiaoCatalogVideoSpec(model)?.durationMax || 15;
+}
+
+/**
+ * 满血 API（https://manxueapi.com/docs#video-create）。
+ *
+ * 契约与 aicost/星桥 JSON 接近，但字段名不同：
+ *   - `duration`（整数秒）而不是 `seconds`
+ *   - `ratio` 而不是 `aspect_ratio`
+ *   - 必填 `mode`: `text-to-video` | `reference`
+ * 参考素材只要可直下的 HTTPS；查询完成后读 `metadata.url`。
+ */
+export function isManxueVideoHost(baseUrl: string) {
+    const hostname = videoHostname(baseUrl);
+    return hostname === "manxueapi.com" || hostname.endsWith(".manxueapi.com");
+}
+
+/**
+ * 满血目录视频白名单（2026-12-04 docs 实抓 `1ren-dance-2.5-2`）：
+ * 5–30s · 480p/720p/1080p/4K · 16:9/9:16 · 30 图 / 0 视频 / 10 音频（音频须搭配图片）。
+ */
+const MANXUE_CATALOG_VIDEO_SPECS: Record<string, AicostSeedance25Spec> = {
+    "1ren-dance-2.5-2": {
+        durationMin: 5,
+        durationMax: 30,
+        durationFallback: 30,
+        ratios: ["16:9", "9:16"],
+        resolutions: ["480p", "720p", "1080p", "4K"],
+        maxImages: 30,
+        maxVideos: 0,
+        maxAudios: 10,
+    },
+};
+
+export function manxueCatalogVideoSpec(model: string): AicostSeedance25Spec | null {
+    const name = modelOptionName(model).trim();
+    return MANXUE_CATALOG_VIDEO_SPECS[name] || null;
+}
+
+export function isManxueCatalogVideoModel(model: string) {
+    return Boolean(manxueCatalogVideoSpec(model));
+}
+
+export function manxueCatalogDurationValue(model: string, seconds: string) {
+    const spec = manxueCatalogVideoSpec(model);
+    if (!spec) return Math.max(5, Math.min(30, Math.floor(Number(seconds) || 30)));
+    return clampCatalogDuration(spec, seconds);
+}
+
+export function manxueCatalogRatioValue(model: string, size: string) {
+    const spec = manxueCatalogVideoSpec(model);
+    if (!spec) return normalizeVideoRatio(size);
+    return pickCatalogRatio(spec, size);
+}
+
+/** 满血分辨率枚举含 1080p/4K；不能走 Seedance 用的 normalizeVideoResolution（会把 >720 夹成 720p）。 */
+export function manxueCatalogResolutionValue(model: string, quality: string) {
+    const spec = manxueCatalogVideoSpec(model);
+    if (!spec?.resolutions?.length) return "480p";
+    if (spec.resolutions.length === 1) return spec.resolutions[0];
+    const raw = String(quality || "").trim();
+    if (/^4k$/i.test(raw) || /^2160p?$/i.test(raw)) {
+        const hit = spec.resolutions.find((item) => /^4k$/i.test(item));
+        if (hit) return hit;
+    }
+    const matched = raw.match(/^(480|720|1080)p?$/i);
+    if (matched) {
+        const candidate = `${matched[1]}p`;
+        if (spec.resolutions.includes(candidate)) return candidate;
+    }
+    if (spec.resolutions.includes(raw)) return raw;
+    return spec.resolutions[0];
+}
+
+export function manxueCatalogSecondOptions(model: string) {
+    const spec = manxueCatalogVideoSpec(model);
+    if (!spec) return [5, 6, 8, 10, 12, 15, 20, 24, 30];
+    const presets = [5, 6, 8, 10, 12, 15, 20, 24, 30];
+    return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
+}
+
+export function manxueCatalogSecondsMax(model: string) {
+    return manxueCatalogVideoSpec(model)?.durationMax || 30;
+}
+
+/** 提交体：只发文档字段；`mode` 有图走 reference，无图走 text-to-video。导出供探针断言。 */
+export function buildManxueCatalogVideoPayload(
+    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds">,
+    model: string,
+    prompt: string,
+    images: string[] = [],
+    audios: string[] = [],
+) {
+    const name = modelOptionName(model).trim();
+    const spec = manxueCatalogVideoSpec(name);
+    const maxImages = spec?.maxImages ?? 30;
+    const maxAudios = spec?.maxAudios ?? 0;
+    const imageList = images.map((value) => String(value || "").trim()).filter(Boolean).slice(0, maxImages);
+    const audioList =
+        imageList.length && maxAudios > 0
+            ? audios.map((value) => String(value || "").trim()).filter(Boolean).slice(0, maxAudios)
+            : [];
+    const body: Record<string, unknown> = {
+        model: name,
+        prompt,
+        mode: imageList.length ? "reference" : "text-to-video",
+        duration: manxueCatalogDurationValue(name, config.videoSeconds || ""),
+        ratio: manxueCatalogRatioValue(name, config.size || ""),
+        resolution: manxueCatalogResolutionValue(name, config.vquality || ""),
+    };
+    if (imageList.length) body.images = imageList;
+    if (audioList.length) body.audios = audioList;
+    return body;
+}
+
+/**
+ * 满血只要 HTTPS 直链（文档：不要本地路径 / data URL）。
+ * 公网原链优先；本地图先试渠道 `/files/upload`，失败再落本站 `/api/temp-media`（KV）。
+ */
+async function resolveManxueHttpsReferenceImages(config: AiConfig, references: ReferenceImage[], maxCount: number, options?: RequestOptions) {
+    if (!references.length || maxCount <= 0) return [] as string[];
+    const urls: string[] = [];
+    for (const image of references.slice(0, maxCount)) {
+        const remote = [image.url, image.dataUrl]
+            .map((value) => String(value || "").trim())
+            .find((value) => isPublicHttpUrl(value) && !value.startsWith("data:") && !/^blob:/i.test(value) && !isExpiringSignedMediaUrl(value));
+        if (remote) {
+            urls.push(remote);
+            continue;
+        }
+        try {
+            let dataUrl = await imageToDataUrl({
+                ...image,
+                nodeId: image.id,
+                urls: image.fallbackUrls,
+                storageKeys: image.storageKeys,
+            });
+            if (!dataUrl?.startsWith("data:image/")) continue;
+            try {
+                dataUrl = await compressReferenceDataUrl(dataUrl, Math.max(1, references.length), { maxEdge: 1280, maxBytes: 650_000 });
+            } catch {
+                // keep original
+            }
+            const blob = await (await fetch(dataUrl)).blob();
+            if (!blob.size) continue;
+            const filename = publicImageFilename(blob);
+            try {
+                const uploaded = await uploadProviderMediaFile(config, blob, filename, options);
+                if (isPublicHttpUrl(uploaded) && !uploaded.startsWith("data:")) {
+                    urls.push(uploaded);
+                    continue;
+                }
+            } catch {
+                // 渠道无 /files/upload → 本站临时托管
+            }
+            const hosted = await uploadSiteTempMedia(blob, filename, options?.signal);
+            const url = String(hosted.url || "").trim();
+            if (isPublicHttpUrl(url)) urls.push(url);
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn("[manxue] 参考图换 HTTPS 失败，已跳过该条", error);
+        }
+    }
+    return urls;
+}
+
+async function createManxueCatalogVideoTask(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+): Promise<VideoGenerationTask> {
+    const promptText = String(prompt || "").trim();
+    if (!promptText) throw new Error(apiText("videoTaskCreateFailed"));
+    const modelName = modelOptionName(model).trim();
+    const spec = manxueCatalogVideoSpec(modelName);
+    if (!spec) throw new Error(apiText("videoTaskCreateFailed"));
+    const images = await resolveManxueHttpsReferenceImages(config, references, spec.maxImages, options);
+    const audios =
+        images.length && spec.maxAudios > 0
+            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceAudios || [], "audio", spec.maxAudios, options)
+            : [];
+    // 音频也尽量换成 HTTPS；渠道 upload 失败时用本站临时链。
+    const httpsAudios: string[] = [];
+    for (const audio of audios) {
+        if (isPublicHttpUrl(audio) && !audio.startsWith("data:") && !/^blob:/i.test(audio)) {
+            httpsAudios.push(audio);
+            continue;
+        }
+        try {
+            const blob = await (await fetch(audio)).blob();
+            if (!blob.size) continue;
+            try {
+                const uploaded = await uploadProviderMediaFile(config, blob, "reference.mp3", options);
+                if (isPublicHttpUrl(uploaded) && !uploaded.startsWith("data:")) {
+                    httpsAudios.push(uploaded);
+                    continue;
+                }
+            } catch {
+                // fall through
+            }
+            const hosted = await uploadSiteTempMedia(blob, "reference.mp3", options?.signal);
+            const url = String(hosted.url || "").trim();
+            if (isPublicHttpUrl(url)) httpsAudios.push(url);
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn("[manxue] 参考音频换 HTTPS 失败，已跳过该条", error);
+        }
+    }
+    const payload = buildManxueCatalogVideoPayload(config, modelName, promptText, images, httpsAudios);
+    console.info("[manxue] create video body", {
+        model: payload.model,
+        mode: payload.mode,
+        duration: payload.duration,
+        ratio: payload.ratio,
+        resolution: payload.resolution,
+        images: Array.isArray(payload.images) ? payload.images.length : 0,
+        audios: Array.isArray(payload.audios) ? payload.audios.length : 0,
+        promptPreview: promptText.slice(0, 200),
+    });
+    const { url: postUrl, bypass } = aiUrlForBody(config, "/videos", payload);
+    try {
+        const created = unwrapVideoResponse(
+            (
+                await retryAlternateTransport(config, "/videos", postUrl, payload, (url) =>
+                    axios.post<ApiVideoResponse>(url, payload, { headers: aiHeaders(config, "application/json"), signal: options?.signal }),
+                )
+            ).data,
+        );
+        if (!created.id) throw new Error(apiText("noVideoTaskId"));
+        return { id: created.id, provider: "openai", model };
+    } catch (error) {
+        throw new Error(readAxiosError(mapOversizeUploadError(error, bypass), apiText("videoTaskCreateFailed")));
+    }
 }
 
 /** 星桥渠道下的 MiniMax H3 系模型（`minimaxh3`、`minimax-h3…`）。 */
