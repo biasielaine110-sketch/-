@@ -103,6 +103,11 @@ type CanvasNodeProps = {
      * 媒体缺失时优先给这个按钮，而不是直接走 `onRetry`（那个会花钱）。
      */
     onRecoverMedia?: (node: CanvasNodeData) => void | Promise<void>;
+    /**
+     * 「重新取回成片」：用节点上已存的上游 task id 再查一次，**不重新提交**。
+     * 后台已出片、前台一直转圈时用。
+     */
+    onRefetchVideoTask?: (node: CanvasNodeData) => void | Promise<void>;
     onCancelGeneration?: (nodeId: string) => void;
     onGenerateImage?: (node: CanvasNodeData) => void;
     onCreateChat?: (node: CanvasNodeData) => void;
@@ -145,6 +150,8 @@ type NodeContentRendererProps = {
      * 媒体缺失时优先给这个按钮，而不是直接走 `onRetry`（那个会花钱）。
      */
     onRecoverMedia?: (node: CanvasNodeData) => void | Promise<void>;
+    /** 「重新取回成片」：续查上游已提交任务，不重新生成。 */
+    onRefetchVideoTask?: (node: CanvasNodeData) => void | Promise<void>;
     onCancelGeneration?: (nodeId: string) => void;
     onGenerateImage?: (node: CanvasNodeData) => void;
     onCreateChat?: (node: CanvasNodeData) => void;
@@ -210,6 +217,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onDeleteBatchImage,
     onRetry,
     onRecoverMedia,
+    onRefetchVideoTask,
     onCancelGeneration,
     onGenerateImage,
     onCreateChat,
@@ -637,6 +645,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onStopEditing={() => setIsEditingContent(false)}
                         onRetry={onRetry}
                         onRecoverMedia={onRecoverMedia}
+                        onRefetchVideoTask={onRefetchVideoTask}
                         onCancelGeneration={onCancelGeneration}
                         onGenerateImage={onGenerateImage}
                         onCreateChat={onCreateChat}
@@ -742,11 +751,28 @@ function NodeContent(props: NodeContentRendererProps) {
                 nodeId={props.node.id}
                 metadata={props.node.metadata}
                 onCancel={props.onCancelGeneration ? () => props.onCancelGeneration?.(props.node.id) : undefined}
+                onRefetchVideoTask={
+                    props.node.type === CanvasNodeType.Video && props.node.metadata?.videoTask?.id && props.onRefetchVideoTask
+                        ? () => void props.onRefetchVideoTask?.(props.node)
+                        : undefined
+                }
             />
         );
     }
     if (meta?.status === "error" && !preferMediaSelfHeal) {
-        return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} onRecoverMedia={props.onRecoverMedia} />;
+        return (
+            <ErrorContent
+                node={props.node}
+                theme={props.theme}
+                onRetry={props.onRetry}
+                onRecoverMedia={props.onRecoverMedia}
+                onRefetchVideoTask={
+                    props.node.type === CanvasNodeType.Video && props.node.metadata?.videoTask?.id && props.onRefetchVideoTask
+                        ? () => void props.onRefetchVideoTask?.(props.node)
+                        : undefined
+                }
+            />
+        );
     }
 
     const Renderer = nodeContentRenderers[props.node.type as CanvasNodeType];
@@ -968,10 +994,12 @@ function LoadingContent({
     nodeId,
     metadata,
     onCancel,
+    onRefetchVideoTask,
 }: Pick<NodeContentRendererProps, "theme"> & {
     nodeId?: string;
     metadata?: CanvasNodeData["metadata"];
     onCancel?: () => void;
+    onRefetchVideoTask?: () => void;
 }) {
     const { t } = useTranslation();
     const queueLabel = useNativeVideoQueueLabel(nodeId || "", metadata);
@@ -979,6 +1007,8 @@ function LoadingContent({
     // 否则用户看到「生成中 4 秒」会以为在跑付费任务（2026-11-19 反馈）。
     const restoring = Boolean(metadata?.mediaRestoring);
     const elapsed = useElapsedSeconds(!restoring, nodeId);
+    // 转超过约 2 分钟再亮「重新取回」，避免刚提交就误点；有 task id 才显示。
+    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && elapsed >= 120;
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
@@ -986,27 +1016,52 @@ function LoadingContent({
                 {restoring ? t("canvas.mediaRecover.restoring") : queueLabel || t("canvas.node.generating")}
                 {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
             </span>
-            {onCancel && !restoring ? (
-                <button
-                    type="button"
-                    className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        onCancel();
-                    }}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                >
-                    <Square className="size-3 fill-current" />
-                    {t("canvas.node.cancel")}
-                </button>
-            ) : null}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+                {showRefetch ? (
+                    <button
+                        type="button"
+                        className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onRefetchVideoTask?.();
+                        }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        title={t("canvas.videoTaskRecover.actionHint")}
+                    >
+                        <Download className="size-3.5" />
+                        {t("canvas.videoTaskRecover.action")}
+                    </button>
+                ) : null}
+                {onCancel && !restoring ? (
+                    <button
+                        type="button"
+                        className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onCancel();
+                        }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                    >
+                        <Square className="size-3 fill-current" />
+                        {t("canvas.node.cancel")}
+                    </button>
+                ) : null}
+            </div>
         </div>
     );
 }
 
-function ErrorContent({ node, theme, onRetry, onRecoverMedia }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry" | "onRecoverMedia">) {
+function ErrorContent({
+    node,
+    theme,
+    onRetry,
+    onRecoverMedia,
+    onRefetchVideoTask,
+}: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry" | "onRecoverMedia"> & { onRefetchVideoTask?: () => void }) {
     const { t } = useTranslation();
     // 🔴 「媒体缺失」不是「生成失败」：本地库里可能还有字节，只是 object URL 死了。
     // 这时候主按钮必须是「找回本地文件」（只读、免费），「重新生成」退成次要按钮并明确标价。
@@ -1024,6 +1079,22 @@ function ErrorContent({ node, theme, onRetry, onRecoverMedia }: Pick<NodeContent
     return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
             <div className="text-xs leading-5 text-red-300">{node.metadata?.errorDetails || t("canvas.node.failed")}</div>
+            {onRefetchVideoTask ? (
+                <button
+                    type="button"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                    onClick={(event) => {
+                        stop(event);
+                        onRefetchVideoTask();
+                    }}
+                    onMouseDown={stop}
+                    title={t("canvas.videoTaskRecover.actionHint")}
+                >
+                    <Download className="size-3.5" />
+                    {t("canvas.videoTaskRecover.action")}
+                </button>
+            ) : null}
             {recoverable ? (
                 <>
                     <button
@@ -1366,6 +1437,8 @@ function VideoBatchContent(props: NodeContentRendererProps) {
             onRetryBatchImage={props.onRetryBatchImage}
             onDeleteBatchImage={props.onDeleteBatchImage}
             onViewBatchImage={props.onViewBatchImage}
+            onCancelGeneration={props.onCancelGeneration}
+            onRefetchVideoTask={props.onRefetchVideoTask}
         />
     );
 }
@@ -2465,6 +2538,7 @@ function ImageContent({
     onDeleteBatchImage,
     onViewBatchImage,
     onCancelGeneration,
+    onRefetchVideoTask,
 }: {
     node: CanvasNodeData;
     batchExpanded: boolean;
@@ -2475,6 +2549,7 @@ function ImageContent({
     onDeleteBatchImage?: (imageId: string | string[]) => void;
     onViewBatchImage?: (imageId: string) => void;
     onCancelGeneration?: (nodeId: string) => void;
+    onRefetchVideoTask?: (node: CanvasNodeData) => void | Promise<void>;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
@@ -2512,6 +2587,8 @@ function ImageContent({
     const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
     const queueLabel = useNativeVideoQueueLabel(node.id, node.metadata);
     const elapsed = useElapsedSeconds(isGenerating && !restoring, node.id);
+    const canRefetchVideo =
+        isVideo && Boolean(onRefetchVideoTask) && Boolean(node.metadata?.videoTask?.id) && isGenerating && !restoring && elapsed >= 120;
 
     useEffect(() => {
         if (!batchExpanded) setSelectedIds(new Set());
@@ -2626,6 +2703,11 @@ function ImageContent({
                             }
                         }
                         onCancel={canCancel ? () => onCancelGeneration?.(node.id) : undefined}
+                        onRefetchVideoTask={
+                            isVideo && node.metadata?.videoTask?.id && onRefetchVideoTask
+                                ? () => void onRefetchVideoTask(node)
+                                : undefined
+                        }
                     />
                 )}
             </div>
@@ -2639,21 +2721,42 @@ function ImageContent({
                     {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
                 </div>
             ) : null}
-            {canCancel && displaySrc ? (
-                <button
-                    type="button"
-                    className="absolute bottom-2.5 left-1/2 z-40 flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        onCancelGeneration?.(node.id);
-                    }}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                >
-                    <Square className="size-3 fill-current" />
-                    {t("canvas.node.cancel")}
-                </button>
+            {(canCancel || canRefetchVideo) && displaySrc ? (
+                <div className="absolute bottom-2.5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2">
+                    {canRefetchVideo ? (
+                        <button
+                            type="button"
+                            className="flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                void onRefetchVideoTask?.(node);
+                            }}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            title={t("canvas.videoTaskRecover.actionHint")}
+                        >
+                            <Download className="size-3.5" />
+                            {t("canvas.videoTaskRecover.action")}
+                        </button>
+                    ) : null}
+                    {canCancel ? (
+                        <button
+                            type="button"
+                            className="flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onCancelGeneration?.(node.id);
+                            }}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                        >
+                            <Square className="size-3 fill-current" />
+                            {t("canvas.node.cancel")}
+                        </button>
+                    ) : null}
+                </div>
             ) : null}
             {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
             {displaySrc && primaryImage?.status !== "error" ? (
@@ -2870,11 +2973,13 @@ function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement:
 function ImageSlotStatus({
     image,
     onCancel,
+    onRefetchVideoTask,
     nodeId,
     metadata,
 }: {
     image?: CanvasNodeImage;
     onCancel?: () => void;
+    onRefetchVideoTask?: () => void;
     nodeId?: string;
     metadata?: CanvasNodeData["metadata"];
 }) {
@@ -2886,6 +2991,7 @@ function ImageSlotStatus({
     const isLoading = image?.status === "loading";
     const elapsed = useElapsedSeconds(isLoading && !restoring, nodeId);
     const failed = image?.status === "error" || (!isLoading && !image?.content && !image?.thumbnailContent);
+    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (failed || (isLoading && elapsed >= 120));
     const message = failed
         ? image?.errorDetails || (image?.status === "error" ? t("canvas.node.failed") : t("canvas.generation.mediaMissing"))
         : restoring
@@ -2904,22 +3010,41 @@ function ImageSlotStatus({
                     {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
                 </span>
             ) : null}
-            {isLoading && onCancel && !restoring ? (
-                <button
-                    type="button"
-                    className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        onCancel();
-                    }}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                >
-                    <Square className="size-3 fill-current" />
-                    {t("canvas.node.cancel")}
-                </button>
-            ) : null}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+                {showRefetch ? (
+                    <button
+                        type="button"
+                        className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onRefetchVideoTask?.();
+                        }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        title={t("canvas.videoTaskRecover.actionHint")}
+                    >
+                        <Download className="size-3.5" />
+                        {t("canvas.videoTaskRecover.action")}
+                    </button>
+                ) : null}
+                {isLoading && onCancel && !restoring ? (
+                    <button
+                        type="button"
+                        className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onCancel();
+                        }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                    >
+                        <Square className="size-3 fill-current" />
+                        {t("canvas.node.cancel")}
+                    </button>
+                ) : null}
+            </div>
         </div>
     );
 }

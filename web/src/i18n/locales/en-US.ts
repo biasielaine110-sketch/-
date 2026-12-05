@@ -2220,6 +2220,15 @@ export default {
             restoring: "Reading local file",
             restoringHint: "Reading the file back from browser storage after a refresh — not a regeneration, no cost",
         },
+        videoTaskRecover: {
+            action: "Fetch clip again",
+            actionHint: "Re-query the upstream task that was already submitted — no re-generate, no double charge. Use when the backend finished but the node keeps spinning.",
+            fetching: "Fetching clip…",
+            success: "Clip recovered from upstream",
+            missing: "No upstream task id to resume. Cancel and regenerate, or wait for the current poll to finish.",
+            failed: "Fetch failed: {{detail}}",
+            pluginExpired: "Scripted task results only live in this page’s memory — after refresh they cannot be resumed; please regenerate.",
+        },
         generation: {
             interrupted: "Generation was interrupted by a page refresh. Generate again.",
             mediaMissing: "Local file missing: the bytes are no longer in browser storage (nothing is regenerated automatically, and nothing is billed). The button below re-reads the local library first; only if that fails do you need to confirm a regeneration.",

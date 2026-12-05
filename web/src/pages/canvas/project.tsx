@@ -22,7 +22,7 @@ import { chatSkillsSystemHint, executeChatSkillTool, resolveChatSkillIds, resolv
 import { buildCanvasAgentSystemPrompt, resolveCanvasAgent } from "@/constant/canvas-agents";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
-import { requestVideoGeneration, requestVideoUpscale, resolveUpscaleSourceVideoUrl, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
+import { requestVideoGeneration, requestVideoUpscale, resolveUpscaleSourceVideoUrl, resumeVideoGeneration, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
 import { defaultConfig, encodeChannelModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
 import { autodlH3DurationSeconds, isAutodlH3ComfyVideoModel, normalizeAutodlH3Resolution, resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
@@ -7076,6 +7076,27 @@ function AtelierCanvasPage() {
                             // A clip wired into the video node is a real reference (not just a frame):
                             // the RunningHub 文武双全 graph maps it onto `ref_videos.ref_video_0`.
                             referenceVideos: generationContext.referenceVideos || [],
+                            onTaskCreated: (task) => {
+                                setNodes((prev) =>
+                                    prev.map((item) =>
+                                        item.id === videoId
+                                            ? {
+                                                  ...item,
+                                                  metadata: {
+                                                      ...item.metadata,
+                                                      videoTask: {
+                                                          id: task.id,
+                                                          provider: task.provider,
+                                                          model: task.model,
+                                                          ...(task.apiKey ? { apiKey: task.apiKey } : {}),
+                                                          createdAt: Date.now(),
+                                                      },
+                                                  },
+                                              }
+                                            : item,
+                                    ),
+                                );
+                            },
                         });
                         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
                         const video = await storeGeneratedVideo(videoResult);
@@ -7112,6 +7133,7 @@ function AtelierCanvasPage() {
                                           images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
                                           primaryImageId: versionId,
                                           errorDetails: undefined,
+                                          videoTask: undefined,
                                       },
                                   }
                                 : node,
@@ -7497,6 +7519,27 @@ function AtelierCanvasPage() {
                             signal: controller.signal,
                             referenceAudios: context?.referenceAudios || [],
                             referenceVideos: context?.referenceVideos || [],
+                            onTaskCreated: (task) => {
+                                setNodes((prev) =>
+                                    prev.map((item) =>
+                                        item.id === node.id
+                                            ? {
+                                                  ...item,
+                                                  metadata: {
+                                                      ...item.metadata,
+                                                      videoTask: {
+                                                          id: task.id,
+                                                          provider: task.provider,
+                                                          model: task.model,
+                                                          ...(task.apiKey ? { apiKey: task.apiKey } : {}),
+                                                          createdAt: Date.now(),
+                                                      },
+                                                  },
+                                              }
+                                            : item,
+                                    ),
+                                );
+                            },
                         });
                         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
                         const video = await storeGeneratedVideo(videoResult);
@@ -7543,6 +7586,7 @@ function AtelierCanvasPage() {
                                         images,
                                         primaryImageId: makePrimary ? retryVideo.id : item.metadata?.primaryImageId,
                                         errorDetails: undefined,
+                                        videoTask: undefined,
                                     },
                                 };
                             }),
@@ -8902,6 +8946,127 @@ function AtelierCanvasPage() {
             message.warning(t("canvas.mediaRecover.goneInline"));
         },
         [message, t],
+    );
+
+    /**
+     * 「重新取回成片」：用节点上已存的上游 task id 再查一次，**不重新提交**。
+     * 先掐掉卡住的旧轮询，再 resume；适合后台已出片、前台一直转圈。
+     */
+    const handleRefetchVideoTask = useCallback(
+        async (node: CanvasNodeData) => {
+            if (node.type !== CanvasNodeType.Video) return;
+            const taskMeta = node.metadata?.videoTask;
+            if (!taskMeta?.id) {
+                message.warning(t("canvas.videoTaskRecover.missing"));
+                return;
+            }
+            if (taskMeta.provider === "plugin") {
+                message.warning(t("canvas.videoTaskRecover.pluginExpired"));
+                return;
+            }
+            stopGenerationForNode(node.id);
+            const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "video"), count: "1" };
+            const controller = startGenerationRequest(node.id, node.id);
+            message.info(t("canvas.videoTaskRecover.fetching"));
+            setNodes((prev) =>
+                prev.map((item) => {
+                    if (item.id !== node.id) return item;
+                    const images = item.metadata?.images?.length
+                        ? item.metadata.images.map((image, index) =>
+                              index === item.metadata!.images!.length - 1 || image.id === item.metadata?.primaryImageId
+                                  ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined }
+                                  : image,
+                          )
+                        : item.metadata?.images;
+                    return {
+                        ...item,
+                        metadata: {
+                            ...item.metadata,
+                            status: NODE_STATUS_LOADING,
+                            errorDetails: undefined,
+                            mediaRestoring: undefined,
+                            images,
+                            // 保留 videoTask，续查还要用
+                            videoTask: item.metadata?.videoTask || taskMeta,
+                        },
+                    };
+                }),
+            );
+            try {
+                const videoResult = await resumeVideoGeneration(
+                    generationConfig,
+                    {
+                        id: taskMeta.id,
+                        provider: taskMeta.provider,
+                        model: taskMeta.model || generationConfig.model,
+                        ...(taskMeta.apiKey ? { apiKey: taskMeta.apiKey } : {}),
+                    },
+                    { signal: controller.signal },
+                );
+                if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+                const video = await storeGeneratedVideo(videoResult);
+                const videoSize = fitNodeSize(video.width || node.width, video.height || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                const meta = videoMetadata(video);
+                const versionId = node.metadata?.primaryImageId || node.metadata?.images?.find((image) => image.status === "loading")?.id || nanoid();
+                const version: CanvasNodeImage = {
+                    id: versionId,
+                    status: NODE_STATUS_SUCCESS,
+                    content: meta.content || "",
+                    storageKey: meta.storageKey || "",
+                    naturalWidth: meta.naturalWidth || 0,
+                    naturalHeight: meta.naturalHeight || 0,
+                    bytes: meta.bytes || 0,
+                    mimeType: meta.mimeType || "video/mp4",
+                };
+                setNodes((prev) =>
+                    prev.map((item) => {
+                        if (item.id !== node.id) return item;
+                        const images = item.metadata?.images?.length
+                            ? item.metadata.images.map((image) => (image.id === versionId || image.status === "loading" ? version : image))
+                            : [version];
+                        return {
+                            ...item,
+                            width: videoSize.width,
+                            height: videoSize.height,
+                            position: {
+                                x: item.position.x + item.width / 2 - videoSize.width / 2,
+                                y: item.position.y + item.height / 2 - videoSize.height / 2,
+                            },
+                            metadata: {
+                                ...item.metadata,
+                                ...meta,
+                                images,
+                                primaryImageId: version.id,
+                                errorDetails: undefined,
+                                videoTask: undefined,
+                            },
+                        };
+                    }),
+                );
+                message.success(t("canvas.videoTaskRecover.success"));
+            } catch (error) {
+                if (isGenerationCanceled(error)) return;
+                const detail = error instanceof Error ? error.message : String(error);
+                setNodes((prev) =>
+                    prev.map((item) =>
+                        item.id === node.id
+                            ? {
+                                  ...item,
+                                  metadata: {
+                                      ...item.metadata,
+                                      status: NODE_STATUS_ERROR,
+                                      errorDetails: detail,
+                                  },
+                              }
+                            : item,
+                    ),
+                );
+                message.error(t("canvas.videoTaskRecover.failed", { detail }));
+            } finally {
+                finishGenerationRequest(node.id, controller);
+            }
+        },
+        [effectiveConfig, finishGenerationRequest, message, startGenerationRequest, stopGenerationForNode, t],
     );
     const handleNodeContextMenu = useCallback((event: ReactMouseEvent, nodeId: string) => {
         if (isCanvasTextInteractionTarget(event.target)) return;
@@ -15330,6 +15495,7 @@ function AtelierCanvasPage() {
                             onDeleteBatchImage={deleteBatchImage}
                             onRetry={handleNodeRetry}
                             onRecoverMedia={handleRecoverNodeMedia}
+                            onRefetchVideoTask={handleRefetchVideoTask}
                             onCancelGeneration={stopGenerationForNode}
                             onGenerateImage={generateImageFromTextNode}
                             onCreateChat={createChatFromTextNode}

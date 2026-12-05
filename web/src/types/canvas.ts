@@ -654,6 +654,17 @@ export type CanvasNodeMetadata = {
     nativeVideoQueueTotal?: number;
     /** Native H3 client FIFO phase. */
     nativeVideoQueuePhase?: "queued" | "running";
+    /**
+     * 视频上游任务快照：提交成功后写入，成片落盘后可清。
+     * 前台卡在「生成中」但后台已出片时，用它「重新取回成片」（只轮询，不重新提交）。
+     */
+    videoTask?: {
+        id: string;
+        provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl";
+        model: string;
+        apiKey?: string;
+        createdAt?: number;
+    };
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;

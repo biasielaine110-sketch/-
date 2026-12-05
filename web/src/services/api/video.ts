@@ -66,13 +66,19 @@ type VideoResponse = {
 };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
-type RequestOptions = { signal?: AbortSignal; referenceAudios?: ReferenceAudio[]; referenceVideos?: ReferenceVideo[] };
+type RequestOptions = {
+    signal?: AbortSignal;
+    referenceAudios?: ReferenceAudio[];
+    referenceVideos?: ReferenceVideo[];
+    /** 任务已在上游建单后立刻回调（还没开始轮询）—— 画布可落库 task id，卡死时能「重新取回成片」。 */
+    onTaskCreated?: (task: VideoGenerationTask) => void;
+};
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoGenerationTask = {
     id: string;
-    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora";
+    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl";
     model: string;
     /**
      * 聚算 Hub 专用：本次任务随机选中的 Key。
@@ -661,6 +667,15 @@ function definitiveDownloadError(message: string): Error {
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
     const task = await createVideoGenerationTask(config, prompt, references, options);
+    options?.onTaskCreated?.(task);
+    return resumeVideoGeneration(config, task, options);
+}
+
+/**
+ * 用已有上游 task id 继续轮询 / 取成片，**不再重新提交**（不扣第二次费用）。
+ * 前台卡在「生成中」但后台其实已出片时，走这里。
+ */
+export async function resumeVideoGeneration(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
     for (let attempt = 0; attempt < VIDEO_POLL_MAX_ATTEMPTS; attempt += 1) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const state = await pollVideoGenerationTask(config, task, options);
@@ -811,6 +826,8 @@ async function pollVideoGenerationTaskInner(config: AiConfig, task: VideoGenerat
     const resolved = resolveModelRequestConfig(config, task.model);
     // 聚算任务把 Key 钉在任务上（多 Key 随机只发生在提交那一次）：这里沿用它，别重新随机。
     const requestConfig = task.apiKey && task.apiKey !== resolved.apiKey ? { ...resolved, apiKey: task.apiKey } : resolved;
+    // AutoDL Comfy：提交后只回 task_id，查 `/comfyui/comfyui_workflow/result/{id}`；不走 OpenAI /videos。
+    if (task.provider === "autodl") return pollAutodlComfyVideoTask(requestConfig, task, options);
     assertVideoConfig(requestConfig, requestConfig.model);
     // 聚算 Hub：查询端点是 `/v1/jobs/{id}`，不是 `/videos/{id}`（后者只会 404）。
     if (task.provider === "jusuanhub") return pollJusuanhubVideoTask(requestConfig, task, options);
@@ -1300,42 +1317,57 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
             (submit && typeof submit === "object" && "data" in submit ? (submit as { data?: { task_id?: string } }).data?.task_id : undefined) ||
             (submit && typeof submit === "object" && "task_id" in submit ? (submit as { task_id?: string }).task_id : undefined);
         if (!taskId) throw new Error(readApiErrorMessage(submit) || apiText("autodlNoTaskId"));
-
-        const deadline = performance.now() + 20 * 60 * 1000;
-        for (;;) {
-            if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-            const state = (
-                await axios.get<ApiEnvelope<{ status?: string; results?: unknown[]; message?: string }>>(
-                    aiApiUrl(config, `/comfyui/comfyui_workflow/result/${encodeURIComponent(taskId)}`),
-                    { headers: { Authorization: token }, signal: options?.signal },
-                )
-            ).data;
-            const data = state && typeof state === "object" && "data" in state && (state as { data?: unknown }).data ? (state as { data: Record<string, unknown> }).data : (state as Record<string, unknown>);
-            const status = String(data?.status || "");
-            if (/^failed|failure$/i.test(status)) throw new Error(readApiErrorMessage(state) || readApiErrorMessage(data) || apiText("autodlTaskFailed"));
-                if (/^success|completed$/i.test(status)) {
-                    const list = (Array.isArray(data.results) ? data.results : [])
-                        .map((item) => {
-                            if (typeof item === "string") return item;
-                            if (!item || typeof item !== "object") return "";
-                            const record = item as Record<string, unknown>;
-                            return [record.url, record.video_url, record.image_url, record.file_url, record.audio_url].find((value) => typeof value === "string" && value) as string | undefined;
-                        })
-                        .filter(Boolean) as string[];
-                    if (!list.length) throw new Error(apiText("autodlNoResults"));
-                    const id = nanoid();
-                    pluginVideoResults.set(id, { url: list[0], mimeType: "video/mp4" });
-                    return { id, provider: "plugin", model: workflowId };
-                }
-            if (performance.now() >= deadline) throw new Error(apiText("videoTaskTimedOut"));
-            await new Promise((resolve) => window.setTimeout(resolve, 2000));
-        }
+        // 提交成功立刻回 task：外层 requestVideoGeneration 会 onTaskCreated + 轮询；
+        // 前台卡死时也能用同一 task_id「重新取回成片」，不必再扣一次。
+        return { id: String(taskId), provider: "autodl", model: workflowId };
     } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") throw error;
         if (axios.isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403)) {
             throw new Error(apiText("autodlComfyAuthFailed"));
         }
         throw new Error(readAxiosError(mapOversizeUploadError(error, submitBypass), apiText("videoTaskCreateFailed")));
+    }
+}
+
+async function pollAutodlComfyVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
+    if (!config.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
+    if (!config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+    const token = String(config.apiKey || "").replace(/^Bearer\s+/i, "").trim();
+    try {
+        const state = (
+            await axios.get<ApiEnvelope<{ status?: string; results?: unknown[]; message?: string }>>(
+                aiApiUrl(config, `/comfyui/comfyui_workflow/result/${encodeURIComponent(task.id)}`),
+                { headers: { Authorization: token }, signal: options?.signal },
+            )
+        ).data;
+        const data =
+            state && typeof state === "object" && "data" in state && (state as { data?: unknown }).data
+                ? ((state as { data: Record<string, unknown> }).data)
+                : (state as Record<string, unknown>);
+        const status = String(data?.status || "");
+        if (/^failed|failure$/i.test(status)) {
+            return { status: "failed", error: readApiErrorMessage(state) || readApiErrorMessage(data) || apiText("autodlTaskFailed") };
+        }
+        if (/^success|completed$/i.test(status)) {
+            const list = (Array.isArray(data.results) ? data.results : [])
+                .map((item) => {
+                    if (typeof item === "string") return item;
+                    if (!item || typeof item !== "object") return "";
+                    const record = item as Record<string, unknown>;
+                    return [record.url, record.video_url, record.image_url, record.file_url, record.audio_url].find((value) => typeof value === "string" && value) as string | undefined;
+                })
+                .filter(Boolean) as string[];
+            if (!list.length) return { status: "failed", error: apiText("autodlNoResults") };
+            return { status: "completed", result: { url: list[0], mimeType: "video/mp4" } };
+        }
+        return { status: "pending" };
+    } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") throw error;
+        if (axios.isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403)) {
+            return { status: "failed", error: apiText("autodlComfyAuthFailed") };
+        }
+        // 查询偶发抖动：当 pending 继续轮，别把整单打死。
+        return { status: "pending" };
     }
 }
 
