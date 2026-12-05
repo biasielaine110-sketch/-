@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Modal, Select, Tag } from "antd";
-import { BookOpen, CircleAlert, Clapperboard, Cpu, FileText, Images, Layers, Link2, Loader2, MapPinned, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
+import { Ban, BookOpen, CircleAlert, Clapperboard, Cpu, FileText, Images, Layers, Link2, Loader2, MapPinned, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -91,7 +91,7 @@ type CanvasReverseVideoNodeContentProps = {
      * 「转格式04提示词 / 人物站位」开关变更：写回本节点，并同步到关联出的脚本生成器。
      * 由 `project.tsx` 统一找关联脚本（历次创建登记 + 资产组 + 下游连线）。
      */
-    onScriptPromptFlagsChange?: (nodeId: string, patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt">) => void;
+    onScriptPromptFlagsChange?: (nodeId: string, patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt">) => void;
     /** 粘贴链接建一个视频节点，返回新节点 id */
     onCreateVideoFromUrl?: (videoUrl: string) => Promise<string>;
     /** 执行一条命令；report 用来把阶段文案打到窗口里 */
@@ -263,14 +263,15 @@ export function CanvasReverseVideoNodeContent({
     /** 02 / 03 摘要与提示文案用的档位：默认态就是 4，与亮灯一致。 */
     const compactShots = shotsChoice;
     /**
-     * 「转格式04提示词 / 人物站位」：与脚本生成器同一对键、同一套默认
-     * （04 排版默认开、人物站位默认开）。点开关联脚本也会一起变。
+     * 「转格式04提示词 / 人物站位 / 移除人物站位与构图」：与脚本生成器同键、同默认
+     * （04 排版默认开、人物站位默认开、移除构图行默认开）。点开关联脚本也会一起变。
      */
     const promptFlags = useMemo(() => readReverseVideoPromptFlags(node.metadata), [node.metadata]);
     const scheme04FormatPrompt = promptFlags.scheme04FormatPrompt;
     const includeBlockingPrompt = promptFlags.includeBlockingPrompt;
+    const omitBlockingComposition = promptFlags.omitBlockingCompositionPrompt;
     const patchScriptPromptFlags = useCallback(
-        (patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt">) => {
+        (patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt">) => {
             if (onScriptPromptFlagsChange) onScriptPromptFlagsChange(node.id, patch);
             else onConfigChange(node.id, patch);
         },
@@ -999,6 +1000,31 @@ export function CanvasReverseVideoNodeContent({
                         >
                             <MapPinned size={11} className="shrink-0" />
                             {t("canvas.scriptNode.includeBlockingPrompt")}
+                        </button>
+                        <button
+                            type="button"
+                            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] transition"
+                            style={{
+                                borderColor: omitBlockingComposition ? theme.toolbar.activeText : theme.node.stroke,
+                                color: omitBlockingComposition ? theme.toolbar.activeText : theme.node.text,
+                                background: omitBlockingComposition ? `${theme.toolbar.activeText}14` : "transparent",
+                                opacity: omitBlockingComposition ? 1 : 0.7,
+                            }}
+                            aria-pressed={omitBlockingComposition}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                patchScriptPromptFlags({ scriptOmitBlockingCompositionPrompt: !omitBlockingComposition });
+                            }}
+                            title={
+                                omitBlockingComposition
+                                    ? t("canvas.scriptNode.omitBlockingCompositionOnHint") + " " + t("canvas.scriptNode.promptFlagsReverseSyncHint")
+                                    : t("canvas.scriptNode.omitBlockingCompositionOffHint") + " " + t("canvas.scriptNode.promptFlagsReverseSyncHint")
+                            }
+                        >
+                            <Ban size={11} className="shrink-0" />
+                            {t("canvas.scriptNode.omitBlockingComposition")}
                         </button>
                     </div>
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">{t("canvas.scriptNode.promptFlagsReverseSyncHint")}</div>

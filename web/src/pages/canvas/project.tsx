@@ -60,6 +60,7 @@ import {
     blankPreciseAssetColumns,
     buildMergedVideoNodePrompt,
     buildScheme04PipelineVideoPrompt,
+    stripDirectorBlockingCompositionLines,
     buildStoryScriptAssetFillTask,
     buildStoryScriptRowTask,
     buildStoryScriptSchemeFormatHint,
@@ -5056,7 +5057,7 @@ function AtelierCanvasPage() {
      * 关联范围见 `collectReverseVideoLinkedScriptIds`（历次创建登记 + 最近一次产物 + 资产组 + 下游连线）。
      */
     const handleReverseScriptPromptFlagsChange = useCallback(
-        (reverseNodeId: string, patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt">) => {
+        (reverseNodeId: string, patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt">) => {
             const reverse = nodesRef.current.find((item) => item.id === reverseNodeId);
             if (!reverse || reverse.type !== CanvasNodeType.ReverseVideo) {
                 handleConfigNodeChange(reverseNodeId, patch);
@@ -11818,6 +11819,8 @@ function AtelierCanvasPage() {
             const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt !== false;
             /** 勾选「人物站位」：提示词写入人物站位描述（缺省开；显式 `false` 才关）。 */
             const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
+            /** 勾选「移除人物站位与构图」：去掉 `- **人物站位与构图：**` 行（缺省开 = 移除）。 */
+            const omitBlockingComposition = source.metadata?.scriptOmitBlockingCompositionPrompt !== false;
             // 手动追加的资产列（「宠物」「车辆」…）：它们的图位也要参与铺链路，所以一路带到 refs 里。
             const scriptExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const segmentSeconds = source.metadata?.scriptSegmentSeconds;
@@ -12242,7 +12245,7 @@ function AtelierCanvasPage() {
                         ? ""
                         : withScriptSceneAssetLock(buildScriptBlockingPrompt([first.row.blocking_detail]), sceneLocks, characterNames);
                 const baseVideoPrompt = scheme04FormatPrompt
-                    ? buildScheme04PipelineVideoPrompt(sceneLockedShots)
+                    ? buildScheme04PipelineVideoPrompt(sceneLockedShots, { omitBlockingComposition })
                     : merged
                       ? buildMergedVideoNodePrompt(sceneLockedShots)
                       : buildVideoNodePrompt(sceneLockedShots[0].videoPrompt);
@@ -12254,7 +12257,9 @@ function AtelierCanvasPage() {
                 const lockedVideoBody = withScriptCharacterAssetLocks(withScriptBlockingBlock(baseVideoPrompt, blockingBlock), characterLocks);
                 // 合规后缀（用户 2026-11-11 第 02 条）必须**最后**拼：资产锁定块（带「【资产锁定】」标题，
                 // 用户 2026-11-23 晚间第 01 条）在最上、人物站位块其次、镜头内容其后、禁止项 / 强制声明收尾。
-                const videoPrompt = withVideoComplianceSuffix(withVideoAssetLockBinding(lockedVideoBody, videoBinding));
+                const boundVideoPrompt = withVideoComplianceSuffix(withVideoAssetLockBinding(lockedVideoBody, videoBinding));
+                // 「移除人物站位与构图」：末道过滤，自由正文 / 合并模板里残留的标签行也一并去掉。
+                const videoPrompt = omitBlockingComposition ? stripDirectorBlockingCompositionLines(boundVideoPrompt) : boundVideoPrompt;
                 // 单镜模式：10/15 秒 = 锁定成片秒数（不抄表里旧值，否则「选了 10 秒铺出来还是 3 秒」）；
                 // 5 秒 = 上限（表里更短就按表里）。合并模式仍按本段各镜 duration 累加。
                 // ⚠️ 判据是 `merged`（本段真的有多镜）而**不是**档位：手动合并组在「单镜」档位下也是多镜，
@@ -12587,6 +12592,9 @@ function AtelierCanvasPage() {
                         ) : null}
                         {includeBlockingPrompt && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.includeBlockingPromptConfirmHint")}</div>
+                        ) : null}
+                        {omitBlockingComposition && createdVideoNodes.length ? (
+                            <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.omitBlockingCompositionConfirmHint")}</div>
                         ) : null}
                         {autoGenerate && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.pipelineVideoGenerateHint", { count: createdVideoNodes.length, seconds: SCRIPT_PIPELINE_GENERATE_INTERVAL_MS / 1000 })}</div>
@@ -14389,6 +14397,7 @@ function AtelierCanvasPage() {
             // 放在 `buildScriptBlockingPrompt` **之后**（它内部会先剥长相/穿着，场景名不受影响，
             // 但顺序固定下来后面加清洗规则时不容易踩错）。
             const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
+            const omitBlockingComposition = source.metadata?.scriptOmitBlockingCompositionPrompt !== false;
             const blockingBlock = includeBlockingPrompt
                 ? withScriptSceneAssetLock(
                       withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),
@@ -14400,7 +14409,8 @@ function AtelierCanvasPage() {
             // 合规后缀（用户 2026-11-11 第 02 条）：与一键铺链路同口径，拼在资产锁定块之后（= 最后）。
             // 资产锁定块最前面带「【资产锁定】」标题（用户 2026-11-23 晚间第 01 条，与整条铺链路同口径）。
             // MochiAni 节点的 `mochianiPrompt` 是双写过来的初值，这里一起换掉，否则窗口里显示的还是旧版。
-            const boundShotPrompt = withVideoComplianceSuffix(withVideoAssetLockBinding(lockedShotBody, videoBinding));
+            const rawBoundShotPrompt = withVideoComplianceSuffix(withVideoAssetLockBinding(lockedShotBody, videoBinding));
+            const boundShotPrompt = omitBlockingComposition ? stripDirectorBlockingCompositionLines(rawBoundShotPrompt) : rawBoundShotPrompt;
             videoNode.metadata = {
                 ...videoNode.metadata,
                 prompt: boundShotPrompt,

@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragE
 import { createPortal } from "react-dom";
 import { App, InputNumber, Modal } from "antd";
 import copy from "copy-to-clipboard";
-import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Clapperboard, Combine, Copy, CopyPlus, CornerDownRight, FileText, GripVertical, Image as ImageIcon, Layers, Loader2, Lock, MapPinned, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Ban, Clapperboard, Combine, Copy, CopyPlus, CornerDownRight, FileText, GripVertical, Image as ImageIcon, Layers, Loader2, Lock, MapPinned, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -611,6 +611,8 @@ export function CanvasScriptNodeContent({
     const scheme04FormatPrompt = node.metadata?.scriptScheme04FormatPrompt !== false;
     /** 铺视频链路是否写入人物站位描述（缺省开；显式 `false` 才关）。 */
     const includeBlockingPrompt = node.metadata?.scriptIncludeBlockingPrompt !== false;
+    /** 铺视频链路是否移除「- **人物站位与构图：**」行（缺省开 = 移除）。 */
+    const omitBlockingComposition = node.metadata?.scriptOmitBlockingCompositionPrompt !== false;
     // 表格实际渲染的列 = 预设列 + 自建资产列（解析 / 导出仍只按预设列走，自建列是用户手填的）。
     const columns = useMemo(() => getStoryScriptColumnsWithExtras(presetId, extraColumns), [presetId, extraColumns]);
     /**
@@ -1248,6 +1250,30 @@ export function CanvasScriptNodeContent({
         >
             <MapPinned className="size-3.5" />
             {t("canvas.scriptNode.includeBlockingPrompt")}
+        </button>
+    );
+
+    /** 「移除人物站位与构图」：铺链路时去掉 `- **人物站位与构图：**` 行（默认开）。 */
+    const omitBlockingCompositionControl = (
+        <button
+            type="button"
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
+            style={{
+                borderColor: omitBlockingComposition ? theme.toolbar.activeText : theme.node.stroke,
+                color: omitBlockingComposition ? theme.toolbar.activeText : theme.node.text,
+                background: omitBlockingComposition ? `${theme.toolbar.activeText}14` : "transparent",
+                opacity: omitBlockingComposition ? 1 : 0.85,
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                event.stopPropagation();
+                patchMetadata({ scriptOmitBlockingCompositionPrompt: !omitBlockingComposition });
+            }}
+            title={omitBlockingComposition ? t("canvas.scriptNode.omitBlockingCompositionOnHint") : t("canvas.scriptNode.omitBlockingCompositionOffHint")}
+        >
+            <Ban className="size-3.5" />
+            {t("canvas.scriptNode.omitBlockingComposition")}
         </button>
     );
 
@@ -2707,6 +2733,7 @@ export function CanvasScriptNodeContent({
                 {assetMountControl}
                 {scheme04FormatPromptControl}
                 {includeBlockingPromptControl}
+                {omitBlockingCompositionControl}
             </div>
             <div className="flex shrink-0 items-center gap-2 text-[0.923em] opacity-60" style={{ color: theme.node.text }}>
                 <span>{t("canvas.scriptNode.sourceLabel")}</span>
@@ -3174,6 +3201,7 @@ export function CanvasScriptNodeContent({
                 {assetMountControl}
                 {scheme04FormatPromptControl}
                 {includeBlockingPromptControl}
+                {omitBlockingCompositionControl}
                 {shotsPerClipSelector}
                 {directAssetButton}
                 {buildVideoChainButton}
@@ -3965,6 +3993,7 @@ export function CanvasScriptNodeContent({
                             {/* 「转格式04提示词」/「人物站位」紧挨铺视频链路入口。 */}
                             {scheme04FormatPromptControl}
                             {includeBlockingPromptControl}
+                            {omitBlockingCompositionControl}
                             <button
                                 type="button"
                                 className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 font-medium text-white transition"

@@ -2668,6 +2668,28 @@ export function buildMergedVideoNodePrompt(shots: Array<{ shotNo?: number; video
  * 镜内八段优先用 `row` 确定性组装（与 `normalizeStoryScriptDirectorRows` 路径②同口径）；
  * 若 `videoPrompt` / `video_motion_prompt` 已是八段块则只做标签归一，不再重拼。
  */
+/**
+ * 是否为方案04「- **人物站位与构图：**…」描述行（含无 markdown 粗体的变体）。
+ * 铺链路「移除人物站位与构图」开关用它过滤，避免该行进视频提示词。
+ */
+export function isDirectorBlockingCompositionLine(line: string): boolean {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return false;
+    return /^(?:[-*•]\s*)?(?:\*\*)?人物站位与构图(?:\*\*)?\s*[：:]/.test(trimmed);
+}
+
+/** 从提示词正文去掉所有「人物站位与构图」标签行。 */
+export function stripDirectorBlockingCompositionLines(text: string): string {
+    const value = String(text || "");
+    if (!value.trim()) return value;
+    return value
+        .split("\n")
+        .filter((line) => !isDirectorBlockingCompositionLine(line))
+        .join("\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .replace(/^\n+|\n+$/g, "");
+}
+
 export function buildScheme04PipelineVideoPrompt(
     shots: Array<{
         shotNo?: number;
@@ -2679,7 +2701,9 @@ export function buildScheme04PipelineVideoPrompt(
         /** 本镜连上的造型资产标题；组装完再跑一遍裸名 → `角色（造型）`。 */
         variantTitles?: Iterable<unknown>;
     }>,
+    options?: { omitBlockingComposition?: boolean },
 ): string {
+    const omitBlockingComposition = Boolean(options?.omitBlockingComposition);
     const kept = shots
         .map((shot, index) => {
             const assembled = shot.row
@@ -2687,9 +2711,11 @@ export function buildScheme04PipelineVideoPrompt(
                       startSeconds: shot.startSeconds,
                       durationSeconds: shot.durationSeconds,
                       videoPromptHint: shot.videoPrompt,
+                      omitBlockingComposition,
                   })
                 : buildVideoNodePrompt(shot.videoPrompt);
-            const body = withScriptVariantNamesInVideoPrompt(assembled, shot.variantTitles || []);
+            const rawBody = withScriptVariantNamesInVideoPrompt(assembled, shot.variantTitles || []);
+            const body = omitBlockingComposition ? stripDirectorBlockingCompositionLines(rawBody) : rawBody;
             return {
                 no: shot.shotNo || index + 1,
                 body,
@@ -2705,7 +2731,8 @@ export function buildScheme04PipelineVideoPrompt(
         return `${head}\n\n---\n人物站位，\n${item.blocking}`;
     });
     const merged = [`多镜头连续片段（共 ${kept.length} 镜）：`, ...blocks].join("\n\n-------------\n\n");
-    return dedupeStoryScriptStyleLines(collapseDirectorSoundNotes(merged));
+    const cleaned = dedupeStoryScriptStyleLines(collapseDirectorSoundNotes(merged));
+    return omitBlockingComposition ? stripDirectorBlockingCompositionLines(cleaned) : cleaned;
 }
 
 /**
@@ -9285,11 +9312,12 @@ function stripDirectorSoundNoteLines(text: string): string {
  */
 export function assembleScheme04ShotBodyFromRow(
     row: StoryScriptRow,
-    options?: { startSeconds?: number; durationSeconds?: number; videoPromptHint?: unknown },
+    options?: { startSeconds?: number; durationSeconds?: number; videoPromptHint?: unknown; omitBlockingComposition?: boolean },
 ): string {
     const start = Math.max(0, Math.round(Number(options?.startSeconds) || 0));
     const duration = Math.max(1, Math.round(Number(options?.durationSeconds ?? row.duration) || 0) || 1);
     const names = resolveDirectorSubjectNames(row);
+    const omitBlockingComposition = Boolean(options?.omitBlockingComposition);
     const hintCandidates = [options?.videoPromptHint, row.video_motion_prompt];
     for (const hint of hintCandidates) {
         const raw = String(hint ?? "");
@@ -9297,7 +9325,8 @@ export function assembleScheme04ShotBodyFromRow(
         const videoPrompt = reflowLongVideoScript(raw, "director");
         if (!isDirectorVideoBlockText(videoPrompt)) continue;
         const rewritten = rewriteDirectorDialogueBlock(rewriteDirectorSubjectLine(reformatStoryScriptDirectorLabels(videoPrompt), names), names);
-        return stripDirectorSoundNoteLines(rewritten);
+        const cleaned = stripDirectorSoundNoteLines(rewritten);
+        return omitBlockingComposition ? stripDirectorBlockingCompositionLines(cleaned) : cleaned;
     }
 
     const blob = [storyScriptCellText(row.video_motion_prompt), storyScriptCellText(options?.videoPromptHint), storyScriptCellText(row.shot_prompt), storyScriptCellText(row.visual_description)].join("\n");
@@ -9313,7 +9342,7 @@ export function assembleScheme04ShotBodyFromRow(
         `- **时长：**${duration}秒，${formatStoryScriptTimecode(start)}—${formatStoryScriptTimecode(start + duration)}。`,
         `- **景别／机位：**${[shotSize, angle].filter(Boolean).join("，") || "无"}。`,
         `- **运镜：**${move || "无"}。`,
-        `- **人物站位与构图：**${cleanDirectorFieldValue(row.blocking) || "无"}。`,
+        ...(omitBlockingComposition ? [] : [`- **人物站位与构图：**${cleanDirectorFieldValue(row.blocking) || "无"}。`]),
         `- **主体与动作：**${cleanDirectorSubjectValue(row.character_action, names) || cleanDirectorFieldValue(row.visual_description) || "无"}。`,
         `- **光影与色调：**${lighting || "无"}。`,
         `- **转场建议：**${transition || "无"}。`,

@@ -789,29 +789,33 @@ export function buildVideoReversePrompt({ videoUrl, mode, requirement, targetSec
 }
 
 /**
- * 反推节点 / 脚本节点共用的两枚提示词开关（生效值，不是「有没有写过」）。
+ * 反推节点 / 脚本节点共用的提示词开关（生效值，不是「有没有写过」）。
  *
  * - `scheme04FormatPrompt`：**默认开**（显式 `false` 才关）；
- * - `includeBlockingPrompt`：**默认开**（显式 `false` 才关）。
+ * - `includeBlockingPrompt`：**默认开**（显式 `false` 才关）；
+ * - `omitBlockingCompositionPrompt`：**默认开 = 移除**「人物站位与构图」标签行（显式 `false` 才保留）。
  */
 export function readReverseVideoPromptFlags(metadata: CanvasNodeMetadata | undefined): {
     scheme04FormatPrompt: boolean;
     includeBlockingPrompt: boolean;
+    omitBlockingCompositionPrompt: boolean;
 } {
     return {
         scheme04FormatPrompt: metadata?.scriptScheme04FormatPrompt !== false,
         includeBlockingPrompt: metadata?.scriptIncludeBlockingPrompt !== false,
+        omitBlockingCompositionPrompt: metadata?.scriptOmitBlockingCompositionPrompt !== false,
     };
 }
 
-/** 建脚本节点时要恒写进去的两枚开关（写成布尔，避免脚本侧再靠缺省分叉）。 */
+/** 建脚本节点时要恒写进去的提示词开关（写成布尔，避免脚本侧再靠缺省分叉）。 */
 export function reverseVideoPromptFlagsPatch(
     metadata: CanvasNodeMetadata | undefined,
-): Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt"> {
+): Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt"> {
     const flags = readReverseVideoPromptFlags(metadata);
     return {
         scriptScheme04FormatPrompt: flags.scheme04FormatPrompt,
         scriptIncludeBlockingPrompt: flags.includeBlockingPrompt,
+        scriptOmitBlockingCompositionPrompt: flags.omitBlockingCompositionPrompt,
     };
 }
 
