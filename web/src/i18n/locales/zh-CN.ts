@@ -1402,7 +1402,7 @@ export default {
             skillCanvas: "画布",
             skillCanvasDesc: "读写画布节点；仅在用户明确要求生图/生视频时创建并生成；可按文字意见改提示词后重生成"
             canvasModelsTitle: "画布生成模型",
-            canvasModelsHint: "画布技能建图 / 建视频时使用；选「跟随偏好」则用全局偏好。改动会同步到与本对话连线关联的生图 / 生视频节点。",
+            canvasModelsHint: "画布技能建图 / 建视频时使用；模型可选「跟随偏好」。画幅默认生图 16:9(2k)、生视频横屏 16:9 · 720（H3 模型会给出 768 横 / 768 竖等实际档位）。改动会同步到关联节点。",
             canvasImageModel: "生图模型",
             canvasImageSize: "图片画幅比例",
             canvasImageQuality: "图片分辨率",

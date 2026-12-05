@@ -9,7 +9,7 @@ import { CanvasImagePreviewModal } from "@/components/canvas/canvas-image-previe
 import { CanvasPromptChipInput } from "@/components/canvas/canvas-prompt-chip-input";
 import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialog";
 import { imageAspectOptions, imageQualityOptions } from "@/components/image-settings-panel";
-import { videoResolutionOptions, videoSizeOptions } from "@/components/video-settings-panel";
+import { videoResolutionChoicesFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { imageExtension } from "@/lib/canvas/canvas-generation-helpers";
 import { withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
@@ -17,13 +17,21 @@ import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-refer
 import { resolveChatSendOptions, type ChatSendOptions } from "@/lib/canvas/canvas-chat-helpers";
 import { getChatSkillDisplayName, getChatSkillListHint, listChatSkills, resolveChatSkillIds, splitChatSkillsByVisibility } from "@/lib/chat-skills";
 import { localSkillPackDisplayName, parseSkillSources } from "@/lib/chat-skill-pack";
+import { normalizeAutodlH3Resolution } from "@/lib/autodl-h3-comfy";
 import { saveBlobAs } from "@/lib/fs/save-blob";
 import { listCanvasAgents, parseCanvasAgentSources, resolveCanvasAgent } from "@/constant/canvas-agents";
 import { DEFAULT_CANVAS_FONT_SIZE, DEFAULT_CHAT_FONT_SIZE } from "@/constant/canvas";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
-import { defaultConfig, resolveModelForCapability, useConfigStore } from "@/stores/use-config-store";
+import { defaultConfig, resolveModelForCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import type { CanvasAssistantImage, CanvasAssistantMessage, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
+
+/** 画布技能生图默认画幅：16:9(2k)。 */
+export const CHAT_CANVAS_DEFAULT_IMAGE_SIZE = "2048x1152";
+/** 画布技能生视频默认画幅：横屏 16:9。 */
+export const CHAT_CANVAS_DEFAULT_VIDEO_SIZE = "16:9";
+/** 画布技能生视频默认分辨率：720（H3 族会吸附成 768p横）。 */
+export const CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY = "720";
 
 /** 画布配置弹窗可改、并同步到关联图/视频节点的字段。 */
 export type ChatCanvasGenSettingsPatch = Partial<
@@ -32,6 +40,34 @@ export type ChatCanvasGenSettingsPatch = Partial<
         "chatCanvasImageModel" | "chatCanvasVideoModel" | "chatCanvasImageSize" | "chatCanvasImageQuality" | "chatCanvasVideoSize" | "chatCanvasVideoVquality"
     >
 >;
+
+/** 按当前视频模型取画幅 / 分辨率选项（与节点视频设置面板同源，H3 含 768p横 / 768p竖）。 */
+function chatCanvasVideoChoices(config: AiConfig, model: string, sizeLabel: (labelKey: string, value: string) => string) {
+    const nextConfig = { ...config, model: model || config.model || config.videoModel || "" };
+    const sizes = videoSizeChoicesFor(nextConfig).map((item) => ({
+        value: item.value,
+        label: sizeLabel(item.labelKey, item.value),
+    }));
+    const resolutions = videoResolutionChoicesFor(nextConfig);
+    return { sizes, resolutions };
+}
+
+/** 把画质收到当前模型白名单里；空则回默认 720，H3 再按画幅吸附成 768p横/竖。 */
+function snapChatCanvasVideoVquality(raw: string, model: string, size: string, resolutions: Array<{ value: string }>) {
+    const preferred = String(raw || "").trim() || CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY;
+    if (resolutions.some((item) => item.value === preferred)) return preferred;
+    const sizeHint = String(size || "").trim() || CHAT_CANVAS_DEFAULT_VIDEO_SIZE;
+    const normalized = normalizeAutodlH3Resolution(preferred, model, sizeHint);
+    if (resolutions.some((item) => item.value === normalized)) return normalized;
+    const landscape768 = resolutions.find((item) => /768p横|^720$|^720p$/i.test(item.value))?.value;
+    return landscape768 || resolutions[0]?.value || preferred;
+}
+
+function snapChatCanvasVideoSize(raw: string, sizes: Array<{ value: string }>) {
+    const preferred = String(raw || "").trim() || CHAT_CANVAS_DEFAULT_VIDEO_SIZE;
+    if (sizes.some((item) => item.value === preferred)) return preferred;
+    return sizes.find((item) => item.value === CHAT_CANVAS_DEFAULT_VIDEO_SIZE)?.value || sizes[0]?.value || preferred;
+}
 
 const MIN_CHAT_FONT_SIZE = 10;
 const MAX_CHAT_FONT_SIZE = 48;
@@ -180,12 +216,38 @@ export function CanvasChatContent({
     const canvasVideoModelValue = canvasVideoModelStored || CANVAS_MODEL_FOLLOW;
     const preferenceImageModel = resolveModelForCapability(globalConfig, undefined, "image");
     const preferenceVideoModel = resolveModelForCapability(globalConfig, undefined, "video");
+    const effectiveVideoModel = canvasVideoModelStored || preferenceVideoModel;
     const followOption = useMemo(() => [{ value: CANVAS_MODEL_FOLLOW, label: t("canvas.chat.followPreference"), title: t("canvas.chat.followPreference") }], [t]);
+    /** 生图画幅与节点 ImageSettingsPanel 同源（含 16:9(2k) 等，不丢档）。 */
     const imageSizeChoices = useMemo(() => imageAspectOptions.map((item) => ({ value: item.value, label: item.label })), []);
     const imageQualityChoices = useMemo(() => imageQualityOptions.map((item) => ({ value: item.value, label: item.label })), []);
-    const videoSizeChoices = useMemo(() => videoSizeOptions.map((item) => ({ value: item.value, label: item.label })), []);
-    const videoResolutionChoices = useMemo(() => videoResolutionOptions.map((item) => ({ value: item.value, label: item.label })), []);
+    const videoChoices = useMemo(
+        () =>
+            chatCanvasVideoChoices(globalConfig, effectiveVideoModel, (labelKey, value) => {
+                const translated = t(`settingsPanels.video.sizes.${labelKey}`, { defaultValue: "" });
+                if (translated && translated !== `settingsPanels.video.sizes.${labelKey}`) return `${value} · ${translated}`;
+                return value;
+            }),
+        [effectiveVideoModel, globalConfig, t],
+    );
+    const videoSizeChoices = videoChoices.sizes;
+    const videoResolutionChoices = videoChoices.resolutions;
+    const effectiveImageSize = canvasImageSizeStored || CHAT_CANVAS_DEFAULT_IMAGE_SIZE;
+    const effectiveVideoSize = snapChatCanvasVideoSize(canvasVideoSizeStored, videoSizeChoices);
+    const effectiveVideoVquality = snapChatCanvasVideoVquality(canvasVideoVqualityStored, effectiveVideoModel, effectiveVideoSize, videoResolutionChoices);
     const patchCanvasGen = (patch: ChatCanvasGenSettingsPatch) => onCanvasGenSettingsChange?.(node.id, patch);
+    const patchCanvasVideoModel = (model: string) => {
+        const nextModel = model === CANVAS_MODEL_FOLLOW ? "" : model;
+        const resolvedModel = nextModel || preferenceVideoModel;
+        const nextChoices = chatCanvasVideoChoices(globalConfig, resolvedModel, (labelKey, value) => value);
+        const nextSize = snapChatCanvasVideoSize(canvasVideoSizeStored || CHAT_CANVAS_DEFAULT_VIDEO_SIZE, nextChoices.sizes);
+        const nextVquality = snapChatCanvasVideoVquality(canvasVideoVqualityStored || CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY, resolvedModel, nextSize, nextChoices.resolutions);
+        patchCanvasGen({
+            chatCanvasVideoModel: nextModel,
+            chatCanvasVideoSize: nextSize,
+            chatCanvasVideoVquality: nextVquality,
+        });
+    };
     // 画布会吞掉冒泡的 pointerdown（平移/缩放），antd 那套「点外部关闭」在这些浮层上本来就不生效，
     // 所以 pill 面板都在捕获阶段自己判：点到面板外 / 按 Esc 就收起。
     useEffect(() => {
@@ -799,16 +861,14 @@ export function CanvasChatContent({
                                             label={t("canvas.chat.canvasImageSize")}
                                             theme={theme}
                                             choices={imageSizeChoices}
-                                            value={canvasImageSizeStored}
-                                            followLabel={t("canvas.chat.followPreference")}
+                                            value={effectiveImageSize}
                                             onChange={(size) => patchCanvasGen({ chatCanvasImageSize: size })}
                                         />
                                         <CanvasSettingChoiceRow
                                             label={t("canvas.chat.canvasImageQuality")}
                                             theme={theme}
                                             choices={imageQualityChoices}
-                                            value={canvasImageQualityStored}
-                                            followLabel={t("canvas.chat.followPreference")}
+                                            value={canvasImageQualityStored || "high"}
                                             onChange={(quality) => patchCanvasGen({ chatCanvasImageQuality: quality })}
                                         />
                                         <div className="border-t pt-2" style={{ borderColor: withAlpha(theme.node.stroke, 0.55) }}>
@@ -816,7 +876,7 @@ export function CanvasChatContent({
                                             <ModelPicker
                                                 config={{ ...globalConfig, model: canvasVideoModelStored || preferenceVideoModel }}
                                                 value={canvasVideoModelValue}
-                                                onChange={(model) => patchCanvasGen({ chatCanvasVideoModel: model === CANVAS_MODEL_FOLLOW ? "" : model })}
+                                                onChange={patchCanvasVideoModel}
                                                 capability="video"
                                                 onMissingConfig={() => openConfigDialog(true)}
                                                 className="max-w-full"
@@ -829,16 +889,22 @@ export function CanvasChatContent({
                                             label={t("canvas.chat.canvasVideoSize")}
                                             theme={theme}
                                             choices={videoSizeChoices}
-                                            value={canvasVideoSizeStored}
-                                            followLabel={t("canvas.chat.followPreference")}
-                                            onChange={(size) => patchCanvasGen({ chatCanvasVideoSize: size })}
+                                            value={effectiveVideoSize}
+                                            onChange={(size) => {
+                                                const nextVquality = snapChatCanvasVideoVquality(
+                                                    canvasVideoVqualityStored || effectiveVideoVquality,
+                                                    effectiveVideoModel,
+                                                    size,
+                                                    videoResolutionChoices,
+                                                );
+                                                patchCanvasGen({ chatCanvasVideoSize: size, chatCanvasVideoVquality: nextVquality });
+                                            }}
                                         />
                                         <CanvasSettingChoiceRow
                                             label={t("canvas.chat.canvasVideoResolution")}
                                             theme={theme}
                                             choices={videoResolutionChoices}
-                                            value={canvasVideoVqualityStored}
-                                            followLabel={t("canvas.chat.followPreference")}
+                                            value={effectiveVideoVquality}
                                             onChange={(vquality) => patchCanvasGen({ chatCanvasVideoVquality: vquality })}
                                         />
                                     </div>
@@ -1288,30 +1354,24 @@ export function CanvasChatContent({
     );
 }
 
-/** 画布配置弹窗里的画幅 / 分辨率胶囊行（含「跟随偏好」）。 */
+/** 画布配置弹窗里的画幅 / 分辨率胶囊行（与生图/生视频面板同源档位）。 */
 function CanvasSettingChoiceRow({
     label,
     theme,
     choices,
     value,
-    followLabel,
     onChange,
 }: {
     label: string;
     theme: CanvasTheme;
     choices: Array<{ value: string; label: string }>;
     value: string;
-    followLabel: string;
     onChange: (next: string) => void;
 }) {
-    const followActive = !value;
     return (
         <div>
             <div className="mb-1 text-[18px] font-medium opacity-70">{label}</div>
             <div className="flex flex-wrap gap-1.5">
-                <CanvasSettingPill active={followActive} theme={theme} onClick={() => onChange("")}>
-                    {followLabel}
-                </CanvasSettingPill>
                 {choices.map((item) => (
                     <CanvasSettingPill key={item.value} active={value === item.value} theme={theme} onClick={() => onChange(item.value)}>
                         {item.label}

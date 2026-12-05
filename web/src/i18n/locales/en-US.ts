@@ -1396,7 +1396,7 @@ export default {
             skillCanvas: "Canvas",
             skillCanvasDesc: "Read/write canvas nodes; create and generate only when the user explicitly asks for images/videos; revise prompts from text feedback and regenerate"
             canvasModelsTitle: "Canvas generation models",
-            canvasModelsHint: "Used when the Canvas skill creates image/video nodes. “Follow preference” uses global defaults. Changes also sync to image/video nodes linked to this chat.",
+            canvasModelsHint: "Used when the Canvas skill creates image/video nodes. Models may “Follow preference”. Defaults: image 16:9(2k), video landscape 16:9 · 720 (H3 models expose 768 landscape / portrait and other real tiers). Changes sync to linked nodes.",
             canvasImageModel: "Image model",
             canvasImageSize: "Image aspect ratio",
             canvasImageQuality: "Image resolution",

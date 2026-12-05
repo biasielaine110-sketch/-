@@ -265,7 +265,13 @@ import {
     type ScriptTaskRun,
 } from "@/lib/canvas/script-task-run";
 import { extractPromptFromReply, type ChatSendOptions } from "@/lib/canvas/canvas-chat-helpers";
-import type { ChatCanvasGenSettingsPatch } from "@/components/canvas/canvas-chat-content";
+import {
+    CHAT_CANVAS_DEFAULT_IMAGE_SIZE,
+    CHAT_CANVAS_DEFAULT_VIDEO_SIZE,
+    CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY,
+    type ChatCanvasGenSettingsPatch,
+} from "@/components/canvas/canvas-chat-content";
+import { videoResolutionChoicesFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { buildJianyingBundle, secondsToMicro, type JianyingDraftClip } from "@/lib/canvas/jianying-draft";
 import {
@@ -8101,8 +8107,10 @@ function AtelierCanvasPage() {
                                               String(chat.metadata?.chatCanvasImageModel || "").trim() ||
                                               resolveModelForCapability(effectiveConfig, undefined, "image");
                                           const stampSize =
-                                              String(size || "").trim() || String(chat.metadata?.chatCanvasImageSize || "").trim() || undefined;
-                                          const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || undefined;
+                                              String(size || "").trim() ||
+                                              String(chat.metadata?.chatCanvasImageSize || "").trim() ||
+                                              CHAT_CANVAS_DEFAULT_IMAGE_SIZE;
+                                          const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
                                           const created = {
                                               ...applyNodeConfigPatch(
                                                   createCanvasNode(
@@ -8117,7 +8125,7 @@ function AtelierCanvasPage() {
                                                           ...(stampModel ? { model: stampModel } : {}),
                                                       },
                                                   ),
-                                                  stampSize ? { size: stampSize } : {},
+                                                  { size: stampSize },
                                               ),
                                               ...(title ? { title } : {}),
                                           };
@@ -8147,9 +8155,31 @@ function AtelierCanvasPage() {
                                               String(chat.metadata?.chatCanvasVideoModel || "").trim() ||
                                               resolveModelForCapability(effectiveConfig, undefined, "video");
                                           const stampSize =
-                                              String(size || "").trim() || String(chat.metadata?.chatCanvasVideoSize || "").trim() || undefined;
-                                          const stampVquality =
-                                              String(vquality || "").trim() || String(chat.metadata?.chatCanvasVideoVquality || "").trim() || undefined;
+                                              String(size || "").trim() ||
+                                              String(chat.metadata?.chatCanvasVideoSize || "").trim() ||
+                                              CHAT_CANVAS_DEFAULT_VIDEO_SIZE;
+                                          const rawVquality =
+                                              String(vquality || "").trim() ||
+                                              String(chat.metadata?.chatCanvasVideoVquality || "").trim() ||
+                                              CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY;
+                                          // 分辨率按当前模型白名单吸附（H3 → 768p横/竖；其它族保留 720/480…）。
+                                          const videoChoiceConfig = { ...effectiveConfig, model: stampModel };
+                                          const resolutionChoices = videoResolutionChoicesFor(videoChoiceConfig);
+                                          const sizeChoices = videoSizeChoicesFor(videoChoiceConfig);
+                                          const resolvedSize = sizeChoices.some((item) => item.value === stampSize)
+                                              ? stampSize
+                                              : sizeChoices.find((item) => item.value === CHAT_CANVAS_DEFAULT_VIDEO_SIZE)?.value ||
+                                                sizeChoices[0]?.value ||
+                                                stampSize;
+                                          let stampVquality = rawVquality;
+                                          if (!resolutionChoices.some((item) => item.value === stampVquality)) {
+                                              const normalized = normalizeAutodlH3Resolution(rawVquality, stampModel, resolvedSize);
+                                              stampVquality = resolutionChoices.some((item) => item.value === normalized)
+                                                  ? normalized
+                                                  : resolutionChoices.find((item) => /768p横|^720$|^720p$/i.test(item.value))?.value ||
+                                                    resolutionChoices[0]?.value ||
+                                                    rawVquality;
+                                          }
                                           const created = {
                                               ...applyNodeConfigPatch(
                                                   createCanvasNode(
@@ -8165,7 +8195,7 @@ function AtelierCanvasPage() {
                                                           ...(stampVquality ? { vquality: stampVquality } : {}),
                                                       },
                                                   ),
-                                                  stampSize ? { size: stampSize } : {},
+                                                  { size: resolvedSize },
                                               ),
                                               ...(title ? { title } : {}),
                                           };
