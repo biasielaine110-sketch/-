@@ -8076,6 +8076,11 @@ function AtelierCanvasPage() {
                                           agentWrittenPrompt = written;
                                           const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
                                           const index = agentCreatedNodes++;
+                                          const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                                          const stampModel =
+                                              String(model || "").trim() ||
+                                              String(chat.metadata?.chatCanvasImageModel || "").trim() ||
+                                              resolveModelForCapability(effectiveConfig, undefined, "image");
                                           const created = {
                                               ...createCanvasNode(
                                                   CanvasNodeType.Image,
@@ -8086,7 +8091,7 @@ function AtelierCanvasPage() {
                                                       promptSyncAt: Date.now(),
                                                       status: NODE_STATUS_IDLE,
                                                       ...(size ? { size } : {}),
-                                                      ...(model ? { model } : {}),
+                                                      ...(stampModel ? { model: stampModel } : {}),
                                                   },
                                               ),
                                               ...(title ? { title } : {}),
@@ -8111,6 +8116,11 @@ function AtelierCanvasPage() {
                                           agentWrittenPrompt = written;
                                           const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
                                           const index = agentCreatedNodes++;
+                                          const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                                          const stampModel =
+                                              String(model || "").trim() ||
+                                              String(chat.metadata?.chatCanvasVideoModel || "").trim() ||
+                                              resolveModelForCapability(effectiveConfig, undefined, "video");
                                           const created = {
                                               ...createCanvasNode(
                                                   CanvasNodeType.Video,
@@ -8121,7 +8131,7 @@ function AtelierCanvasPage() {
                                                       promptSyncAt: Date.now(),
                                                       status: NODE_STATUS_IDLE,
                                                       ...(size ? { size } : {}),
-                                                      ...(model ? { model } : {}),
+                                                      ...(stampModel ? { model: stampModel } : {}),
                                                       ...(seconds ? { seconds } : {}),
                                                       ...(vquality ? { vquality } : {}),
                                                   },
@@ -9362,6 +9372,8 @@ function AtelierCanvasPage() {
     // 「Agent 写词 + 出图」：写 false 也要落盘（关掉是一种明确状态），所以不能用 undefined 省略。
     const handleChatImageUseAgentPromptChange = useCallback((nodeId: string, enabled: boolean) => handleConfigNodeChange(nodeId, { chatImageUseAgentPrompt: enabled }), [handleConfigNodeChange]);
     const handleChatSkillsChange = useCallback((nodeId: string, skillIds: string[]) => handleConfigNodeChange(nodeId, { chatSkillIds: skillIds }), [handleConfigNodeChange]);
+    const handleChatCanvasImageModelChange = useCallback((nodeId: string, model: string) => handleConfigNodeChange(nodeId, { chatCanvasImageModel: model }), [handleConfigNodeChange]);
+    const handleChatCanvasVideoModelChange = useCallback((nodeId: string, model: string) => handleConfigNodeChange(nodeId, { chatCanvasVideoModel: model }), [handleConfigNodeChange]);
     // 解绑时写 undefined 会被 patch 忽略，所以显式落成空串再在读取侧当「无 agent」处理。
     const handleChatAgentChange = useCallback((nodeId: string, agentId: string | undefined) => handleConfigNodeChange(nodeId, { agentId: agentId || "" }), [handleConfigNodeChange]);
     const handleDeleteChatMessage = useCallback(
@@ -15058,6 +15070,8 @@ function AtelierCanvasPage() {
                             onChatModesChange={handleChatModesChange}
                             onChatImageUseAgentPromptChange={handleChatImageUseAgentPromptChange}
                             onChatSkillsChange={handleChatSkillsChange}
+                            onChatCanvasImageModelChange={handleChatCanvasImageModelChange}
+                            onChatCanvasVideoModelChange={handleChatCanvasVideoModelChange}
                             onChatAgentChange={handleChatAgentChange}
                             onDeleteChatMessage={handleDeleteChatMessage}
                             onInsertChatImage={handleInsertChatImage}

@@ -1384,6 +1384,12 @@ export default {
             skillsTitle: "Tool skills",
             skillCanvas: "Canvas",
             skillCanvasDesc: "Read/write canvas nodes; create image/video nodes and generate; revise prompts from user text and regenerate",
+            canvasModelsTitle: "Canvas generation models",
+            canvasModelsHint: "Used when the Canvas skill creates image/video nodes. “Follow preference” uses the global defaults.",
+            canvasImageModel: "Image model",
+            canvasVideoModel: "Video model",
+            followPreference: "Follow preference",
+            canvasModelsConfig: "Configure canvas image/video models",
             skillUtils: "Utils",
             skillUtilsDesc: "Utilities such as current time",
             skillsSystemHint:

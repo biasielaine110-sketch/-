@@ -1390,6 +1390,12 @@ export default {
             skillsTitle: "工具 Skills",
             skillCanvas: "画布",
             skillCanvasDesc: "读写画布节点；创建图片/视频节点并触发生成；按用户文字意见改提示词后重生成",
+            canvasModelsTitle: "画布生成模型",
+            canvasModelsHint: "画布技能建图 / 建视频时使用；选「跟随偏好」则用全局偏好里的默认模型",
+            canvasImageModel: "生图模型",
+            canvasVideoModel: "视频模型",
+            followPreference: "跟随偏好",
+            canvasModelsConfig: "配置画布生图/视频模型",
             skillUtils: "工具",
             skillUtilsDesc: "获取当前时间等实用工具",
             skillsSystemHint:

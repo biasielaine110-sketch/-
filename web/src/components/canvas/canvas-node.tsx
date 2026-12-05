@@ -115,6 +115,8 @@ type CanvasNodeProps = {
     onChatModesChange?: (nodeId: string, options: import("@/lib/canvas/canvas-chat-helpers").ChatSendOptions) => void;
     onChatImageUseAgentPromptChange?: (nodeId: string, enabled: boolean) => void;
     onChatSkillsChange?: (nodeId: string, skillIds: string[]) => void;
+    onChatCanvasImageModelChange?: (nodeId: string, model: string) => void;
+    onChatCanvasVideoModelChange?: (nodeId: string, model: string) => void;
     onChatAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteChatMessage?: (nodeId: string, messageId: string) => void;
     onInsertChatImage?: (image: import("@/types/canvas").CanvasAssistantImage) => void;
@@ -156,6 +158,8 @@ type NodeContentRendererProps = {
     onChatModesChange?: (nodeId: string, options: import("@/lib/canvas/canvas-chat-helpers").ChatSendOptions) => void;
     onChatImageUseAgentPromptChange?: (nodeId: string, enabled: boolean) => void;
     onChatSkillsChange?: (nodeId: string, skillIds: string[]) => void;
+    onChatCanvasImageModelChange?: (nodeId: string, model: string) => void;
+    onChatCanvasVideoModelChange?: (nodeId: string, model: string) => void;
     onChatAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteChatMessage?: (nodeId: string, messageId: string) => void;
     onInsertChatImage?: (image: import("@/types/canvas").CanvasAssistantImage) => void;
@@ -219,6 +223,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     onChatModesChange,
     onChatImageUseAgentPromptChange,
     onChatSkillsChange,
+    onChatCanvasImageModelChange,
+    onChatCanvasVideoModelChange,
     onChatAgentChange,
     onDeleteChatMessage,
     onInsertChatImage,
@@ -645,6 +651,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onChatModesChange={onChatModesChange}
                         onChatImageUseAgentPromptChange={onChatImageUseAgentPromptChange}
                         onChatSkillsChange={onChatSkillsChange}
+                        onChatCanvasImageModelChange={onChatCanvasImageModelChange}
+                        onChatCanvasVideoModelChange={onChatCanvasVideoModelChange}
                         onChatAgentChange={onChatAgentChange}
                         onDeleteChatMessage={onDeleteChatMessage}
                         onInsertChatImage={onInsertChatImage}
@@ -899,7 +907,7 @@ function AnnotateNodeContent({ node, theme, onAnnotate }: NodeContentRendererPro
     );
 }
 
-function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatModelChange, onChatImageModelChange, onChatModesChange, onChatImageUseAgentPromptChange, onChatSkillsChange, onChatAgentChange, onDeleteChatMessage, onInsertChatImage, onFontSizeChange, onCancelGeneration, onReorderLinkedMedia }: NodeContentRendererProps) {
+function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatModelChange, onChatImageModelChange, onChatModesChange, onChatImageUseAgentPromptChange, onChatSkillsChange, onChatCanvasImageModelChange, onChatCanvasVideoModelChange, onChatAgentChange, onDeleteChatMessage, onInsertChatImage, onFontSizeChange, onCancelGeneration, onReorderLinkedMedia }: NodeContentRendererProps) {
     // Exclude this chat node itself: its resource text is the latest reply and must not fill the composer.
     const upstreamReferences = mentionReferences.filter((reference) => reference.nodeId !== node.id);
     const connectedTexts = upstreamReferences.filter((reference) => reference.active && reference.kind === "text" && reference.text?.trim()).map((reference) => reference.text!.trim());
@@ -916,6 +924,8 @@ function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatMod
             onModesChange={(nodeId, options) => onChatModesChange?.(nodeId, options)}
             onImageUseAgentPromptChange={(nodeId, enabled) => onChatImageUseAgentPromptChange?.(nodeId, enabled)}
             onSkillsChange={(nodeId, skillIds) => onChatSkillsChange?.(nodeId, skillIds)}
+            onCanvasImageModelChange={onChatCanvasImageModelChange}
+            onCanvasVideoModelChange={onChatCanvasVideoModelChange}
             onAgentChange={(nodeId, agentId) => onChatAgentChange?.(nodeId, agentId)}
             onDeleteMessage={onDeleteChatMessage}
             onInsertImage={onInsertChatImage}

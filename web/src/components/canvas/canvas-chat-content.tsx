@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { Bot, Check, Copy, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { Bot, Check, Copy, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -31,6 +31,8 @@ const SKILL_IMPORT_STANDALONE_RE = /\.(json|md|markdown)$/i;
 /** Agent 导入与技能同一套可读后缀；.txt 只在文件夹里当参考文件 */
 const AGENT_IMPORT_READABLE_RE = /\.(json|md|markdown|txt)$/i;
 const AGENT_IMPORT_STANDALONE_RE = /\.(json|md|markdown)$/i;
+/** 画布技能模型选择器里「跟随偏好」的哨兵值（写入 metadata 时存空串）。 */
+const CANVAS_MODEL_FOLLOW = "__follow__";
 
 type CanvasChatContentProps = {
     node: CanvasNodeData;
@@ -45,6 +47,10 @@ type CanvasChatContentProps = {
     /** 「Agent 写词 + 出图」开关（对话与生图都开时才显示）。 */
     onImageUseAgentPromptChange?: (nodeId: string, enabled: boolean) => void;
     onSkillsChange?: (nodeId: string, skillIds: string[]) => void;
+    /** 画布技能生图模型；传空串 = 跟随偏好。 */
+    onCanvasImageModelChange?: (nodeId: string, model: string) => void;
+    /** 画布技能视频模型；传空串 = 跟随偏好。 */
+    onCanvasVideoModelChange?: (nodeId: string, model: string) => void;
     /** 绑定 / 解绑 agent（传 undefined = 回到普通对话）。 */
     onAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteMessage?: (nodeId: string, messageId: string) => void;
@@ -65,6 +71,8 @@ export function CanvasChatContent({
     onModesChange,
     onImageUseAgentPromptChange,
     onSkillsChange,
+    onCanvasImageModelChange,
+    onCanvasVideoModelChange,
     onAgentChange,
     onDeleteMessage,
     onInsertImage,
@@ -143,27 +151,41 @@ export function CanvasChatContent({
     const agentInputRef = useRef<HTMLInputElement>(null);
     const skillsRootRef = useRef<HTMLDivElement>(null);
     const agentRootRef = useRef<HTMLDivElement>(null);
+    const canvasModelsRootRef = useRef<HTMLDivElement>(null);
     const [agentOpen, setAgentOpen] = useState(false);
+    const [canvasModelsOpen, setCanvasModelsOpen] = useState(false);
     const availableAgents = useMemo(() => listCanvasAgents(customAgents), [customAgents]);
     const activeAgent = useMemo(() => resolveCanvasAgent(node.metadata?.agentId, customAgents), [node.metadata?.agentId, customAgents]);
+    const canvasImageModelStored = String(node.metadata?.chatCanvasImageModel || "").trim();
+    const canvasVideoModelStored = String(node.metadata?.chatCanvasVideoModel || "").trim();
+    const canvasImageModelValue = canvasImageModelStored || CANVAS_MODEL_FOLLOW;
+    const canvasVideoModelValue = canvasVideoModelStored || CANVAS_MODEL_FOLLOW;
+    const preferenceImageModel = resolveModelForCapability(globalConfig, undefined, "image");
+    const preferenceVideoModel = resolveModelForCapability(globalConfig, undefined, "video");
+    const followOption = useMemo(() => [{ value: CANVAS_MODEL_FOLLOW, label: t("canvas.chat.followPreference"), title: t("canvas.chat.followPreference") }], [t]);
     // 画布会吞掉冒泡的 pointerdown（平移/缩放），antd 那套「点外部关闭」在这些浮层上本来就不生效，
-    // 所以两个 pill 面板都在捕获阶段自己判：点到面板外 / 按 Esc 就收起。
+    // 所以 pill 面板都在捕获阶段自己判：点到面板外 / 按 Esc 就收起。
     useEffect(() => {
-        if (!skillsOpen && !agentOpen) return;
+        if (!skillsOpen && !agentOpen && !canvasModelsOpen) return;
         const close = (event: PointerEvent | KeyboardEvent) => {
             if (event instanceof KeyboardEvent) {
                 if (event.key === "Escape") {
                     setSkillsOpen(false);
                     setAgentOpen(false);
+                    setCanvasModelsOpen(false);
                 }
                 return;
             }
             const target = event.target instanceof Element ? event.target : null;
             const insideSkills = skillsOpen && Boolean(target && skillsRootRef.current?.contains(target));
             const insideAgent = agentOpen && Boolean(target && agentRootRef.current?.contains(target));
-            if (insideSkills || insideAgent) return;
+            const insideCanvasModels = canvasModelsOpen && Boolean(target && canvasModelsRootRef.current?.contains(target));
+            // antd Select 下拉挂到 body，点选项不算面板内，但仍要放行。
+            const insideAntDropdown = Boolean(target?.closest(".ant-select-dropdown"));
+            if (insideSkills || insideAgent || insideCanvasModels || insideAntDropdown) return;
             setSkillsOpen(false);
             setAgentOpen(false);
+            setCanvasModelsOpen(false);
         };
         window.addEventListener("pointerdown", close, true);
         window.addEventListener("keydown", close);
@@ -171,7 +193,7 @@ export function CanvasChatContent({
             window.removeEventListener("pointerdown", close, true);
             window.removeEventListener("keydown", close);
         };
-    }, [skillsOpen, agentOpen]);
+    }, [skillsOpen, agentOpen, canvasModelsOpen]);
     const connectedText = useMemo(
         () =>
             connectedTexts
@@ -681,16 +703,92 @@ export function CanvasChatContent({
                 <div className="mb-1.5 flex flex-wrap items-center gap-1">
                     <ModeToggle active={textEnabled} label={t("canvas.chat.modeText")} icon={<MessageSquareText className="size-4" />} theme={theme} onClick={toggleText} />
                     <ModeToggle active={imageEnabled} label={t("canvas.chat.modeImage")} icon={<ImageIcon className="size-4" />} theme={theme} onClick={toggleImage} />
-                    {/* 「画布」单独提出：生图 与 Skills 之间，一键开关对话驱动画布生图/视频。 */}
+                    {/* 「画布」单独提出：右侧齿轮配置生图/视频模型（默认跟随偏好）。 */}
                     {textEnabled ? (
-                        <ModeToggle
-                            active={canvasSkillEnabled}
-                            label={t("canvas.chat.skillCanvas")}
-                            title={t("canvas.chat.skillCanvasDesc")}
-                            icon={<LayoutGrid className="size-4" />}
-                            theme={theme}
-                            onClick={() => toggleSkill("canvas")}
-                        />
+                        <div className="relative flex items-center gap-0.5" ref={canvasModelsRootRef}>
+                            <ModeToggle
+                                active={canvasSkillEnabled}
+                                label={t("canvas.chat.skillCanvas")}
+                                title={t("canvas.chat.skillCanvasDesc")}
+                                icon={<LayoutGrid className="size-4" />}
+                                theme={theme}
+                                onClick={() => toggleSkill("canvas")}
+                            />
+                            <button
+                                type="button"
+                                className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border transition"
+                                style={{
+                                    background: canvasModelsOpen ? theme.toolbar.activeBg : withAlpha(theme.toolbar.panel, 0.67),
+                                    color: canvasModelsOpen ? theme.toolbar.activeText : theme.node.text,
+                                    borderColor: canvasModelsOpen ? "transparent" : theme.node.stroke,
+                                    opacity: canvasModelsOpen ? 1 : 0.75,
+                                }}
+                                title={t("canvas.chat.canvasModelsConfig")}
+                                aria-label={t("canvas.chat.canvasModelsConfig")}
+                                onClick={() => {
+                                    setCanvasModelsOpen((open) => !open);
+                                    setSkillsOpen(false);
+                                    setAgentOpen(false);
+                                }}
+                            >
+                                <Settings2 className="size-3.5" />
+                            </button>
+                            {canvasModelsOpen ? (
+                                <div
+                                    data-canvas-no-zoom
+                                    className="absolute bottom-full left-0 z-30 mb-1 w-80 rounded-xl border p-2.5 shadow-lg text-[20px]"
+                                    style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text }}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onPointerDown={(event) => event.stopPropagation()}
+                                    onWheel={(event) => event.stopPropagation()}
+                                >
+                                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                                        <div className="min-w-0 truncate text-[20px] font-semibold uppercase opacity-55">{t("canvas.chat.canvasModelsTitle")}</div>
+                                        <button
+                                            type="button"
+                                            className="grid size-6 shrink-0 place-items-center rounded-md opacity-55 transition hover:opacity-100"
+                                            style={{ color: theme.node.text }}
+                                            title={t("common.close")}
+                                            aria-label={t("common.close")}
+                                            onClick={() => setCanvasModelsOpen(false)}
+                                        >
+                                            <X className="size-3.5" />
+                                        </button>
+                                    </div>
+                                    <div className="mb-2 text-[18px] leading-snug opacity-55">{t("canvas.chat.canvasModelsHint")}</div>
+                                    <div className="space-y-2">
+                                        <div>
+                                            <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasImageModel")}</div>
+                                            <ModelPicker
+                                                config={{ ...globalConfig, model: canvasImageModelStored || preferenceImageModel }}
+                                                value={canvasImageModelValue}
+                                                onChange={(model) => onCanvasImageModelChange?.(node.id, model === CANVAS_MODEL_FOLLOW ? "" : model)}
+                                                capability="image"
+                                                onMissingConfig={() => openConfigDialog(true)}
+                                                className="max-w-full"
+                                                fullWidth
+                                                placeholder={t("canvas.chat.followPreference")}
+                                                extraOptions={followOption}
+                                            />
+                                        </div>
+                                        <div>
+                                            <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasVideoModel")}</div>
+                                            <ModelPicker
+                                                config={{ ...globalConfig, model: canvasVideoModelStored || preferenceVideoModel }}
+                                                value={canvasVideoModelValue}
+                                                onChange={(model) => onCanvasVideoModelChange?.(node.id, model === CANVAS_MODEL_FOLLOW ? "" : model)}
+                                                capability="video"
+                                                onMissingConfig={() => openConfigDialog(true)}
+                                                className="max-w-full"
+                                                fullWidth
+                                                placeholder={t("canvas.chat.followPreference")}
+                                                extraOptions={followOption}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            ) : null}
+                        </div>
                     ) : null}
                     {textEnabled ? (
                         <div className="relative" ref={skillsRootRef}>
@@ -702,6 +800,7 @@ export function CanvasChatContent({
                                 onClick={() => {
                                     setSkillsOpen((open) => !open);
                                     setAgentOpen(false);
+                                    setCanvasModelsOpen(false);
                                 }}
                             />
                             {skillsOpen ? (
@@ -897,6 +996,7 @@ export function CanvasChatContent({
                                 onClick={() => {
                                     setAgentOpen((open) => !open);
                                     setSkillsOpen(false);
+                                    setCanvasModelsOpen(false);
                                 }}
                             />
                             {agentOpen ? (
