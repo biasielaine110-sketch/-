@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { Bot, Check, Copy, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { Bot, Check, Copy, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -104,13 +104,22 @@ export function CanvasChatContent({
     /** 先写词再出图：两路从并行改成串行，生图吃 agent 写好的提示词。 */
     const imageUseAgentPrompt = Boolean(node.metadata?.chatImageUseAgentPrompt);
     const enabledSkillIds = resolveChatSkillIds(node.metadata?.chatSkillIds);
+    const canvasSkillEnabled = enabledSkillIds.includes("canvas");
     const skills = useMemo(() => listChatSkills(), [installedPacks, skillOrder]);
     const [skillsOpen, setSkillsOpen] = useState(false);
     /** 面板在「可见技能」和「已隐藏技能」两种列表之间切换（对应词库里的显隐）。 */
     const [skillsShowHidden, setSkillsShowHidden] = useState(false);
     // 词库那套口径：隐藏的从主列表里收起来，但已在本节点勾选的不藏（否则勾了却取消不掉）。
-    const skillGroups = useMemo(() => splitChatSkillsByVisibility(skills, enabledSkillIds), [skills, hiddenSkillIds, enabledSkillIds]);
+    // 「画布」已提到工具栏单独开关，Skills 面板里不再重复列出。
+    const skillGroups = useMemo(() => {
+        const groups = splitChatSkillsByVisibility(skills, enabledSkillIds);
+        return {
+            visible: groups.visible.filter((skill) => skill.id !== "canvas"),
+            hidden: groups.hidden.filter((skill) => skill.id !== "canvas"),
+        };
+    }, [skills, hiddenSkillIds, enabledSkillIds]);
     const listedSkills = skillsShowHidden ? skillGroups.hidden : skillGroups.visible;
+    const otherSkillCount = enabledSkillIds.filter((id) => id !== "canvas").length;
     /**
      * 拖拽排序：始终基于「全量技能顺序」挪动（而不是当前可见列表），
      * 这样隐藏中的技能不会被挤出列表、也不会因为看不见就丢掉位置。
@@ -672,12 +681,22 @@ export function CanvasChatContent({
                 <div className="mb-1.5 flex flex-wrap items-center gap-1">
                     <ModeToggle active={textEnabled} label={t("canvas.chat.modeText")} icon={<MessageSquareText className="size-4" />} theme={theme} onClick={toggleText} />
                     <ModeToggle active={imageEnabled} label={t("canvas.chat.modeImage")} icon={<ImageIcon className="size-4" />} theme={theme} onClick={toggleImage} />
-                    {/* Skills 紧挨「生图」右侧，方便勾选「画布」。 */}
+                    {/* 「画布」单独提出：生图 与 Skills 之间，一键开关对话驱动画布生图/视频。 */}
+                    {textEnabled ? (
+                        <ModeToggle
+                            active={canvasSkillEnabled}
+                            label={t("canvas.chat.skillCanvas")}
+                            title={t("canvas.chat.skillCanvasDesc")}
+                            icon={<LayoutGrid className="size-4" />}
+                            theme={theme}
+                            onClick={() => toggleSkill("canvas")}
+                        />
+                    ) : null}
                     {textEnabled ? (
                         <div className="relative" ref={skillsRootRef}>
                             <ModeToggle
-                                active={enabledSkillIds.length > 0 || skillsOpen}
-                                label={enabledSkillIds.length ? `${t("canvas.chat.skills")} ${enabledSkillIds.length}` : t("canvas.chat.skills")}
+                                active={otherSkillCount > 0 || skillsOpen}
+                                label={otherSkillCount ? `${t("canvas.chat.skills")} ${otherSkillCount}` : t("canvas.chat.skills")}
                                 icon={<Wrench className="size-4" />}
                                 theme={theme}
                                 onClick={() => {
