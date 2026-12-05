@@ -200,7 +200,7 @@ import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePers
 import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
 import { buildNodeMentionReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, findFreeSlotCenter, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
+import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
 import { findChatCanvasLayoutSlot, resolveChatCanvasPlacement } from "@/lib/canvas/canvas-chat-layout";
 import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
