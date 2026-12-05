@@ -1363,6 +1363,8 @@ export default {
             continueSuggestionHint: "一键把这句话发进当前对话",
             confirmGenerateImage: "确认并生图",
             confirmGenerateImageHint: "一键确认方案并开始生图",
+            organizeVideoPrompts15s: "梳理成15秒一段的视频提示词内容",
+            organizeVideoPrompts15sHint: "一键请助手把内容整理成每段约15秒的视频提示词",
             confirmGenerateVideo: "确认并生视频",
             confirmGenerateVideoHint: "一键确认方案并开始生视频",
             sendBoth: "发送对话并生成图片",

@@ -1357,6 +1357,8 @@ export default {
             continueSuggestionHint: "Send this phrase into the current chat in one click",
             confirmGenerateImage: "Confirm and generate images",
             confirmGenerateImageHint: "Confirm the plan and start image generation",
+            organizeVideoPrompts15s: "Organize into 15-second video prompt segments",
+            organizeVideoPrompts15sHint: "Ask the assistant to restructure content into ~15s video prompts",
             confirmGenerateVideo: "Confirm and generate video",
             confirmGenerateVideoHint: "Confirm the plan and start video generation",
             sendBoth: "Send chat and generate image",
