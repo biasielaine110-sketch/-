@@ -15,7 +15,6 @@ import { imageExtension } from "@/lib/canvas/canvas-generation-helpers";
 import { withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import {
-    CHAT_CANVAS_DEFAULT_IMAGE_SIZE,
     CHAT_CANVAS_DEFAULT_VIDEO_SIZE,
     CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY,
     resolveChatCanvasImageSize,
