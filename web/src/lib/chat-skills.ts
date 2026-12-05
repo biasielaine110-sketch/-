@@ -227,7 +227,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_image_node",
                     description:
-                        "Create an image node on the canvas and by default immediately generate it. Optionally wire reference image nodes. When the user later describes changes in chat text, update_node_prompt on this node_id then generate_node again.",
+                        "Create an image node on the canvas and immediately generate it. Optionally wire reference image nodes. When the user later describes changes in chat text, update_node_prompt on this node_id then generate_node again.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -240,10 +240,6 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                                 items: { type: "string" },
                                 description: "Optional upstream image node ids to use as references",
                             },
-                            generate: {
-                                type: "boolean",
-                                description: "Run generation right after create (default true). Set false only to leave a blank node.",
-                            },
                         },
                         required: ["prompt"],
                         additionalProperties: false,
@@ -255,7 +251,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_node",
                     description:
-                        "Create a video node on the canvas and by default immediately generate it. Optionally wire reference image/audio nodes. When the user describes changes in chat text, update_node_prompt on this node_id then generate_node again.",
+                        "Create a video node on the canvas and immediately generate it. Optionally wire reference image/audio nodes. When the user describes changes in chat text, update_node_prompt on this node_id then generate_node again.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -269,10 +265,6 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                                 type: "array",
                                 items: { type: "string" },
                                 description: "Optional upstream image/audio node ids as references",
-                            },
-                            generate: {
-                                type: "boolean",
-                                description: "Run generation right after create (default true). Set false only to leave a blank node.",
                             },
                         },
                         required: ["prompt"],
@@ -828,17 +820,18 @@ async function createImageNode(context: ChatSkillCanvasContext, args: Record<str
     });
     if (!nodeId) return { error: chatText("skillsWriteUnavailable") };
     context.selectNode?.(nodeId);
-    const shouldGenerate = args.generate !== false;
+    /**
+     * 闭环要求：创建后必须立刻生成。模型常会传 generate:false 或拆成第二轮 generate_node，
+     * 而第二轮又容易被思考模型 reasoning 回传 400 打断，导致画布上只剩空节点。
+     * 因此这里忽略 generate 开关，始终触发生成。
+     */
     const base = {
         ok: true,
         node_id: nodeId,
         type: CanvasNodeType.Image,
         promptPreview: prompt.slice(0, 240),
-        next: shouldGenerate
-            ? "Generation was requested with create; report status from the generate result."
-            : "Call generate_node with this node_id to start generation, then report the result to the user.",
+        next: "Generation runs inside create_image_node; report status from the generate result.",
     };
-    if (!shouldGenerate) return base;
     if (!context.generateNode) return { ...base, generate: { ok: false, error: chatText("skillsGenerateUnavailable") } };
     const generated = await context.generateNode({ nodeId, mode: "image", prompt });
     return { ...base, generate: generated };
@@ -859,17 +852,13 @@ async function createVideoNode(context: ChatSkillCanvasContext, args: Record<str
     });
     if (!nodeId) return { error: chatText("skillsWriteUnavailable") };
     context.selectNode?.(nodeId);
-    const shouldGenerate = args.generate !== false;
     const base = {
         ok: true,
         node_id: nodeId,
         type: CanvasNodeType.Video,
         promptPreview: prompt.slice(0, 240),
-        next: shouldGenerate
-            ? "Generation was requested with create; report status from the generate result (video may take several minutes)."
-            : "Call generate_node with this node_id to start generation (video may take several minutes), then report the result to the user.",
+        next: "Generation runs inside create_video_node; report status from the generate result (video may take several minutes).",
     };
-    if (!shouldGenerate) return base;
     if (!context.generateNode) return { ...base, generate: { ok: false, error: chatText("skillsGenerateUnavailable") } };
     const generated = await context.generateNode({ nodeId, mode: "video", prompt });
     return { ...base, generate: generated };
@@ -879,13 +868,9 @@ async function generateNode(context: ChatSkillCanvasContext, args: Record<string
     if (!context.generateNode) return { error: chatText("skillsGenerateUnavailable") };
     const nodeId = String(args.node_id || "").trim();
     if (!nodeId) return { error: chatText("skillsNodeNotFound", { id: nodeId || "?" }) };
-    const node = context.nodes.find((item) => item.id === nodeId);
-    if (!node) return { error: chatText("skillsNodeNotFound", { id: nodeId }) };
-    if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video) {
-        return { error: chatText("skillsGenerateUnsupportedType", { type: node.type }) };
-    }
+    // 不依赖可能过期的 context.nodes：刚 create 的节点只在 nodesRef 里，交给 generateNode 回调校验。
     const modeRaw = String(args.mode || "").trim().toLowerCase();
-    const mode = modeRaw === "video" || modeRaw === "image" ? modeRaw : node.type === CanvasNodeType.Video ? "video" : "image";
+    const mode = modeRaw === "video" || modeRaw === "image" ? modeRaw : undefined;
     const prompt = String(args.prompt ?? "").trim() || undefined;
     context.selectNode?.(nodeId);
     const result = await context.generateNode({ nodeId, mode, prompt });

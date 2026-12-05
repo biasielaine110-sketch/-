@@ -4516,11 +4516,24 @@ export async function requestChatWithTools(
     };
 
     for (let round = 0; round < maxRounds; round += 1) {
-        const result = await requestChatTurn(requestConfig, turnMessages, onDelta, {
-            signal: options.signal,
-            tools,
-            toolChoice: options.toolChoice || "auto",
-        });
+        let result: ToolResponseResult;
+        try {
+            result = await requestChatTurn(requestConfig, turnMessages, onDelta, {
+                signal: options.signal,
+                tools,
+                toolChoice: options.toolChoice || "auto",
+            });
+        } catch (error) {
+            /**
+             * 工具已执行成功（例如已建节点并生图），但下一轮因思考模型未正确回传 reasoning 被 400。
+             * 此时不应把整次对话打成失败——改为汇报已执行的工具结果。
+             */
+            if (executedTools.length && isReasoningPassbackError(error)) {
+                console.warn("[chat] reasoning passback rejected after tools; returning tool summary", error);
+                return await reportAfterTools();
+            }
+            throw error;
+        }
         lastText = result.content || lastText;
         if (!result.toolCalls.length) {
             if (lastText.trim()) return lastText;
@@ -4572,6 +4585,11 @@ export async function requestChatWithTools(
 
     if (lastText.trim()) return lastText;
     return await reportAfterTools();
+}
+
+function isReasoningPassbackError(error: unknown) {
+    const message = error instanceof Error ? error.message : String(error || "");
+    return /reasoning[_ ]?(text|content)|thinking mode must be passed back|content\[\]\.thinking/i.test(message);
 }
 
 /**
@@ -4725,7 +4743,7 @@ async function requestChatCompletionsTurn(
             body: JSON.stringify(
                 await compressBodyImagesForProxy({
                     model: config.model,
-                    messages: toChatCompletionMessages(messages),
+                    messages: toChatCompletionMessages(messages, { forTools: true }),
                     tools: chatTools,
                     tool_choice: toolChoice,
                     stream: false,
@@ -4852,7 +4870,8 @@ async function requestStreamingChatCompletions(config: AiConfig, messages: Respo
     return { content: text, toolCalls: [] };
 }
 
-function toChatCompletionMessages(messages: ResponseInputMessage[]) {
+function toChatCompletionMessages(messages: ResponseInputMessage[], options?: { forTools?: boolean }) {
+    const forTools = Boolean(options?.forTools);
     const result: Array<{
         role: string;
         content: ResponseMessageContent | null;
@@ -4873,20 +4892,16 @@ function toChatCompletionMessages(messages: ResponseInputMessage[]) {
         const reasoning = head.reasoningContent ?? "";
         const assistant: (typeof result)[number] = {
             role: "assistant",
-            content: head.assistantContent !== undefined ? head.assistantContent : null,
+            // 部分中转对 null content + tool_calls 不友好，空串更稳。
+            content: head.assistantContent != null && head.assistantContent !== "" ? head.assistantContent : "",
             tool_calls: pendingCalls.map((call) => ({
                 id: call.call_id,
                 type: "function",
                 function: { name: call.name, arguments: call.arguments },
             })),
+            reasoning_content: reasoning,
+            reasoning_text: reasoning,
         };
-        if (head.reasoningField === "reasoning_text") {
-            assistant.reasoning_text = reasoning;
-            assistant.reasoning_content = reasoning;
-        } else {
-            assistant.reasoning_content = reasoning;
-            assistant.reasoning_text = reasoning;
-        }
         result.push(assistant);
         pendingCalls = [];
     };
@@ -4901,7 +4916,16 @@ function toChatCompletionMessages(messages: ResponseInputMessage[]) {
             result.push({ role: "tool", tool_call_id: message.tool_call_id, content: message.content });
             continue;
         }
-        result.push({ role: message.role, content: message.content || "" });
+        const row: (typeof result)[number] = { role: message.role, content: message.content || "" };
+        /**
+         * 带 tools 的请求里，历史 assistant 轮也要带上思考字段（无则空串），
+         * 否则部分中转会在第二轮起直接 400。
+         */
+        if (forTools && message.role === "assistant") {
+            row.reasoning_content = "";
+            row.reasoning_text = "";
+        }
+        result.push(row);
     }
     flushCalls();
     return result;
