@@ -82,16 +82,22 @@ function serializeTools(tools: ChatToolDefinition[] | undefined) {
 
 async function readErrorMessage(response: Response): Promise<string> {
     const contentType = response.headers.get("content-type") || "";
+    let detail = "";
     try {
         if (contentType.includes("application/json")) {
             const json = (await response.json()) as { error?: string; message?: string };
-            return String(json.error || json.message || `HTTP ${response.status}`);
+            detail = String(json.error || json.message || "").trim();
+        } else {
+            detail = (await response.text()).trim();
         }
-        const text = (await response.text()).trim();
-        return text || `HTTP ${response.status}`;
     } catch {
-        return `HTTP ${response.status}`;
+        detail = "";
     }
+    // 405/404 且没有桥接文案：多半开的是旧进程 / 静态托管，中间件没挂上。
+    if ((response.status === 404 || response.status === 405) && !/cursor|api key|prompt/i.test(detail)) {
+        return `Cursor 桥未接通（HTTP ${response.status}）。请在 web 目录重新执行 npm run dev，并用该命令打印的地址打开页面（不要用旧端口或静态部署页）。`;
+    }
+    return detail || `HTTP ${response.status}`;
 }
 
 async function postToolResult(sessionId: string, callId: string, payload: { result?: string; error?: string }, signal?: AbortSignal) {
