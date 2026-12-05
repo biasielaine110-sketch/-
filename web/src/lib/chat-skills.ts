@@ -49,6 +49,8 @@ export type ChatSkillGenerateResult = {
     thumbnailUrl?: string;
     /** 成片是否已嵌进当前助手气泡，便于用户看着图用文字提修改意见。 */
     embeddedInChat?: boolean;
+    /** 已在画布后台开跑，工具不再阻塞等待成片。 */
+    started?: boolean;
     error?: string;
     promptPreview?: string;
 };
@@ -96,8 +98,8 @@ export type ChatSkillCanvasContext = {
      */
     createVideoMergeNode?: (input: { title?: string; videoNodeIds?: string[] }) => { nodeId: string; clipNodeIds: string[] } | null;
     /**
-     * 对图片/视频节点触发生成并**等到本轮结束**（成功或失败），再把结果摘要回对话。
-     * 对话 ↔ 画布闭环的关键一步。
+     * 对图片/视频节点触发生成。单张图可 await 等结果；批量 / 视频应由技能层后台 kick，
+     * 避免对话工具轮被成片（数分钟）卡住。成片仍会回填节点与助手气泡。
      */
     generateNode?: (input: { nodeId: string; mode?: "image" | "video"; prompt?: string }) => Promise<ChatSkillGenerateResult>;
     /** 把 A 连到 B（A 的输出 → B 的输入）；返回 false 表示这对节点不允许连 / 节点不存在。 */
@@ -222,13 +224,17 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_image_nodes",
                     description:
-                        "PREFERRED when the user wants multiple images. Creates ALL image nodes first, then generates them in parallel. Layout: column1=character/scene/prop assets, column2=shot keyframes. Always set asset_role for assets; for keyframes set image_kind=keyframe and shot_no (e.g. 7). Title like「镜头7关键帧」also works. Do NOT pass chat/text model as model.",
+                        "PREFERRED for multiple images. ONE call creates ALL nodes with prompts, then starts generation in the background and returns immediately (do not wait for media). If user only wants nodes+prompts (no generate), pass generate=false. Layout: col1 assets, col2 keyframes. Set asset_role; keyframes need image_kind=keyframe + shot_no. Never pass chat/text model as model.",
                     parameters: {
                         type: "object",
                         properties: {
+                            generate: {
+                                type: "boolean",
+                                description: "Default true: start generation in background after create. false = only create nodes and write prompts (fast). Use false when user asks to 创建节点/写入提示词 without 生成/出图.",
+                            },
                             images: {
                                 type: "array",
-                                description: "One entry per image to create and generate together",
+                                description: "One entry per image to create together",
                                 items: {
                                     type: "object",
                                     properties: {
@@ -274,10 +280,14 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_image_node",
                     description:
-                        "ONLY for a SINGLE image. Prefer create_image_nodes for batches. Set asset_role for character/scene/prop (col1). For shot keyframes set image_kind=keyframe + shot_no (col2). Never pass chat/text model as model.",
+                        "ONLY for a SINGLE image. Prefer create_image_nodes for batches. Set asset_role for character/scene/prop (col1). For shot keyframes set image_kind=keyframe + shot_no (col2). Pass generate=false to only write the prompt. Never pass chat/text model as model.",
                     parameters: {
                         type: "object",
                         properties: {
+                            generate: {
+                                type: "boolean",
+                                description: "Default true. false = create node + write prompt only, no generation.",
+                            },
                             prompt: { type: "string", description: "Image generation prompt" },
                             title: { type: "string", description: "Node title" },
                             asset_role: {
@@ -315,13 +325,17 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_nodes",
                     description:
-                        "PREFERRED for multiple videos. Creates ALL video nodes first, then generates in parallel. Layout column3: set shot_no so shot N video sits to the right of shot N keyframe. Aspect/resolution from Canvas gear only. Never pass chat/text model as model.",
+                        "PREFERRED for multiple videos. ONE call creates ALL video nodes with prompts and returns immediately. Default starts generation in background (does NOT wait minutes for clips). If user only wants 创建节点/写入提示词, pass generate=false. Layout col3: set shot_no. Aspect/resolution from Canvas gear only.",
                     parameters: {
                         type: "object",
                         properties: {
+                            generate: {
+                                type: "boolean",
+                                description: "Default true: start video generation in background after create. false = only create nodes and write prompts (use when user did not ask to 生成/出片).",
+                            },
                             videos: {
                                 type: "array",
-                                description: "One entry per video to create and generate together",
+                                description: "One entry per video to create together",
                                 items: {
                                     type: "object",
                                     properties: {
@@ -354,10 +368,14 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_node",
                     description:
-                        "ONLY for a SINGLE video. Prefer create_video_nodes for batches. Set shot_no to align with that shot's keyframe (col3 beside col2). Aspect/resolution from Canvas gear only. Never pass chat/text model as model.",
+                        "ONLY for a SINGLE video. Prefer create_video_nodes for batches. Starts generation in background and returns immediately (videos take minutes). Pass generate=false to only create+write prompt. Aspect/resolution from Canvas gear only.",
                     parameters: {
                         type: "object",
                         properties: {
+                            generate: {
+                                type: "boolean",
+                                description: "Default true: start generation in background. false = create node + write prompt only.",
+                            },
                             prompt: { type: "string", description: "Video generation prompt" },
                             title: { type: "string", description: "Node title" },
                             shot_no: {
@@ -402,7 +420,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "generate_nodes",
                     description:
-                        "PREFERRED when the user wants to revise/regenerate MULTIPLE existing image or video nodes (e.g. 5 shots need changes). Pass EVERY node in ONE call: prompts are written first, then ALL generations run in parallel. NEVER loop generate_node one shot after another. Single node only → generate_node.",
+                        "PREFERRED when revising/regenerating MULTIPLE existing image/video nodes. ONE call: write all prompts first, start all generations in background, return immediately. NEVER loop generate_node one-by-one. Single node only → generate_node.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -438,7 +456,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "generate_node",
                     description:
-                        "ONLY for a SINGLE existing image/video node (re)generate. If the user names 2+ shots/images to fix, you MUST use generate_nodes once instead. Do not auto-trigger from scripts alone. Waits until this node finishes; media embeds in the assistant bubble.",
+                        "ONLY for a SINGLE existing image/video node (re)generate. Multi-node → generate_nodes. Image may wait briefly for result; video starts in background and returns immediately (status=started).",
                     parameters: {
                         type: "object",
                         properties: {
@@ -979,13 +997,50 @@ function readVideoBatchItems(args: Record<string, unknown>) {
     return raw.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object");
 }
 
+/** 默认开跑；仅当显式 false / "false" / 0 时跳过（用户只要铺节点写词）。 */
+function readWantGenerate(args: Record<string, unknown>, fallback = true): boolean {
+    if (!("generate" in args)) return fallback;
+    const raw = args.generate;
+    if (typeof raw === "boolean") return raw;
+    if (typeof raw === "number") return raw !== 0;
+    const text = String(raw ?? "").trim().toLowerCase();
+    if (!text) return fallback;
+    if (["false", "0", "no", "off"].includes(text)) return false;
+    if (["true", "1", "yes", "on"].includes(text)) return true;
+    return fallback;
+}
+
+function startedGenerateResult(nodeId: string, prompt?: string): ChatSkillGenerateResult {
+    return {
+        ok: true,
+        node_id: nodeId,
+        status: "started",
+        started: true,
+        hasMedia: false,
+        embeddedInChat: false,
+        promptPreview: prompt?.slice(0, 240),
+    };
+}
+
+/** 后台触发生成：工具立刻返回，成片仍由 generateNode 回填节点/气泡。 */
+function kickGenerateInBackground(
+    context: ChatSkillCanvasContext,
+    input: { nodeId: string; mode?: "image" | "video"; prompt?: string },
+) {
+    if (!context.generateNode) return;
+    void context.generateNode(input).catch((error) => {
+        console.warn("[chat-skills] background generate failed", input.nodeId, error);
+    });
+}
+
 /**
- * 多张图：先一次性建齐节点，再 `Promise.all` 并行生成 —— 不要一张等完再下一张。
+ * 多张图：一次建齐节点；默认后台并发生成，不阻塞对话工具轮。
  */
 async function createImageNodes(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
     if (!context.createImageNode) return { error: chatText("skillsWriteUnavailable") };
     const items = readImageBatchItems(args);
     if (!items.length) return { error: chatText("skillsEmptyPrompt") };
+    const wantGenerate = readWantGenerate(args, true);
     const created: { nodeId: string; prompt: string; title?: string }[] = [];
     for (const item of items) {
         const prompt = String(item.prompt ?? "").trim();
@@ -1011,22 +1066,51 @@ async function createImageNodes(context: ChatSkillCanvasContext, args: Record<st
         count: created.length,
         node_ids: created.map((item) => item.nodeId),
         type: CanvasNodeType.Image,
-        next: "All image nodes were created first; generation runs in parallel. Layout: assets col1, keyframes col2 (set shot_no). Character=9:16, scene/prop=16:9.",
+        generate_requested: wantGenerate,
     };
-    if (!context.generateNode) return { ...base, generates: created.map((item) => ({ ok: false, node_id: item.nodeId, error: chatText("skillsGenerateUnavailable") })) };
-    const generates = await Promise.all(
-        created.map(async (item) => {
-            const generate = await context.generateNode!({ nodeId: item.nodeId, mode: "image", prompt: item.prompt });
-            return { node_id: item.nodeId, title: item.title, promptPreview: item.prompt.slice(0, 240), generate };
-        }),
-    );
-    return { ...base, generates };
+    if (!wantGenerate) {
+        return {
+            ...base,
+            generates: created.map((item) => ({
+                node_id: item.nodeId,
+                title: item.title,
+                promptPreview: item.prompt.slice(0, 240),
+                generate: { ok: true, node_id: item.nodeId, status: "idle", started: false, hasMedia: false },
+            })),
+            next: "Image nodes created with prompts only (generate=false). Tell the user nodes are ready; do NOT claim images finished. Call generate_nodes later if they ask to generate.",
+        };
+    }
+    if (!context.generateNode) {
+        return {
+            ...base,
+            generates: created.map((item) => ({
+                ok: false,
+                node_id: item.nodeId,
+                error: chatText("skillsGenerateUnavailable"),
+            })),
+        };
+    }
+    const generates = created.map((item) => {
+        kickGenerateInBackground(context, { nodeId: item.nodeId, mode: "image", prompt: item.prompt });
+        return {
+            node_id: item.nodeId,
+            title: item.title,
+            promptPreview: item.prompt.slice(0, 240),
+            generate: startedGenerateResult(item.nodeId, item.prompt),
+        };
+    });
+    return {
+        ...base,
+        generates,
+        next: "All image nodes created; generation started in background (status=started). Reply now that nodes are ready and rendering — do NOT wait, do NOT claim finished, do NOT re-call generate for the same set.",
+    };
 }
 
 async function createImageNode(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
     if (!context.createImageNode) return { error: chatText("skillsWriteUnavailable") };
     const prompt = String(args.prompt ?? "").trim();
     if (!prompt) return { error: chatText("skillsEmptyPrompt") };
+    const wantGenerate = readWantGenerate(args, true);
     const nodeId = context.createImageNode({
         title: String(args.title ?? "").trim() || undefined,
         prompt,
@@ -1039,29 +1123,36 @@ async function createImageNode(context: ChatSkillCanvasContext, args: Record<str
     });
     if (!nodeId) return { error: chatText("skillsWriteUnavailable") };
     context.selectNode?.(nodeId);
-    /**
-     * 闭环要求：创建后必须立刻生成。模型常会传 generate:false 或拆成第二轮 generate_node，
-     * 而第二轮又容易被思考模型 reasoning 回传 400 打断，导致画布上只剩空节点。
-     * 因此这里忽略 generate 开关，始终触发生成。
-     * 多张图请走 create_image_nodes（先建齐再并行生成）。
-     */
     const base = {
         ok: true,
         node_id: nodeId,
         type: CanvasNodeType.Image,
         promptPreview: prompt.slice(0, 240),
-        next: "Generation runs inside create_image_node. Assets→col1, keyframes→col2 (shot_no). Character=9:16, scene/prop=16:9. Prefer create_image_nodes for batches.",
+        generate_requested: wantGenerate,
     };
+    if (!wantGenerate) {
+        return {
+            ...base,
+            generate: { ok: true, node_id: nodeId, status: "idle", started: false, hasMedia: false },
+            next: "Image node created with prompt only. Prefer create_image_nodes for batches.",
+        };
+    }
     if (!context.generateNode) return { ...base, generate: { ok: false, error: chatText("skillsGenerateUnavailable") } };
+    // 单张图通常较快：仍 await，方便气泡立刻嵌图；多张请走 create_image_nodes。
     const generated = await context.generateNode({ nodeId, mode: "image", prompt });
-    return { ...base, generate: generated };
+    return {
+        ...base,
+        generate: generated,
+        next: "Generation finished for this single image. Prefer create_image_nodes for batches.",
+    };
 }
 
-/** 多段视频：先建齐节点，再并行生成。 */
+/** 多段视频：一次建齐；默认后台开跑，绝不阻塞等成片。 */
 async function createVideoNodes(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
     if (!context.createVideoNode) return { error: chatText("skillsWriteUnavailable") };
     const items = readVideoBatchItems(args);
     if (!items.length) return { error: chatText("skillsEmptyPrompt") };
+    const wantGenerate = readWantGenerate(args, true);
     const created: { nodeId: string; prompt: string; title?: string }[] = [];
     for (const item of items) {
         const prompt = String(item.prompt ?? "").trim();
@@ -1085,22 +1176,51 @@ async function createVideoNodes(context: ChatSkillCanvasContext, args: Record<st
         count: created.length,
         node_ids: created.map((item) => item.nodeId),
         type: CanvasNodeType.Video,
-        next: "All video nodes were created first; generation runs in parallel. Set shot_no so each video sits beside its keyframe. Aspect/resolution from Canvas gear.",
+        generate_requested: wantGenerate,
     };
-    if (!context.generateNode) return { ...base, generates: created.map((item) => ({ ok: false, node_id: item.nodeId, error: chatText("skillsGenerateUnavailable") })) };
-    const generates = await Promise.all(
-        created.map(async (item) => {
-            const generate = await context.generateNode!({ nodeId: item.nodeId, mode: "video", prompt: item.prompt });
-            return { node_id: item.nodeId, title: item.title, promptPreview: item.prompt.slice(0, 240), generate };
-        }),
-    );
-    return { ...base, generates };
+    if (!wantGenerate) {
+        return {
+            ...base,
+            generates: created.map((item) => ({
+                node_id: item.nodeId,
+                title: item.title,
+                promptPreview: item.prompt.slice(0, 240),
+                generate: { ok: true, node_id: item.nodeId, status: "idle", started: false, hasMedia: false },
+            })),
+            next: "Video nodes created with prompts only (generate=false). Reply immediately; do NOT claim clips finished. User can generate later.",
+        };
+    }
+    if (!context.generateNode) {
+        return {
+            ...base,
+            generates: created.map((item) => ({
+                ok: false,
+                node_id: item.nodeId,
+                error: chatText("skillsGenerateUnavailable"),
+            })),
+        };
+    }
+    const generates = created.map((item) => {
+        kickGenerateInBackground(context, { nodeId: item.nodeId, mode: "video", prompt: item.prompt });
+        return {
+            node_id: item.nodeId,
+            title: item.title,
+            promptPreview: item.prompt.slice(0, 240),
+            generate: startedGenerateResult(item.nodeId, item.prompt),
+        };
+    });
+    return {
+        ...base,
+        generates,
+        next: "All video nodes created with prompts; generation started in background (status=started). Reply NOW — do NOT wait minutes for clips, do NOT pretend finished, do NOT re-generate the same set.",
+    };
 }
 
 async function createVideoNode(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
     if (!context.createVideoNode) return { error: chatText("skillsWriteUnavailable") };
     const prompt = String(args.prompt ?? "").trim();
     if (!prompt) return { error: chatText("skillsEmptyPrompt") };
+    const wantGenerate = readWantGenerate(args, true);
     const nodeId = context.createVideoNode({
         title: String(args.title ?? "").trim() || undefined,
         prompt,
@@ -1116,11 +1236,22 @@ async function createVideoNode(context: ChatSkillCanvasContext, args: Record<str
         node_id: nodeId,
         type: CanvasNodeType.Video,
         promptPreview: prompt.slice(0, 240),
-        next: "Generation runs inside create_video_node. Set shot_no to align with keyframe. Aspect/resolution from Canvas gear. Prefer create_video_nodes for batches.",
+        generate_requested: wantGenerate,
     };
+    if (!wantGenerate) {
+        return {
+            ...base,
+            generate: { ok: true, node_id: nodeId, status: "idle", started: false, hasMedia: false },
+            next: "Video node created with prompt only. Prefer create_video_nodes for batches.",
+        };
+    }
     if (!context.generateNode) return { ...base, generate: { ok: false, error: chatText("skillsGenerateUnavailable") } };
-    const generated = await context.generateNode({ nodeId, mode: "video", prompt });
-    return { ...base, generate: generated };
+    kickGenerateInBackground(context, { nodeId, mode: "video", prompt });
+    return {
+        ...base,
+        generate: startedGenerateResult(nodeId, prompt),
+        next: "Video node created; generation started in background (status=started). Reply now — do not wait for the clip. Prefer create_video_nodes for batches.",
+    };
 }
 
 function createVideoMergeNode(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
@@ -1148,8 +1279,7 @@ function readGenerateBatchItems(args: Record<string, unknown>) {
 }
 
 /**
- * 多节点改词 + 重生：先同步写完所有提示词，再 Promise.all 并行生成。
- * 用户一次点名多个镜头/图片时必须走这里，避免 generate_node 一轮一个。
+ * 多节点改词 + 重生：先同步写完所有提示词，再后台并行开跑（不阻塞对话）。
  */
 async function generateNodes(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
     if (!context.generateNode) return { error: chatText("skillsGenerateUnavailable") };
@@ -1177,31 +1307,17 @@ async function generateNodes(context: ChatSkillCanvasContext, args: Record<strin
 
     if (jobs.length === 1) context.selectNode?.(jobs[0].nodeId);
 
-    const generates = await Promise.all(
-        jobs.map(async (job) => {
-            try {
-                const generate = await context.generateNode!({ nodeId: job.nodeId, mode: job.mode, prompt: job.prompt });
-                return { node_id: job.nodeId, generate };
-            } catch (error) {
-                return {
-                    node_id: job.nodeId,
-                    generate: {
-                        ok: false,
-                        node_id: job.nodeId,
-                        status: "error",
-                        error: error instanceof Error ? error.message : String(error),
-                    } satisfies ChatSkillGenerateResult,
-                };
-            }
-        }),
-    );
+    const generates = jobs.map((job) => {
+        kickGenerateInBackground(context, { nodeId: job.nodeId, mode: job.mode, prompt: job.prompt });
+        return { node_id: job.nodeId, generate: startedGenerateResult(job.nodeId, job.prompt) };
+    });
 
     return {
         ok: true,
         count: generates.length,
         node_ids: generates.map((item) => item.node_id),
         generates,
-        next: "All listed nodes were revised (if prompts given) and regenerated in parallel. Summarize successes/failures; do not regenerate the same set one-by-one with generate_node.",
+        next: "Prompts written (if given); all generations started in background (status=started). Reply now — do not wait for media, do not re-call generate_node for the same set.",
     };
 }
 
@@ -1211,12 +1327,25 @@ async function generateNode(context: ChatSkillCanvasContext, args: Record<string
     if (!nodeId) return { error: chatText("skillsNodeNotFound", { id: nodeId || "?" }) };
     // 不依赖可能过期的 context.nodes：刚 create 的节点只在 nodesRef 里，交给 generateNode 回调校验。
     const modeRaw = String(args.mode || "").trim().toLowerCase();
-    const mode = modeRaw === "video" || modeRaw === "image" ? modeRaw : undefined;
+    let mode = modeRaw === "video" || modeRaw === "image" ? modeRaw : undefined;
     const prompt = String(args.prompt ?? "").trim() || undefined;
     if (prompt) updateNodePrompt(context, nodeId, prompt, "replace");
     context.selectNode?.(nodeId);
-    const result = await context.generateNode({ nodeId, mode, prompt });
-    return result;
+    if (!mode) {
+        const node = context.nodes.find((item) => item.id === nodeId);
+        if (node?.type === CanvasNodeType.Video || node?.type === CanvasNodeType.Mochiani) mode = "video";
+        else if (node?.type === CanvasNodeType.Image) mode = "image";
+    }
+    // 视频成片要数分钟：后台开跑，立刻返回；单张图仍可等结果方便嵌气泡。
+    if (mode === "video") {
+        kickGenerateInBackground(context, { nodeId, mode, prompt });
+        return {
+            ...startedGenerateResult(nodeId, prompt),
+            type: CanvasNodeType.Video,
+            next: "Video generation started in background (status=started). Reply now; do not wait for the clip.",
+        };
+    }
+    return context.generateNode({ nodeId, mode, prompt });
 }
 
 function summarizeNode(node: CanvasNodeData | undefined, includeContent: boolean) {
