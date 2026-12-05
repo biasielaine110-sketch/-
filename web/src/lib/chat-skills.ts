@@ -190,27 +190,9 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
             {
                 type: "function",
                 function: {
-                    name: "create_text_node",
-                    description:
-                        "Create a new text node on the canvas that holds reusable content (a shot prompt, an asset sheet, a checklist). Optionally connect it into another node so it becomes that node's upstream context. Agents use this to leave their work on the canvas instead of only replying.",
-                    parameters: {
-                        type: "object",
-                        properties: {
-                            title: { type: "string", description: "Node title, e.g. 第3镜·提示词" },
-                            text: { type: "string", description: "Full text body of the node" },
-                            connect_to_node_id: { type: "string", description: "Optional node id this text feeds into" },
-                        },
-                        required: ["text"],
-                        additionalProperties: false,
-                    },
-                },
-            },
-            {
-                type: "function",
-                function: {
                     name: "connect_nodes",
                     description:
-                        "Connect one node's output into another node's input (from → to). Use it after creating prompt / asset nodes so the target actually receives them.",
+                        "Connect one node's output into another node's input (from → to). Use after create_image_node / create_video_node when you need an extra wiring beyond the default chat link.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -769,27 +751,11 @@ function updateNodePrompt(context: ChatSkillCanvasContext, nodeId: string, promp
 }
 
 /**
- * 建一个文本节点。这是 agent「把活干在画布上」的主要出口：
- * 提示词、资产设定、分镜草稿都能先落成文本节点，再被图片 / 视频节点当作上游输入。
+ * 对话窗口不再落文本节点：普通回复留在聊天气泡里；
+ * 只有生图 / 生视频才建新节点。自定义技能若仍声明此工具，这里统一拒绝。
  */
-function createTextNode(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
-    if (!context.createTextNode) return { error: chatText("skillsWriteUnavailable") };
-    const text = String(args.text ?? "").trim();
-    if (!text) return { error: chatText("skillsEmptyText") };
-    const title = String(args.title ?? "").trim();
-    const nodeId = context.createTextNode({ title, text });
-    if (!nodeId) return { error: chatText("skillsWriteUnavailable") };
-    const target = String(args.connect_to_node_id ?? "").trim();
-    const connected = target && context.connectNodes ? context.connectNodes(nodeId, target) : null;
-    context.selectNode?.(nodeId);
-    return {
-        ok: true,
-        node_id: nodeId,
-        title: title || undefined,
-        textLength: text.length,
-        textPreview: text.slice(0, 200),
-        ...(target ? { connect_to: target, connected } : {}),
-    };
+function createTextNode(_context: ChatSkillCanvasContext, _args: Record<string, unknown>) {
+    return { error: chatText("skillsTextNodeDisabled") };
 }
 
 function connectNodes(context: ChatSkillCanvasContext, fromNodeId: string, toNodeId: string) {

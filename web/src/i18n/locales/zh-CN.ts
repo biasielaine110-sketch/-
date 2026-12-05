@@ -1400,7 +1400,7 @@ export default {
             skills: "Skills",
             skillsTitle: "工具 Skills",
             skillCanvas: "画布",
-            skillCanvasDesc: "读写画布节点；仅在用户明确要求生图/生视频时创建并生成；可按文字意见改提示词后重生成"
+            skillCanvasDesc: "读写画布节点；仅生图/生视频时创建新节点（不落文本节点）；可按文字意见改提示词后重生成",
             canvasModelsTitle: "画布生成模型",
             canvasModelsHint: "画布技能建图 / 建视频时使用；模型可选「跟随偏好」。画幅默认生图 16:9(2k)、生视频横屏 16:9 · 720（H3 模型会给出 768 横 / 768 竖等实际档位）。改动会同步到关联节点。",
             canvasImageModel: "生图模型",
@@ -1414,7 +1414,7 @@ export default {
             skillUtils: "工具",
             skillUtilsDesc: "获取当前时间等实用工具",
             skillsSystemHint:
-                "你可以使用以下工具操作画布与环境（需要时再调用）：{{tools}}。\n默认行为：勾选画布后仍优先正常对话。用户发来剧本、大纲、对白、讨论、改稿等文字内容时，只做文字回复 / 分析 / 改写，不要主动调用 create_image_node / create_video_node / generate_node，也不要因为「看起来像要拍/要画」就自行生图或建节点。\n仅当用户明确发出生图 / 出图 / 画一张 / 生成图片 / 生成视频 / 铺到画布 / 建图节点等生成或落画布指令时，才调用相关工具。回答关于节点/连接的问题时，先用工具读取真实数据，不要臆造。\n一旦用户明确要求生成：① create_image_node / create_video_node 建节点并生成 → ② 等到结束（成片会自动嵌进助手气泡，embeddedInChat=true）→ ③ 向用户汇报结果 → ④ 用户再用文字提出修改意见时：改写提示词，对同一 node_id 调用 update_node_prompt，再 generate_node 重生成；不要等用户点图，也不要只口头改词不调用工具。视频同理。生成可能较久，按 status / error / hasMedia / embeddedInChat 如实说明，不要假装已经出片。\n生图/生视频的模型、画幅、分辨率以对话窗口「画布」旁齿轮配置为准；不要把当前对话模型 id 填进 create_* 的 model 参数，除非用户明确点名要用某个生图/生视频模型。",
+                "你可以使用以下工具操作画布与环境（需要时再调用）：{{tools}}。\n默认行为：勾选画布后仍优先正常对话。用户发来剧本、大纲、对白、讨论、改稿等文字内容时，只在聊天气泡里做文字回复 / 分析 / 改写，不要创建文本节点，也不要主动调用 create_image_node / create_video_node / generate_node，不要因为「看起来像要拍/要画」就自行生图或建节点。\n禁止 create_text_node：普通文字一律留在对话回复里；只有用户明确要求生图 / 出图 / 画一张 / 生成图片 / 生成视频 / 铺到画布时，才用 create_image_node / create_video_node 建图片或视频节点。回答关于节点/连接的问题时，先用工具读取真实数据，不要臆造。\n一旦用户明确要求生成：① create_image_node / create_video_node 建节点并生成 → ② 等到结束（成片会自动嵌进助手气泡，embeddedInChat=true）→ ③ 向用户汇报结果 → ④ 用户再用文字提出修改意见时：改写提示词，对同一 node_id 调用 update_node_prompt，再 generate_node 重生成；不要等用户点图，也不要只口头改词不调用工具。视频同理。生成可能较久，按 status / error / hasMedia / embeddedInChat 如实说明，不要假装已经出片。\n生图/生视频的模型、画幅、分辨率以对话窗口「画布」旁齿轮配置为准；不要把当前对话模型 id 填进 create_* 的 model 参数，除非用户明确点名要用某个生图/生视频模型。",
             skillsUsing: "正在调用工具：{{name}}…",
             skillsUnknownTool: "未知工具：{{name}}",
             skillsNodeNotFound: "未找到节点：{{id}}",
@@ -1442,6 +1442,7 @@ export default {
             skillsPackNotFound: "未找到本地技能包：{{id}}",
             skillsLocalPackHints: "本地技能说明（按这些规程做事）：",
             skillsEmptyText: "没有可写入的文本",
+            skillsTextNodeDisabled: "对话窗口不创建文本节点；请把文字直接写在回复里。只有生图 / 生视频才会新建节点。",
             skillsConnectFailed: "这两个节点连不起来：{{from}} → {{to}}",
             skillsNone: "还没有可用的技能",
             skillsReorder: "拖动调整顺序",

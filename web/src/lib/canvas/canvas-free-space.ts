@@ -99,3 +99,29 @@ export function planRightwardChainSlots(input: {
     }
     return slots;
 }
+
+/**
+ * 对话建图 / 建视频用的单节点落位：优先在锚点**右侧同一列往下排**，列被占满再整列往右让。
+ * 返回给 `createCanvasNode` 用的**中心点**。
+ */
+export function findFreeSlotCenter(input: {
+    anchor: { position: Position; width: number; height: number };
+    size: { width: number; height: number };
+    occupied?: readonly CanvasFreeRect[];
+    gap?: number;
+}): Position {
+    const gap = Math.max(0, input.gap ?? CANVAS_FREE_SPACE_GAP);
+    const occupied = input.occupied || [];
+    const width = Math.max(1, Number(input.size.width) || 1);
+    const height = Math.max(1, Number(input.size.height) || 1);
+    const desiredX = (Number(input.anchor.position.x) || 0) + Math.max(0, Number(input.anchor.width) || 0) + gap;
+    let top = Number(input.anchor.position.y) || 0;
+    for (let guard = 0; guard < 64; guard += 1) {
+        const trial: CanvasFreeRect = { x: desiredX, y: top, width, height };
+        const hits = occupied.filter((other) => canvasRectsOverlap(other, trial));
+        if (!hits.length) return { x: desiredX + width / 2, y: top + height / 2 };
+        top = Math.max(...hits.map((other) => other.y + other.height)) + gap;
+    }
+    const x = findFreeColumnX({ desiredX, width, top, height, occupied, gap });
+    return { x: x + width / 2, y: top + height / 2 };
+}

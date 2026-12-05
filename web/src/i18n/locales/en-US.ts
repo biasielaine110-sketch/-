@@ -1394,7 +1394,7 @@ export default {
             skills: "Skills",
             skillsTitle: "Tool skills",
             skillCanvas: "Canvas",
-            skillCanvasDesc: "Read/write canvas nodes; create and generate only when the user explicitly asks for images/videos; revise prompts from text feedback and regenerate"
+            skillCanvasDesc: "Read/write canvas nodes; create new nodes only for image/video generation (no text nodes); revise prompts from text feedback and regenerate",
             canvasModelsTitle: "Canvas generation models",
             canvasModelsHint: "Used when the Canvas skill creates image/video nodes. Models may “Follow preference”. Defaults: image 16:9(2k), video landscape 16:9 · 720 (H3 models expose 768 landscape / portrait and other real tiers). Changes sync to linked nodes.",
             canvasImageModel: "Image model",
@@ -1408,7 +1408,7 @@ export default {
             skillUtils: "Utils",
             skillUtilsDesc: "Utilities such as current time",
             skillsSystemHint:
-                "You can use these tools to inspect and drive the canvas when needed: {{tools}}.\nDefault: with Canvas enabled, still prefer normal conversation. When the user sends a script, outline, dialogue, discussion, or rewrite request, reply/analyze/edit in text only — do NOT call create_image_node / create_video_node / generate_node on your own, and do not invent a generate job just because the text looks filmable.\nCall generation tools only when the user explicitly asks to generate an image/video, draw something, put it on the canvas, or create an image/video node. When asked about nodes or connections, call tools for real data instead of guessing.\nOnce the user explicitly asks to generate: (1) create_image_node / create_video_node → (2) wait until finished (media auto-embeds in the assistant bubble, embeddedInChat=true) → (3) report the result → (4) when the user then describes changes in chat text, rewrite the prompt, call update_node_prompt on the same node_id, then generate_node again. Do not wait for a click-to-edit; do not only describe the change without calling tools. Same for video. Generation may take a while; report status / error / hasMedia / embeddedInChat honestly — never pretend media already exists.\nFor image/video generation, model, aspect ratio, and resolution come from the Canvas gear next to the chat toggle — do NOT put the current chat/text model id into create_* model unless the user explicitly names an image/video model.",
+                "You can use these tools to inspect and drive the canvas when needed: {{tools}}.\nDefault: with Canvas enabled, still prefer normal conversation. When the user sends a script, outline, dialogue, discussion, or rewrite request, reply/analyze/edit in the chat bubble only — do NOT create text nodes, and do NOT call create_image_node / create_video_node / generate_node on your own, and do not invent a generate job just because the text looks filmable.\nNever use create_text_node: keep ordinary text in the chat reply. Call create_image_node / create_video_node only when the user explicitly asks to generate an image/video, draw something, or put it on the canvas. When asked about nodes or connections, call tools for real data instead of guessing.\nOnce the user explicitly asks to generate: (1) create_image_node / create_video_node → (2) wait until finished (media auto-embeds in the assistant bubble, embeddedInChat=true) → (3) report the result → (4) when the user then describes changes in chat text, rewrite the prompt, call update_node_prompt on the same node_id, then generate_node again. Do not wait for a click-to-edit; do not only describe the change without calling tools. Same for video. Generation may take a while; report status / error / hasMedia / embeddedInChat honestly — never pretend media already exists.\nFor image/video generation, model, aspect ratio, and resolution come from the Canvas gear next to the chat toggle — do NOT put the current chat/text model id into create_* model unless the user explicitly names an image/video model.",
             skillsUsing: "Calling tool: {{name}}…",
             skillsUnknownTool: "Unknown tool: {{name}}",
             skillsNodeNotFound: "Node not found: {{id}}",
@@ -1436,6 +1436,7 @@ export default {
             skillsPackNotFound: "Local skill pack not found: {{id}}",
             skillsLocalPackHints: "Local skill instructions (follow them):",
             skillsEmptyText: "Nothing to write",
+            skillsTextNodeDisabled: "This chat does not create text nodes; keep text in the reply. Only image/video generation creates new nodes.",
             skillsConnectFailed: "These two nodes cannot be connected: {{from}} → {{to}}",
             skillsNone: "No skills available yet",
             skillsReorder: "Drag to reorder",

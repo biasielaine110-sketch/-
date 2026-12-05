@@ -200,7 +200,7 @@ import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePers
 import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
 import { buildNodeMentionReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
+import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, findFreeSlotCenter, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
 import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
@@ -8047,10 +8047,19 @@ function AtelierCanvasPage() {
                 const skillsHint = chatSkillsSystemHint(skillIds);
                 const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
-                // agent 建的文本节点按顺序往下排，避免全叠在同一个点上。
-                let agentCreatedNodes = 0;
                 const hasCanvasGenTools = skillTools.some((tool) => /^(create_image_node|create_video_node|generate_node)$/.test(tool.function.name));
                 const toolRoundBudget = Math.max(agent?.maxToolRounds ?? 6, hasCanvasGenTools ? 12 : 6);
+                /** 对话只落生图/生视频节点：右侧同列往下排，避开已有节点，避免叠压。 */
+                const placeChatGenNode = (type: typeof CanvasNodeType.Image | typeof CanvasNodeType.Video) => {
+                    const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                    const spec = getNodeSpec(type);
+                    return findFreeSlotCenter({
+                        anchor,
+                        size: { width: spec.width, height: spec.height },
+                        occupied: collectCanvasOccupied(nodesRef.current),
+                        gap: CANVAS_FREE_SPACE_GAP,
+                    });
+                };
                 const answer = await requestImageQuestion(textConfig!, messagesWithSkills, (streamed) => updateAssistantMessage({ text: streamed }), {
                     signal: controller.signal,
                     ...(skillTools.length ? { maxToolRounds: toolRoundBudget } : agent ? { maxToolRounds: agent.maxToolRounds } : {}),
@@ -8077,32 +8086,14 @@ function AtelierCanvasPage() {
                                           setDialogNodeId(targetId);
                                       },
                                       /**
-                                       * 让 agent 真能在画布上留下东西（而不只是改提示词）。
+                                       * 对话窗口不落文本节点：普通回复留在气泡里。
                                        * 这里**不能**用上面的 `createNode`：它只 setNodes 不同步 nodesRef，
                                        * 同一轮里紧接着的 connect_nodes 会找不到刚建的节点。
                                        */
-                                      createTextNode: ({ title, text }) => {
-                                          // 新建文本节点也是 agent 的产物：它就是「写好的词」，同样算进生图提示词候选。
-                                          const written = (text || "").trim();
-                                          if (written) agentWrittenPrompt = written;
-                                          const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
-                                          const index = agentCreatedNodes++;
-                                          const created = createCanvasNode(
-                                              CanvasNodeType.Text,
-                                              { x: anchor.position.x + anchor.width + 200, y: anchor.position.y + 80 + index * 90 },
-                                              { content: text, prompt: text, composerContent: text, promptSyncAt: Date.now() },
-                                          );
-                                          const next = [...nodesRef.current, title ? { ...created, title } : created];
-                                          nodesRef.current = next;
-                                          setNodes(next);
-                                          return created.id;
-                                      },
                                       createImageNode: ({ title, prompt, size, model, referenceNodeIds }) => {
                                           const written = (prompt || "").trim();
                                           if (!written) return null;
                                           agentWrittenPrompt = written;
-                                          const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
-                                          const index = agentCreatedNodes++;
                                           const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
                                           /**
                                            * 模型优先级：齿轮配置 → 工具参数里**合法的生图模型** → 偏好。
@@ -8116,11 +8107,12 @@ function AtelierCanvasPage() {
                                           const gearImageSize = String(chat.metadata?.chatCanvasImageSize || "").trim();
                                           const stampSize = gearImageSize || String(size || "").trim() || resolveChatCanvasImageSize(chat.metadata);
                                           const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
+                                          const slot = placeChatGenNode(CanvasNodeType.Image);
                                           const created = {
                                               ...applyNodeConfigPatch(
                                                   createCanvasNode(
                                                       CanvasNodeType.Image,
-                                                      { x: anchor.position.x + anchor.width + 220, y: anchor.position.y + 80 + index * 120 },
+                                                      slot,
                                                       {
                                                           prompt: written,
                                                           composerContent: written,
@@ -8152,8 +8144,6 @@ function AtelierCanvasPage() {
                                           const written = (prompt || "").trim();
                                           if (!written) return null;
                                           agentWrittenPrompt = written;
-                                          const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
-                                          const index = agentCreatedNodes++;
                                           const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
                                           /** 同生图：齿轮优先；工具参数仅在其为合法视频模型时才采纳，避免对话模型名污染。 */
                                           const gearVideoModel = String(chat.metadata?.chatCanvasVideoModel || "").trim();
@@ -8184,11 +8174,12 @@ function AtelierCanvasPage() {
                                                     resolutionChoices[0]?.value ||
                                                     rawVquality;
                                           }
+                                          const slot = placeChatGenNode(CanvasNodeType.Video);
                                           const created = {
                                               ...applyNodeConfigPatch(
                                                   createCanvasNode(
                                                       CanvasNodeType.Video,
-                                                      { x: anchor.position.x + anchor.width + 220, y: anchor.position.y + 80 + index * 140 },
+                                                      slot,
                                                       {
                                                           prompt: written,
                                                           composerContent: written,
