@@ -125,6 +125,10 @@ type CanvasChatContentProps = {
     onResolveImageReference?: (image: CanvasAssistantImage) => Promise<CanvasResourceReference | null> | CanvasResourceReference | null;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
+    /** 当前是否处于左侧吸附态（由页面分栏承载）。 */
+    docked?: boolean;
+    /** 双击对话空白：吸附到左侧 / 再双击可取消。 */
+    onToggleDock?: () => void;
 };
 
 export function CanvasChatContent({
@@ -146,6 +150,8 @@ export function CanvasChatContent({
     onResolveImageReference,
     onFontSizeChange,
     onReorderLinkedMedia,
+    docked = false,
+    onToggleDock,
 }: CanvasChatContentProps) {
     const { t } = useTranslation();
     const { message, modal } = App.useApp();
@@ -771,13 +777,35 @@ export function CanvasChatContent({
 
     const sendLabel = t("canvas.chat.send");
 
+    const handleBlankDoubleClick = (event: ReactMouseEvent) => {
+        if (!onToggleDock) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (
+            target.closest(
+                "button,a,input,textarea,select,label,[contenteditable='true'],[data-canvas-selectable-text],[data-canvas-text-input],.ant-select,.ant-select-dropdown,img,video,audio,[data-ref-chip],[data-ref-chip-handle]",
+            )
+        ) {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        onToggleDock();
+    };
+
     return (
-        <div className="canvas-chat-shell flex h-full w-full cursor-move flex-col overflow-hidden pt-16 text-[20px]" style={{ color: theme.node.text }}>
-            <div className="absolute inset-x-2 top-2 z-20 flex flex-col gap-1.5">
+        <div
+            className={`canvas-chat-shell flex h-full w-full flex-col overflow-hidden text-[20px] ${docked ? "cursor-auto pt-2" : "cursor-move pt-16"}`}
+            style={{ color: theme.node.text }}
+            title={onToggleDock ? (docked ? t("canvas.chat.dockHint") : t("canvas.chat.doubleClickDock")) : undefined}
+            onDoubleClick={handleBlankDoubleClick}
+        >
+            <div className={`z-20 flex flex-col gap-1.5 px-2 ${docked ? "relative shrink-0" : "absolute inset-x-2 top-2"}`}>
                 <div className="flex items-center gap-2">
                     <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[20px] font-medium opacity-80" style={{ background: withAlpha(theme.toolbar.panel, 0.87), borderColor: theme.node.stroke }}>
                         <MessageSquareText className="size-4" />
                         {t("canvas.chat.title")}
+                        {docked ? <span className="text-[14px] font-normal opacity-55">· {t("canvas.chat.dockHint")}</span> : null}
                     </div>
                     {textEnabled ? (
                         <div className="min-w-0 flex-1 cursor-auto" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>

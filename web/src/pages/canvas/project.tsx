@@ -194,6 +194,7 @@ import { CanvasMochianiNodeContent } from "@/components/canvas/canvas-mochiani-n
 import { CanvasReverseVideoNodeContent, type ReverseVideoLinkedText } from "@/components/canvas/canvas-reverse-video-node-content";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
+import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { DirectorPanel } from "@/components/canvas/director-panel";
 import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -275,7 +276,7 @@ import {
     resolveChatCanvasVideoVquality,
     type ChatSendOptions,
 } from "@/lib/canvas/canvas-chat-helpers";
-import { type ChatCanvasGenSettingsPatch } from "@/components/canvas/canvas-chat-content";
+import { CanvasChatContent, type ChatCanvasGenSettingsPatch } from "@/components/canvas/canvas-chat-content";
 import { videoResolutionChoicesFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { buildJianyingBundle, secondsToMicro, type JianyingDraftClip } from "@/lib/canvas/jianying-draft";
@@ -756,6 +757,8 @@ function AtelierCanvasPage() {
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
     const [nodeImageSettingsOpen, setNodeImageSettingsOpen] = useState(false);
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
+    /** 双击对话空白后吸附到主区左侧 1/3；右侧保留画布。 */
+    const [dockedChatNodeId, setDockedChatNodeId] = useState<string | null>(null);
     /** Nodes whose generation panel the user dismissed by clicking empty canvas space while they were generating. */
     const [dismissedGeneratingNodeIds, setDismissedGeneratingNodeIds] = useState<Set<string>>(new Set());
     const directorPanelNode = nodes.find((node) => node.id === dialogNodeId && node.type === CanvasNodeType.Director);
@@ -2203,6 +2206,7 @@ function AtelierCanvasPage() {
             setHoveredNodeId((current) => (current && allIds.has(current) ? null : current));
             setToolbarNodeId((current) => (current && allIds.has(current) ? null : current));
             setDialogNodeId((current) => (current && allIds.has(current) ? null : current));
+            setDockedChatNodeId((current) => (current && allIds.has(current) ? null : current));
             setInfoNodeId((current) => (current && allIds.has(current) ? null : current));
             setCropNodeId((current) => (current && allIds.has(current) ? null : current));
             setMaskEditNodeId((current) => (current && allIds.has(current) ? null : current));
@@ -9871,6 +9875,23 @@ function AtelierCanvasPage() {
     );
     const handleInsertChatImage = useCallback((image: CanvasAssistantImage) => void insertAssistantImage(image), [insertAssistantImage]);
 
+    const handleToggleChatDock = useCallback((nodeId: string) => {
+        setDockedChatNodeId((current) => (current === nodeId ? null : nodeId));
+        setSelectedNodeIds(new Set([nodeId]));
+        setSelectedConnectionId(null);
+    }, []);
+
+    const dockedChatNode = useMemo(
+        () => (dockedChatNodeId ? nodes.find((node) => node.id === dockedChatNodeId && node.type === CanvasNodeType.Chat) || null : null),
+        [dockedChatNodeId, nodes],
+    );
+
+    useEffect(() => {
+        if (dockedChatNodeId && !nodes.some((node) => node.id === dockedChatNodeId && node.type === CanvasNodeType.Chat)) {
+            setDockedChatNodeId(null);
+        }
+    }, [dockedChatNodeId, nodes]);
+
     /**
      * 对话气泡「引用」：把图片变成可 @ 的画布资源（必要时建节点 + 连回对话），并返回 mention 条目。
      * 已连线的图直接从当前 refs 算出标签，避免只插正文却解析不到参考图。
@@ -15559,6 +15580,43 @@ function AtelierCanvasPage() {
                 <CanvasMediaLibraryNotice />
                 <CanvasLocalNetworkNotice />
 
+                <div className="absolute inset-0 flex min-h-0 min-w-0">
+                    {dockedChatNode ? (
+                        <CanvasChatDock theme={theme} title={dockedChatNode.title || t("canvas.chat.title")} onUndock={() => setDockedChatNodeId(null)}>
+                            {(() => {
+                                const upstreamReferences = getMentionReferences(dockedChatNode.id).filter((reference) => reference.nodeId !== dockedChatNode.id);
+                                const connectedTexts = upstreamReferences
+                                    .filter((reference) => reference.active && reference.kind === "text" && reference.text?.trim())
+                                    .map((reference) => reference.text!.trim());
+                                return (
+                                    <CanvasChatContent
+                                        node={dockedChatNode}
+                                        theme={theme}
+                                        connectedTexts={connectedTexts}
+                                        mentionReferences={upstreamReferences}
+                                        onSend={sendChatMessage}
+                                        onStop={stopGenerationForNode}
+                                        onModelChange={handleChatModelChange}
+                                        onImageModelChange={handleChatImageModelChange}
+                                        onModesChange={handleChatModesChange}
+                                        onImageUseAgentPromptChange={handleChatImageUseAgentPromptChange}
+                                        onSkillsChange={handleChatSkillsChange}
+                                        onCanvasGenSettingsChange={handleChatCanvasGenSettingsChange}
+                                        onAgentChange={handleChatAgentChange}
+                                        onDeleteMessage={handleDeleteChatMessage}
+                                        onInsertImage={handleInsertChatImage}
+                                        onResolveImageReference={(image) => handleResolveChatImageReference(dockedChatNode.id, image)}
+                                        onFontSizeChange={handleFontSizeChange}
+                                        onReorderLinkedMedia={handleReorderLinkedMedia}
+                                        docked
+                                        onToggleDock={() => handleToggleChatDock(dockedChatNode.id)}
+                                    />
+                                );
+                            })()}
+                        </CanvasChatDock>
+                    ) : null}
+
+                    <div className="relative min-h-0 min-w-0 flex-1">
                 <AtelierCanvas
                     containerRef={containerRef}
                     viewport={viewport}
@@ -15666,6 +15724,8 @@ function AtelierCanvasPage() {
                             onDeleteChatMessage={handleDeleteChatMessage}
                             onInsertChatImage={handleInsertChatImage}
                             onResolveChatImageReference={handleResolveChatImageReference}
+                            onToggleChatDock={handleToggleChatDock}
+                            dockedChatNodeId={dockedChatNodeId}
                             onFontSizeChange={handleFontSizeChange}
                             onReorderLinkedMedia={handleReorderLinkedMedia}
                             onEditText={handleEditText}
@@ -15701,6 +15761,8 @@ function AtelierCanvasPage() {
                         />
                     ) : null}
                 </AtelierCanvas>
+                    </div>
+                </div>
 
                 {directorPanelNode ? <DirectorPanel nodeId={directorPanelNode.id} open onClose={() => setDialogNodeId(null)} onExport={handleDirectorExport(directorPanelNode.id)} /> : null}
 

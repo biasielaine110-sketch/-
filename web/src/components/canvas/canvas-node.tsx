@@ -125,6 +125,8 @@ type CanvasNodeProps = {
     onDeleteChatMessage?: (nodeId: string, messageId: string) => void;
     onInsertChatImage?: (image: import("@/types/canvas").CanvasAssistantImage) => void;
     onResolveChatImageReference?: (chatNodeId: string, image: import("@/types/canvas").CanvasAssistantImage) => Promise<CanvasResourceReference | null> | CanvasResourceReference | null;
+    onToggleChatDock?: (nodeId: string) => void;
+    dockedChatNodeId?: string | null;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
     onEditText?: (node: CanvasNodeData) => void;
@@ -170,6 +172,8 @@ type NodeContentRendererProps = {
     onDeleteChatMessage?: (nodeId: string, messageId: string) => void;
     onInsertChatImage?: (image: import("@/types/canvas").CanvasAssistantImage) => void;
     onResolveChatImageReference?: (chatNodeId: string, image: import("@/types/canvas").CanvasAssistantImage) => Promise<CanvasResourceReference | null> | CanvasResourceReference | null;
+    onToggleChatDock?: (nodeId: string) => void;
+    dockedChatNodeId?: string | null;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
     onEditText?: (node: CanvasNodeData) => void;
@@ -236,6 +240,8 @@ export const CanvasNode = React.memo(function CanvasNode({
     onDeleteChatMessage,
     onInsertChatImage,
     onResolveChatImageReference,
+    onToggleChatDock,
+    dockedChatNodeId,
     onFontSizeChange,
     onReorderLinkedMedia,
     onEditText,
@@ -665,6 +671,8 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onDeleteChatMessage={onDeleteChatMessage}
                         onInsertChatImage={onInsertChatImage}
                         onResolveChatImageReference={onResolveChatImageReference}
+                        onToggleChatDock={onToggleChatDock}
+                        dockedChatNodeId={dockedChatNodeId}
                         onFontSizeChange={onFontSizeChange}
                         onReorderLinkedMedia={onReorderLinkedMedia}
                         onEditText={onEditText}
@@ -933,7 +941,18 @@ function AnnotateNodeContent({ node, theme, onAnnotate }: NodeContentRendererPro
     );
 }
 
-function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatModelChange, onChatImageModelChange, onChatModesChange, onChatImageUseAgentPromptChange, onChatSkillsChange, onChatCanvasGenSettingsChange, onChatAgentChange, onDeleteChatMessage, onInsertChatImage, onResolveChatImageReference, onFontSizeChange, onCancelGeneration, onReorderLinkedMedia }: NodeContentRendererProps) {
+function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatModelChange, onChatImageModelChange, onChatModesChange, onChatImageUseAgentPromptChange, onChatSkillsChange, onChatCanvasGenSettingsChange, onChatAgentChange, onDeleteChatMessage, onInsertChatImage, onResolveChatImageReference, onToggleChatDock, dockedChatNodeId, onFontSizeChange, onCancelGeneration, onReorderLinkedMedia }: NodeContentRendererProps) {
+    // 吸附态由页面左侧 dock 单实例渲染，画布上的节点只留占位，避免双挂载丢草稿。
+    if (dockedChatNodeId === node.id) {
+        return (
+            <div className="pointer-events-none flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center opacity-55">
+                <MessageSquareText className="size-6 opacity-50" />
+                <span className="text-sm font-medium" style={{ color: theme.node.text }}>
+                    {node.title || "Chat"}
+                </span>
+            </div>
+        );
+    }
     // Exclude this chat node itself: its resource text is the latest reply and must not fill the composer.
     const upstreamReferences = mentionReferences.filter((reference) => reference.nodeId !== node.id);
     const connectedTexts = upstreamReferences.filter((reference) => reference.active && reference.kind === "text" && reference.text?.trim()).map((reference) => reference.text!.trim());
@@ -957,6 +976,7 @@ function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatMod
             onResolveImageReference={onResolveChatImageReference ? (image) => onResolveChatImageReference(node.id, image) : undefined}
             onFontSizeChange={onFontSizeChange}
             onReorderLinkedMedia={onReorderLinkedMedia}
+            onToggleDock={onToggleChatDock ? () => onToggleChatDock(node.id) : undefined}
         />
     );
 }
