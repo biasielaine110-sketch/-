@@ -28,6 +28,8 @@ import { getChatSkillDisplayName, getChatSkillListHint, listChatSkills, resolveC
 import { localSkillPackDisplayName, parseSkillSources } from "@/lib/chat-skill-pack";
 import { normalizeAutodlH3Resolution } from "@/lib/autodl-h3-comfy";
 import { saveBlobAs } from "@/lib/fs/save-blob";
+import { resolveMediaUrl } from "@/services/file-storage";
+import { resolveImageUrl } from "@/services/image-storage";
 import { listCanvasAgents, parseCanvasAgentSources, resolveCanvasAgent } from "@/constant/canvas-agents";
 import { DEFAULT_CANVAS_FONT_SIZE, DEFAULT_CHAT_FONT_SIZE } from "@/constant/canvas";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
@@ -1368,16 +1370,9 @@ export function CanvasChatContent({
 
             {previewMedia?.kind === "video" ? (
                 <ChatVideoPreviewModal media={previewMedia} theme={theme} onClose={() => setPreviewMedia(null)} onInsertImage={onInsertImage} />
-            ) : (
-                <CanvasImagePreviewModal
-                    open={Boolean(previewMedia && previewMedia.kind !== "video")}
-                    src={previewMedia?.dataUrl}
-                    title={previewMedia?.prompt || t("canvas.chat.generatedImage")}
-                    fileName={(previewMedia?.prompt || "chat-image").slice(0, 48)}
-                    info={previewMedia ? { title: previewMedia.prompt || t("canvas.chat.generatedImage"), prompt: previewMedia.prompt, nodeId: previewMedia.sourceNodeId } : null}
-                    onClose={() => setPreviewMedia(null)}
-                />
-            )}
+            ) : previewMedia ? (
+                <ChatImagePreviewHost media={previewMedia} onClose={() => setPreviewMedia(null)} />
+            ) : null}
         </div>
     );
 }
@@ -1448,6 +1443,52 @@ function ModeToggle({ active, label, icon, theme, onClick, title }: { active: bo
     );
 }
 
+/** 气泡成片：落盘后 dataUrl 可能被 scrub 成空串，这里按 storageKey 现场补可显示 URL。 */
+function useChatBubbleMediaSrc(image: CanvasAssistantImage) {
+    const raw = String(image.dataUrl || "").trim();
+    const storageKey = String(image.storageKey || "").trim();
+    // 只在空串时补（scrub 后的常态）；已有 https / data: / 活 blob 直接用，避免重复读库。
+    const needsResolve = Boolean(storageKey) && !raw;
+    const [resolved, setResolved] = useState(raw);
+    useEffect(() => {
+        let cancelled = false;
+        if (!needsResolve) {
+            setResolved(raw);
+            return;
+        }
+        const kind = image.kind === "video" ? "video" : "image";
+        void (kind === "video" ? resolveMediaUrl(storageKey, "") : resolveImageUrl(storageKey, ""))
+            .then((url) => {
+                if (!cancelled && url) setResolved(url);
+            })
+            .catch(() => {
+                if (!cancelled) setResolved(raw);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [image.kind, needsResolve, raw, storageKey]);
+    return resolved || raw;
+}
+
+function ChatBubbleMediaThumb({ image, alt, className }: { image: CanvasAssistantImage; alt: string; className?: string }) {
+    const src = useChatBubbleMediaSrc(image);
+    const isVideo = image.kind === "video";
+    if (isVideo) {
+        return (
+            <video
+                src={src}
+                poster={image.thumbnailUrl || undefined}
+                controls
+                playsInline
+                preload="metadata"
+                className={className || "block max-h-56 w-full bg-black object-contain"}
+            />
+        );
+    }
+    return <img src={src} alt={alt} decoding="async" className={className || "block max-h-56 w-full object-contain"} draggable={false} />;
+}
+
 function ChatBubble({
     message,
     theme,
@@ -1502,8 +1543,18 @@ function ChatBubble({
     const downloadMedia = (image: CanvasAssistantImage) => {
         const isVideo = image.kind === "video";
         const base = (image.prompt || (isVideo ? "chat-video" : "chat-image")).slice(0, 48).replace(/[\\/:*?"<>|]+/g, "_") || (isVideo ? "chat-video" : "chat-image");
-        const name = isVideo ? `${base}.mp4` : `${base}.${imageExtension(image.dataUrl)}`;
-        void saveBlobAs(image.dataUrl, name)
+        void (async () => {
+            let url = String(image.dataUrl || "").trim();
+            if (!url && image.storageKey) {
+                url =
+                    image.kind === "video"
+                        ? await resolveMediaUrl(image.storageKey, "").catch(() => "")
+                        : await resolveImageUrl(image.storageKey, "").catch(() => "");
+            }
+            if (!url) throw new Error("empty media");
+            const name = isVideo ? `${base}.mp4` : `${base}.${imageExtension(url)}`;
+            return saveBlobAs(url, name);
+        })()
             .then((result) => {
                 if (result.method === "draft") {
                     toast.success(t("canvas.draft.savedToFolder", { name: result.fileName, folder: result.folderName || "" }));
@@ -1564,29 +1615,19 @@ function ChatBubble({
                                         }}
                                         onClick={(event) => event.stopPropagation()}
                                     >
-                                        {isVideo ? (
-                                            <video
-                                                src={image.dataUrl}
-                                                poster={image.thumbnailUrl || undefined}
-                                                controls
-                                                playsInline
-                                                preload="metadata"
-                                                className="block max-h-56 w-full bg-black object-contain"
-                                                onDoubleClick={(event) => {
-                                                    event.stopPropagation();
-                                                    event.preventDefault();
-                                                    onPreviewMedia?.(image);
-                                                }}
-                                            />
-                                        ) : (
-                                            <img
-                                                src={image.dataUrl}
+                                        <div
+                                            onDoubleClick={(event) => {
+                                                event.stopPropagation();
+                                                event.preventDefault();
+                                                onPreviewMedia?.(image);
+                                            }}
+                                        >
+                                            <ChatBubbleMediaThumb
+                                                image={image}
                                                 alt={image.prompt || t("canvas.chat.generatedImage")}
-                                                decoding="async"
-                                                className="block max-h-56 w-full object-contain"
-                                                draggable={false}
+                                                className={isVideo ? "block max-h-56 w-full bg-black object-contain" : "block max-h-56 w-full object-contain"}
                                             />
-                                        )}
+                                        </div>
                                     </button>
                                     <div className="flex border-t" style={{ borderColor: theme.node.stroke, background: theme.node.fill }}>
                                         {onInsertImage ? (
@@ -1645,6 +1686,21 @@ function ChatBubble({
     );
 }
 
+function ChatImagePreviewHost({ media, onClose }: { media: CanvasAssistantImage; onClose: () => void }) {
+    const { t } = useTranslation();
+    const src = useChatBubbleMediaSrc(media);
+    return (
+        <CanvasImagePreviewModal
+            open
+            src={src}
+            title={media.prompt || t("canvas.chat.generatedImage")}
+            fileName={(media.prompt || "chat-image").slice(0, 48)}
+            info={{ title: media.prompt || t("canvas.chat.generatedImage"), prompt: media.prompt, nodeId: media.sourceNodeId }}
+            onClose={onClose}
+        />
+    );
+}
+
 function ChatVideoPreviewModal({
     media,
     theme,
@@ -1658,10 +1714,11 @@ function ChatVideoPreviewModal({
 }) {
     const { t } = useTranslation();
     const { message: toast } = App.useApp();
+    const src = useChatBubbleMediaSrc(media);
 
     const download = () => {
         const base = (media.prompt || "chat-video").slice(0, 48).replace(/[\\/:*?"<>|]+/g, "_") || "chat-video";
-        void saveBlobAs(media.dataUrl, `${base}.mp4`)
+        void saveBlobAs(src || media.dataUrl, `${base}.mp4`)
             .then((result) => {
                 if (result.method === "draft") {
                     toast.success(t("canvas.draft.savedToFolder", { name: result.fileName, folder: result.folderName || "" }));
@@ -1686,7 +1743,7 @@ function ChatVideoPreviewModal({
                     </button>
                 </div>
                 <div className="min-h-0 flex-1 bg-black p-3">
-                    <video src={media.dataUrl} poster={media.thumbnailUrl || undefined} controls autoPlay playsInline className="mx-auto max-h-[70dvh] w-full object-contain" />
+                    <video src={src} poster={media.thumbnailUrl || undefined} controls autoPlay playsInline className="mx-auto max-h-[70dvh] w-full object-contain" />
                 </div>
                 <div className="flex flex-wrap gap-2 border-t p-3" style={{ borderColor: theme.node.stroke }}>
                     {onInsertImage ? (

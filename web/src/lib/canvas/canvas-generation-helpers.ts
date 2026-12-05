@@ -10,7 +10,7 @@ import type { NodeGenerationInput } from "@/components/canvas/canvas-node-genera
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { ReferenceImage } from "@/types/image";
-import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeMetadata } from "@/types/canvas";
+import { CanvasNodeType, type CanvasAssistantMessage, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeImage, type CanvasNodeMetadata } from "@/types/canvas";
 
 export function imageExtension(dataUrl: string) {
     return dataUrl.match(/^data:image[/]([^;]+)/)?.[1] || dataUrl.match(/image[/]([^;]+)/)?.[1] || "png";
@@ -543,6 +543,38 @@ export async function hydrateCanvasMediaDeferred(nodes: CanvasNodeData[], signal
  * failed while permission was missing, without resetting the viewport, undo history, or anything
  * the user changed in the meantime.
  */
+/** 把 hydrate 回来的气泡成片 URL 贴回 live messages（只动媒体字段，不改文案）。 */
+function mergeHydratedChatMessages(
+    liveMessages: CanvasAssistantMessage[] | undefined,
+    hydratedMessages: CanvasAssistantMessage[] | undefined,
+): CanvasAssistantMessage[] | undefined {
+    if (!hydratedMessages?.length) return liveMessages;
+    if (!liveMessages?.length) return hydratedMessages;
+    const byId = new Map(hydratedMessages.map((message) => [message.id, message]));
+    return liveMessages.map((message) => {
+        const match = byId.get(message.id);
+        if (!match?.images?.length) return message;
+        if (!message.images?.length) return { ...message, images: match.images };
+        const images = message.images.map((image) => {
+            const nextImage = match.images?.find((item) => item.id === image.id);
+            if (!nextImage) return image;
+            const nextDataUrl = String(nextImage.dataUrl || "").trim();
+            const liveDataUrl = String(image.dataUrl || "").trim();
+            // hydrate 重建的 blob: 是活的，必须优先采用；空串 / 死 blob 才回落 live。
+            const dataUrl = nextDataUrl || liveDataUrl;
+            const thumbnailUrl = String(nextImage.thumbnailUrl || "").trim() || image.thumbnailUrl;
+            return {
+                ...image,
+                dataUrl,
+                storageKey: image.storageKey || nextImage.storageKey,
+                thumbnailUrl,
+                sourceNodeId: image.sourceNodeId || nextImage.sourceNodeId,
+            };
+        });
+        return { ...message, images };
+    });
+}
+
 export function applyHydratedMedia(nodes: CanvasNodeData[], hydrated: CanvasNodeData[]) {
     const byId = new Map(hydrated.map((node) => [node.id, node]));
     return nodes.map((node) => {
@@ -579,6 +611,7 @@ export function applyHydratedMedia(nodes: CanvasNodeData[], hydrated: CanvasNode
             usableDisplayUrl(node.metadata?.thumbnailContent) ||
             (isRemoteHttpUrl(node.metadata?.thumbnailContent) ? String(node.metadata?.thumbnailContent).trim() : "") ||
             undefined;
+        const mergedMessages = mergeHydratedChatMessages(node.metadata?.messages, nextMeta.messages);
         const visibleAfter =
             Boolean(mergedContent || mergedThumb) ||
             Boolean(mergedImages?.some((image) => Boolean(image.content || image.thumbnailContent)));
@@ -599,6 +632,9 @@ export function applyHydratedMedia(nodes: CanvasNodeData[], hydrated: CanvasNode
                 // 媒体已经贴回来了，就撤掉「恢复中」标记（跟进 `clearRestoringMedia` 同一口径）。
                 ...(visibleAfter ? { mediaRestoring: undefined } : {}),
                 ...(mergedImages ? { images: mergedImages } : {}),
+                // 🔴 对话气泡成片：hydrateChatNodeMessageMedia 写在 messages[].images.dataUrl，
+                // 以前这里不合并 → 刷新后画布节点正常、气泡永远破图。
+                ...(mergedMessages ? { messages: mergedMessages } : {}),
             },
         };
     });
@@ -699,18 +735,22 @@ async function resolveChatMediaDisplayUrl<T extends { dataUrl?: string; storageK
         }
     } else if ((!dataUrl || isDeadBlobUrl(dataUrl)) && source) {
         const sourceContent = String(source.metadata?.content || "").trim();
-        if (usableDisplayUrl(sourceContent) && !isDeadBlobUrl(sourceContent)) {
-            dataUrl = sourceContent;
-        } else if (source.metadata?.storageKey) {
-            const key = source.metadata.storageKey;
+        const sourceKey = String(source.metadata?.storageKey || "").trim();
+        // 源节点刚被 hydrate 后 content 常是活 blob:；usableDisplayUrl 会误判，这里直接信任。
+        if (sourceKey) {
             const resolved =
                 kind === "video"
-                    ? await resolveMediaUrl(key, "").catch(() => "")
-                    : await resolveImageUrl(key, "").catch(() => "");
+                    ? await resolveMediaUrl(sourceKey, "").catch(() => "")
+                    : await resolveImageUrl(sourceKey, "").catch(() => "");
             if (resolved) {
                 dataUrl = resolved;
-                storageKey = key;
+                storageKey = sourceKey;
+            } else if (sourceContent) {
+                dataUrl = sourceContent;
+                storageKey = sourceKey;
             }
+        } else if (sourceContent) {
+            dataUrl = sourceContent;
         }
     } else if (dataUrl.startsWith("data:image/") && !storageKey) {
         try {
