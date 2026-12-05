@@ -24,6 +24,7 @@ import {
     resolveChatSendOptions,
     type ChatSendOptions,
 } from "@/lib/canvas/canvas-chat-helpers";
+import { clearChatDraft, getChatDraft, setChatDraft } from "@/lib/canvas/canvas-chat-draft-store";
 import { getChatSkillDisplayName, getChatSkillListHint, listChatSkills, resolveChatSkillIds, splitChatSkillsByVisibility } from "@/lib/chat-skills";
 import { localSkillPackDisplayName, parseSkillSources } from "@/lib/chat-skill-pack";
 import { normalizeAutodlH3Resolution } from "@/lib/autodl-h3-comfy";
@@ -156,7 +157,15 @@ export function CanvasChatContent({
     const setSkillOrder = useChatSkillPacksStore((state) => state.setSkillOrder);
     const skillPackInputRef = useRef<HTMLInputElement>(null);
     const skillFolderInputRef = useRef<HTMLInputElement>(null);
-    const [draft, setDraft] = useState("");
+    // 屏外节点会被 visibleNodes 卸载：草稿必须进 store，否则移回视野后输入框是空的。
+    const [draft, setDraftState] = useState(() => getChatDraft(node.id));
+    const updateDraft = (next: string | ((prev: string) => string)) => {
+        setDraftState((prev) => {
+            const value = typeof next === "function" ? next(prev) : next;
+            setChatDraft(node.id, value);
+            return value;
+        });
+    };
     const [draftEditorOpen, setDraftEditorOpen] = useState(false);
     const [previewMessageId, setPreviewMessageId] = useState<string | null>(null);
     const [previewMedia, setPreviewMedia] = useState<CanvasAssistantImage | null>(null);
@@ -369,14 +378,22 @@ export function CanvasChatContent({
     }, [contextText, t]);
 
     useEffect(() => {
+        const stored = getChatDraft(node.id);
+        setDraftState(stored);
+        syncedConnectedRef.current = "";
+        restoredScrollNodeRef.current = null;
+    }, [node.id]);
+
+    useEffect(() => {
         const previous = syncedConnectedRef.current;
         const currentDraft = draft.trim();
+        // 有用户草稿（含 store 恢复的）时，不要被上游链接文本覆盖。
         if (!currentDraft || currentDraft === previous) {
-            setDraft(connectedText);
+            updateDraft(connectedText);
         }
         syncedConnectedRef.current = connectedText;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [connectedText]);
+    }, [connectedText, node.id]);
 
     useEffect(() => {
         const list = listRef.current;
@@ -474,7 +491,8 @@ export function CanvasChatContent({
     const submit = () => {
         const text = draft.trim() || contextText;
         if ((!text && !linkedMedia.length) || loading || !textEnabled) return;
-        setDraft("");
+        updateDraft("");
+        clearChatDraft(node.id);
         onSend(node.id, text, { ...sendOptions, linkedMedia });
     };
 
@@ -491,7 +509,8 @@ export function CanvasChatContent({
     );
     const submitQuickReply = (text: string) => {
         if (!canQuickReply || !text.trim()) return;
-        setDraft("");
+        updateDraft("");
+        clearChatDraft(node.id);
         onSend(node.id, text.trim(), { ...sendOptions, linkedMedia });
     };
 
@@ -1364,7 +1383,7 @@ export function CanvasChatContent({
                         <CanvasPromptChipInput
                             value={draft}
                             references={mentionReferences}
-                            onChange={setDraft}
+                            onChange={updateDraft}
                             onSubmit={submit}
                             className="thin-scrollbar max-h-[288px] min-h-[132px] w-full cursor-text overflow-y-auto px-1 py-1 outline-none"
                             style={{ ...bodyTextStyle, color: theme.node.text, background: "transparent" }}
@@ -1400,7 +1419,7 @@ export function CanvasChatContent({
                 fontSize={fontSize}
                 onFontSizeChange={(next) => onFontSizeChange?.(node.id, next)}
                 onClose={() => setDraftEditorOpen(false)}
-                onSave={setDraft}
+                onSave={updateDraft}
             />
 
             <CanvasTextEditDialog
