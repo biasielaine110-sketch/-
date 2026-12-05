@@ -672,17 +672,7 @@ export function CanvasChatContent({
                 <div className="mb-1.5 flex flex-wrap items-center gap-1">
                     <ModeToggle active={textEnabled} label={t("canvas.chat.modeText")} icon={<MessageSquareText className="size-4" />} theme={theme} onClick={toggleText} />
                     <ModeToggle active={imageEnabled} label={t("canvas.chat.modeImage")} icon={<ImageIcon className="size-4" />} theme={theme} onClick={toggleImage} />
-                    {/* 只有「对话 + 生图」同时开着才有意义：agent / 文本模型先写词，生图再用这段词。 */}
-                    {textEnabled && imageEnabled ? (
-                        <ModeToggle
-                            active={imageUseAgentPrompt}
-                            label={t("canvas.chat.imageUseAgentPrompt")}
-                            title={t("canvas.chat.imageUseAgentPromptHint")}
-                            icon={<Sparkles className="size-4" />}
-                            theme={theme}
-                            onClick={() => onImageUseAgentPromptChange?.(node.id, !imageUseAgentPrompt)}
-                        />
-                    ) : null}
+                    {/* Skills 紧挨「生图」右侧，方便勾选「画布」。 */}
                     {textEnabled ? (
                         <div className="relative" ref={skillsRootRef}>
                             <ModeToggle
@@ -866,6 +856,17 @@ export function CanvasChatContent({
                                 </div>
                             ) : null}
                         </div>
+                    ) : null}
+                    {/* 只有「对话 + 生图」同时开着才有意义：agent / 文本模型先写词，生图再用这段词。 */}
+                    {textEnabled && imageEnabled ? (
+                        <ModeToggle
+                            active={imageUseAgentPrompt}
+                            label={t("canvas.chat.imageUseAgentPrompt")}
+                            title={t("canvas.chat.imageUseAgentPromptHint")}
+                            icon={<Sparkles className="size-4" />}
+                            theme={theme}
+                            onClick={() => onImageUseAgentPromptChange?.(node.id, !imageUseAgentPrompt)}
+                        />
                     ) : null}
                     {textEnabled ? (
                         <div className="relative" ref={agentRootRef}>
