@@ -80,13 +80,16 @@ import {
     storyScriptToMarkdown,
     storyScriptToTsv,
     STORY_SCRIPT_MERGE_MODES,
+    SCRIPT_PIPELINE_MERGE_ALL,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
+    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS,
     SCRIPT_TOTAL_SECONDS_MAX,
     SCRIPT_TOTAL_SECONDS_MIN,
     DEFAULT_SCRIPT_TOTAL_SECONDS,
+    isScriptShotsPerClipAll,
     isScriptShotsPerClipOff,
     readScriptShotsPerClip,
     STORY_SCRIPT_PRESET_IDS,
@@ -1302,21 +1305,27 @@ export function CanvasScriptNodeContent({
     }, [patchMetadata, tableDisplayMode]);
 
     /**
-     * 铺链路「每几镜合一个视频节点」（用户 2026-11-11 第 01 条，2026-11-14 加 2 镜档 + 默认开启）。
+     * 铺链路「每几镜合一个视频节点」（用户 2026-11-11 第 01 条，2026-11-14 加 2 镜档 + 默认开启；
+     * 2026-04-05 加「全镜合一个视频」）。
      *
-     * 值是 `2` / `3` / `4` / `1`：`2` / `3` / `4` = 点开了对应那颗档位，`1` = 显式关闭（哨兵）。
+     * 值是 `-1` / `2` / `3` / `4` / `1`：`-1` = 全镜合一个，`2` / `3` / `4` = 点开了对应那颗档位，
+     * `1` = 显式关闭（哨兵）。
      * **没写过 = 单独新建脚本默认 3 镜**；从反推创建的脚本会写死反推侧档位（默认 4）。
-     * `readScriptShotsPerClip` 返回档位（含关闭哨兵），铺链路一律走
+     * `readScriptShotsPerClip` 返回档位（含关闭 / 全镜哨兵），铺链路一律走
      * `resolveScriptPipelineMergeEvery`，别拿这个值直接当 mergeEvery。
      * `shotsPerClipForPipeline` 同时喂「一键铺视频链路」按钮的 `mergeEvery` 与提示文案，
-     * 保证按钮上写的数 = 实际铺法：显式关闭时回退 `SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP`（4）。
+     * 保证按钮上写的数 = 实际铺法：显式关闭时回退 `SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP`（4）；
+     * 全镜时回退 `SCRIPT_PIPELINE_MERGE_ALL`。
      */
     const compactShotsPerClip = readScriptShotsPerClip(node.metadata);
+    const mergeAllShots = isScriptShotsPerClipAll(node.metadata);
     const shotsPerClipForPipeline = isScriptShotsPerClipOff(node.metadata)
         ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP
-        : compactShotsPerClip || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
+        : mergeAllShots
+          ? SCRIPT_PIPELINE_MERGE_ALL
+          : compactShotsPerClip || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
     /**
-     * 开关的**唯一写入口**（两颗按钮共用）。
+     * 开关的**唯一写入口**（输入视图 / 表体共用）。
      *
      * 用户 2026-11-11 第 04 条：截图里「输入视图」只有 生成脚本 / 一键视频 两颗按钮，
      * 开关却只在**表体视图**的铺链路按钮列里 —— 想「直接一键视频」的人根本看不到它。
@@ -1324,7 +1333,7 @@ export function CanvasScriptNodeContent({
      * 另一边忘了，用户点了没反应还以为坏了）。
      *
      * 各档按钮的互斥不用额外状态位：`scriptShotsPerClip` 只存**一个**数字，
-     * 点 2 就覆盖成 2、点 3 就覆盖成 3、点 4 就覆盖成 4。
+     * 点 2 就覆盖成 2、点 3 就覆盖成 3、点 4 就覆盖成 4、点全镜就覆盖成 `-1`。
      * 🔴 在已选档上**再点一次 = 写关闭哨兵 `1`**（显式关闭），不是删键 —— 删键会回到
      * 「默认 3 镜开启」，用户点一下看着完全没反应。
      */
@@ -2669,53 +2678,73 @@ export function CanvasScriptNodeContent({
     const imageSize = resolveStoryScriptImageSize(node.metadata?.scriptImageSize);
 
     /**
-     * 「每 2 / 3 镜合一个视频」开关 —— **输入视图版**（用户 2026-11-11 第 04 条、2026-11-14 加 2 镜档）。
+     * 「每 2 / 3 / 4 镜 / 全镜合一个视频」开关 —— **输入视图版**
+     * （用户 2026-11-11 第 04 条、2026-11-14 加 2 镜档、2026-04-05 加全镜）。
      *
      * 截图里输入视图只有「生成脚本 / 一键视频」两颗按钮，而开关原来只长在表体视图的铺链路
      * 按钮列里：想「打开 N 镜 → 直接一键视频」的人根本找不到它。
      * 文案 / 提示复用表体那颗的 i18n（`shotsPerClipToggle` / `OnHint` / `OffHint`），
      * 两处说法必须一致，否则用户会以为是两个不同的开关。
      *
-     * 两颗按钮**同级互斥**（都写同一个 `scriptShotsPerClip`）：点了哪颗就是那颗；
-     * **没写过 = 默认 3 镜开启**（用户 2026-11-14），再点同一颗 = 写 4 = 关闭。
-     * 档位数组遍历，别再逐个写死 —— 加档只改常量。
+     * 各档按钮**同级互斥**（都写同一个 `scriptShotsPerClip`）：点了哪颗就是那颗；
+     * **没写过 = 默认 3 镜开启**（用户 2026-11-14），再点同一颗 = 写关闭哨兵 1。
+     * 数字档位数组遍历；「全镜」单独一颗（文案不同，不进 OPTIONS）。
      */
+    const renderShotsPerClipChip = (count: number, opts: { compact?: boolean } = {}) => {
+        const on = compactShotsPerClip === count;
+        const all = count === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL;
+        const heightClass = opts.compact ? "h-6" : "h-7";
+        const iconClass = opts.compact ? "size-3" : "size-3.5";
+        return (
+            <button
+                key={count}
+                type="button"
+                className={`inline-flex ${heightClass} items-center gap-1 rounded-full border px-2.5 transition`}
+                style={
+                    opts.compact
+                        ? {
+                              borderColor: on ? theme.node.activeStroke : theme.node.stroke,
+                              background: on ? `${theme.node.text}1a` : "transparent",
+                              color: theme.node.text,
+                              opacity: on ? 1 : 0.7,
+                          }
+                        : {
+                              borderColor: on ? theme.toolbar.activeText : theme.node.stroke,
+                              color: on ? theme.toolbar.activeText : theme.node.text,
+                              background: on ? `${theme.toolbar.activeText}14` : "transparent",
+                              opacity: on ? 1 : 0.7,
+                          }
+                }
+                aria-pressed={on}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    toggleShotsPerClip(count);
+                }}
+                title={
+                    all
+                        ? t(on ? "canvas.scriptNode.shotsPerClipAllOnHint" : "canvas.scriptNode.shotsPerClipAllOffHint", {
+                              fallback: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
+                          })
+                        : t(on ? "canvas.scriptNode.shotsPerClipOnHint" : "canvas.scriptNode.shotsPerClipOffHint", {
+                              count,
+                              fallback: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
+                          })
+                }
+            >
+                <Layers className={iconClass} />
+                {all ? t("canvas.scriptNode.shotsPerClipAllToggle") : t("canvas.scriptNode.shotsPerClipToggle", { count })}
+                {opts.compact && on ? <span className="opacity-80">{t("canvas.scriptNode.shotsPerClipOnSuffix")}</span> : null}
+            </button>
+        );
+    };
+
     const shotsPerClipSelector = (
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[0.923em]" style={{ color: theme.node.text }}>
             <span className="opacity-60">{t("canvas.scriptNode.shotsPerClipLabel")}</span>
-            {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => {
-                const on = compactShotsPerClip === count;
-                return (
-                    <button
-                        key={count}
-                        type="button"
-                        className="inline-flex h-6 items-center gap-1 rounded-full border px-2.5 transition"
-                        style={{
-                            // 🎨 开/关两态以用户 2026-11-14 给的样张为准：
-                            //   开 = **淡淡的高亮底 + 亮描边 + 文案后缀「· 已开」**；关 = 透明底 + 暗描边。
-                            // 原来「开」是把 activeText 当底色做**实心反白**，用户明确否掉了（它和旁边那些
-                            // 选中的胶囊长得一样，扫视时分不出这是「开关」还是「当前选中的某个档位」）。
-                            borderColor: on ? theme.node.activeStroke : theme.node.stroke,
-                            background: on ? `${theme.node.text}1a` : "transparent",
-                            color: theme.node.text,
-                            opacity: on ? 1 : 0.7,
-                        }}
-                        aria-pressed={on}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            toggleShotsPerClip(count);
-                        }}
-                        title={t(on ? "canvas.scriptNode.shotsPerClipOnHint" : "canvas.scriptNode.shotsPerClipOffHint", { count, fallback: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP })}
-                    >
-                        <Layers className="size-3" />
-                        {t("canvas.scriptNode.shotsPerClipToggle", { count })}
-                        {/* 后缀单独一个 key：只改「已开」的说法时不用动整句，也不会把 `{{count}}` 弄丢。 */}
-                        {on ? <span className="opacity-80">{t("canvas.scriptNode.shotsPerClipOnSuffix")}</span> : null}
-                    </button>
-                );
-            })}
+            {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => renderShotsPerClipChip(count, { compact: true }))}
+            {renderShotsPerClipChip(SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL, { compact: true })}
         </div>
     );
 
@@ -3060,7 +3089,11 @@ export function CanvasScriptNodeContent({
                     mergeEvery: shotsPerClipForPipeline,
                 });
             }}
-            title={t("canvas.scriptNode.pipelineVideoChainHint", { count: shotsPerClipForPipeline })}
+            title={
+                mergeAllShots
+                    ? t("canvas.scriptNode.pipelineVideoChainHintAll")
+                    : t("canvas.scriptNode.pipelineVideoChainHint", { count: shotsPerClipForPipeline })
+            }
         >
             <Video className="size-3.5" />
             {t("canvas.scriptNode.pipelineVideoChain")}
@@ -4022,36 +4055,11 @@ export function CanvasScriptNodeContent({
                                 「视频合并」节点；不建文本 / 图片节点、不自动触发生成。
                                 用户点一次就得到一条能直接往下游合并 / 导出的视频链。 */}
                             {buildVideoChainButton}
-                            {/* 「每 2 / 3 / 4 镜合一个视频」：点了哪颗，所有铺链路入口都按那颗切片；
+                            {/* 「每 2 / 3 / 4 镜 / 全镜合一个视频」：点了哪颗，所有铺链路入口都按那颗切片；
                                 单独新建默认每 3 镜；再点同一颗 = 写关闭哨兵 1（交回「视频分段」档位）。
-                                两颗同级互斥，靠 `scriptShotsPerClip` 只存一个数字天然实现。 */}
-                            {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => {
-                                const on = compactShotsPerClip === count;
-                                return (
-                                    <button
-                                        key={count}
-                                        type="button"
-                                        className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 transition"
-                                        style={{
-                                            borderColor: on ? theme.toolbar.activeText : theme.node.stroke,
-                                            color: on ? theme.toolbar.activeText : theme.node.text,
-                                            background: on ? `${theme.toolbar.activeText}14` : "transparent",
-                                            opacity: on ? 1 : 0.7,
-                                        }}
-                                        aria-pressed={on}
-                                        onMouseDown={(event) => event.stopPropagation()}
-                                        onPointerDown={(event) => event.stopPropagation()}
-                                        onClick={(event) => {
-                                            event.stopPropagation();
-                                            toggleShotsPerClip(count);
-                                        }}
-                                        title={t(on ? "canvas.scriptNode.shotsPerClipOnHint" : "canvas.scriptNode.shotsPerClipOffHint", { count, fallback: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP })}
-                                    >
-                                        <Layers className="size-3.5" />
-                                        {t("canvas.scriptNode.shotsPerClipToggle", { count })}
-                                    </button>
-                                );
-                            })}
+                                各档同级互斥，靠 `scriptShotsPerClip` 只存一个数字天然实现。 */}
+                            {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => renderShotsPerClipChip(count))}
+                            {renderShotsPerClipChip(SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL)}
                         </div>
                     ) : null}
                     {/* 「视频分段」：紧贴在「一键铺链路」下面（用户 2026-11-07 点名）。

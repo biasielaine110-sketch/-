@@ -94,7 +94,9 @@ import {
     resolveScriptTotalSeconds,
     resolveStoryScriptMergeMode,
     resolveScriptPipelineMergeEvery,
+    SCRIPT_PIPELINE_MERGE_ALL,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
+    isScriptShotsPerClipAll,
     withScriptVariantNamesInVideoPrompt,
     resolveStoryScriptPresetId,
     resolveStoryScriptImageSize,
@@ -12659,10 +12661,13 @@ function AtelierCanvasPage() {
 
             const shotCount = renderable.length;
             const videoCount = groups.length;
-            // 确认文案四档：整表 / 选择 / 简洁版（含选择）/ 一键视频链路（固定每 N 镜一段）。
+            const mergeAllShots = isScriptShotsPerClipAll(source.metadata) || mergeEvery >= SCRIPT_PIPELINE_MERGE_ALL;
+            // 确认文案四档：整表 / 选择 / 简洁版（含选择）/ 一键视频链路（固定每 N 镜一段；全镜另有文案）。
             const confirmTitleKey =
                 chainMergeEvery > 0
-                    ? "canvas.scriptNode.pipelineVideoChainConfirmTitle"
+                    ? mergeAllShots
+                        ? "canvas.scriptNode.pipelineVideoChainConfirmTitleAll"
+                        : "canvas.scriptNode.pipelineVideoChainConfirmTitle"
                     : videoOnly
                       ? selection
                           ? "canvas.scriptNode.pipelineVideoOnlySelectedConfirmTitle"
@@ -12672,7 +12677,9 @@ function AtelierCanvasPage() {
                         : "canvas.scriptNode.pipelineConfirmTitle";
             const confirmBodyKey =
                 chainMergeEvery > 0
-                    ? "canvas.scriptNode.pipelineVideoChainConfirmBody"
+                    ? mergeAllShots
+                        ? "canvas.scriptNode.pipelineVideoChainConfirmBodyAll"
+                        : "canvas.scriptNode.pipelineVideoChainConfirmBody"
                     : videoOnly
                       ? selection
                           ? "canvas.scriptNode.pipelineVideoOnlySelectedConfirmBody"

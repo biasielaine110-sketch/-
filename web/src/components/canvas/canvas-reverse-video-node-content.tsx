@@ -8,7 +8,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, describeReverseVideoStages, normalizeReverseVideoTarget, readReverseVideoNovelToScript, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
 import { DEFAULT_EPISODE_SECONDS, DEFAULT_EPISODE_SOURCE_TYPE, DEFAULT_NOVEL_CHARS_PER_EPISODE, EPISODE_DEFAULT_REQUIREMENT, EPISODE_SECONDS_MAX, EPISODE_SECONDS_MIN, EPISODE_SPLIT_SKILL_LABEL, NOVEL_CHARS_BASE_SECONDS, novelCharsForEpisodeSeconds, planNovelSplit, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, type EpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 import { asScriptSchemeId, SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
-import { SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
+import { SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
 import { getStyleTemplate } from "@/constant/style-templates";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
@@ -300,8 +300,8 @@ export function CanvasReverseVideoNodeContent({
         // 换了引擎要写在摘要里：02 / 03 的「按这套出片」是用户最后一眼确认，不能还写着普通视频模型。
         const engine = isMochianiVideoEngine(target.videoEngine) ? "MochiAni 生视频" : "";
         // 分段口径也要写：02 / 03 都是「建脚本节点 → 立刻一键视频」，铺出来几个视频窗口取决于这一档。
-        // `compactShots` 已经是**生效档位**（默认 4），直接写。
-        const clip = `每 ${compactShots} 镜一个视频`;
+        // `compactShots` 已经是**生效档位**（默认 4 / 全镜 -1），直接写。
+        const clip = compactShots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL ? "全镜合一个视频" : `每 ${compactShots} 镜一个视频`;
         return `${effectiveSize} · ${qualityLabel(effectiveQuality)} · 风格：${style} · ${clip}${engine ? ` · ${engine}` : ""}`;
     }, [compactShots, effectiveQuality, effectiveSize, effectiveStyleTemplateId, target.videoEngine]);
     /**
@@ -309,10 +309,12 @@ export function CanvasReverseVideoNodeContent({
      * 确认窗里写的数必须等于铺出来的数。
      */
     const episodeClipShots = shotsChoice;
-    const episodeParamSummary = useMemo(
-        () => paramSummary.replace(/每 \d+ 镜一个视频/, `每 ${episodeClipShots} 镜一个视频`),
-        [episodeClipShots, paramSummary],
-    );
+    const episodeParamSummary = useMemo(() => {
+        if (episodeClipShots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL) {
+            return paramSummary.replace(/每 \d+ 镜一个视频|全镜合一个视频/, "全镜合一个视频");
+        }
+        return paramSummary.replace(/每 \d+ 镜一个视频|全镜合一个视频/, `每 ${episodeClipShots} 镜一个视频`);
+    }, [episodeClipShots, paramSummary]);
     const targetSummary = `${target.seconds || DEFAULT_REVERSE_VIDEO_SECONDS} 秒 · ${paramSummary}`;
     /**
      * 02 / 03 自动接着跑的**三颗勾**（用户 2026-11-17）：「生成分镜 / 一键生图 / 一键生视频，默认都是勾选的；
@@ -912,8 +914,8 @@ export function CanvasReverseVideoNodeContent({
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
                         秒数 = 成片总时长：02 / 03 写剧本按它规划镜头数与台词量（默认 {DEFAULT_REVERSE_VIDEO_SECONDS} 秒），04 则是「每集时长」（默认 {DEFAULT_EPISODE_SECONDS} 秒）—— <span className="opacity-90">两个位置写的是同一个值，改哪边都一样</span>；生视频用这里的模型 / 比例 / 分辨率 / 风格（默认 16:9 · 720p · 冷暖对比；模型优先 minimax_h3_adl_int8 / zm_u30 / zm_nono · auto）。
                     </div>
-                    {/* 第三行：「每 2 / 3 / 4 个镜头合一个视频」。
-                        三颗单选：默认每 4 镜亮着；点哪颗就按哪颗（02 / 03 / 04 同一套）。 */}
+                    {/* 第三行：「每 2 / 3 / 4 个镜头 / 全镜合一个视频」。
+                        单选：默认每 4 镜亮着；点哪颗就按哪颗（02 / 03 / 04 同一套）。 */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => {
                             const on = shotsChoice === count;
@@ -943,11 +945,37 @@ export function CanvasReverseVideoNodeContent({
                                 </button>
                             );
                         })}
+                        {(() => {
+                            const on = shotsChoice === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL;
+                            return (
+                                <button
+                                    type="button"
+                                    className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] transition"
+                                    style={{
+                                        borderColor: on ? theme.toolbar.activeText : theme.node.stroke,
+                                        color: on ? theme.toolbar.activeText : theme.node.text,
+                                        background: on ? `${theme.toolbar.activeText}14` : "transparent",
+                                        opacity: on ? 1 : 0.7,
+                                    }}
+                                    aria-pressed={on}
+                                    onMouseDown={(event) => event.stopPropagation()}
+                                    onPointerDown={(event) => event.stopPropagation()}
+                                    onClick={() => patchTarget({ shotsPerClip: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL })}
+                                    title={on ? "已选：铺链路把全部镜头提示词合成一个视频节点" : "点击选为全镜合一个视频（整表提示词合成一段）"}
+                                >
+                                    <Layers size={11} className="shrink-0" />
+                                    全镜合一个视频{on ? " · 已选" : ""}
+                                </button>
+                            );
+                        })()}
                     </div>
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
                         默认就是每 {REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT} 镜合一个视频（已选中，铺链路与 04 都按这颗跑）；
-                        点了 2 / 3 才按那颗 —— 04 现在按每{' '}
-                        <span className="opacity-90">{episodeClipShots}</span> 镜。
+                        点了 2 / 3 / 全镜才按那颗 —— 04 现在按{' '}
+                        <span className="opacity-90">
+                            {episodeClipShots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL ? "全镜合一个视频" : `每 ${episodeClipShots} 镜`}
+                        </span>
+                        。
                     </div>
                     {/* 铺链路提示词开关：与脚本生成器同键；切换会同步到本节点关联出的脚本生成器。 */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

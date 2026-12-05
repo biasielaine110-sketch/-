@@ -2355,6 +2355,20 @@ export const STORY_SCRIPT_MERGE_MODES: StoryScriptMergeMode[] = ["shot", "2", "3
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF = 1;
 
 /**
+ * 「全镜合一个视频」哨兵 = `-1`（2026-04-05）：铺链路时把整表全部镜头提示词合成**一个**视频节点。
+ *
+ * 与 2 / 3 / 4 同级互斥，都写进同一个 `scriptShotsPerClip`；`resolveScriptPipelineMergeEvery`
+ * 把它展开成 `SCRIPT_PIPELINE_MERGE_ALL`（远大于任何实际镜数），切片逻辑自然得到一段。
+ */
+export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL = -1;
+
+/**
+ * `resolveScriptPipelineMergeEvery` 在「全镜合一个」时返回的 `mergeEvery`：
+ * 大于任何合理镜数，`Math.ceil(n / MERGE_ALL) === 1`，整表合成一段。
+ */
+export const SCRIPT_PIPELINE_MERGE_ALL = 1_000_000;
+
+/**
  * 「每 4 镜合一个视频」档位，同时是**反推视频节点**「每几镜合一镜」的默认口径。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP = 4;
@@ -2401,7 +2415,8 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS: readonly number[] = [
 ];
 
 /**
- * 把「每几镜合一个视频」收敛成允许的档位：`1`（显式关闭）/ `2` / `3` / `4`；`0` = 没写过、脏值。
+ * 把「每几镜合一个视频」收敛成允许的档位：
+ * `-1`（全镜合一个）/ `1`（显式关闭）/ `2` / `3` / `4`；`0` = 没写过、脏值。
  *
  * 🔴 只认白名单：老节点、手改的脏值（比如 5、`"2镜"`）一律当「没写过」（返回 0），
  * 由 `readScriptShotsPerClip` 兜成脚本默认 3 镜。反推节点的 `reverseVideoTarget.shotsPerClip` 与
@@ -2410,6 +2425,7 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS: readonly number[] = [
 export function normalizeScriptShotsPerClip(value: unknown): number {
     const shots = Number(value);
     const allowed = [
+        SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL,
         SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF,
         SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR,
         SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT,
@@ -2419,11 +2435,13 @@ export function normalizeScriptShotsPerClip(value: unknown): number {
 }
 
 /**
- * 读脚本节点「每几镜合一个视频」的**原始档位**（含关闭哨兵 `1`，铺链路别直接用它）。
+ * 读脚本节点「每几镜合一个视频」的**原始档位**（含关闭哨兵 `1`、全镜哨兵 `-1`，铺链路别直接用它）。
  *
  * 没写过 = 默认 3 镜（单独新建脚本生成器）；显式关闭 = `1`（铺链路走
  * `resolveScriptPipelineMergeEvery` 交回视频分段档位；UI 用它点亮「关闭」态）。
  * 反推创建出来的脚本必须在建节点时写死反推侧档位，不能依赖这里的 3 镜兜底。
+ *
+ * ⚠️ `-1`（全镜）是 truthy，不能写成 `normalize(...) || DEFAULT` 之外再二次兜底成正数。
  */
 export function readScriptShotsPerClip(metadata: { scriptShotsPerClip?: unknown } | null | undefined): number {
     return normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip) || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
@@ -2439,10 +2457,16 @@ export function isScriptShotsPerClipOff(metadata: { scriptShotsPerClip?: unknown
     return normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip) === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF;
 }
 
+/** 是否选了「全镜合一个视频」（哨兵 `-1`）。 */
+export function isScriptShotsPerClipAll(metadata: { scriptShotsPerClip?: unknown } | null | undefined): boolean {
+    return normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip) === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL;
+}
+
 /**
  * 铺链路时真正用的 `mergeEvery`（0 = 交给「视频分段」档位）。
  *
- * 优先级：**第八套 `mashu` 的 1** > 开关的 2 / 3 / 4 > 开关显式关闭（哨兵 1）时交回调用方写死的 N > 默认 3。
+ * 优先级：**第八套 `mashu` 的 1** > 全镜合一个（`-1` → `SCRIPT_PIPELINE_MERGE_ALL`）>
+ * 开关的 2 / 3 / 4 > 开关显式关闭（哨兵 1）时交回调用方写死的 N > 默认 3。
  *
  * 🔴 第八套必须单独先判（用户 2026-11-11 第 02 条：「第八套因为是每个镜头直出的 15 秒，
  * 铺链路的时候直接一镜一视频，只针对第八套，其他方案仍按每 N 镜合」）：
@@ -2457,8 +2481,17 @@ export function resolveScriptPipelineMergeEvery(
 ): number {
     if (metadata?.scriptScheme === "mashu") return 1;
     const explicit = normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip);
+    // 全镜合一个 → 远大于镜数的 mergeEvery，切片自然得到一段。
+    if (explicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL) return SCRIPT_PIPELINE_MERGE_ALL;
     // 显式关闭（哨兵 1）→ 不强制切片：交回调用方写死的值（「一键铺视频链路」传 4）或「视频分段」档位。
-    if (explicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF) return Math.max(0, Math.round(Number(requested) || 0));
+    if (explicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF) {
+        const requestedShots = Math.max(0, Math.round(Number(requested) || 0));
+        // 调用方也可能直接传「全镜」哨兵 / MERGE_ALL（例如按钮把 ALL 当 mergeEvery 传进来）。
+        if (requestedShots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL || requestedShots >= SCRIPT_PIPELINE_MERGE_ALL) {
+            return SCRIPT_PIPELINE_MERGE_ALL;
+        }
+        return requestedShots;
+    }
     // 其余（含「没写过」）都是「每 N 镜」开启：脚本默认 3。
     return explicit || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
 }
