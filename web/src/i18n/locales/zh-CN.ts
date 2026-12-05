@@ -1151,10 +1151,11 @@ export default {
             scheme04FormatPromptConfirmHint: "已勾选「转格式04提示词」：各段视频提示词会直接按方案04排版写入（不调用模型转换）。",
             abShotFormatPrompt: "AB镜格式",
             abShotFormatPromptOnHint:
-                "当前：铺视频链路时按 AB 镜六段式写入（subject_definitions / summary / retention_analysis / detailed_description 等，含 <Picture N>，不调用模型）。点一下关闭。",
-            abShotFormatPromptOffHint: "当前：未启用 AB 镜格式。点一下开启后，铺视频链路会按 AB 镜六段式写入提示词（优先于转格式04）。",
+                "当前：铺视频链路按 AB 镜六段式写入（subject_definitions / summary / retention_analysis / detailed_description 等，含 <Picture N>）。人物台词写入 detailed_description，并包在 <d>[Chinese] … </d> 里（如：第0.50秒游僧说：<d>[Chinese] 你快要好起来了，才刷到我。</d>），口型同步；不调用模型。点一下关闭。",
+            abShotFormatPromptOffHint:
+                "当前：未启用 AB 镜格式。点一下开启后，铺视频链路按 AB 镜六段式写入；台词会包进 <d>[Chinese] … </d>（优先于转格式04）。",
             abShotFormatPromptConfirmHint:
-                "已勾选「AB镜格式」：各段视频提示词会直接按 AB 镜六段式写入（含 <Picture N> 主体定义，不调用模型转换）。",
+                "已勾选「AB镜格式」：各段视频提示词按 AB 镜六段式写入（含 <Picture N>）；人物说的话放在 <d>[Chinese] … </d> 里，不调用模型转换。",
             includeBlockingPrompt: "人物站位",
             includeBlockingPromptOnHint: "当前（默认）：铺视频链路会把人物站位描述写入提示词。点一下关闭。",
             includeBlockingPromptOffHint: "当前：铺视频链路不写入人物站位描述。点一下开启。",

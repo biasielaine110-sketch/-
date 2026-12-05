@@ -806,18 +806,20 @@ export function CanvasChatContent({
 
     return (
         <div
-            className={`canvas-chat-shell flex h-full w-full flex-col overflow-hidden text-[20px] ${docked ? "cursor-auto pt-2" : "cursor-move pt-16"}`}
+            className={`canvas-chat-shell flex h-full w-full flex-col overflow-hidden text-[20px] ${docked ? "cursor-auto pt-1" : "cursor-move pt-16"}`}
             style={{ color: theme.node.text }}
             title={onToggleDock ? (docked ? t("canvas.chat.dockHint") : t("canvas.chat.doubleClickDock")) : undefined}
             onDoubleClick={handleBlankDoubleClick}
         >
-            <div className={`z-20 flex flex-col gap-1.5 px-2 ${docked ? "relative shrink-0" : "absolute inset-x-2 top-2"}`}>
+            <div className={`z-20 flex flex-col gap-1 px-2 ${docked ? "relative shrink-0 pb-1" : "absolute inset-x-2 top-2"}`}>
                 <div className="flex items-center gap-2">
-                    <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[20px] font-medium opacity-80" style={{ background: withAlpha(theme.toolbar.panel, 0.87), borderColor: theme.node.stroke }}>
-                        <MessageSquareText className="size-4" />
-                        {t("canvas.chat.title")}
-                        {docked ? <span className="text-[14px] font-normal opacity-55">· {t("canvas.chat.dockHint")}</span> : null}
-                    </div>
+                    {/* 吸附态顶栏已有标题，这里只留模型选择，避免再占一整行空白。 */}
+                    {!docked ? (
+                        <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[20px] font-medium opacity-80" style={{ background: withAlpha(theme.toolbar.panel, 0.87), borderColor: theme.node.stroke }}>
+                            <MessageSquareText className="size-4" />
+                            {t("canvas.chat.title")}
+                        </div>
+                    ) : null}
                     {textEnabled ? (
                         <div className="min-w-0 flex-1 cursor-auto" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                             <ModelPicker

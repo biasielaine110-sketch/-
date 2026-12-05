@@ -179,7 +179,11 @@ function buildAbShotOpeningStatic(
     const fromRow = storyScriptCellText(first.row?.blocking).trim();
     const opening = blocking || fromRow || firstLineOf(first.videoPrompt) || "开场人物与场景按参考图就位。";
     const castLine =
-        characterCount <= 0 ? "全片人物以参考图为准。" : characterCount === 1 ? "全片仅此一人。" : `全片仅此${characterCount}人。`;
+        characterCount <= 0
+            ? "全片人物以参考图为准。"
+            : characterCount === 1
+              ? "全片仅此一人，严禁第三人物或重复人物。"
+              : `全片仅此${characterCount}人，严禁第三人物或重复人物。`;
     return `开场静态：${trimSentence(opening)}\n${castLine}`;
 }
 
@@ -262,28 +266,70 @@ function buildAbShotShotBody(
     return trimSentence(prose);
 }
 
+/**
+ * 说话人约束：人物台词必须落在 `<d>[Chinese] … </d>` 内（口型同步用）。
+ * 例：第0.50秒游僧说：<d>[Chinese] 你快要好起来了，才刷到我。</d>
+ */
 function formatAbShotDialogue(row: StoryScriptRow | undefined, startSeconds: number): string {
     const raw = storyScriptCellText(row?.dialogue).trim();
     if (!raw || raw === "无") return "";
-    // 已是 H3 `<d>` 或带说话人的多行对白：原样挂上时间提示。
-    if (/<d>|says:|对白/.test(raw) || raw.includes("\n")) {
-        return `对白（约 ${formatAbShotClock(startSeconds)} 起）：${raw.replace(/\n+/g, " ")}`;
-    }
-    return `对白：${trimSentence(raw)}`;
+    const clock = formatAbShotClock(startSeconds);
+    const wrapped = wrapAbShotDialogueLines(raw);
+    if (!wrapped) return "";
+    return `第${clock}秒起 ${wrapped}`;
+}
+
+/** 把对白行规范成「(说话人)说：<d>[Chinese] 台词</d>」；已有 `<d>` 的保留。 */
+function wrapAbShotDialogueLines(raw: string): string {
+    const lines = String(raw || "")
+        .split(/\n+/)
+        .map((line) => line.trim())
+        .filter((line) => line && line !== "无");
+    if (!lines.length) return "";
+    return lines
+        .map((line) => {
+            if (/<d\b/i.test(line)) return line.replace(/\s+/g, " ").trim();
+            // 「游僧：台词」/「游僧说：台词」/「游僧 says: 台词」
+            const spoken = line.match(/^(.+?)\s*(?:说|says)\s*[：:]\s*(.+)$/i) || line.match(/^([^：:]{1,24})\s*[：:]\s*(.+)$/);
+            if (spoken) {
+                const speaker = spoken[1].replace(/^对白\s*/u, "").trim();
+                const speech = stripAbShotDialogueWrappers(spoken[2]);
+                if (!speech) return "";
+                if (speaker && !/^(对白|dialogue)$/i.test(speaker)) {
+                    return `${speaker}说：<d>[Chinese] ${speech}</d>`;
+                }
+                return `<d>[Chinese] ${speech}</d>`;
+            }
+            const speech = stripAbShotDialogueWrappers(line);
+            return speech ? `<d>[Chinese] ${speech}</d>` : "";
+        })
+        .filter(Boolean)
+        .join(" ");
+}
+
+function stripAbShotDialogueWrappers(value: string): string {
+    // 只剥外壳标签 / 引号，保留台词末尾标点（口型同步需要完整句子）。
+    return String(value || "")
+        .replace(/<\/?d\b[^>]*>/gi, "")
+        .replace(/\[Chinese\]/gi, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/^[「『“"']+|[」』”"']+$/g, "")
+        .trim();
 }
 
 function buildAbShotCompliance(characterCount: number): string {
     const cast =
         characterCount > 0
             ? characterCount === 1
-                ? "仅一个人物，全景中禁止出现额外人物或重复身影。"
-                : `仅${characterCount}个人物，后拉航拍全景中禁止出现额外人物或重复身影。`
-            : "全景中禁止出现未定义的额外人物或重复身影。";
+                ? "仅一个人物，禁止出现额外人物或重复身影。"
+                : `仅${characterCount}个人物，禁止出现额外人物或重复身影。`
+            : "禁止出现未定义的额外人物或重复身影。";
     return [
         "【禁止项】",
-        "文字/UI/水印/Logo/角标/可读文字/字幕",
+        "文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/帽子/僧帽/斗笠/头巾",
         "【强制声明】",
-        `无背景音乐，仅保留环境音与人声与音效；画面禁字幕、文字、水印、Logo；禁止可读文字（指画面字幕文字，不含人声台词）；${cast}`,
+        `无背景音乐，仅保留环境音与人声与音效；画面禁字幕、文字、水印、Logo；禁止可读文字（指画面字幕文字，不含人声台词）；${cast}人物说的话必须放在 <d>[Chinese] … </d> 里，口型与台词同步。`,
     ].join("\n");
 }
 

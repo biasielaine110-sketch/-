@@ -17,7 +17,7 @@ export function CanvasChatDock({ theme, title, children, onUndock }: Props) {
     const { t } = useTranslation();
     return (
         <aside
-            className="relative z-[70] flex h-full w-[40%] min-w-[320px] shrink-0 flex-col border-r pt-16 shadow-[8px_0_24px_rgba(0,0,0,0.12)]"
+            className="relative z-[70] flex h-full w-[40%] min-w-[320px] shrink-0 flex-col border-r pt-14 shadow-[8px_0_24px_rgba(0,0,0,0.12)]"
             style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text }}
             data-canvas-no-zoom
             data-canvas-chat-dock="true"
@@ -25,11 +25,11 @@ export function CanvasChatDock({ theme, title, children, onUndock }: Props) {
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3" style={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.96) }}>
-                <div className="min-w-0 truncate text-[18px] font-semibold">{title || t("canvas.chat.title")}</div>
+            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b px-2.5" style={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.96) }}>
+                <div className="min-w-0 truncate text-[15px] font-semibold opacity-90">{title || t("canvas.chat.title")}</div>
                 <button
                     type="button"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[14px] font-medium opacity-85 transition hover:opacity-100"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[12px] font-medium opacity-85 transition hover:opacity-100"
                     style={{ borderColor: theme.node.stroke, background: theme.node.fill }}
                     title={t("canvas.chat.undockHint")}
                     aria-label={t("canvas.chat.undock")}

@@ -1145,10 +1145,11 @@ export default {
             scheme04FormatPromptConfirmHint: "“Scheme 04 prompts” is on: each video prompt will be written in Scheme 04 layout directly (no model conversion).",
             abShotFormatPrompt: "AB-shot format",
             abShotFormatPromptOnHint:
-                "On: video-chain prompts use AB-shot six-section layout (subject_definitions / summary / retention_analysis / detailed_description, with <Picture N>; no model conversion). Click to turn off.",
-            abShotFormatPromptOffHint: "Off: AB-shot format is disabled. Click to write video-chain prompts in AB-shot six-section layout (takes priority over Scheme 04).",
+                "On: video-chain prompts use AB-shot six-section layout (subject_definitions / summary / retention_analysis / detailed_description, with <Picture N>). Spoken lines go into detailed_description wrapped as <d>[Chinese] … </d> (e.g. 第0.50秒游僧说：<d>[Chinese] 你快要好起来了，才刷到我。</d>) for lip sync; no model conversion. Click to turn off.",
+            abShotFormatPromptOffHint:
+                "Off: AB-shot format is disabled. Click to write video-chain prompts in AB-shot six-section layout with dialogue wrapped in <d>[Chinese] … </d> (takes priority over Scheme 04).",
             abShotFormatPromptConfirmHint:
-                "“AB-shot format” is on: each video prompt will be written in AB-shot six-section layout directly (with <Picture N> subject definitions; no model conversion).",
+                "“AB-shot format” is on: each video prompt uses AB-shot six-section layout (with <Picture N>); spoken lines are wrapped in <d>[Chinese] … </d>; no model conversion.",
             includeBlockingPrompt: "Blocking",
             includeBlockingPromptOnHint: "On (default): character blocking/staging text is written into video-chain prompts. Click to turn off.",
             includeBlockingPromptOffHint: "Off: video-chain prompts omit character blocking/staging text. Click to turn on.",
