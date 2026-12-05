@@ -145,12 +145,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
             onContentChange?.(node.id, value);
             return;
         }
-        // 有成片的图片：只改创作框。视频 / 空白图必须 prompt + composerContent 双写，
-        // 否则点确认只改了 prompt，面板重挂时又会用旧 composerContent 盖回去。
-        if (isEditingExistingContent) {
-            onConfigChange(node.id, { composerContent: value });
-            return;
-        }
+        // 生图 / 视频（含对话铺出的节点）：prompt 与 composerContent 始终双写。
+        // 以前有成片时只改 composer，确认后重挂又会和 prompt 打架，改稿像被锁回初稿。
         onConfigChange(node.id, { prompt: value, composerContent: value });
     };
 
