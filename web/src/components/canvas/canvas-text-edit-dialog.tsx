@@ -149,49 +149,69 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     // 这里只是订阅流式正文，让「弹窗还开着」的那段时间能看到文字在长。
     const [optimizeModel, setOptimizeModel] = useState("");
     const queue = useSyncExternalStore(subscribeH3OptimizeQueue, getH3OptimizeQueueState);
+    const findQueueItem = (id: string) => (id ? queue.items.find((item) => item.id === id) : undefined);
+    const isJobActive = (id: string, kind: typeof queue.currentKind) => {
+        if (!queue.running || !id || queue.currentKind !== kind) return false;
+        const item = findQueueItem(id);
+        if (item) return item.status === "running" || item.status === "pending";
+        // 兼容旧快照（还没 items 时）：回落到 currentId。
+        return queue.currentId === id;
+    };
     const canH3Optimize = Boolean(h3Optimize && h3Optimize.systemPrompt.trim() && !readOnly);
     const h3JobId = h3Optimize?.job.id || "";
-    /** kind 一起判：h3 与违规优化共用队列，只看 currentId 会让两个按钮同时变成「停止」。 */
-    const h3Running = queue.running && queue.currentKind !== "violation" && queue.currentId === h3JobId;
-    /** 队列正忙着转**别的**节点：同一时间只允许一个队列，这里先别让点（避免两批互相覆盖）。 */
+    /** kind 一起判：h3 与其它优化共用队列；并发时按 items 里本节点状态认。 */
+    const h3Running = isJobActive(h3JobId, "h3");
+    /** 队列正忙着转**别的**节点：同一时间只允许一个批次，这里先别让点（避免两批互相覆盖）。 */
     const h3BusyElsewhere = queue.running && !h3Running;
-    const h3Error = h3Running ? queue.currentError : "";
+    const h3Item = findQueueItem(h3JobId);
+    const h3Error = h3Running ? h3Item?.error || queue.currentError : "";
 
     // 「违规优化」：指令来自词库，模型不给选（恒跟 config.textModel）。
     const canViolationOptimize = Boolean(violationOptimize && violationOptimize.systemPrompt.trim() && !readOnly);
     const violationJobId = violationOptimize?.job.id || "";
-    const violationRunning = queue.running && queue.currentKind === "violation" && queue.currentId === violationJobId;
+    const violationRunning = isJobActive(violationJobId, "violation");
     const violationBusyElsewhere = queue.running && !violationRunning;
-    const violationError = violationRunning ? queue.currentError : "";
+    const violationItem = findQueueItem(violationJobId);
+    const violationError = violationRunning ? violationItem?.error || queue.currentError : "";
     const violationModel = String(violationOptimize?.config.textModel || violationOptimize?.config.model || "").trim();
 
     // 「编辑提示词」：用户填反馈 → 点执行。模型不给选（恒跟偏好里的文本模型）。
     const canPromptEdit = Boolean(promptEdit && !readOnly);
     const promptEditJobId = promptEdit?.job.id || "";
-    const promptEditRunning = queue.running && queue.currentKind === "edit" && queue.currentId === promptEditJobId;
+    const promptEditRunning = isJobActive(promptEditJobId, "edit");
     const promptEditBusyElsewhere = queue.running && !promptEditRunning;
-    const promptEditError = promptEditRunning ? queue.currentError : "";
+    const promptEditItem = findQueueItem(promptEditJobId);
+    const promptEditError = promptEditRunning ? promptEditItem?.error || queue.currentError : "";
     const [promptEditOpen, setPromptEditOpen] = useState(false);
     const [promptEditFeedback, setPromptEditFeedback] = useState("");
 
     // 「长安异闻录格式」：指令内置（14 章节模板），模型不给选（恒跟偏好里的文本模型）。
     const canChanganFormat = Boolean(changanFormat && !readOnly);
     const changanJobId = changanFormat?.job.id || "";
-    const changanRunning = queue.running && queue.currentKind === "changan" && queue.currentId === changanJobId;
+    const changanRunning = isJobActive(changanJobId, "changan");
     const changanBusyElsewhere = queue.running && !changanRunning;
-    const changanError = changanRunning ? queue.currentError : "";
+    const changanItem = findQueueItem(changanJobId);
+    const changanError = changanRunning ? changanItem?.error || queue.currentError : "";
     const changanModel = String(changanFormat?.config.textModel || changanFormat?.config.model || "").trim();
 
     // 「转为方案04格式」：内置多镜连拍模板，仅视频节点；模型恒跟偏好文本模型。
     const canScheme04Format = Boolean(scheme04Format && !readOnly);
     const scheme04JobId = scheme04Format?.job.id || "";
-    const scheme04Running = queue.running && queue.currentKind === "scheme04" && queue.currentId === scheme04JobId;
+    const scheme04Running = isJobActive(scheme04JobId, "scheme04");
     const scheme04BusyElsewhere = queue.running && !scheme04Running;
-    const scheme04Error = scheme04Running ? queue.currentError : "";
+    const scheme04Item = findQueueItem(scheme04JobId);
+    const scheme04Error = scheme04Running ? scheme04Item?.error || queue.currentError : "";
     const scheme04Model = String(scheme04Format?.config.textModel || scheme04Format?.config.model || "").trim();
 
     /** 任意一条优化正在转**这个**节点 —— 流式正文都要同步进编辑区。 */
     const anyRunningHere = h3Running || violationRunning || promptEditRunning || changanRunning || scheme04Running;
+    const streamingTextHere =
+        (h3Running && (h3Item?.text || queue.currentText)) ||
+        (violationRunning && (violationItem?.text || queue.currentText)) ||
+        (promptEditRunning && (promptEditItem?.text || queue.currentText)) ||
+        (changanRunning && (changanItem?.text || queue.currentText)) ||
+        (scheme04Running && (scheme04Item?.text || queue.currentText)) ||
+        "";
 
     draftRef.current = draft;
 
@@ -202,10 +222,10 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
 
     // 队列正在转这一条 → 流式正文同步进编辑区（关掉弹窗后改由 `applyOptimized` 写节点）。
     useEffect(() => {
-        if (!anyRunningHere || !queue.currentText) return;
-        draftRef.current = queue.currentText;
-        setDraft(queue.currentText);
-    }, [anyRunningHere, queue.currentText]);
+        if (!anyRunningHere || !streamingTextHere) return;
+        draftRef.current = streamingTextHere;
+        setDraft(streamingTextHere);
+    }, [anyRunningHere, streamingTextHere]);
 
     // 只在「打开瞬间」同步外部 value，避免打开后父级回写冲掉弹窗内粘贴内容。
     useEffect(() => {
