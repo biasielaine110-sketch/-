@@ -283,6 +283,7 @@ type ResponseInputMessage =
           thoughtSignature?: string;
           /** 思考模型多轮工具调用必须原样回传（DeepSeek / 硅基等）。挂在本轮第一条 function_call 上。 */
           reasoningContent?: string;
+          reasoningField?: "reasoning_content" | "reasoning_text";
           /** 本轮助手可见正文，与 tool_calls 一并回传。 */
           assistantContent?: string | null;
       }
@@ -303,6 +304,8 @@ type ToolResponseResult = {
     toolCalls: ResponseToolCall[];
     /** Chat Completions 思考链：带 tools 的后续请求必须回传。 */
     reasoningContent?: string;
+    /** 上游实际用的字段名；回传时优先写回同名，避免中转只认 reasoning_text。 */
+    reasoningField?: "reasoning_content" | "reasoning_text";
 };
 
 type ToolChoice = "auto" | "required" | { type: "function"; name: string };
@@ -4526,32 +4529,33 @@ export async function requestChatWithTools(
 
         /**
          * 思考模型（DeepSeek thinking / 部分中转）要求：请求里带 tools 时，
-         * 上一轮 assistant 的 reasoning_content 必须原样回传，否则 400：
-         * `reasoning_text` / `reasoning_content` in the thinking mode must be passed back。
-         * 本轮第一条 function_call 带上 content + reasoning；同批后续只带 call。
+         * 上一轮 assistant 的 reasoning 必须原样回传，否则 400。
+         * 同轮多个 tool_calls 必须合成**一条** assistant（先挂齐 function_call，再挂 tool 结果），
+         * 不能 call/tool 交错，否则第二条 assistant 会丢 reasoning。
          */
         const reasoningForRound = result.reasoningContent ?? "";
         const assistantContentForRound = result.content || null;
-        for (let callIndex = 0; callIndex < result.toolCalls.length; callIndex += 1) {
-            const call = result.toolCalls[callIndex];
+        const reasoningField = result.reasoningField;
+        turnMessages = [
+            ...turnMessages,
+            ...result.toolCalls.map((call, callIndex) => ({
+                type: "function_call" as const,
+                call_id: call.id,
+                name: call.function.name,
+                arguments: call.function.arguments || "{}",
+                ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
+                ...(callIndex === 0
+                    ? {
+                          reasoningContent: reasoningForRound,
+                          reasoningField,
+                          assistantContent: assistantContentForRound,
+                      }
+                    : {}),
+            })),
+        ];
+        for (const call of result.toolCalls) {
             executedTools.push(call.function.name);
             options.onToolStart?.(call.function.name, call.id);
-            turnMessages = [
-                ...turnMessages,
-                {
-                    type: "function_call",
-                    call_id: call.id,
-                    name: call.function.name,
-                    arguments: call.function.arguments || "{}",
-                    ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
-                    ...(callIndex === 0
-                        ? {
-                              reasoningContent: reasoningForRound,
-                              assistantContent: assistantContentForRound,
-                          }
-                        : {}),
-                },
-            ];
             let output = "";
             try {
                 const args = jsonObject(call.function.arguments || "{}");
@@ -4625,8 +4629,13 @@ async function requestChatTurn(
 
     const capabilityKey = chatCapabilityKey(config);
     const chatOnly = chatOnlyBaseUrls.has(capabilityKey);
-    // 带原生 video_url 的多模态消息优先走 Chat Completions（Responses 没有稳定 video 部件）。
-    const preferChatCompletions = chatOnly || isVolcengineArkBaseUrl(config.baseUrl) || messagesContainNativeVideo(messages);
+    /**
+     * 带 tools 时强制 Chat Completions：
+     * Responses 路径不保留 reasoning_content/reasoning_text，思考模型多轮工具会 400
+     *（「reasoning_text must be passed back」）。画布技能生图正好踩中这条。
+     */
+    const preferChatCompletions =
+        chatOnly || tools.length > 0 || isVolcengineArkBaseUrl(config.baseUrl) || messagesContainNativeVideo(messages);
     if (preferChatCompletions) {
         try {
             return await requestChatCompletionsTurn(config, messages, onDelta, options);
@@ -4730,13 +4739,27 @@ async function requestChatCompletionsTurn(
         const content = readContentText(message?.content);
         if (content) onDelta(content);
         const toolCalls = readChatCompletionToolCalls(message);
-        const reasoningContent = readChatCompletionReasoning(message);
+        const reasoning = readChatCompletionReasoning(message);
         // A 200 with neither text nor tool calls is an upstream hiccup, not "the model said nothing".
         // Log the raw payload so the next report of "没有返回内容" is diagnosable instead of a guess.
         if (!content && !toolCalls.length) {
             console.warn("[chat] empty completion from upstream", { model: config.model, payload });
         }
-        return { content, toolCalls, ...(reasoningContent !== undefined ? { reasoningContent } : {}) };
+        if (toolCalls.length && !reasoning?.text) {
+            console.warn("[chat] tool call missing reasoning field; will echo empty string", {
+                model: config.model,
+                messageKeys: message ? Object.keys(message) : [],
+            });
+        }
+        return {
+            content,
+            toolCalls,
+            ...(reasoning
+                ? { reasoningContent: reasoning.text, reasoningField: reasoning.field }
+                : toolCalls.length
+                  ? { reasoningContent: "", reasoningField: "reasoning_text" as const }
+                  : {}),
+        };
     }
 
     return requestStreamingChatCompletions(config, messages, onDelta, options);
@@ -4844,21 +4867,27 @@ function toChatCompletionMessages(messages: ResponseInputMessage[]) {
         if (!pendingCalls.length) return;
         const head = pendingCalls[0];
         /**
-         * DeepSeek thinking + tools：assistant 消息必须带回 reasoning_content（可为空串）。
-         * 部分中转写的是 reasoning_text，两个都带上兼容。
+         * DeepSeek / 部分中转 thinking + tools：assistant 必须带回思考字段（可为空串）。
+         * 错误文案里的 `reasoning_text` 说明这家中转认这个名字；同时带上 reasoning_content 兼容 DeepSeek 官方。
          */
         const reasoning = head.reasoningContent ?? "";
-        result.push({
+        const assistant: (typeof result)[number] = {
             role: "assistant",
             content: head.assistantContent !== undefined ? head.assistantContent : null,
-            reasoning_content: reasoning,
-            reasoning_text: reasoning,
             tool_calls: pendingCalls.map((call) => ({
                 id: call.call_id,
                 type: "function",
                 function: { name: call.name, arguments: call.arguments },
             })),
-        });
+        };
+        if (head.reasoningField === "reasoning_text") {
+            assistant.reasoning_text = reasoning;
+            assistant.reasoning_content = reasoning;
+        } else {
+            assistant.reasoning_content = reasoning;
+            assistant.reasoning_text = reasoning;
+        }
+        result.push(assistant);
         pendingCalls = [];
     };
 
@@ -4878,13 +4907,56 @@ function toChatCompletionMessages(messages: ResponseInputMessage[]) {
     return result;
 }
 
-/** 读取思考链：OpenAI/DeepSeek 用 reasoning_content，部分中转用 reasoning_text。 */
-function readChatCompletionReasoning(message: Record<string, unknown> | null): string | undefined {
+/** 读取思考链：兼容 reasoning_content / reasoning_text / 嵌套对象 / content 里的 thinking 块。 */
+function readChatCompletionReasoning(
+    message: Record<string, unknown> | null,
+): { text: string; field: "reasoning_content" | "reasoning_text" } | undefined {
     if (!message) return undefined;
-    for (const key of ["reasoning_content", "reasoning_text", "reasoning"] as const) {
-        const value = message[key];
-        if (typeof value === "string") return value;
+
+    const asField = (key: "reasoning_content" | "reasoning_text", value: unknown) => {
+        if (typeof value === "string") return { text: value, field: key };
+        return undefined;
+    };
+
+    const fromContent = asField("reasoning_content", message.reasoning_content);
+    if (fromContent) return fromContent;
+    const fromText = asField("reasoning_text", message.reasoning_text);
+    if (fromText) return fromText;
+
+    const nested = message.reasoning;
+    if (typeof nested === "string") return { text: nested, field: "reasoning_content" };
+    if (nested && typeof nested === "object") {
+        const record = nested as Record<string, unknown>;
+        for (const key of ["content", "text", "reasoning_content", "reasoning_text"] as const) {
+            if (typeof record[key] === "string") return { text: record[key] as string, field: "reasoning_content" };
+        }
     }
+
+    // 部分中转把思考塞进 content 数组：[{type:"thinking",thinking:"..."}] / [{type:"reasoning",text:"..."}]
+    if (Array.isArray(message.content)) {
+        const parts: string[] = [];
+        for (const part of message.content) {
+            if (!part || typeof part !== "object") continue;
+            const record = part as Record<string, unknown>;
+            const type = String(record.type || "");
+            if (type === "thinking" || type === "reasoning" || type === "reasoning_text") {
+                const text =
+                    (typeof record.thinking === "string" && record.thinking) ||
+                    (typeof record.text === "string" && record.text) ||
+                    (typeof record.reasoning_content === "string" && record.reasoning_content) ||
+                    (typeof record.reasoning_text === "string" && record.reasoning_text) ||
+                    "";
+                if (text) parts.push(text);
+            }
+        }
+        if (parts.length) return { text: parts.join("\n"), field: "reasoning_text" };
+    }
+
+    for (const key of ["thinking", "thought", "reasoning_details"] as const) {
+        const value = message[key];
+        if (typeof value === "string") return { text: value, field: "reasoning_text" };
+    }
+
     return undefined;
 }
 
