@@ -118,9 +118,6 @@ type CanvasNodeProps = {
     onChatAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteChatMessage?: (nodeId: string, messageId: string) => void;
     onInsertChatImage?: (image: import("@/types/canvas").CanvasAssistantImage) => void;
-    onReviseChatMedia?: (nodeId: string, image: import("@/types/canvas").CanvasAssistantImage) => void;
-    onFocusGeneratedNode?: (nodeId: string) => void;
-    onClearChatComposeHint?: (nodeId: string) => void;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
     onEditText?: (node: CanvasNodeData) => void;
@@ -162,9 +159,6 @@ type NodeContentRendererProps = {
     onChatAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteChatMessage?: (nodeId: string, messageId: string) => void;
     onInsertChatImage?: (image: import("@/types/canvas").CanvasAssistantImage) => void;
-    onReviseChatMedia?: (nodeId: string, image: import("@/types/canvas").CanvasAssistantImage) => void;
-    onFocusGeneratedNode?: (nodeId: string) => void;
-    onClearChatComposeHint?: (nodeId: string) => void;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
     onEditText?: (node: CanvasNodeData) => void;
@@ -228,9 +222,6 @@ export const CanvasNode = React.memo(function CanvasNode({
     onChatAgentChange,
     onDeleteChatMessage,
     onInsertChatImage,
-    onReviseChatMedia,
-    onFocusGeneratedNode,
-    onClearChatComposeHint,
     onFontSizeChange,
     onReorderLinkedMedia,
     onEditText,
@@ -657,9 +648,6 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onChatAgentChange={onChatAgentChange}
                         onDeleteChatMessage={onDeleteChatMessage}
                         onInsertChatImage={onInsertChatImage}
-                        onReviseChatMedia={onReviseChatMedia}
-                        onFocusGeneratedNode={onFocusGeneratedNode}
-                        onClearChatComposeHint={onClearChatComposeHint}
                         onFontSizeChange={onFontSizeChange}
                         onReorderLinkedMedia={onReorderLinkedMedia}
                         onEditText={onEditText}
@@ -911,7 +899,7 @@ function AnnotateNodeContent({ node, theme, onAnnotate }: NodeContentRendererPro
     );
 }
 
-function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatModelChange, onChatImageModelChange, onChatModesChange, onChatImageUseAgentPromptChange, onChatSkillsChange, onChatAgentChange, onDeleteChatMessage, onInsertChatImage, onReviseChatMedia, onFocusGeneratedNode, onClearChatComposeHint, onFontSizeChange, onCancelGeneration, onReorderLinkedMedia }: NodeContentRendererProps) {
+function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatModelChange, onChatImageModelChange, onChatModesChange, onChatImageUseAgentPromptChange, onChatSkillsChange, onChatAgentChange, onDeleteChatMessage, onInsertChatImage, onFontSizeChange, onCancelGeneration, onReorderLinkedMedia }: NodeContentRendererProps) {
     // Exclude this chat node itself: its resource text is the latest reply and must not fill the composer.
     const upstreamReferences = mentionReferences.filter((reference) => reference.nodeId !== node.id);
     const connectedTexts = upstreamReferences.filter((reference) => reference.active && reference.kind === "text" && reference.text?.trim()).map((reference) => reference.text!.trim());
@@ -931,9 +919,6 @@ function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatMod
             onAgentChange={(nodeId, agentId) => onChatAgentChange?.(nodeId, agentId)}
             onDeleteMessage={onDeleteChatMessage}
             onInsertImage={onInsertChatImage}
-            onReviseMedia={onReviseChatMedia}
-            onFocusGeneratedNode={onFocusGeneratedNode}
-            onClearComposeHint={onClearChatComposeHint}
             onFontSizeChange={onFontSizeChange}
             onReorderLinkedMedia={onReorderLinkedMedia}
         />

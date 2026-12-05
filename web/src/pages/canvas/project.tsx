@@ -9390,48 +9390,6 @@ function AtelierCanvasPage() {
         [stopGenerationForNode],
     );
     const handleInsertChatImage = useCallback((image: CanvasAssistantImage) => void insertAssistantImage(image), [insertAssistantImage]);
-
-    const handleClearChatComposeHint = useCallback((chatNodeId: string) => {
-        setNodes((prev) => prev.map((node) => (node.id === chatNodeId && node.metadata?.chatComposeHint ? { ...node, metadata: { ...node.metadata, chatComposeHint: undefined } } : node)));
-    }, []);
-
-    const handleFocusGeneratedNode = useCallback((targetNodeId: string) => {
-        const target = nodesRef.current.find((node) => node.id === targetNodeId);
-        if (!target) return;
-        setSelectedNodeIds(new Set([targetNodeId]));
-        setSelectedConnectionId(null);
-        setDialogNodeId(targetNodeId);
-    }, []);
-
-    const handleReviseChatMedia = useCallback(
-        (chatNodeId: string, image: CanvasAssistantImage) => {
-            const sourceId = String(image.sourceNodeId || "").trim();
-            if (sourceId) {
-                const pairs = resolveConnectionPairs(sourceId, chatNodeId, nodesRef.current, "source");
-                if (pairs.length) {
-                    const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
-                    const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
-                    if (additions.length) {
-                        connectionsRef.current = [...connectionsRef.current, ...additions];
-                        setConnections(connectionsRef.current);
-                    }
-                }
-            }
-            const chatNode = nodesRef.current.find((node) => node.id === chatNodeId);
-            const refs = chatNode ? buildNodeMentionReferences(chatNode, nodesRef.current, connectionsRef.current) : [];
-            const matched = sourceId ? refs.find((reference) => reference.nodeId === sourceId) : undefined;
-            const hint = matched?.label ? t("canvas.chat.reviseMediaHintWithRef", { label: matched.label }) : t("canvas.chat.reviseMediaHint");
-            setNodes((prev) => {
-                const next = prev.map((node) => (node.id === chatNodeId ? { ...node, metadata: { ...node.metadata, chatComposeHint: hint } } : node));
-                nodesRef.current = next;
-                return next;
-            });
-            setSelectedNodeIds(new Set([chatNodeId]));
-            setSelectedConnectionId(null);
-            setDialogNodeId(chatNodeId);
-        },
-        [t],
-    );
     const handleEditText = useCallback((node: CanvasNodeData) => setTextEditNodeId(node.id), []);
     const handleAnnotate = useCallback(
         (node: CanvasNodeData) => {
@@ -15103,9 +15061,6 @@ function AtelierCanvasPage() {
                             onChatAgentChange={handleChatAgentChange}
                             onDeleteChatMessage={handleDeleteChatMessage}
                             onInsertChatImage={handleInsertChatImage}
-                            onReviseChatMedia={handleReviseChatMedia}
-                            onFocusGeneratedNode={handleFocusGeneratedNode}
-                            onClearChatComposeHint={handleClearChatComposeHint}
                             onFontSizeChange={handleFontSizeChange}
                             onReorderLinkedMedia={handleReorderLinkedMedia}
                             onEditText={handleEditText}

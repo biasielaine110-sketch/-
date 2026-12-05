@@ -47,7 +47,7 @@ export type ChatSkillGenerateResult = {
     hasMedia?: boolean;
     mediaUrl?: string;
     thumbnailUrl?: string;
-    /** 成片是否已嵌进当前助手气泡，供模型向用户说明「可在对话里点图继续改」。 */
+    /** 成片是否已嵌进当前助手气泡，便于用户看着图用文字提修改意见。 */
     embeddedInChat?: boolean;
     error?: string;
     promptPreview?: string;
@@ -170,7 +170,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "update_node_prompt",
                     description:
-                        "Write text into a canvas node's prompt/input box (video, image, audio, config composer) or text-node body. Use when the user asks to put a prompt into a node. Prefer connected video/image nodes from get_chat_connections when the target is ambiguous.",
+                        "Write text into a canvas node's prompt/input box (video, image, audio, config composer) or text-node body. When the user describes how to change a generated image/video, rewrite the full prompt here on that node_id, then call generate_node. Prefer the node_id from the previous generate_node / create_* result when ambiguous.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -227,7 +227,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_image_node",
                     description:
-                        "Create a blank image node on the canvas with a prompt (ready for generation). Optionally wire reference image nodes into it. After creating, call generate_node to actually generate; then read_node / talk with the user, update_node_prompt, and generate_node again to iterate.",
+                        "Create a blank image node on the canvas with a prompt (ready for generation). Optionally wire reference image nodes into it. After creating, call generate_node; when the user later describes changes in chat text, update_node_prompt on this node_id then generate_node again.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -255,7 +255,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_node",
                     description:
-                        "Create a blank video node on the canvas with a prompt (ready for generation). Optionally wire reference image/audio nodes into it. After creating, call generate_node to generate; then iterate with update_node_prompt + generate_node.",
+                        "Create a blank video node on the canvas with a prompt (ready for generation). Optionally wire reference image/audio nodes into it. After creating, call generate_node; when the user describes changes in chat text, update_node_prompt on this node_id then generate_node again.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -285,7 +285,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "generate_node",
                     description:
-                        "Trigger generation on an existing image or video canvas node and wait until this round finishes (success or error). Returns status and whether media appeared. Use after create_image_node / create_video_node or update_node_prompt so the chat can report results and then revise.",
+                        "Trigger generation on an existing image or video canvas node and wait until this round finishes (success or error). Finished media is embedded in the assistant chat bubble. After the user gives text feedback, call update_node_prompt then generate_node again on the same node_id.",
                     parameters: {
                         type: "object",
                         properties: {
