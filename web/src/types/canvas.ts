@@ -426,6 +426,17 @@ export type CanvasNodeMetadata = {
      */
     scriptScheme04FormatPrompt?: boolean;
     /**
+     * 脚本生成器 / **反推视频节点**：铺视频链路时是否按 **AB 镜六段式**写入视频提示词（**默认关**）。
+     *
+     * - 显式 `true`：`handleBuildScriptPipeline` 用 `buildAbShotPipelineVideoPrompt` 直接写出
+     *   `subject_definitions` / `summary` / `retention_analysis` / `detailed_description` /
+     *   `overall_soundscape` / `non_diegetic_music`（含 `<Picture N>`），**优先于**方案04排版；
+     * - 缺省 / `false`：不启用 AB 镜格式。
+     *
+     * 反推节点上改这个开关会同步到它关联出的脚本生成器；02 / 03 / 04 建脚本时也会把生效值写进去。
+     */
+    scriptAbShotFormatPrompt?: boolean;
+    /**
      * 脚本生成器 / **反推视频节点**：铺视频链路时是否把**人物站位描述**写入视频提示词（**默认开**）。
      *
      * - 缺省 / `true`：合并段块尾 `人物站位，` / 单镜顶栏【人物站位】写入；

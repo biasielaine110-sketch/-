@@ -1143,6 +1143,12 @@ export default {
             scheme04FormatPromptOnHint: "On: video-chain prompts are assembled directly in Scheme 04 multi-shot layout (no model conversion). Click to turn off.",
             scheme04FormatPromptOffHint: "Off: video-chain prompts use the original scheme layout. Click to enable Scheme 04 layout.",
             scheme04FormatPromptConfirmHint: "“Scheme 04 prompts” is on: each video prompt will be written in Scheme 04 layout directly (no model conversion).",
+            abShotFormatPrompt: "AB-shot format",
+            abShotFormatPromptOnHint:
+                "On: video-chain prompts use AB-shot six-section layout (subject_definitions / summary / retention_analysis / detailed_description, with <Picture N>; no model conversion). Click to turn off.",
+            abShotFormatPromptOffHint: "Off: AB-shot format is disabled. Click to write video-chain prompts in AB-shot six-section layout (takes priority over Scheme 04).",
+            abShotFormatPromptConfirmHint:
+                "“AB-shot format” is on: each video prompt will be written in AB-shot six-section layout directly (with <Picture N> subject definitions; no model conversion).",
             includeBlockingPrompt: "Blocking",
             includeBlockingPromptOnHint: "On (default): character blocking/staging text is written into video-chain prompts. Click to turn off.",
             includeBlockingPromptOffHint: "Off: video-chain prompts omit character blocking/staging text. Click to turn on.",

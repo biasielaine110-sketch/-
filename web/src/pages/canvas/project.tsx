@@ -203,6 +203,7 @@ import { buildNodeMentionReferences, resolveCanvasReferenceImages, type CanvasRe
 import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
 import { findChatCanvasLayoutSlot, resolveChatCanvasPlacement } from "@/lib/canvas/canvas-chat-layout";
 import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
+import { buildAbShotPipelineVideoPrompt } from "@/lib/canvas/ab-shot-prompt-format";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
 import { collectH3OptimizeTargets, collectScheme04FormatTargets, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
@@ -5097,7 +5098,13 @@ function AtelierCanvasPage() {
      * 关联范围见 `collectReverseVideoLinkedScriptIds`（历次创建登记 + 最近一次产物 + 资产组 + 下游连线）。
      */
     const handleReverseScriptPromptFlagsChange = useCallback(
-        (reverseNodeId: string, patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt">) => {
+        (
+            reverseNodeId: string,
+            patch: Pick<
+                CanvasNodeMetadata,
+                "scriptScheme04FormatPrompt" | "scriptAbShotFormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt"
+            >,
+        ) => {
             const reverse = nodesRef.current.find((item) => item.id === reverseNodeId);
             if (!reverse || reverse.type !== CanvasNodeType.ReverseVideo) {
                 handleConfigNodeChange(reverseNodeId, patch);
@@ -12417,6 +12424,8 @@ function AtelierCanvasPage() {
             const assetMountStrict = resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict";
             /** 勾选「转格式04提示词」：直接按方案04排版写入（缺省开；显式 `false` 才关）。 */
             const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt !== false;
+            /** 勾选「AB镜格式」：按六段式写入（缺省关；显式 `true` 才开，优先于方案04）。 */
+            const abShotFormatPrompt = source.metadata?.scriptAbShotFormatPrompt === true;
             /** 勾选「人物站位」：提示词写入人物站位描述（缺省开；显式 `false` 才关）。 */
             const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
             /** 勾选「移除人物站位与构图」：去掉 `- **人物站位与构图：**` 行（缺省开 = 移除）。 */
@@ -12839,25 +12848,41 @@ function AtelierCanvasPage() {
                 // 站位原文随 `shots[].blocking` 进各镜自己的块（`buildMergedVideoNodePrompt`，块尾 `人物站位，`）；
                 // 只有单镜节点保留「【人物站位】」块（垫在镜头内容上面，老口径）。
                 // 勾选「转格式04提示词」时一律走方案04外层排版（含单镜），站位进各镜块，不再用顶栏【人物站位】。
+                // 勾选「AB镜格式」时走六段式（subject_definitions 含 `<Picture N>`），同样不用顶栏【人物站位】。
                 // 关掉「人物站位」时整段不写站位块（合并段 shots[].blocking 已空，单镜顶栏也跳过）。
                 const blockingBlock =
-                    !includeBlockingPrompt || merged || scheme04FormatPrompt
+                    !includeBlockingPrompt || merged || scheme04FormatPrompt || abShotFormatPrompt
                         ? ""
                         : withScriptSceneAssetLock(buildScriptBlockingPrompt([first.row.blocking_detail]), sceneLocks, characterNames);
-                const baseVideoPrompt = scheme04FormatPrompt
-                    ? buildScheme04PipelineVideoPrompt(sceneLockedShots, { omitBlockingComposition })
-                    : merged
-                      ? buildMergedVideoNodePrompt(sceneLockedShots)
-                      : buildVideoNodePrompt(sceneLockedShots[0].videoPrompt);
+                const baseVideoPrompt = abShotFormatPrompt
+                    ? buildAbShotPipelineVideoPrompt(
+                          sceneLockedShots,
+                          [...orderedGroupAssetIds, ...groupAudioList],
+                          nodesRef.current,
+                          assetNameOf,
+                          assetRoleOf,
+                          { omitBlockingComposition },
+                      )
+                    : scheme04FormatPrompt
+                      ? buildScheme04PipelineVideoPrompt(sceneLockedShots, { omitBlockingComposition })
+                      : merged
+                        ? buildMergedVideoNodePrompt(sceneLockedShots)
+                        : buildVideoNodePrompt(sceneLockedShots[0].videoPrompt);
                 // 正文内联角色锁定（用户 2026-11-25 第 01 条）：多镜头连续片段里每提到一个角色，
                 // 就在名字后面再标一次 `（锁定@图片N）`，编号与顶部资产锁定单元同一份（同一个收集器）。
                 // ⚠️ 必须排在这一步：`shots[].videoPrompt` 已经过 `withScriptVariantNamesInVideoPrompt`
                 // （裸名 → `男青年（便服）`），站位块也已拼好 —— 注入要覆盖镜头正文 + 人物站位两处，
                 // 而且要在资产锁定块垫到最上面之前做（否则会给锁定块里的角色名再套一层）。
-                const lockedVideoBody = withScriptCharacterAssetLocks(withScriptBlockingBlock(baseVideoPrompt, blockingBlock), characterLocks);
+                // AB 镜：主体已在 subject_definitions 用 `<Picture N>` 绑定，不再注入 `（锁定@图片N）` / 顶部【资产锁定】。
+                const lockedVideoBody = abShotFormatPrompt
+                    ? baseVideoPrompt
+                    : withScriptCharacterAssetLocks(withScriptBlockingBlock(baseVideoPrompt, blockingBlock), characterLocks);
                 // 合规后缀（用户 2026-11-11 第 02 条）必须**最后**拼：资产锁定块（带「【资产锁定】」标题，
                 // 用户 2026-11-23 晚间第 01 条）在最上、人物站位块其次、镜头内容其后、禁止项 / 强制声明收尾。
-                const boundVideoPrompt = withVideoComplianceSuffix(withVideoAssetLockBinding(lockedVideoBody, videoBinding));
+                // AB 镜正文已含【禁止项】【强制声明】；`withVideoComplianceSuffix` 幂等不会叠第二遍。
+                const boundVideoPrompt = abShotFormatPrompt
+                    ? withVideoComplianceSuffix(lockedVideoBody)
+                    : withVideoComplianceSuffix(withVideoAssetLockBinding(lockedVideoBody, videoBinding));
                 // 「移除人物站位与构图」：末道过滤，自由正文 / 合并模板里残留的标签行也一并去掉。
                 const videoPrompt = omitBlockingComposition ? stripDirectorBlockingCompositionLines(boundVideoPrompt) : boundVideoPrompt;
                 // 单镜模式：10/15 秒 = 锁定成片秒数（不抄表里旧值，否则「选了 10 秒铺出来还是 3 秒」）；
@@ -13192,7 +13217,10 @@ function AtelierCanvasPage() {
                         <div>{t(confirmBodyKey, { shots: shotCount, nodes: created.length, videos: videoCount, links: assetLinkCount, count: mergeEvery })}</div>
                         {mergeNode ? <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.pipelineMergeHint", { count: createdVideoNodes.length })}</div> : null}
                         {groupNode ? <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.pipelineVideoGroupHint", { count: createdVideoNodes.length })}</div> : null}
-                        {scheme04FormatPrompt && createdVideoNodes.length ? (
+                        {abShotFormatPrompt && createdVideoNodes.length ? (
+                            <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.abShotFormatPromptConfirmHint")}</div>
+                        ) : null}
+                        {scheme04FormatPrompt && !abShotFormatPrompt && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.scheme04FormatPromptConfirmHint")}</div>
                         ) : null}
                         {includeBlockingPrompt && createdVideoNodes.length ? (

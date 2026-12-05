@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Checkbox, Input, InputNumber, Modal, Select, Tag } from "antd";
-import { Ban, BookOpen, CircleAlert, Clapperboard, Cpu, FileText, Images, Layers, Link2, Loader2, MapPinned, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
+import { Ban, BookOpen, CircleAlert, Clapperboard, Cpu, FileText, Film, Images, Layers, Link2, Loader2, MapPinned, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -91,7 +91,13 @@ type CanvasReverseVideoNodeContentProps = {
      * 「转格式04提示词 / 人物站位」开关变更：写回本节点，并同步到关联出的脚本生成器。
      * 由 `project.tsx` 统一找关联脚本（历次创建登记 + 资产组 + 下游连线）。
      */
-    onScriptPromptFlagsChange?: (nodeId: string, patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt">) => void;
+    onScriptPromptFlagsChange?: (
+        nodeId: string,
+        patch: Pick<
+            CanvasNodeMetadata,
+            "scriptScheme04FormatPrompt" | "scriptAbShotFormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt"
+        >,
+    ) => void;
     /** 粘贴链接建一个视频节点，返回新节点 id */
     onCreateVideoFromUrl?: (videoUrl: string) => Promise<string>;
     /** 执行一条命令；report 用来把阶段文案打到窗口里 */
@@ -268,10 +274,16 @@ export function CanvasReverseVideoNodeContent({
      */
     const promptFlags = useMemo(() => readReverseVideoPromptFlags(node.metadata), [node.metadata]);
     const scheme04FormatPrompt = promptFlags.scheme04FormatPrompt;
+    const abShotFormatPrompt = promptFlags.abShotFormatPrompt;
     const includeBlockingPrompt = promptFlags.includeBlockingPrompt;
     const omitBlockingComposition = promptFlags.omitBlockingCompositionPrompt;
     const patchScriptPromptFlags = useCallback(
-        (patch: Pick<CanvasNodeMetadata, "scriptScheme04FormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt">) => {
+        (
+            patch: Pick<
+                CanvasNodeMetadata,
+                "scriptScheme04FormatPrompt" | "scriptAbShotFormatPrompt" | "scriptIncludeBlockingPrompt" | "scriptOmitBlockingCompositionPrompt"
+            >,
+        ) => {
             if (onScriptPromptFlagsChange) onScriptPromptFlagsChange(node.id, patch);
             else onConfigChange(node.id, patch);
         },
@@ -1003,6 +1015,31 @@ export function CanvasReverseVideoNodeContent({
                         >
                             <Clapperboard size={11} className="shrink-0" />
                             {t("canvas.scriptNode.scheme04FormatPrompt")}
+                        </button>
+                        <button
+                            type="button"
+                            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] transition"
+                            style={{
+                                borderColor: abShotFormatPrompt ? theme.toolbar.activeText : theme.node.stroke,
+                                color: abShotFormatPrompt ? theme.toolbar.activeText : theme.node.text,
+                                background: abShotFormatPrompt ? `${theme.toolbar.activeText}14` : "transparent",
+                                opacity: abShotFormatPrompt ? 1 : 0.7,
+                            }}
+                            aria-pressed={abShotFormatPrompt}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                patchScriptPromptFlags({ scriptAbShotFormatPrompt: !abShotFormatPrompt });
+                            }}
+                            title={
+                                abShotFormatPrompt
+                                    ? t("canvas.scriptNode.abShotFormatPromptOnHint") + " " + t("canvas.scriptNode.promptFlagsReverseSyncHint")
+                                    : t("canvas.scriptNode.abShotFormatPromptOffHint") + " " + t("canvas.scriptNode.promptFlagsReverseSyncHint")
+                            }
+                        >
+                            <Film size={11} className="shrink-0" />
+                            {t("canvas.scriptNode.abShotFormatPrompt")}
                         </button>
                         <button
                             type="button"
