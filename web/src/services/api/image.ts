@@ -275,7 +275,17 @@ type ResponseToolCall = {
 
 type ResponseInputMessage =
     | AiTextMessage
-    | { type: "function_call"; call_id: string; name: string; arguments: string; thoughtSignature?: string }
+    | {
+          type: "function_call";
+          call_id: string;
+          name: string;
+          arguments: string;
+          thoughtSignature?: string;
+          /** 思考模型多轮工具调用必须原样回传（DeepSeek / 硅基等）。挂在本轮第一条 function_call 上。 */
+          reasoningContent?: string;
+          /** 本轮助手可见正文，与 tool_calls 一并回传。 */
+          assistantContent?: string | null;
+      }
     | { role: "tool"; tool_call_id: string; content: string };
 
 type ResponseFunctionTool = {
@@ -291,6 +301,8 @@ type ResponseFunctionTool = {
 type ToolResponseResult = {
     content: string;
     toolCalls: ResponseToolCall[];
+    /** Chat Completions 思考链：带 tools 的后续请求必须回传。 */
+    reasoningContent?: string;
 };
 
 type ToolChoice = "auto" | "required" | { type: "function"; name: string };
@@ -4512,7 +4524,16 @@ export async function requestChatWithTools(
             return await reportAfterTools();
         }
 
-        for (const call of result.toolCalls) {
+        /**
+         * 思考模型（DeepSeek thinking / 部分中转）要求：请求里带 tools 时，
+         * 上一轮 assistant 的 reasoning_content 必须原样回传，否则 400：
+         * `reasoning_text` / `reasoning_content` in the thinking mode must be passed back。
+         * 本轮第一条 function_call 带上 content + reasoning；同批后续只带 call。
+         */
+        const reasoningForRound = result.reasoningContent ?? "";
+        const assistantContentForRound = result.content || null;
+        for (let callIndex = 0; callIndex < result.toolCalls.length; callIndex += 1) {
+            const call = result.toolCalls[callIndex];
             executedTools.push(call.function.name);
             options.onToolStart?.(call.function.name, call.id);
             turnMessages = [
@@ -4523,6 +4544,12 @@ export async function requestChatWithTools(
                     name: call.function.name,
                     arguments: call.function.arguments || "{}",
                     ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
+                    ...(callIndex === 0
+                        ? {
+                              reasoningContent: reasoningForRound,
+                              assistantContent: assistantContentForRound,
+                          }
+                        : {}),
                 },
             ];
             let output = "";
@@ -4703,12 +4730,13 @@ async function requestChatCompletionsTurn(
         const content = readContentText(message?.content);
         if (content) onDelta(content);
         const toolCalls = readChatCompletionToolCalls(message);
+        const reasoningContent = readChatCompletionReasoning(message);
         // A 200 with neither text nor tool calls is an upstream hiccup, not "the model said nothing".
         // Log the raw payload so the next report of "没有返回内容" is diagnosable instead of a guess.
         if (!content && !toolCalls.length) {
             console.warn("[chat] empty completion from upstream", { model: config.model, payload });
         }
-        return { content, toolCalls };
+        return { content, toolCalls, ...(reasoningContent !== undefined ? { reasoningContent } : {}) };
     }
 
     return requestStreamingChatCompletions(config, messages, onDelta, options);
@@ -4802,14 +4830,29 @@ async function requestStreamingChatCompletions(config: AiConfig, messages: Respo
 }
 
 function toChatCompletionMessages(messages: ResponseInputMessage[]) {
-    const result: Array<{ role: string; content: ResponseMessageContent | null; tool_call_id?: string; tool_calls?: unknown[] }> = [];
-    let pendingCalls: Array<{ type: "function_call"; call_id: string; name: string; arguments: string }> = [];
+    const result: Array<{
+        role: string;
+        content: ResponseMessageContent | null;
+        tool_call_id?: string;
+        tool_calls?: unknown[];
+        reasoning_content?: string;
+        reasoning_text?: string;
+    }> = [];
+    let pendingCalls: Array<Extract<ResponseInputMessage, { type: "function_call" }>> = [];
 
     const flushCalls = () => {
         if (!pendingCalls.length) return;
+        const head = pendingCalls[0];
+        /**
+         * DeepSeek thinking + tools：assistant 消息必须带回 reasoning_content（可为空串）。
+         * 部分中转写的是 reasoning_text，两个都带上兼容。
+         */
+        const reasoning = head.reasoningContent ?? "";
         result.push({
             role: "assistant",
-            content: null,
+            content: head.assistantContent !== undefined ? head.assistantContent : null,
+            reasoning_content: reasoning,
+            reasoning_text: reasoning,
             tool_calls: pendingCalls.map((call) => ({
                 id: call.call_id,
                 type: "function",
@@ -4833,6 +4876,16 @@ function toChatCompletionMessages(messages: ResponseInputMessage[]) {
     }
     flushCalls();
     return result;
+}
+
+/** 读取思考链：OpenAI/DeepSeek 用 reasoning_content，部分中转用 reasoning_text。 */
+function readChatCompletionReasoning(message: Record<string, unknown> | null): string | undefined {
+    if (!message) return undefined;
+    for (const key of ["reasoning_content", "reasoning_text", "reasoning"] as const) {
+        const value = message[key];
+        if (typeof value === "string") return value;
+    }
+    return undefined;
 }
 
 function readChatCompletionContent(payload: Record<string, unknown>) {
