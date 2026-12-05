@@ -8067,7 +8067,9 @@ function AtelierCanvasPage() {
                 const skillsHint = chatSkillsSystemHint(skillIds);
                 const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
-                const hasCanvasGenTools = skillTools.some((tool) => /^(create_image_nodes?|create_video_nodes?|generate_node)$/.test(tool.function.name));
+                const hasCanvasGenTools = skillTools.some((tool) =>
+                    /^(create_image_nodes?|create_video_nodes?|create_video_merge_node|generate_node)$/.test(tool.function.name),
+                );
                 const toolRoundBudget = Math.max(agent?.maxToolRounds ?? 6, hasCanvasGenTools ? 12 : 6);
                 /**
                  * 对话画布三列排布：
@@ -8269,6 +8271,87 @@ function AtelierCanvasPage() {
                                           }
                                           setConnections(connectionsRef.current);
                                           return created.id;
+                                      },
+                                      createVideoMergeNode: ({ title, videoNodeIds }) => {
+                                          const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                                          const relatedIds = new Set<string>([nodeId]);
+                                          for (const conn of connectionsRef.current) {
+                                              if (conn.fromNodeId === nodeId) relatedIds.add(conn.toNodeId);
+                                              if (conn.toNodeId === nodeId) relatedIds.add(conn.fromNodeId);
+                                          }
+                                          const isShotVideo = (node: (typeof nodesRef.current)[number]) =>
+                                              node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Mochiani;
+                                          const requested = (videoNodeIds || []).map((id) => String(id || "").trim()).filter(Boolean);
+                                          let clipSources = requested
+                                              .map((id) => nodesRef.current.find((item) => item.id === id))
+                                              .filter((item): item is NonNullable<typeof item> => Boolean(item && isShotVideo(item)));
+                                          if (!clipSources.length) {
+                                              clipSources = nodesRef.current
+                                                  .filter((item) => isShotVideo(item) && (relatedIds.has(item.id) || Number(item.metadata?.chatShotNo) > 0))
+                                                  .sort((left, right) => {
+                                                      const leftShot = Number(left.metadata?.chatShotNo) || 0;
+                                                      const rightShot = Number(right.metadata?.chatShotNo) || 0;
+                                                      if (leftShot !== rightShot) return leftShot - rightShot;
+                                                      if (left.position.y !== right.position.y) return left.position.y - right.position.y;
+                                                      return left.position.x - right.position.x;
+                                                  });
+                                          }
+                                          // 去重并保序
+                                          const seen = new Set<string>();
+                                          clipSources = clipSources.filter((item) => {
+                                              if (seen.has(item.id)) return false;
+                                              seen.add(item.id);
+                                              return true;
+                                          });
+                                          const mergeSpec = NODE_DEFAULT_SIZE[CanvasNodeType.VideoMerge];
+                                          const anchors = clipSources.length ? clipSources : [chat];
+                                          const rightmost = Math.max(...anchors.map((item) => item.position.x + item.width));
+                                          const top = Math.min(...anchors.map((item) => item.position.y));
+                                          const bottom = Math.max(...anchors.map((item) => item.position.y + item.height));
+                                          const clips = clipSources.map((item) => {
+                                              const fromNode = videoMergeClipFromNode(item);
+                                              if (fromNode) return fromNode;
+                                              return {
+                                                  nodeId: item.id,
+                                                  kind: "video" as const,
+                                                  title: item.title || item.id,
+                                                  durationSec: undefined,
+                                                  inSec: 0,
+                                                  outSec: Number(item.metadata?.seconds) || 5,
+                                                  autoDuration: true,
+                                              };
+                                          });
+                                          const created = {
+                                              ...createCanvasNode(
+                                                  CanvasNodeType.VideoMerge,
+                                                  {
+                                                      x: rightmost + CANVAS_FREE_SPACE_GAP,
+                                                      y: top + (bottom - top - mergeSpec.height) / 2,
+                                                  },
+                                                  {
+                                                      status: NODE_STATUS_IDLE,
+                                                      videoMergeClips: clips,
+                                                  },
+                                              ),
+                                              title: title || t("canvas.scriptNode.pipelineMergeTitle", { count: Math.max(1, clipSources.length) }),
+                                              width: mergeSpec.width,
+                                              height: mergeSpec.height,
+                                          };
+                                          nodesRef.current = [...nodesRef.current, created];
+                                          setNodes(nodesRef.current);
+                                          const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
+                                          const additions = clipSources
+                                              .map((item) => ({ id: nanoid(), fromNodeId: item.id, toNodeId: created.id }))
+                                              .filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`));
+                                          // 也把合并节点挂回对话，方便后续 @ / 关联。
+                                          if (!existing.has(`${created.id}->${nodeId}`)) {
+                                              additions.push({ id: nanoid(), fromNodeId: created.id, toNodeId: nodeId });
+                                          }
+                                          if (additions.length) {
+                                              connectionsRef.current = [...connectionsRef.current, ...additions];
+                                              setConnections(connectionsRef.current);
+                                          }
+                                          return { nodeId: created.id, clipNodeIds: clipSources.map((item) => item.id) };
                                       },
                                       generateNode: async ({ nodeId: targetId, mode, prompt }) => {
                                           const latest = nodesRef.current.find((item) => item.id === targetId);

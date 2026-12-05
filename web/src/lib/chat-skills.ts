@@ -91,6 +91,11 @@ export type ChatSkillCanvasContext = {
         referenceNodeIds?: string[];
     }) => string | null;
     /**
+     * 建「视频合并」节点，并把若干视频/MochiAni 节点按顺序写入时间线并连线。
+     * `videoNodeIds` 为空时由实现侧按本对话关联镜头自动收集。
+     */
+    createVideoMergeNode?: (input: { title?: string; videoNodeIds?: string[] }) => { nodeId: string; clipNodeIds: string[] } | null;
+    /**
      * 对图片/视频节点触发生成并**等到本轮结束**（成功或失败），再把结果摘要回对话。
      * 对话 ↔ 画布闭环的关键一步。
      */
@@ -368,6 +373,26 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                             },
                         },
                         required: ["prompt"],
+                        additionalProperties: false,
+                    },
+                },
+            },
+            {
+                type: "function",
+                function: {
+                    name: "create_video_merge_node",
+                    description:
+                        "Create a video-merge (timeline) node and feed shot videos into it. Use when the user asks to 创建视频合并 / merge these shots. Pass video_node_ids in timeline order when known; omit to auto-collect video nodes linked to this chat (by shot_no). Does NOT generate or re-encode — only creates the merge node and wires clips.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            video_node_ids: {
+                                type: "array",
+                                items: { type: "string" },
+                                description: "Video / MochiAni node ids to put on the timeline, in order. Omit to auto-pick chat-related shot videos.",
+                            },
+                            title: { type: "string", description: "Optional merge node title" },
+                        },
                         additionalProperties: false,
                     },
                 },
@@ -730,6 +755,8 @@ async function executeBuiltinTool(name: string, args: Record<string, unknown>, c
             return jsonResult(await createVideoNodes(context, args));
         case "create_video_node":
             return jsonResult(await createVideoNode(context, args));
+        case "create_video_merge_node":
+            return jsonResult(createVideoMergeNode(context, args));
         case "generate_node":
             return jsonResult(await generateNode(context, args));
         case "get_current_time":
@@ -1056,6 +1083,24 @@ async function createVideoNode(context: ChatSkillCanvasContext, args: Record<str
     if (!context.generateNode) return { ...base, generate: { ok: false, error: chatText("skillsGenerateUnavailable") } };
     const generated = await context.generateNode({ nodeId, mode: "video", prompt });
     return { ...base, generate: generated };
+}
+
+function createVideoMergeNode(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
+    if (!context.createVideoMergeNode) return { error: chatText("skillsWriteUnavailable") };
+    const rawIds = args.video_node_ids;
+    const videoNodeIds = Array.isArray(rawIds) ? rawIds.map((item) => String(item || "").trim()).filter(Boolean) : undefined;
+    const title = String(args.title ?? "").trim() || undefined;
+    const created = context.createVideoMergeNode({ title, videoNodeIds });
+    if (!created) return { error: chatText("skillsWriteUnavailable") };
+    context.selectNode?.(created.nodeId);
+    return {
+        ok: true,
+        node_id: created.nodeId,
+        type: CanvasNodeType.VideoMerge,
+        clip_count: created.clipNodeIds.length,
+        clip_node_ids: created.clipNodeIds,
+        next: "Video-merge node created; listed videos are on its timeline (connected). User can export / render from the merge node. Do not call generate_node on the merge node.",
+    };
 }
 
 async function generateNode(context: ChatSkillCanvasContext, args: Record<string, unknown>) {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { Bot, Check, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -504,6 +504,13 @@ export function CanvasChatContent({
                 { key: "image", label: t("canvas.chat.confirmGenerateImage"), hint: t("canvas.chat.confirmGenerateImageHint"), icon: ImageIcon },
                 { key: "organize15s", label: t("canvas.chat.organizeVideoPrompts15s"), hint: t("canvas.chat.organizeVideoPrompts15sHint"), icon: Pencil },
                 { key: "video", label: t("canvas.chat.confirmGenerateVideo"), hint: t("canvas.chat.confirmGenerateVideoHint"), icon: Video },
+                {
+                    key: "videoMerge",
+                    label: t("canvas.chat.createVideoMerge"),
+                    hint: t("canvas.chat.createVideoMergeHint"),
+                    text: t("canvas.chat.createVideoMergeMessage"),
+                    icon: Combine,
+                },
             ] as const,
         [t],
     );
@@ -1363,7 +1370,7 @@ export function CanvasChatContent({
                                 aria-label={item.label}
                                 onMouseDown={(event) => event.stopPropagation()}
                                 onPointerDown={(event) => event.stopPropagation()}
-                                onClick={() => submitQuickReply(item.label)}
+                                onClick={() => submitQuickReply("text" in item && item.text ? item.text : item.label)}
                             >
                                 <Icon className="size-3.5 shrink-0 opacity-70" />
                                 <span className="truncate">{item.label}</span>
