@@ -32,6 +32,18 @@ export function getDataUrlByteSize(dataUrl: string) {
     return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
+/**
+ * OpenAI / DeepSeek 等对 `image_url.url` 只认两种形态：
+ * `http(s)://...` 或带 `base64,` 的 `data:image/...`。
+ * `blob:` / 空串 / 缺 base64 的 data URI 都会 400：Unsupported image_url format。
+ */
+export function isApiSafeChatImageUrl(url: string | null | undefined) {
+    const value = String(url || "").trim();
+    if (!value) return false;
+    if (/^https?:\/\//i.test(value)) return true;
+    return /^data:image\/[a-z0-9.+-]+;base64,/i.test(value) && value.includes(",");
+}
+
 export function readFileAsDataUrl(file: File) {
     return new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -189,12 +201,15 @@ export async function compressBodyImagesForProxy<T>(body: T, options?: { totalBu
     if (!body || typeof body !== "object") return body;
 
     const totalBudget = options?.totalBudgetBytes ?? BODY_IMAGE_TRIGGER_BYTES;
-    const dataUrlFixes = new Map<string, string>();
+    // Candidates are collected separately from successful fixes.
+    // Never seed the fix map with "" — Map.get("") is truthy for `??` and would wipe
+    // image_url.url to empty, which DeepSeek/OpenAI reject as "Unsupported image_url format".
+    const dataUrlCandidates = new Set<string>();
     const inlineCandidates = new Map<string, string>();
 
     const visit = (value: unknown, threshold: number) => {
         if (typeof value === "string") {
-            if (value.startsWith("data:image/") && getDataUrlByteSize(value) > threshold) dataUrlFixes.set(value, "");
+            if (value.startsWith("data:image/") && getDataUrlByteSize(value) > threshold) dataUrlCandidates.add(value);
             return;
         }
         if (Array.isArray(value)) {
@@ -221,21 +236,24 @@ export async function compressBodyImagesForProxy<T>(body: T, options?: { totalBu
     }
 
     visit(body, BODY_IMAGE_COLLECT_THRESHOLD);
-    if (serializedSize > totalBudget && !dataUrlFixes.size && !inlineCandidates.size) {
+    if (serializedSize > totalBudget && !dataUrlCandidates.size && !inlineCandidates.size) {
         visit(body, BODY_IMAGE_COLLECT_THRESHOLD_SMALL);
     }
-    if (!dataUrlFixes.size && !inlineCandidates.size) return body;
+    if (!dataUrlCandidates.size && !inlineCandidates.size) return body;
     if (serializedSize <= totalBudget) return body;
 
-    const imageCount = dataUrlFixes.size + inlineCandidates.size;
+    const imageCount = dataUrlCandidates.size + inlineCandidates.size;
     const perImageMax = options?.perImageMaxBytes ?? Math.min(BODY_IMAGE_PER_IMAGE_CAP, Math.floor(BODY_IMAGE_PER_IMAGE_TOTAL / Math.max(1, imageCount)));
 
-    for (const [dataUrl] of dataUrlFixes) {
+    const dataUrlFixes = new Map<string, string>();
+    for (const dataUrl of dataUrlCandidates) {
         try {
             const compressed = await compressDataUrlForApi(dataUrl, { maxEdge: 1536, maxBytes: perImageMax });
-            if (compressed !== dataUrl && getDataUrlByteSize(compressed) < getDataUrlByteSize(dataUrl)) dataUrlFixes.set(dataUrl, compressed);
+            if (compressed.startsWith("data:image/") && compressed.includes("base64,") && getDataUrlByteSize(compressed) < getDataUrlByteSize(dataUrl)) {
+                dataUrlFixes.set(dataUrl, compressed);
+            }
         } catch {
-            // keep original on compression failure
+            // keep original on compression failure — never replace with empty
         }
     }
 
@@ -253,7 +271,10 @@ export async function compressBodyImagesForProxy<T>(body: T, options?: { totalBu
     if (!dataUrlFixes.size && !inlineFixes.size) return body;
 
     const replace = (value: unknown): unknown => {
-        if (typeof value === "string") return dataUrlFixes.get(value) ?? value;
+        if (typeof value === "string") {
+            const fixed = dataUrlFixes.get(value);
+            return fixed && fixed.startsWith("data:image/") ? fixed : value;
+        }
         if (Array.isArray(value)) return value.map(replace);
         if (value && typeof value === "object") {
             const record = value as Record<string, unknown>;

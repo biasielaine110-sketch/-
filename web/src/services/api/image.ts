@@ -9,7 +9,7 @@ import { isComfyH3SingleReferenceImageWorkflow, parseComfyApiWorkflow, runNative
 import { isKrea2MjStyleWorkflowId, isMinimaxH3FourViewWorkflowId, isMinimaxH3RefTopWorkflowId, isMinimaxH3SelfLiftWorkflowId, isMinimaxH3StoryWorkflowId, isMinimaxH3VibeShortWorkflowId, isMinimaxH3YzjinyuWorkflowId, pickRunningHubWorkflowId, pollRunningHubQuery, readRunningHubTask, runningHubOrigin, runRunningHubWorkflow } from "@/lib/runninghub-workflow";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
-import { compressBodyImagesForProxy, compressReferenceDataUrl, dataUrlToFile } from "@/lib/image-utils";
+import { compressBodyImagesForProxy, compressReferenceDataUrl, dataUrlToFile, isApiSafeChatImageUrl } from "@/lib/image-utils";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { isMioraQueueBaseUrl, mediaUrlToDataUrl, runMioraGeneration } from "@/lib/miora-queue";
 import { withModelQuotaGuard } from "@/lib/model-quota-lockout";
@@ -3110,10 +3110,42 @@ function toResponseInput(messages: ResponseInputMessage[]): ResponseInputItem[] 
     });
 }
 
+function isApiSafeChatVideoUrl(url: string | null | undefined) {
+    const value = String(url || "").trim();
+    if (!value) return false;
+    if (/^https?:\/\//i.test(value)) return true;
+    return /^data:video\/[a-z0-9.+-]+;base64,/i.test(value);
+}
+
+/** Drop blob:/empty/non-base64 image_url parts before they hit OpenAI-compatible relays. */
+function sanitizeChatContentParts(content: AiTextContentPart[]): AiTextContentPart[] {
+    return content.filter((part) => {
+        if (part.type === "text") return true;
+        if (part.type === "image_url") return isApiSafeChatImageUrl(part.image_url?.url);
+        if (part.type === "video_url") return isApiSafeChatVideoUrl(part.video_url?.url);
+        return true;
+    });
+}
+
+function sanitizeChatMessagesForApi(messages: ResponseInputMessage[]): ResponseInputMessage[] {
+    return messages.map((message) => {
+        if ("type" in message || message.role === "tool") return message;
+        if (!Array.isArray(message.content)) return message;
+        const next = sanitizeChatContentParts(message.content);
+        if (next.length === message.content.length) return message;
+        if (!next.length) return { ...message, content: "" };
+        // Keep at least one text part so providers don't reject empty multimodal content.
+        if (!next.some((part) => part.type === "text")) {
+            return { ...message, content: [{ type: "text" as const, text: "" }, ...next] };
+        }
+        return { ...message, content: next };
+    });
+}
+
 function toResponseContent(content: ResponseMessageContent): string | ResponseInputContent[] {
     if (!Array.isArray(content)) return String(content || "");
     // Responses API 没有稳定的 video 部件：视频改写成文字 URL，真正的 video_url 走 Chat Completions / Gemini。
-    return content.flatMap((item): ResponseInputContent[] => {
+    return sanitizeChatContentParts(content).flatMap((item): ResponseInputContent[] => {
         if (item.type === "text") return [{ type: "input_text" as const, text: item.text }];
         if (item.type === "video_url") return [{ type: "input_text" as const, text: `[video] ${item.video_url.url}` }];
         return [{ type: "input_image" as const, image_url: item.image_url.url }];
@@ -4635,6 +4667,7 @@ async function requestChatTurn(
     onDelta: (text: string) => void,
     options?: ChatRequestOptions,
 ): Promise<ToolResponseResult> {
+    const safeMessages = sanitizeChatMessagesForApi(messages);
     const tools = options?.tools || [];
     const toolChoice = options?.toolChoice || "auto";
     const toolPayload =
@@ -4648,7 +4681,7 @@ async function requestChatTurn(
     if (config.apiFormat === "gemini") {
         return requestGeminiStreamingResponse(
             config,
-            await toGeminiBody(config, messages, toGeminiToolOptions(tools, toolChoice)),
+            await toGeminiBody(config, safeMessages, toGeminiToolOptions(tools, toolChoice)),
             onDelta,
             options,
         );
@@ -4662,10 +4695,10 @@ async function requestChatTurn(
      *（「reasoning_text must be passed back」）。画布技能生图正好踩中这条。
      */
     const preferChatCompletions =
-        chatOnly || tools.length > 0 || isVolcengineArkBaseUrl(config.baseUrl) || messagesContainNativeVideo(messages);
+        chatOnly || tools.length > 0 || isVolcengineArkBaseUrl(config.baseUrl) || messagesContainNativeVideo(safeMessages);
     if (preferChatCompletions) {
         try {
-            return await requestChatCompletionsTurn(config, messages, onDelta, options);
+            return await requestChatCompletionsTurn(config, safeMessages, onDelta, options);
         } catch (chatError) {
             // Nothing to gain from probing the Responses API when we already know it is absent.
             if (tools.length || chatOnly) {
@@ -4676,7 +4709,7 @@ async function requestChatTurn(
                     config,
                     {
                         model: config.model,
-                        input: toResponseInput(messages),
+                        input: toResponseInput(safeMessages),
                         ...(config.reasoningEffort === "auto" ? {} : { reasoning: { effort: config.reasoningEffort } }),
                         ...toolPayload,
                     },
@@ -4694,7 +4727,7 @@ async function requestChatTurn(
             config,
             {
                 model: config.model,
-                input: toResponseInput(messages),
+                input: toResponseInput(safeMessages),
                 ...(config.reasoningEffort === "auto" ? {} : { reasoning: { effort: config.reasoningEffort } }),
                 ...toolPayload,
             },
@@ -4713,7 +4746,7 @@ async function requestChatTurn(
             if (chatRescueExhausted.has(capabilityKey)) throw responsesError;
         }
         try {
-            return await requestChatCompletionsTurn(config, messages, onDelta, options);
+            return await requestChatCompletionsTurn(config, safeMessages, onDelta, options);
         } catch (chatError) {
             if (routeMissing) throw chatError;
             // 救护跳也失败：记住这家别再试，并保留**首发错误**（它描述的是真正的现场：

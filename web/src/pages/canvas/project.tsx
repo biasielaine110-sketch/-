@@ -32,7 +32,7 @@ import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, uploadMediaFile
 import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
-import { captureVideoFramesDataUrls, CHAT_VIDEO_UNDERSTANDING_FRAME_RATIOS, getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { captureVideoFramesDataUrls, CHAT_VIDEO_UNDERSTANDING_FRAME_RATIOS, getDataUrlByteSize, isApiSafeChatImageUrl, readImageMeta } from "@/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
@@ -8026,7 +8026,14 @@ function AtelierCanvasPage() {
                  * 一定会撞上）。所以先剥掉 `canvas:` 前缀再比，都没有 id 才退化成比 dataUrl。
                  */
                 const referenceImageKey = (image: ReferenceImage) => String(image.id || "").replace(/^canvas:/, "") || image.dataUrl;
-                const referenceImages = Array.from(new Map([...linkedImages, ...resolvedMentionImages, ...videoFrames].filter((image) => Boolean(image?.dataUrl)).map((image) => [referenceImageKey(image), image])).values());
+                // 出站只留 http(s) / data:image…;base64,——空串、blob: 会被中转打成 Unsupported image_url format。
+                const referenceImages = Array.from(
+                    new Map(
+                        [...linkedImages, ...resolvedMentionImages, ...videoFrames]
+                            .filter((image) => isApiSafeChatImageUrl(image?.dataUrl))
+                            .map((image) => [referenceImageKey(image), image]),
+                    ).values(),
+                );
 
                 const videoTitles = uniqueVideos.map((item) => item.title).join("、");
                 const videoNote = uniqueVideos.length
