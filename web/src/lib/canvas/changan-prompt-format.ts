@@ -191,7 +191,7 @@ function isAssetLockTitleLine(line: string) {
  *
  * 正文里普通的 `@图片1 描述…`（编号后直接跟空格 + 描述）**不算**条目。
  */
-const ASSET_LOCK_ENTRY = /^\s*@(?:(?:图片|参考音频)\s*\d+\s*(?:锁定|[：:])|[^\s@]{1,40}锁定为)/;
+const ASSET_LOCK_ENTRY = /^\s*(?:@?(?:(?:图片|参考音频|Picture|Image)\s*\d+\s*(?:锁定|[：:]))|@(?:[^\s@]{1,40}锁定为)|<\s*Picture\s*\d+\s*>\s*(?:锁定|[：:]))/i;
 
 function isAssetLockEntryLine(line: string) {
     return ASSET_LOCK_ENTRY.test(line);

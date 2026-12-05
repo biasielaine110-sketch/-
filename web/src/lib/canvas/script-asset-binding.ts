@@ -1,6 +1,7 @@
 import i18n from "@/i18n";
 import { collectScriptAssetBindings, formatScriptAssetDisplayName, splitScriptAssetVariant, type ScriptAssetRole } from "@/constant/story-script";
 import { labelResourceNodeIds } from "@/lib/canvas/canvas-resource-references";
+import { parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
 import type { CanvasNodeData } from "@/types/canvas";
 
 /**
@@ -362,13 +363,14 @@ export function buildScriptCharacterLockMap(
  * 锁定目标必须是当时拾取顺序里的 `图片N` / `参考音频 N`，不能锁角色名 / 场景名本身。
  */
 const INLINE_ASSET_LOCK_MARK = /（锁定@([^）]+)）/g;
-const IMAGE_OR_AUDIO_LOCK_TARGET = /^(?:图片\s*\d+|参考音频\s*\d+)$/;
+/** 图片序号：中文 `图片N` / H3 `Picture N` / 英文 `Image N`；音频仍是 `参考音频 N`。 */
+const IMAGE_OR_AUDIO_LOCK_TARGET = /^(?:图片\s*\d+|Picture\s*\d+|Image\s*\d+|参考音频\s*\d+)$/i;
 
 function normalizeImageLockLabel(label: string) {
     const value = String(label || "").trim();
-    const image = value.match(/^图片\s*(\d+)$/);
-    if (image) return `图片${image[1]}`;
-    const audio = value.match(/^参考音频\s*(\d+)$/);
+    const pictureIndex = parsePictureReferenceIndex(value);
+    if (pictureIndex != null) return `图片${pictureIndex}`;
+    const audio = value.match(/^参考音频\s*(\d+)$/i);
     if (audio) return `参考音频 ${audio[1]}`;
     return value;
 }
@@ -380,13 +382,17 @@ function normalizeImageLockLabel(label: string) {
  *  - `@图片2锁定为女生人物参考，锁定面容…`
  *  - `@图片2：女生人物参考，锁定面容…`
  *  - `@图片1、@图片2锁定为《五年高考三年模拟》参考。`
+ *  - `@Picture 1锁定为…` / `<Picture 1>`（H3 方言，与 `@图片1` 等同）
  */
 export function parseAssetLockNameToImageLabel(lockBlock: string): Map<string, string> {
     const map = new Map<string, string>();
     for (const rawLine of String(lockBlock || "").split("\n")) {
         const line = rawLine.trim();
-        if (!line.startsWith("@")) continue;
-        const labels = [...line.matchAll(/@(图片\s*\d+)/g)].map((match) => normalizeImageLockLabel(match[1]));
+        if (!line.startsWith("@") && !/^<?\s*Picture\s*\d+/i.test(line)) continue;
+        const labels = [
+            ...line.matchAll(/@(?:图片|图|Picture|Image)\s*(\d+)/gi),
+            ...line.matchAll(/<\s*Picture\s*(\d+)\s*>/gi),
+        ].map((match) => normalizeImageLockLabel(`图片${match[1]}`));
         if (!labels.length) continue;
         const lockAs = line.match(/锁定为\s*(.+)$/);
         const colon = line.match(/[：:]\s*(.+)$/);

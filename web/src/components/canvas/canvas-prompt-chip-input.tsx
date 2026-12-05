@@ -7,6 +7,7 @@ import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
 import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { readClipboardEventText } from "@/lib/canvas/clipboard-paste";
+import { imageReferenceAliases, parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
 import { isImeComposing, isPlainEnterKey } from "@/lib/keyboard-event";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -481,17 +482,39 @@ function placeCaretAtEnd(element: HTMLElement) {
     selection?.addRange(range);
 }
 
-// Split value into text fragments and matching active labels, which are already sorted by descending length.
+/**
+ * 把正文拆成纯文本 + 引用 chip。
+ *
+ * `Picture 1` / `<Picture 1>` / `Image 1` / `图1` 与 `@图片1` 视为同一张图（用户 2026-12-05）：
+ * 命中别名时 token.label 仍写回**规范 chip 标签**（`图片1`），序列化后锁定与连线编号才能对上。
+ */
 function parseTokens(value: string, labels: string[]): Token[] {
     if (!labels.length) return value ? [{ type: "text", value }] : [];
-    const escaped = labels.map(escapeRegExp).join("|");
+    const aliasToCanonical = new Map<string, string>();
+    for (const label of labels) {
+        aliasToCanonical.set(label, label);
+        for (const alias of imageReferenceAliases(label)) {
+            if (!aliasToCanonical.has(alias)) aliasToCanonical.set(alias, label);
+        }
+    }
+    // 再按序号兜底：正文写 Picture 3、当前连着的规范标签是「图片3」时也能对上。
+    for (const label of labels) {
+        const index = parsePictureReferenceIndex(label);
+        if (index == null) continue;
+        for (const alias of imageReferenceAliases(`图片${index}`)) {
+            if (!aliasToCanonical.has(alias)) aliasToCanonical.set(alias, label);
+        }
+    }
+    const aliases = Array.from(aliasToCanonical.keys()).sort((a, b) => b.length - a.length);
+    const escaped = aliases.map(escapeRegExp).join("|");
     const pattern = new RegExp(`(${escaped})`, "g");
     const tokens: Token[] = [];
     let lastIndex = 0;
     for (const match of value.matchAll(pattern)) {
         if (match.index === undefined) continue;
         if (match.index > lastIndex) tokens.push({ type: "text", value: value.slice(lastIndex, match.index) });
-        tokens.push({ type: "reference", label: match[0] });
+        const raw = match[0];
+        tokens.push({ type: "reference", label: aliasToCanonical.get(raw) || raw });
         lastIndex = match.index + match[0].length;
     }
     if (lastIndex < value.length) tokens.push({ type: "text", value: value.slice(lastIndex) });
