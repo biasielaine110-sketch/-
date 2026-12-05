@@ -145,8 +145,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
             onContentChange?.(node.id, value);
             return;
         }
-        if (isEditingExistingContent) onConfigChange(node.id, { composerContent: value });
-        else onPromptChange(node.id, value);
+        // 有成片的图片：只改创作框。视频 / 空白图必须 prompt + composerContent 双写，
+        // 否则点确认只改了 prompt，面板重挂时又会用旧 composerContent 盖回去。
+        if (isEditingExistingContent) {
+            onConfigChange(node.id, { composerContent: value });
+            return;
+        }
+        onConfigChange(node.id, { prompt: value, composerContent: value });
     };
 
     // Image / video / text maximize dialog share the same AI command strip.

@@ -5061,7 +5061,10 @@ function AtelierCanvasPage() {
     }, []);
 
     const handleNodePromptChange = useCallback((nodeId: string, prompt: string) => {
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt } } : node)));
+        // 与对话 createVideoNode / updateNodePrompt 同口径：prompt 与 composerContent 一起写，避免面板优先读 composer 时把改稿弹回。
+        setNodes((prev) =>
+            prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt, composerContent: prompt } } : node)),
+        );
     }, []);
 
     const handleConfigNodeChange = useCallback(
@@ -9281,8 +9284,8 @@ function AtelierCanvasPage() {
                 syncTextNodeBody(target.id, text);
                 return;
             }
-            if (target.field === "composerContent") handleConfigNodeChange(target.id, { composerContent: text, promptSyncAt: Date.now() });
-            else handleConfigNodeChange(target.id, { prompt: text, promptSyncAt: Date.now() });
+            // 图/视频：双写 prompt + composerContent，避免 bump promptSyncAt 后被旧 composer 盖回。
+            handleConfigNodeChange(target.id, { prompt: text, composerContent: text, promptSyncAt: Date.now() });
         },
         [handleConfigNodeChange, syncTextNodeBody],
     );
