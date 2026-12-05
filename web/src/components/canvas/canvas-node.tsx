@@ -2727,6 +2727,7 @@ function ImageContent({
                                 errorDetails: node.metadata?.errorDetails,
                             }
                         }
+                        // 无画面时取消只放在槽位里；有画面时改走底部浮层，避免叠两个「取消」。
                         onCancel={canCancel ? () => onCancelGeneration?.(node.id) : undefined}
                         onRefetchVideoTask={
                             isVideo && node.metadata?.videoTask?.id && onRefetchVideoTask
@@ -2746,8 +2747,11 @@ function ImageContent({
                     {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
                 </div>
             ) : null}
-            {/* 没出画面时也要能点「重新取回」——卡在转圈正是最需要这颗按钮的时候。 */}
-            {canCancel || canRefetchVideo ? (
+            {/*
+              底部浮层：仅在「已有画面仍在生成/重试」时显示取消，避免与 ImageSlotStatus 内取消重复。
+              「重新取回」在无画面转圈时也要能点，故 refetch 仍可单独出现。
+            */}
+            {(canCancel && canMountMedia) || canRefetchVideo ? (
                 <div className="absolute bottom-2.5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2">
                     {canRefetchVideo ? (
                         <button
@@ -2766,7 +2770,7 @@ function ImageContent({
                             {t("canvas.videoTaskRecover.action")}
                         </button>
                     ) : null}
-                    {canCancel ? (
+                    {canCancel && canMountMedia ? (
                         <button
                             type="button"
                             className="flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
