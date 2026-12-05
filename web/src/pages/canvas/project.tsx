@@ -8107,6 +8107,7 @@ function AtelierCanvasPage() {
                                           const gearImageSize = String(chat.metadata?.chatCanvasImageSize || "").trim();
                                           const stampSize = gearImageSize || String(size || "").trim() || resolveChatCanvasImageSize(chat.metadata);
                                           const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
+                                          const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
                                           const slot = placeChatGenNode(CanvasNodeType.Image);
                                           const created = {
                                               ...applyNodeConfigPatch(
@@ -8120,6 +8121,7 @@ function AtelierCanvasPage() {
                                                           status: NODE_STATUS_IDLE,
                                                           ...(stampQuality ? { quality: stampQuality } : {}),
                                                           ...(stampModel ? { model: stampModel } : {}),
+                                                          ...(stampStyleTemplateId ? { styleTemplateId: stampStyleTemplateId } : {}),
                                                       },
                                                   ),
                                                   { size: stampSize },
@@ -8154,6 +8156,7 @@ function AtelierCanvasPage() {
                                           const gearVideoSize = String(chat.metadata?.chatCanvasVideoSize || "").trim();
                                           const stampSize = gearVideoSize || String(size || "").trim() || resolveChatCanvasVideoSize(chat.metadata);
                                           const gearVideoVquality = String(chat.metadata?.chatCanvasVideoVquality || "").trim();
+                                          const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
                                           const rawVquality =
                                               gearVideoVquality || String(vquality || "").trim() || resolveChatCanvasVideoVquality(chat.metadata, stampModel);
                                           // 分辨率按当前模型白名单吸附（H3 → 768p横/竖；其它族保留 720/480…）。
@@ -8188,6 +8191,7 @@ function AtelierCanvasPage() {
                                                           ...(stampModel ? { model: stampModel } : {}),
                                                           ...(seconds ? { seconds } : {}),
                                                           ...(stampVquality ? { vquality: stampVquality } : {}),
+                                                          ...(stampStyleTemplateId ? { styleTemplateId: stampStyleTemplateId } : {}),
                                                       },
                                                   ),
                                                   { size: resolvedSize },
@@ -9472,6 +9476,12 @@ function AtelierCanvasPage() {
             if ("chatCanvasVideoModel" in patch) videoPatch.model = String(patch.chatCanvasVideoModel || "");
             if ("chatCanvasVideoSize" in patch) videoPatch.size = String(patch.chatCanvasVideoSize || "");
             if ("chatCanvasVideoVquality" in patch) videoPatch.vquality = String(patch.chatCanvasVideoVquality || "");
+            // 风格对生图 / 生视频都生效，与图片节点同款字段。
+            if ("chatCanvasStyleTemplateId" in patch) {
+                const styleTemplateId = String(patch.chatCanvasStyleTemplateId || "");
+                imagePatch.styleTemplateId = styleTemplateId;
+                videoPatch.styleTemplateId = styleTemplateId;
+            }
 
             const syncImage = Object.keys(imagePatch).length > 0;
             const syncVideo = Object.keys(videoPatch).length > 0;

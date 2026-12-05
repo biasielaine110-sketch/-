@@ -717,6 +717,11 @@ export type CanvasNodeMetadata = {
      */
     chatCanvasVideoVquality?: string;
     /**
+     * 画布技能建图 / 建视频时写入节点的风格模板 id（与图片节点 `styleTemplateId` 同款）；
+     * 空 = 不指定风格。生图与生视频都会吃这份设置。
+     */
+    chatCanvasStyleTemplateId?: string;
+    /**
      * 绑定的 agent id（见 constant/canvas-agents.ts）。绑上之后这个 Chat 节点按 agent 的人设与技能跑：
      * 一次发送就让 agent 自己拆步骤、连调工具、干完再汇报，不用一轮轮喂指令。
      */

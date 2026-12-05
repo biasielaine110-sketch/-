@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { ModelPicker } from "@/components/model-picker";
 import { CanvasImagePreviewModal } from "@/components/canvas/canvas-image-preview-modal";
 import { CanvasPromptChipInput } from "@/components/canvas/canvas-prompt-chip-input";
+import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
 import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialog";
 import { imageAspectOptions, imageQualityOptions } from "@/components/image-settings-panel";
 import { videoResolutionChoicesFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
@@ -38,7 +39,13 @@ import type { CanvasAssistantImage, CanvasAssistantMessage, CanvasNodeData, Canv
 export type ChatCanvasGenSettingsPatch = Partial<
     Pick<
         CanvasNodeMetadata,
-        "chatCanvasImageModel" | "chatCanvasVideoModel" | "chatCanvasImageSize" | "chatCanvasImageQuality" | "chatCanvasVideoSize" | "chatCanvasVideoVquality"
+        | "chatCanvasImageModel"
+        | "chatCanvasVideoModel"
+        | "chatCanvasImageSize"
+        | "chatCanvasImageQuality"
+        | "chatCanvasVideoSize"
+        | "chatCanvasVideoVquality"
+        | "chatCanvasStyleTemplateId"
     >
 >;
 
@@ -100,7 +107,7 @@ type CanvasChatContentProps = {
     onImageUseAgentPromptChange?: (nodeId: string, enabled: boolean) => void;
     onSkillsChange?: (nodeId: string, skillIds: string[]) => void;
     /**
-     * 画布技能生成参数（模型 / 画幅 / 分辨率）；空串字段 = 跟随偏好。
+     * 画布技能生成参数（模型 / 画幅 / 分辨率 / 风格）；空串字段 = 跟随偏好或不指定风格。
      * 会写回本对话节点，并同步到与本对话连线关联的生图 / 生视频节点。
      */
     onCanvasGenSettingsChange?: (nodeId: string, patch: ChatCanvasGenSettingsPatch) => void;
@@ -215,6 +222,7 @@ export function CanvasChatContent({
     const canvasImageQualityStored = String(node.metadata?.chatCanvasImageQuality || "").trim();
     const canvasVideoSizeStored = String(node.metadata?.chatCanvasVideoSize || "").trim();
     const canvasVideoVqualityStored = String(node.metadata?.chatCanvasVideoVquality || "").trim();
+    const canvasStyleTemplateId = String(node.metadata?.chatCanvasStyleTemplateId || "").trim();
     const canvasImageModelValue = canvasImageModelStored || CANVAS_MODEL_FOLLOW;
     const canvasVideoModelValue = canvasVideoModelStored || CANVAS_MODEL_FOLLOW;
     const preferenceImageModel = resolveModelForCapability(globalConfig, undefined, "image");
@@ -851,6 +859,16 @@ export function CanvasChatContent({
                                     </div>
                                     <div className="mb-2 text-[18px] leading-snug opacity-55">{t("canvas.chat.canvasModelsHint")}</div>
                                     <div className="space-y-3">
+                                        <div>
+                                            <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasStyle")}</div>
+                                            <CanvasStylePicker
+                                                value={canvasStyleTemplateId || undefined}
+                                                onChange={(styleTemplateId) => patchCanvasGen({ chatCanvasStyleTemplateId: styleTemplateId || "" })}
+                                                buttonClassName="!h-9 !w-full !max-w-full !justify-start !rounded-xl !px-3"
+                                                placement="topLeft"
+                                            />
+                                            <div className="mt-1 text-[16px] leading-snug opacity-45">{t("canvas.chat.canvasStyleHint")}</div>
+                                        </div>
                                         <div>
                                             <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasImageModel")}</div>
                                             <ModelPicker
