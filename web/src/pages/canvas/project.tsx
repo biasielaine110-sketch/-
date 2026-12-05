@@ -757,7 +757,7 @@ function AtelierCanvasPage() {
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
     const [nodeImageSettingsOpen, setNodeImageSettingsOpen] = useState(false);
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
-    /** 双击对话空白后吸附到主区左侧 1/3；右侧保留画布。 */
+    /** 双击对话空白后吸附到主区左侧 2/5；右侧保留画布。 */
     const [dockedChatNodeId, setDockedChatNodeId] = useState<string | null>(null);
     /** Nodes whose generation panel the user dismissed by clicking empty canvas space while they were generating. */
     const [dismissedGeneratingNodeIds, setDismissedGeneratingNodeIds] = useState<Set<string>>(new Set());

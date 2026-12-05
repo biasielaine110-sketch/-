@@ -11,13 +11,13 @@ type Props = {
 };
 
 /**
- * 对话节点吸附壳：占主工作区左侧约 1/3，置顶于画布之上；右侧留给 AtelierCanvas。
+ * 对话节点吸附壳：占主工作区左侧 2/5，置顶于画布之上；右侧留给 AtelierCanvas。
  */
 export function CanvasChatDock({ theme, title, children, onUndock }: Props) {
     const { t } = useTranslation();
     return (
         <aside
-            className="relative z-[70] flex h-full w-[33.333%] min-w-[300px] max-w-[560px] shrink-0 flex-col border-r pt-16 shadow-[8px_0_24px_rgba(0,0,0,0.12)]"
+            className="relative z-[70] flex h-full w-[40%] min-w-[320px] shrink-0 flex-col border-r pt-16 shadow-[8px_0_24px_rgba(0,0,0,0.12)]"
             style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text }}
             data-canvas-no-zoom
             data-canvas-chat-dock="true"

@@ -739,10 +739,37 @@ export function CanvasChatContent({
     };
 
     /**
-     * 消息列表按住中键拖动：按脚本表「空格拖动」同款绝对位移滑动内容，
-     * 不是画布抓手平移；光标也不用 grab/grabbing。
+     * 消息列表按住中键拖动：快速滑动内容（2× 位移），挂 window 监听避免冒泡/捕获丢事件。
+     * 不是画布抓手平移。
      */
     const middleScrollRef = useRef<{ pointerId: number; startY: number; scrollTop: number } | null>(null);
+    const MIDDLE_SCROLL_SPEED = 2;
+
+    useEffect(() => {
+        const onMove = (event: PointerEvent) => {
+            const state = middleScrollRef.current;
+            if (!state || state.pointerId !== event.pointerId) return;
+            const list = listRef.current;
+            if (!list) return;
+            event.preventDefault();
+            list.scrollTop = state.scrollTop - (event.clientY - state.startY) * MIDDLE_SCROLL_SPEED;
+        };
+        const onUp = (event: PointerEvent) => {
+            const state = middleScrollRef.current;
+            if (!state || state.pointerId !== event.pointerId) return;
+            middleScrollRef.current = null;
+            listRef.current?.classList.remove("select-none");
+        };
+        window.addEventListener("pointermove", onMove, { passive: false });
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+        return () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+        };
+    }, []);
+
     const handleListPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
         // 列表区域一律不冒泡到节点拖拽；标题条仍可拖动窗口。
         event.stopPropagation();
@@ -751,27 +778,11 @@ export function CanvasChatContent({
         const list = listRef.current;
         if (!list) return;
         middleScrollRef.current = { pointerId: event.pointerId, startY: event.clientY, scrollTop: list.scrollTop };
-        list.setPointerCapture(event.pointerId);
         list.classList.add("select-none");
-    };
-    const handleListPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-        const state = middleScrollRef.current;
-        if (!state || state.pointerId !== event.pointerId) return;
-        const list = listRef.current;
-        if (!list) return;
-        list.scrollTop = state.scrollTop - (event.clientY - state.startY);
-    };
-    const endListMiddleScroll = (event: ReactPointerEvent<HTMLDivElement>) => {
-        const state = middleScrollRef.current;
-        if (!state || state.pointerId !== event.pointerId) return;
-        middleScrollRef.current = null;
-        const list = listRef.current;
-        if (!list) return;
-        list.classList.remove("select-none");
         try {
-            list.releasePointerCapture(event.pointerId);
+            list.setPointerCapture(event.pointerId);
         } catch {
-            // already released
+            // ignore
         }
     };
 
@@ -838,10 +849,14 @@ export function CanvasChatContent({
                     }
                     stopIfInteractive(event);
                 }}
+                onAuxClick={(event) => {
+                    // 拦掉浏览器中键默认「自动滚动」圆环，改由我们按住拖动滑动。
+                    if (event.button === 1) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                    }
+                }}
                 onPointerDown={handleListPointerDown}
-                onPointerMove={handleListPointerMove}
-                onPointerUp={endListMiddleScroll}
-                onPointerCancel={endListMiddleScroll}
             >
                 {contextText || linkedMedia.length ? (
                     <div className="space-y-2 rounded-xl border px-3 py-2 leading-relaxed opacity-80" style={{ ...bodyTextStyle, background: theme.node.panel, borderColor: theme.node.stroke }}>
