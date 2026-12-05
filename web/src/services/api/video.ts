@@ -14,7 +14,7 @@ import {
     shouldUseAutodlComfyVideoBuiltin,
 } from "@/lib/autodl-h3-comfy";
 import { dataUrlToFile, compressReferenceDataUrl, getDataUrlByteSize } from "@/lib/image-utils";
-import { downloadRemoteMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { resolveApiTransport, proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, forceProxyApiUrl, isKnownDirectCorsUrl, isLocalNetworkUrl, isTunnelCorsUrl, rewriteLocalMediaUrl } from "@/lib/api-proxy";
@@ -1323,37 +1323,8 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
                         })
                         .filter(Boolean) as string[];
                     if (!list.length) throw new Error(apiText("autodlNoResults"));
-                    const remoteUrl = String(list[0] || "").trim();
                     const id = nanoid();
-                    /**
-                     * AutoDL H3 成片多在 TOS（无 ACAO）。优先经代理搬进内存，方便落库/下载；
-                     * 🔴 代理失败时**必须回退为远程 URL**：`<video>` 播 TOS 直链不校 CORS，
-                     * 以前「强制搬字节失败就整单失败」会导致画布上成片读不动 / 黑屏。
-                     */
-                    let blob: Blob | null = null;
-                    for (let attempt = 0; attempt < 3; attempt += 1) {
-                        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-                        try {
-                            const next = await downloadRemoteMediaBlob(remoteUrl, options?.signal);
-                            if (next?.size) {
-                                blob = next;
-                                break;
-                            }
-                        } catch (error) {
-                            if (options?.signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
-                            console.warn(`[video] AutoDL 成片代理拉取失败 (${attempt + 1}/3)，将回退 TOS 直链播放`, error);
-                            await new Promise((resolve) => window.setTimeout(resolve, 1000 * (attempt + 1)));
-                        }
-                    }
-                    if (blob?.size) {
-                        pluginVideoResults.set(id, {
-                            blob,
-                            url: remoteUrl,
-                            mimeType: blob.type.startsWith("video/") ? blob.type : "video/mp4",
-                        });
-                    } else {
-                        pluginVideoResults.set(id, { url: remoteUrl, mimeType: "video/mp4" });
-                    }
+                    pluginVideoResults.set(id, { url: list[0], mimeType: "video/mp4" });
                     return { id, provider: "plugin", model: workflowId };
                 }
             if (performance.now() >= deadline) throw new Error(apiText("videoTaskTimedOut"));

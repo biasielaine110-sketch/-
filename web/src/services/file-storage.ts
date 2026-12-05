@@ -29,61 +29,6 @@ function proxyRemoteMediaUrl(url: string) {
 }
 
 /**
- * 已知「媒体 GET 不带 ACAO」的成片桶。对这些 host：
- * - 必须走同源 `/api/proxy`（直连只会刷 CORS 红字、浪费一轮）
- * - 多路并发生成结束时若同时整段搬，CF → 国内 TOS 易 `net::ERR_FAILED`，所以外层还有并发闸
- */
-function isCorsBlockedMediaHost(url: string): boolean {
-    try {
-        const host = new URL(url).hostname.toLowerCase();
-        return (
-            host.endsWith(".volces.com") ||
-            host.endsWith(".myqcloud.com") ||
-            host.endsWith(".aliyuncs.com") ||
-            host.endsWith(".amazonaws.com") ||
-            host.includes("tos-cn-") ||
-            host.includes("cos.") ||
-            host.includes("oss-")
-        );
-    } catch {
-        return false;
-    }
-}
-
-/** 同时搬成片的上限：多镜头并行结束时一起压 `/api/proxy` 会被 CF→TOS 掐断。 */
-const REMOTE_MEDIA_DOWNLOAD_CONCURRENCY = 2;
-let remoteMediaDownloadActive = 0;
-const remoteMediaDownloadWaiters: Array<() => void> = [];
-
-async function acquireRemoteMediaDownloadSlot(signal?: AbortSignal) {
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    if (remoteMediaDownloadActive < REMOTE_MEDIA_DOWNLOAD_CONCURRENCY) {
-        remoteMediaDownloadActive += 1;
-        return;
-    }
-    await new Promise<void>((resolve, reject) => {
-        const grant = () => {
-            signal?.removeEventListener("abort", onAbort);
-            remoteMediaDownloadActive += 1;
-            resolve();
-        };
-        const onAbort = () => {
-            const index = remoteMediaDownloadWaiters.indexOf(grant);
-            if (index >= 0) remoteMediaDownloadWaiters.splice(index, 1);
-            reject(new DOMException("Aborted", "AbortError"));
-        };
-        remoteMediaDownloadWaiters.push(grant);
-        signal?.addEventListener("abort", onAbort, { once: true });
-    });
-}
-
-function releaseRemoteMediaDownloadSlot() {
-    remoteMediaDownloadActive = Math.max(0, remoteMediaDownloadActive - 1);
-    const next = remoteMediaDownloadWaiters.shift();
-    if (next) next();
-}
-
-/**
  * 远程媒体取字节：与 `image-storage.fetchImageBlob` / `save-blob.resolveBlobSource` 同一套阶梯。
  *
  * 🔴 以前 `uploadMediaFile(url)` 只打一次 `proxyMediaUrl` —— 已知 CORS 开放的 host 会被短路成
@@ -91,70 +36,48 @@ function releaseRemoteMediaDownloadSlot() {
  * `<video>` 能播（媒体元素不做 CORS 校验），入库失败留下 `storageKey: ""`，一点下载就报
  * 「链接已失效或被跨域拦截…本地也没有可用的副本」。
  *
- * 顺序：代理 Range 分片 → 同源强制代理整段 →（非 TOS 桶才试）原链；每档加重试。
+ * 顺序：代理 Range 分片 → 同源代理整段 → 原链 → 强制代理；每档最多两轮。
  * TOS / COS 成片 10–20MB 整段经 CF 常中途 reset（控制台 `net::ERR_FAILED`），分片优先。
  */
-async function fetchRemoteMediaBlob(url: string, signal?: AbortSignal): Promise<Blob> {
+async function fetchRemoteMediaBlob(url: string): Promise<Blob> {
     const input = String(url || "").trim();
     if (!input) throw new Error("Empty media url");
     if (input.startsWith("blob:") || input.startsWith("data:")) {
-        const response = await fetch(input, { signal });
+        const response = await fetch(input);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const blob = await response.blob();
         if (!blob.size) throw new Error("Empty media file");
         return blob;
     }
-
-    await acquireRemoteMediaDownloadSlot(signal);
     try {
-        try {
-            const ranged = await fetchMediaBlobByRange(input, { signal });
-            if (ranged?.size) return ranged;
-        } catch (error) {
-            if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
-            // 分片失败再退整段；别在这里抛，保留下面的多跳梯子。
-            console.warn("[media] range download failed, falling back to full GET", error);
-        }
-
-        const forced = forceProxyMediaUrl(input);
-        const primary = proxyRemoteMediaUrl(input);
-        const corsBlocked = isCorsBlockedMediaHost(input);
-        // TOS/COS：绝不先（或最后）打原链 —— 只会刷 CORS，且签名链被浏览器拦后看起来像「成片没回来」。
-        const targets = corsBlocked
-            ? [...new Set([forced, primary].filter(Boolean))]
-            : [...new Set([forced, primary, input].filter(Boolean))];
-        let lastError: unknown;
-        for (const target of targets) {
-            for (let attempt = 0; attempt < 3; attempt += 1) {
-                if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-                try {
-                    const response = await fetch(target, {
-                        signal:
-                            signal ||
-                            (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-                                ? AbortSignal.timeout(180_000)
-                                : undefined),
-                    });
-                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                    const blob = await response.blob();
-                    if (!blob.size) throw new Error("Empty media file");
-                    return blob;
-                } catch (error) {
-                    if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
-                    lastError = error;
-                    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
-                }
+        const ranged = await fetchMediaBlobByRange(input);
+        if (ranged?.size) return ranged;
+    } catch (error) {
+        // 分片失败再退整段；别在这里抛，保留下面的多跳梯子。
+        console.warn("[media] range download failed, falling back to full GET", error);
+    }
+    const primary = proxyRemoteMediaUrl(input);
+    const forced = forceProxyMediaUrl(input);
+    // TOS 等无 ACAO 桶：原链只会产生 CORS 红字，排在代理之后；仍保留作最后兜底。
+    const targets = [...new Set([primary, forced, input].filter(Boolean))];
+    let lastError: unknown;
+    for (const target of targets) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+                const response = await fetch(target, {
+                    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(180_000) : undefined,
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const blob = await response.blob();
+                if (!blob.size) throw new Error("Empty media file");
+                return blob;
+            } catch (error) {
+                lastError = error;
+                if (attempt < 1) await new Promise((resolve) => setTimeout(resolve, 400 * (attempt + 1)));
             }
         }
-        throw lastError instanceof Error ? lastError : new Error(String(lastError || "Media download failed"));
-    } finally {
-        releaseRemoteMediaDownloadSlot();
     }
-}
-
-/** 对外：AutoDL H3 / 通联成片在任务成功后立刻搬字节，避免只留下无 CORS 的 TOS 直链。 */
-export async function downloadRemoteMediaBlob(url: string, signal?: AbortSignal): Promise<Blob> {
-    return fetchRemoteMediaBlob(url, signal);
+    throw lastError instanceof Error ? lastError : new Error(String(lastError || "Media download failed"));
 }
 
 /**

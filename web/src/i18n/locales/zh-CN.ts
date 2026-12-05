@@ -416,7 +416,6 @@ export default {
         autodlNoTaskId: "AutoDL 未返回 task_id",
         autodlTaskFailed: "AutoDL ComfyUI 任务失败",
         autodlNoResults: "AutoDL 任务成功但 results 为空",
-        autodlResultDownloadFailed: "AutoDL 任务已成功，但成片从 TOS 经站点代理拉取失败（{{detail}}）。请重试；多镜头并行时会自动限流下载。",
         autodlComfyAuthFailed: "AutoDL ComfyUI 鉴权失败（401/403）。请到 autodl.art → 令牌管理创建分组为「ComfyUI」的 Token，Base URL 填 https://autodl.art/api/v1，模型名填 workflow_id。",
         autodlComfyWrongBaseUrl: "AutoDL ComfyUI（H3 / IndexTTS）不能使用 OpenSpeech 地址。请单独建渠道：Base URL=https://autodl.art/api/v1，Token 分组选 ComfyUI（见 autodl.art/docs/comfyui_api）。",
         autodlIndexTtsRefRequired: "IndexTTS2（indextts2-v1）需要连接一段参考音色音频（prompt_simple）。请在节点上添加参考音频后再生成。",

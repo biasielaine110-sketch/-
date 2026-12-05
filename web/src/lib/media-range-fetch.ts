@@ -57,18 +57,16 @@ async function fetchRangePart(
     start: number,
     end: number,
     signal?: AbortSignal,
-): Promise<{ status: number; blob: Blob; contentRange: string | null; contentLength: number }> {
+): Promise<{ status: number; blob: Blob; contentRange: string | null }> {
     const response = await fetch(target, {
         headers: { Range: `bytes=${start}-${end}` },
         signal: timeoutSignal(RANGE_TIMEOUT_MS, signal),
     });
     const blob = await response.blob();
-    const contentLength = Number(response.headers.get("content-length") || 0);
     return {
         status: response.status,
         blob,
         contentRange: response.headers.get("content-range"),
-        contentLength: Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0,
     };
 }
 
@@ -86,11 +84,9 @@ export async function fetchMediaBlobByRange(url: string, options?: MediaRangeFet
     if (!target) return null;
 
     const head = await fetchRangePart(target, 0, RANGE_CHUNK_BYTES - 1, options?.signal);
-    // 200 = 忽略 Range。CF→TOS 常中途 reset 仍回 200 + 残缺字节；只有 Content-Length
-    // 对得上实收时才信「这就是全片」，否则交给整段 GET / 上层回退 TOS 直链播放。
+    // 200 = 忽略 Range 给了全量：这一份就是完整下载，别再整段搬第二遍。
     if (head.status === 200) {
-        const declared = head.contentLength;
-        if (head.blob.size > 0 && declared > 0 && head.blob.size + 1024 >= declared) {
+        if (head.blob.size > 0) {
             options?.onProgress?.(100);
             return head.blob;
         }
