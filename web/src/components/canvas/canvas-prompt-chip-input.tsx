@@ -485,8 +485,11 @@ function placeCaretAtEnd(element: HTMLElement) {
 /**
  * 把正文拆成纯文本 + 引用 chip。
  *
- * `Picture 1` / `<Picture 1>` / `Image 1` / `图1` 与 `@图片1` 视为同一张图（用户 2026-12-05）：
- * 命中别名时 token.label 仍写回**规范 chip 标签**（`图片1`），序列化后锁定与连线编号才能对上。
+ * `Picture 1` / `Image 1` / `图1` 与 `@图片1` 视为同一张图（用户 2026-12-05）：
+ * 命中别名时 token.label 仍写回**规范 chip 标签**（`图片1`）。
+ *
+ * `<Picture 1>` / `<Image 1>` **整段保留尖括号**（用户 2026-12-05）：不收成 chip，
+ * 否则序列化会丢掉 `<>`；锁定解析仍把它们等同 `@图片1`。
  */
 function parseTokens(value: string, labels: string[]): Token[] {
     if (!labels.length) return value ? [{ type: "text", value }] : [];
@@ -505,6 +508,15 @@ function parseTokens(value: string, labels: string[]): Token[] {
             if (!aliasToCanonical.has(alias)) aliasToCanonical.set(alias, label);
         }
     }
+    // 保护 `<Picture N>` / `<Image N>`：禁止把括号里的 Picture 1 单独收成 chip 留下空 `<>`。
+    const protectedSpans: Array<{ start: number; end: number }> = [];
+    for (const span of value.matchAll(/<\s*(?:Picture|Image)\s*[1-9]\d?\s*>/gi)) {
+        if (span.index == null) continue;
+        protectedSpans.push({ start: span.index, end: span.index + span[0].length });
+    }
+    const insideProtected = (start: number, length: number) =>
+        protectedSpans.some((span) => start >= span.start && start + length <= span.end);
+
     const aliases = Array.from(aliasToCanonical.keys()).sort((a, b) => b.length - a.length);
     const escaped = aliases.map(escapeRegExp).join("|");
     const pattern = new RegExp(`(${escaped})`, "g");
@@ -512,6 +524,7 @@ function parseTokens(value: string, labels: string[]): Token[] {
     let lastIndex = 0;
     for (const match of value.matchAll(pattern)) {
         if (match.index === undefined) continue;
+        if (insideProtected(match.index, match[0].length)) continue;
         if (match.index > lastIndex) tokens.push({ type: "text", value: value.slice(lastIndex, match.index) });
         const raw = match[0];
         tokens.push({ type: "reference", label: aliasToCanonical.get(raw) || raw });

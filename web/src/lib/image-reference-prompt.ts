@@ -35,6 +35,10 @@ export function canonicalImageReferenceLabelFromToken(raw: string): string | nul
 
 /**
  * 同一张参考图在正文里可能出现的写法；chip 解析时全部映射回 `canonical`（通常是 `图片N`）。
+ *
+ * ⚠️ **不含** `<Picture N>` / `<Image N>`：尖括号是 H3 等模型的结构 token，
+ * 收成 chip 再序列化会丢掉 `<>`，绑定就断了。尖括号形式只在锁定解析里等同 `@图片N`，
+ * 正文原样保留。
  */
 export function imageReferenceAliases(canonicalLabel: string): string[] {
     const index = parsePictureReferenceIndex(canonicalLabel);
@@ -48,12 +52,10 @@ export function imageReferenceAliases(canonicalLabel: string): string[] {
         `@图${index}`,
         `Picture ${index}`,
         `Picture${index}`,
-        `<Picture ${index}>`,
         `@Picture ${index}`,
         `@Picture${index}`,
         `Image ${index}`,
         `Image${index}`,
-        `<Image ${index}>`,
         `@Image ${index}`,
     ];
     return Array.from(new Set(aliases));
