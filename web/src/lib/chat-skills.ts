@@ -227,7 +227,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_image_node",
                     description:
-                        "Create an image node on the canvas and immediately generate it. Optionally wire reference image nodes. When the user later describes changes in chat text, update_node_prompt on this node_id then generate_node again.",
+                        "ONLY when the user explicitly asks to generate an image / put one on the canvas. Do NOT call this just because the user pasted a script, outline, or discussion. Creates an image node and immediately generates it. Optionally wire reference image nodes. After later text revision requests, update_node_prompt on this node_id then generate_node again.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -251,7 +251,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_node",
                     description:
-                        "Create a video node on the canvas and immediately generate it. Optionally wire reference image/audio nodes. When the user describes changes in chat text, update_node_prompt on this node_id then generate_node again.",
+                        "ONLY when the user explicitly asks to generate a video / put one on the canvas. Do NOT call this just because the user pasted a script, outline, or discussion. Creates a video node and immediately generates it. Optionally wire reference image/audio nodes. After later text revision requests, update_node_prompt on this node_id then generate_node again.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -277,7 +277,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "generate_node",
                     description:
-                        "Trigger generation on an existing image or video canvas node and wait until this round finishes (success or error). Finished media is embedded in the assistant chat bubble. After the user gives text feedback, call update_node_prompt then generate_node again on the same node_id.",
+                        "ONLY when the user explicitly asks to (re)generate an existing image/video node. Do not auto-trigger from scripts or chat alone. Waits until this round finishes (success or error); finished media embeds in the assistant bubble. After text feedback, call update_node_prompt then generate_node again on the same node_id.",
                     parameters: {
                         type: "object",
                         properties: {
