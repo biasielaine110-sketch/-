@@ -8,6 +8,7 @@ import {
     renderSkillTemplate,
     type LocalSkillPack,
 } from "@/lib/chat-skill-pack";
+import { buildNodeMentionReferences, collectMentionedReferences } from "@/lib/canvas/canvas-resource-references";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
@@ -57,6 +58,8 @@ export type ChatSkillCanvasContext = {
     chatNodeId: string;
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
+    /** 当前用户这轮原文：用于把 @图片N 收窄到对应 node_id，避免一次改光全部连线图。 */
+    userMessage?: string;
     updateNodeMetadata?: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     selectNode?: (nodeId: string) => void;
     /**
@@ -170,7 +173,8 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 type: "function",
                 function: {
                     name: "get_chat_connections",
-                    description: "List nodes connected to the current chat node (upstream/downstream context).",
+                    description:
+                        "List nodes connected to the current chat node (upstream/downstream) plus mentions: {label, node_id} for @图片N / 视频N. When the user cites a label, use that node_id only.",
                     parameters: {
                         type: "object",
                         properties: {},
@@ -418,7 +422,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "generate_nodes",
                     description:
-                        "PREFERRED when revising/regenerating MULTIPLE existing image/video nodes. ONE call: write all prompts first, then run generation on those nodes in parallel and wait until finished. NEVER loop generate_node one-by-one. Single node only → generate_node.",
+                        "PREFERRED when revising/regenerating MULTIPLE existing image/video nodes. ONE call: write all prompts first, then run generation on those nodes in parallel and wait until finished. NEVER loop generate_node one-by-one. Single node only → generate_node. If the user @图片N / cites one mention label, include ONLY that mention's node_id — do not regenerate every upstream image.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -454,7 +458,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "generate_node",
                     description:
-                        "ONLY for a SINGLE existing image/video node (re)generate and wait until finished. Multi-node → generate_nodes. Media embeds in the assistant bubble when done.",
+                        "ONLY for a SINGLE existing image/video node (re)generate and wait until finished. Multi-node → generate_nodes. Resolve @图片N via get_chat_connections.mentions → node_id. Media embeds in the assistant bubble when done.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -897,13 +901,28 @@ function searchCanvas(context: ChatSkillCanvasContext, query: string, limitArg: 
 
 function getChatConnections(context: ChatSkillCanvasContext) {
     const chatId = context.chatNodeId;
+    const chatNode = context.nodes.find((node) => node.id === chatId);
     const upstreamIds = context.connections.filter((item) => item.toNodeId === chatId).map((item) => item.fromNodeId);
     const downstreamIds = context.connections.filter((item) => item.fromNodeId === chatId).map((item) => item.toNodeId);
     const byId = new Map(context.nodes.map((node) => [node.id, node]));
+    const mentions = chatNode
+        ? buildNodeMentionReferences(chatNode, context.nodes, context.connections)
+              .filter((reference) => reference.active && reference.nodeId !== chatId)
+              .map((reference) => ({
+                  label: reference.label,
+                  node_id: reference.nodeId,
+                  kind: reference.kind,
+                  title: reference.title,
+              }))
+        : [];
     return {
         chatNodeId: chatId,
         upstream: upstreamIds.map((id) => summarizeNode(byId.get(id), false)).filter(Boolean),
         downstream: downstreamIds.map((id) => summarizeNode(byId.get(id), false)).filter(Boolean),
+        /** 与对话输入框 @图片N 同编号：用户点名某标签时，generate_node(s) 只能动对应 node_id。 */
+        mentions,
+        mention_rule:
+            "If the user cites 图片N / @图片N / 视频N, ONLY regenerate or edit that mention's node_id. Never batch-generate all upstream images unless the user explicitly asks for every linked image.",
     };
 }
 
@@ -1252,6 +1271,19 @@ function readGenerateBatchItems(args: Record<string, unknown>) {
     return raw.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object");
 }
 
+/** 用户正文点名了 @图片N 时，把生成目标收窄到这些 node_id，避免一次改光全部连线图。 */
+function mentionedNodeIdSet(context: ChatSkillCanvasContext): Set<string> | null {
+    const chatNode = context.nodes.find((node) => node.id === context.chatNodeId);
+    const text = String(context.userMessage || "").trim();
+    if (!chatNode || !text) return null;
+    const mentions = collectMentionedReferences(
+        text,
+        buildNodeMentionReferences(chatNode, context.nodes, context.connections).filter((reference) => reference.active && reference.nodeId !== context.chatNodeId),
+    );
+    if (!mentions.length) return null;
+    return new Set(mentions.map((reference) => reference.nodeId));
+}
+
 /**
  * 多节点改词 + 重生：先写齐提示词，再在这些已有节点上并行生成并等待。
  */
@@ -1260,7 +1292,7 @@ async function generateNodes(context: ChatSkillCanvasContext, args: Record<strin
     const items = readGenerateBatchItems(args);
     if (!items.length) return { error: chatText("skillsEmptyPrompt") };
 
-    const jobs: { nodeId: string; mode?: "image" | "video"; prompt?: string }[] = [];
+    let jobs: { nodeId: string; mode?: "image" | "video"; prompt?: string }[] = [];
     for (const item of items) {
         const nodeId = String(item.node_id || "").trim();
         if (!nodeId) continue;
@@ -1278,6 +1310,18 @@ async function generateNodes(context: ChatSkillCanvasContext, args: Record<strin
         jobs.push({ nodeId, mode, prompt });
     }
     if (!jobs.length) return { error: chatText("skillsNodeNotFound", { id: "?" }) };
+
+    const mentionedIds = mentionedNodeIdSet(context);
+    if (mentionedIds) {
+        const narrowed = jobs.filter((job) => mentionedIds.has(job.nodeId));
+        if (!narrowed.length) {
+            return {
+                error: "User cited specific @图片N / media mentions; none of the requested node_ids match. Call get_chat_connections and use mentions[].node_id.",
+                mentions: [...mentionedIds],
+            };
+        }
+        jobs = narrowed;
+    }
 
     if (jobs.length === 1) context.selectNode?.(jobs[0].nodeId);
 
@@ -1313,6 +1357,14 @@ async function generateNode(context: ChatSkillCanvasContext, args: Record<string
     if (!context.generateNode) return { error: chatText("skillsGenerateUnavailable") };
     const nodeId = String(args.node_id || "").trim();
     if (!nodeId) return { error: chatText("skillsNodeNotFound", { id: nodeId || "?" }) };
+    const mentionedIds = mentionedNodeIdSet(context);
+    if (mentionedIds && !mentionedIds.has(nodeId)) {
+        return {
+            error: "User cited specific @图片N / media mentions; this node_id is not among them. Call get_chat_connections and use mentions[].node_id.",
+            mentions: [...mentionedIds],
+            requested: nodeId,
+        };
+    }
     // 不依赖可能过期的 context.nodes：刚 create 的节点只在 nodesRef 里，交给 generateNode 回调校验。
     const modeRaw = String(args.mode || "").trim().toLowerCase();
     const mode = modeRaw === "video" || modeRaw === "image" ? modeRaw : undefined;

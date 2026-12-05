@@ -200,7 +200,7 @@ import { DirectorPanel } from "@/components/canvas/director-panel";
 import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
-import { buildNodeMentionReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { buildNodeMentionReferences, collectMentionedReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
 import { findChatCanvasLayoutSlot, resolveChatCanvasPlacement } from "@/lib/canvas/canvas-chat-layout";
 import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
@@ -7999,14 +7999,19 @@ function AtelierCanvasPage() {
                 const historyMessages: AiTextMessage[] = previousMessages.filter((message) => message.role === "user" || message.role === "assistant").map((message) => ({ role: message.role as "user" | "assistant", content: message.text }));
 
                 const mentionRefs = buildNodeMentionReferences(sourceNode, nodesRef.current, connectionsRef.current).filter((reference) => reference.active);
-                const mentionedImages = mentionRefs.filter((reference) => reference.kind === "image" && userText.includes(reference.label));
-                const mentionedVideos = mentionRefs.filter((reference) => reference.kind === "video" && userText.includes(reference.label));
+                // 最长别名优先：`@图片10` 只命中图片10，不会误带图片1。
+                const mentionedRefs = collectMentionedReferences(userText, mentionRefs);
+                const mentionedImages = mentionedRefs.filter((reference) => reference.kind === "image");
+                const mentionedVideos = mentionedRefs.filter((reference) => reference.kind === "video");
                 const linkedImages = linkedContext.referenceImages || [];
                 const linkedVideos = linkedContext.referenceVideos || [];
                 const resolvedMentionImages = mentionedImages.length ? await resolveCanvasReferenceImages(mentionedImages, nodesRef.current) : [];
+                const hasExplicitMediaMention = mentionedImages.length > 0 || mentionedVideos.length > 0;
 
                 const videoSources = [
-                    ...linkedVideos.map((video) => ({ id: video.id, title: video.name || video.id, url: video.url, storageKey: video.storageKey })),
+                    ...(hasExplicitMediaMention
+                        ? []
+                        : linkedVideos.map((video) => ({ id: video.id, title: video.name || video.id, url: video.url, storageKey: video.storageKey }))),
                     ...mentionedVideos
                         .map((reference) => {
                             const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
@@ -8072,10 +8077,12 @@ function AtelierCanvasPage() {
                  * 一定会撞上）。所以先剥掉 `canvas:` 前缀再比，都没有 id 才退化成比 dataUrl。
                  */
                 const referenceImageKey = (image: ReferenceImage) => String(image.id || "").replace(/^canvas:/, "") || image.dataUrl;
+                // 正文点名了 @图片N：只发这些图，不要把其余连线图一起塞给模型（否则会改错/一次带多张）。
+                const outboundImages = mentionedImages.length ? resolvedMentionImages : linkedImages;
                 // 出站只留 http(s) / data:image…;base64,——空串、blob: 会被中转打成 Unsupported image_url format。
                 const referenceImages = Array.from(
                     new Map(
-                        [...linkedImages, ...resolvedMentionImages, ...videoFrames]
+                        [...outboundImages, ...videoFrames]
                             .filter((image) => isApiSafeChatImageUrl(image?.dataUrl))
                             .map((image) => [referenceImageKey(image), image]),
                     ).values(),
@@ -8162,6 +8169,7 @@ function AtelierCanvasPage() {
                                       chatNodeId: nodeId,
                                       nodes: nodesRef.current,
                                       connections: connectionsRef.current,
+                                      userMessage: userText,
                                       updateNodeMetadata: (targetId, patch) => {
                                           // 记住 agent 写过的提示词，「写词出图」开关用它当生图提示词。
                                           const written = typeof patch.prompt === "string" ? patch.prompt.trim() : "";
@@ -8507,16 +8515,20 @@ function AtelierCanvasPage() {
                 const imagePrompt = (promptOverride || "").trim() || userText;
                 const imageContext = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, imagePrompt));
                 const mentionRefs = buildNodeMentionReferences(sourceNode, nodesRef.current, connectionsRef.current).filter((reference) => reference.active);
-                const mentionedImages = mentionRefs.filter((reference) => reference.kind === "image" && userText.includes(reference.label));
-                const mentionedVideos = mentionRefs.filter((reference) => reference.kind === "video" && userText.includes(reference.label));
+                const mentionedRefs = collectMentionedReferences(userText, mentionRefs);
+                const mentionedImages = mentionedRefs.filter((reference) => reference.kind === "image");
+                const mentionedVideos = mentionedRefs.filter((reference) => reference.kind === "video");
                 const resolvedMentions = mentionedImages.length ? await resolveCanvasReferenceImages(mentionedImages, nodesRef.current) : [];
+                const hasExplicitMediaMention = mentionedImages.length > 0 || mentionedVideos.length > 0;
                 const videoSources = [
-                    ...(imageContext.referenceVideos || []).map((video) => ({
-                        id: video.id,
-                        title: video.name || video.id,
-                        url: video.url,
-                        storageKey: video.storageKey,
-                    })),
+                    ...(hasExplicitMediaMention
+                        ? []
+                        : (imageContext.referenceVideos || []).map((video) => ({
+                              id: video.id,
+                              title: video.name || video.id,
+                              url: video.url,
+                              storageKey: video.storageKey,
+                          }))),
                     ...mentionedVideos
                         .map((reference) => {
                             const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
@@ -8547,8 +8559,17 @@ function AtelierCanvasPage() {
                         }),
                     )
                 ).flat();
+                // 点名 @图片N 时只用这些参考图；勿再并入全部 linkedMedia（会一次改多张/改错图）。
+                const referenceImageKey = (image: ReferenceImage) => String(image.id || "").replace(/^canvas:/, "") || image.dataUrl;
+                const baseImages = mentionedImages.length
+                    ? resolvedMentions
+                    : [...composerLinkedImages, ...(imageContext.referenceImages || [])];
                 const referenceImages = Array.from(
-                    new Map([...composerLinkedImages, ...(resolvedMentions.length ? resolvedMentions : imageContext.referenceImages), ...videoFrames].filter((image) => Boolean(image?.dataUrl)).map((image) => [image.id || image.dataUrl, image])).values(),
+                    new Map(
+                        [...baseImages, ...videoFrames]
+                            .filter((image) => Boolean(image?.dataUrl))
+                            .map((image) => [referenceImageKey(image), image]),
+                    ).values(),
                 );
                 const finalPrompt = imageContext.prompt || imagePrompt;
                 const results = referenceImages.length

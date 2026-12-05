@@ -1,4 +1,4 @@
-import { imageReferenceLabel } from "@/lib/image-reference-prompt";
+import { imageReferenceAliases, imageReferenceLabel, parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
 import i18n from "@/i18n";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
@@ -21,6 +21,52 @@ export type CanvasResourceReference = {
 
 export function buildNodeMentionReferences(node: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     return labelResourceNodes(getMentionResourceNodes(node.id, nodes, connections), true);
+}
+
+/**
+ * 从正文里精确收集被 @ / 点名的资源（与输入框 chip 同一套最长别名优先规则）。
+ * 禁止用 `text.includes("图片1")`：会把 `@图片10` 误判成也点了 `图片1`。
+ */
+export function collectMentionedReferences(text: string, references: CanvasResourceReference[]): CanvasResourceReference[] {
+    const value = String(text || "");
+    if (!value.trim() || !references.length) return [];
+
+    const byLabel = new Map(references.map((reference) => [reference.label, reference]));
+    const aliasToLabel = new Map<string, string>();
+    for (const reference of references) {
+        aliasToLabel.set(reference.label, reference.label);
+        aliasToLabel.set(`@${reference.label}`, reference.label);
+        if (reference.kind === "image") {
+            for (const alias of imageReferenceAliases(reference.label)) {
+                if (!aliasToLabel.has(alias)) aliasToLabel.set(alias, reference.label);
+            }
+            const index = parsePictureReferenceIndex(reference.label);
+            if (index != null) {
+                for (const alias of imageReferenceAliases(`图片${index}`)) {
+                    if (!aliasToLabel.has(alias)) aliasToLabel.set(alias, reference.label);
+                }
+            }
+        }
+    }
+
+    const aliases = Array.from(aliasToLabel.keys()).sort((a, b) => b.length - a.length);
+    if (!aliases.length) return [];
+    const pattern = new RegExp(`(${aliases.map(escapeRegExp).join("|")})`, "g");
+    const seen = new Set<string>();
+    const matched: CanvasResourceReference[] = [];
+    for (const match of value.matchAll(pattern)) {
+        const raw = match[0];
+        const label = aliasToLabel.get(raw);
+        const reference = label ? byLabel.get(label) : undefined;
+        if (!reference || seen.has(reference.nodeId)) continue;
+        seen.add(reference.nodeId);
+        matched.push(reference);
+    }
+    return matched;
+}
+
+function escapeRegExp(value: string) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export function buildCanvasResourceReferences(nodes: CanvasNodeData[]) {
