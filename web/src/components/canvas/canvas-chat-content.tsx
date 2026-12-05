@@ -650,6 +650,42 @@ export function CanvasChatContent({
         }
     };
 
+    /** 消息列表上按住滚轮（中键）拖动：只滚动对话内容，不拖节点、不平移画布。 */
+    const middleScrollRef = useRef<{ pointerId: number; lastY: number } | null>(null);
+    const handleListPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+        // 列表区域一律不冒泡到节点拖拽；标题条仍可拖动窗口。
+        event.stopPropagation();
+        if (event.button !== 1) return;
+        event.preventDefault();
+        const list = listRef.current;
+        if (!list) return;
+        middleScrollRef.current = { pointerId: event.pointerId, lastY: event.clientY };
+        list.setPointerCapture(event.pointerId);
+        list.style.cursor = "grabbing";
+    };
+    const handleListPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+        const state = middleScrollRef.current;
+        if (!state || state.pointerId !== event.pointerId) return;
+        const list = listRef.current;
+        if (!list) return;
+        const dy = event.clientY - state.lastY;
+        state.lastY = event.clientY;
+        if (dy) list.scrollTop -= dy;
+    };
+    const endListMiddleScroll = (event: ReactPointerEvent<HTMLDivElement>) => {
+        const state = middleScrollRef.current;
+        if (!state || state.pointerId !== event.pointerId) return;
+        middleScrollRef.current = null;
+        const list = listRef.current;
+        if (!list) return;
+        list.style.cursor = "";
+        try {
+            list.releasePointerCapture(event.pointerId);
+        } catch {
+            // already released
+        }
+    };
+
     const sendLabel = textEnabled && imageEnabled ? t("canvas.chat.sendBoth") : imageEnabled ? t("canvas.chat.generateImage") : t("canvas.chat.send");
 
     const headerRows = (textEnabled ? 1 : 0) + (imageEnabled ? 1 : 0);
@@ -698,8 +734,19 @@ export function CanvasChatContent({
                 data-canvas-no-zoom
                 className="thin-scrollbar min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-3 pb-2 pt-1"
                 onWheel={(event) => event.stopPropagation()}
-                onMouseDown={stopIfInteractive}
-                onPointerDown={stopIfInteractive}
+                onMouseDown={(event) => {
+                    // 左键点空白仍可能拖节点；可交互控件 / 中键滚动必须拦住。
+                    if (event.button === 1) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        return;
+                    }
+                    stopIfInteractive(event);
+                }}
+                onPointerDown={handleListPointerDown}
+                onPointerMove={handleListPointerMove}
+                onPointerUp={endListMiddleScroll}
+                onPointerCancel={endListMiddleScroll}
             >
                 {contextText || linkedMedia.length ? (
                     <div className="space-y-2 rounded-xl border px-3 py-2 leading-relaxed opacity-80" style={{ ...bodyTextStyle, background: theme.node.panel, borderColor: theme.node.stroke }}>

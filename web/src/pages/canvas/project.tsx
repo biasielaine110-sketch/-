@@ -3586,6 +3586,8 @@ function AtelierCanvasPage() {
     const handleNodeMouseDown = useCallback(
         (event: ReactMouseEvent, nodeId: string) => {
             event.stopPropagation();
+            // 中键 / 右键不拖节点：中键留给面板内滚动画布或内容滚动，右键留给菜单。
+            if (event.button !== 0) return;
             // 弹窗 / 浮层内的按下不能开始拖节点：portal 事件沿组件树冒泡，弹窗挂在节点子树里时会误触。
             if (isOverlayEventTarget(event.target)) return;
             // Audio-merge "pick" mode: a click on an audio node only toggles it in the merge list and
