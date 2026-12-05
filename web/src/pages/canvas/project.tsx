@@ -8047,7 +8047,7 @@ function AtelierCanvasPage() {
                 const skillsHint = chatSkillsSystemHint(skillIds);
                 const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
-                const hasCanvasGenTools = skillTools.some((tool) => /^(create_image_node|create_video_node|generate_node)$/.test(tool.function.name));
+                const hasCanvasGenTools = skillTools.some((tool) => /^(create_image_nodes?|create_video_nodes?|generate_node)$/.test(tool.function.name));
                 const toolRoundBudget = Math.max(agent?.maxToolRounds ?? 6, hasCanvasGenTools ? 12 : 6);
                 /** 对话只落生图/生视频节点：右侧同列往下排，避开已有节点，避免叠压。 */
                 const placeChatGenNode = (type: typeof CanvasNodeType.Image | typeof CanvasNodeType.Video) => {

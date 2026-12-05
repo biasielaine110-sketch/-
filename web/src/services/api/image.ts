@@ -4566,17 +4566,26 @@ export async function requestChatWithTools(
                     : {}),
             })),
         ];
-        for (const call of result.toolCalls) {
+        /**
+         * 同轮多个 tool_calls **并行**执行：否则 create_image_node 会一张等生成完再跑下一张。
+         * 创建节点本身是同步的，会在各自第一个 await（生图）之前顺序跑完，不会丢节点。
+         */
+        const toolOutputs = await Promise.all(
+            result.toolCalls.map(async (call) => {
+                options.onToolStart?.(call.function.name, call.id);
+                let output = "";
+                try {
+                    const args = jsonObject(call.function.arguments || "{}");
+                    output = await executeTool(call.function.name, args);
+                } catch (error) {
+                    output = JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
+                }
+                options.onToolEnd?.(call.function.name, call.id, output);
+                return { call, output };
+            }),
+        );
+        for (const { call, output } of toolOutputs) {
             executedTools.push(call.function.name);
-            options.onToolStart?.(call.function.name, call.id);
-            let output = "";
-            try {
-                const args = jsonObject(call.function.arguments || "{}");
-                output = await executeTool(call.function.name, args);
-            } catch (error) {
-                output = JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
-            }
-            options.onToolEnd?.(call.function.name, call.id, output);
             turnMessages = [...turnMessages, { role: "tool", tool_call_id: call.id, content: output }];
         }
         // Clear streamed assistant text before the follow-up turn so tool-round prose does not stick.
