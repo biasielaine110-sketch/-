@@ -503,7 +503,13 @@ export function CanvasChatContent({
                 { key: "continue", label: t("canvas.chat.continueSuggestion"), hint: t("canvas.chat.continueSuggestionHint"), icon: Sparkles },
                 { key: "image", label: t("canvas.chat.confirmGenerateImage"), hint: t("canvas.chat.confirmGenerateImageHint"), icon: ImageIcon },
                 { key: "organize15s", label: t("canvas.chat.organizeVideoPrompts15s"), hint: t("canvas.chat.organizeVideoPrompts15sHint"), icon: Pencil },
-                { key: "video", label: t("canvas.chat.confirmGenerateVideo"), hint: t("canvas.chat.confirmGenerateVideoHint"), icon: Video },
+                {
+                    key: "video",
+                    label: t("canvas.chat.confirmGenerateVideo"),
+                    hint: t("canvas.chat.confirmGenerateVideoHint"),
+                    text: t("canvas.chat.confirmGenerateVideoMessage"),
+                    icon: Video,
+                },
                 {
                     key: "videoMerge",
                     label: t("canvas.chat.createVideoMerge"),
