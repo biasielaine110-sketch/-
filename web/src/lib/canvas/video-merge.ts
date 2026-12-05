@@ -1,3 +1,6 @@
+import { preferPublicMediaUrl } from "@/lib/api-proxy";
+import { portableMediaUrls } from "@/lib/media-portable";
+import { getMediaBlob } from "@/services/file-storage";
 import { CanvasNodeType, type CanvasNodeData, type CanvasVideoMergeClip } from "@/types/canvas";
 
 /** 图片没有源时长，进时间线时先按这个长度占位。 */
@@ -130,7 +133,14 @@ export function mergeClipFollowsSource(clip: CanvasVideoMergeClip) {
     if (clip.kind !== "video") return false;
     if (clip.autoDuration === false) return false;
     const known = Math.max(0, Number(clip.durationSec) || 0);
-    if (known > 0) return clip.autoDuration === true;
+    if (known > 0) {
+        if (clip.autoDuration === true) return true;
+        // 拾取占位常是 1s；远程探测失败时会一直卡在「0:01 / 0:..」，允许再探一次。
+        // 用户手动裁过的段会打 autoDuration=false，不会进这里。
+        const span = Math.max(0, (Number(clip.outSec) || 0) - (Number(clip.inSec) || 0));
+        if (clip.inSec === 0 && known <= 1.05 && span <= 1.05) return true;
+        return false;
+    }
     return clip.autoDuration === true || clip.inSec === 0;
 }
 
@@ -248,10 +258,17 @@ export function probeVideoMeta(url: string): Promise<{ durationSec: number; widt
     return new Promise((resolve) => {
         const video = document.createElement("video");
         let settled = false;
+        let best = 0;
+        let settleTimer = 0;
+        const consider = () => {
+            const duration = video.duration;
+            if (Number.isFinite(duration) && duration > 0 && duration !== Infinity && duration > best) best = duration;
+        };
         const finish = (durationSec: number) => {
             if (settled) return;
             settled = true;
             window.clearTimeout(timer);
+            if (settleTimer) window.clearTimeout(settleTimer);
             const seconds = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
             const width = video.videoWidth || 0;
             const height = video.videoHeight || 0;
@@ -263,17 +280,65 @@ export function probeVideoMeta(url: string): Promise<{ durationSec: number; widt
             }
             resolve({ durationSec: seconds, width, height });
         };
-        const timer = window.setTimeout(() => finish(0), 8000);
+        // 远程片 loadedmetadata 时常先给 Infinity / 偏短值，再 durationchange 才给真时长。
+        const timer = window.setTimeout(() => finish(best), 12000);
         video.preload = "metadata";
         video.muted = true;
-        video.onloadedmetadata = () => finish(video.duration);
-        video.onerror = () => finish(0);
+        video.playsInline = true;
+        video.onloadedmetadata = () => {
+            consider();
+            if (settleTimer) window.clearTimeout(settleTimer);
+            settleTimer = window.setTimeout(() => finish(best), 450);
+        };
+        video.ondurationchange = () => consider();
+        video.onerror = () => finish(best);
         video.src = url;
     });
 }
 
 export function probeMediaDuration(url: string) {
     return probeVideoMeta(url).then((meta) => meta.durationSec);
+}
+
+/**
+ * 合并节点专用时长探测：与预览 / `loadVideoBlob` 同口径。
+ *
+ * 以前只对公网 URL 做 `probeMediaDuration`，而播放已优先 `storageKey → blob:` ——
+ * 签名链 / CORS / Funnel 抖动时会出现「单段能播、时间线卡在 0:01 / 0:..」。
+ * 顺序：本地副本 → 公网首选 → portable 候选。
+ */
+export async function probeMergeClipDuration(url: string, storageKey?: string): Promise<number> {
+    const key = String(storageKey || "").trim();
+    if (key) {
+        const stored = await getMediaBlob(key).catch(() => null);
+        if (stored?.size) {
+            const objectUrl = URL.createObjectURL(stored);
+            try {
+                const seconds = await probeMediaDuration(objectUrl);
+                if (seconds > 0) return seconds;
+            } finally {
+                URL.revokeObjectURL(objectUrl);
+            }
+        }
+    }
+    const input = String(url || "").trim();
+    if (!input) return 0;
+    const candidates = Array.from(new Set([preferPublicMediaUrl(input), ...portableMediaUrls(input), input].filter(Boolean)));
+    for (const candidate of candidates) {
+        const seconds = await probeMediaDuration(candidate);
+        if (seconds > 0) return seconds;
+    }
+    return 0;
+}
+
+/** 探测结果是否可信：避免把 15s 真片写成 0.x 的残缺 metadata。 */
+export function isCredibleMergeProbe(seconds: number, currentClip: CanvasVideoMergeClip) {
+    const probed = Number(seconds) || 0;
+    if (!(probed > 0)) return false;
+    const current = Math.max(clipLengthSec(currentClip), Number(currentClip.durationSec) || 0);
+    // 当前已有 ≥3s 的区间，新探测却短于 40% 且 <2s → 多半是坏探测，丢掉。
+    if (current >= 3 && probed < current * 0.4 && probed < 2) return false;
+    return true;
 }
 
 /** 图片素材的真实像素尺寸；`createImageBitmap` 不可用时退到节点显示尺寸。 */

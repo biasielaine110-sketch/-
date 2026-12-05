@@ -14,7 +14,8 @@ import {
     moveMergeClip,
     nextPlayableMergeIndex,
     normalizeMergeClip,
-    probeMediaDuration,
+    isCredibleMergeProbe,
+    probeMergeClipDuration,
     removeMergeClip,
     resetMergeClipToFull,
     resolveMergeCanvasSize,
@@ -244,20 +245,27 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
      * 真实片子 10s 的话这里会把它拉齐 —— 这正是用户要的口径。
      * `changed` 守卫很关键：写回后会触发一轮重渲染（`rawClips` 引用变了），没有它就会「探测 → 写 → 再探测」转圈。
      */
-    const probeTargets = clips.filter((item) => item.clip.kind === "video" && item.url && mergeClipFollowsSource(item.clip));
+    // 有 url 或仅有 storageKey 都要探：草稿回写后 content 常被洗掉，只剩本地副本。
+    const probeTargets = clips.filter((item) => item.clip.kind === "video" && (item.url || item.storageKey) && mergeClipFollowsSource(item.clip));
     const probeKey = probeTargets.map((item) => `${item.clip.nodeId}:${item.storageKey || item.url.slice(-24)}`).join("|");
 
     useEffect(() => {
         if (!probeKey) return;
         let cancelled = false;
-        void Promise.all(probeTargets.map(async (item) => ({ nodeId: item.clip.nodeId, seconds: await probeMediaDuration(preferPublicMediaUrl(item.url)) }))).then((results) => {
+        void Promise.all(
+            probeTargets.map(async (item) => ({
+                nodeId: item.clip.nodeId,
+                // 与预览同路：先本地 blob，再公网 / portable —— 别只探一条易 CORS 的签名链。
+                seconds: await probeMergeClipDuration(item.url, item.storageKey),
+            })),
+        ).then((results) => {
             if (cancelled) return;
             const known = results.filter((item) => item.seconds > 0);
             if (!known.length) return;
             let changed = false;
             const next = rawClips.map((clip) => {
                 const hit = known.find((item) => item.nodeId === clip.nodeId);
-                if (!hit) return clip;
+                if (!hit || !isCredibleMergeProbe(hit.seconds, clip)) return clip;
                 const synced = applyMergeClipSourceDuration(clip, hit.seconds);
                 if (synced === clip) return clip;
                 const sameDuration = Math.abs((Number(synced.durationSec) || 0) - (Number(clip.durationSec) || 0)) < 0.02;
