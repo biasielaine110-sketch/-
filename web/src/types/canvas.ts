@@ -699,6 +699,22 @@ export type CanvasNodeMetadata = {
      */
     chatCanvasVideoModel?: string;
     /**
+     * 画布技能建图 / 同步关联图片节点时的画幅（`metadata.size`）；空 = 跟随全局偏好。
+     */
+    chatCanvasImageSize?: string;
+    /**
+     * 画布技能建图 / 同步关联图片节点时的分辨率档（`metadata.quality`）；空 = 跟随全局偏好。
+     */
+    chatCanvasImageQuality?: string;
+    /**
+     * 画布技能建视频 / 同步关联视频节点时的画幅（`metadata.size`）；空 = 跟随全局偏好。
+     */
+    chatCanvasVideoSize?: string;
+    /**
+     * 画布技能建视频 / 同步关联视频节点时的分辨率（`metadata.vquality`）；空 = 跟随全局偏好。
+     */
+    chatCanvasVideoVquality?: string;
+    /**
      * 绑定的 agent id（见 constant/canvas-agents.ts）。绑上之后这个 Chat 节点按 agent 的人设与技能跑：
      * 一次发送就让 agent 自己拆步骤、连调工具、干完再汇报，不用一轮轮喂指令。
      */

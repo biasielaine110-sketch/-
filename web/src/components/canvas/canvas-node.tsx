@@ -25,7 +25,7 @@ import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { needsMediaRecovery } from "@/lib/canvas/media-recovery";
 import { resolveBlobSource, saveBlobAs, triggerRemoteUrlDownload } from "@/lib/fs/save-blob";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { CanvasChatContent } from "./canvas-chat-content";
+import { CanvasChatContent, type ChatCanvasGenSettingsPatch } from "./canvas-chat-content";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
 import { CanvasTextPromptPicker } from "./canvas-text-prompt-picker";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage, type Position } from "@/types/canvas";
@@ -115,8 +115,7 @@ type CanvasNodeProps = {
     onChatModesChange?: (nodeId: string, options: import("@/lib/canvas/canvas-chat-helpers").ChatSendOptions) => void;
     onChatImageUseAgentPromptChange?: (nodeId: string, enabled: boolean) => void;
     onChatSkillsChange?: (nodeId: string, skillIds: string[]) => void;
-    onChatCanvasImageModelChange?: (nodeId: string, model: string) => void;
-    onChatCanvasVideoModelChange?: (nodeId: string, model: string) => void;
+    onChatCanvasGenSettingsChange?: (nodeId: string, patch: ChatCanvasGenSettingsPatch) => void;
     onChatAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteChatMessage?: (nodeId: string, messageId: string) => void;
     onInsertChatImage?: (image: import("@/types/canvas").CanvasAssistantImage) => void;
@@ -158,8 +157,7 @@ type NodeContentRendererProps = {
     onChatModesChange?: (nodeId: string, options: import("@/lib/canvas/canvas-chat-helpers").ChatSendOptions) => void;
     onChatImageUseAgentPromptChange?: (nodeId: string, enabled: boolean) => void;
     onChatSkillsChange?: (nodeId: string, skillIds: string[]) => void;
-    onChatCanvasImageModelChange?: (nodeId: string, model: string) => void;
-    onChatCanvasVideoModelChange?: (nodeId: string, model: string) => void;
+    onChatCanvasGenSettingsChange?: (nodeId: string, patch: ChatCanvasGenSettingsPatch) => void;
     onChatAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteChatMessage?: (nodeId: string, messageId: string) => void;
     onInsertChatImage?: (image: import("@/types/canvas").CanvasAssistantImage) => void;
@@ -223,8 +221,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onChatModesChange,
     onChatImageUseAgentPromptChange,
     onChatSkillsChange,
-    onChatCanvasImageModelChange,
-    onChatCanvasVideoModelChange,
+    onChatCanvasGenSettingsChange,
     onChatAgentChange,
     onDeleteChatMessage,
     onInsertChatImage,
@@ -651,8 +648,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onChatModesChange={onChatModesChange}
                         onChatImageUseAgentPromptChange={onChatImageUseAgentPromptChange}
                         onChatSkillsChange={onChatSkillsChange}
-                        onChatCanvasImageModelChange={onChatCanvasImageModelChange}
-                        onChatCanvasVideoModelChange={onChatCanvasVideoModelChange}
+                        onChatCanvasGenSettingsChange={onChatCanvasGenSettingsChange}
                         onChatAgentChange={onChatAgentChange}
                         onDeleteChatMessage={onDeleteChatMessage}
                         onInsertChatImage={onInsertChatImage}
@@ -907,7 +903,7 @@ function AnnotateNodeContent({ node, theme, onAnnotate }: NodeContentRendererPro
     );
 }
 
-function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatModelChange, onChatImageModelChange, onChatModesChange, onChatImageUseAgentPromptChange, onChatSkillsChange, onChatCanvasImageModelChange, onChatCanvasVideoModelChange, onChatAgentChange, onDeleteChatMessage, onInsertChatImage, onFontSizeChange, onCancelGeneration, onReorderLinkedMedia }: NodeContentRendererProps) {
+function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatModelChange, onChatImageModelChange, onChatModesChange, onChatImageUseAgentPromptChange, onChatSkillsChange, onChatCanvasGenSettingsChange, onChatAgentChange, onDeleteChatMessage, onInsertChatImage, onFontSizeChange, onCancelGeneration, onReorderLinkedMedia }: NodeContentRendererProps) {
     // Exclude this chat node itself: its resource text is the latest reply and must not fill the composer.
     const upstreamReferences = mentionReferences.filter((reference) => reference.nodeId !== node.id);
     const connectedTexts = upstreamReferences.filter((reference) => reference.active && reference.kind === "text" && reference.text?.trim()).map((reference) => reference.text!.trim());
@@ -924,8 +920,7 @@ function ChatNodeContent({ node, theme, mentionReferences, onSendChat, onChatMod
             onModesChange={(nodeId, options) => onChatModesChange?.(nodeId, options)}
             onImageUseAgentPromptChange={(nodeId, enabled) => onChatImageUseAgentPromptChange?.(nodeId, enabled)}
             onSkillsChange={(nodeId, skillIds) => onChatSkillsChange?.(nodeId, skillIds)}
-            onCanvasImageModelChange={onChatCanvasImageModelChange}
-            onCanvasVideoModelChange={onChatCanvasVideoModelChange}
+            onCanvasGenSettingsChange={onChatCanvasGenSettingsChange}
             onAgentChange={(nodeId, agentId) => onChatAgentChange?.(nodeId, agentId)}
             onDeleteMessage={onDeleteChatMessage}
             onInsertImage={onInsertChatImage}

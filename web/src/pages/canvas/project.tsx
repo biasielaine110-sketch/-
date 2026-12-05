@@ -263,6 +263,7 @@ import {
     type ScriptTaskRun,
 } from "@/lib/canvas/script-task-run";
 import { extractPromptFromReply, type ChatSendOptions } from "@/lib/canvas/canvas-chat-helpers";
+import type { ChatCanvasGenSettingsPatch } from "@/components/canvas/canvas-chat-content";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { buildJianyingBundle, secondsToMicro, type JianyingDraftClip } from "@/lib/canvas/jianying-draft";
 import {
@@ -449,6 +450,22 @@ function isOverlayEventTarget(target: EventTarget | null): boolean {
 }
 
 /** Remap edges for copied nodes, keeping links to uncopied neighbors (AâB becomes A'âB). */
+/** 与对话节点双向连线的图片 / 视频节点（画布配置弹窗同步目标）。 */
+function collectChatLinkedMediaNodeIds(chatNodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const imageIds = new Set<string>();
+    const videoIds = new Set<string>();
+    for (const conn of connections) {
+        const otherId = conn.fromNodeId === chatNodeId ? conn.toNodeId : conn.toNodeId === chatNodeId ? conn.fromNodeId : "";
+        if (!otherId) continue;
+        const other = byId.get(otherId);
+        if (!other) continue;
+        if (other.type === CanvasNodeType.Image) imageIds.add(other.id);
+        else if (other.type === CanvasNodeType.Video) videoIds.add(other.id);
+    }
+    return { imageIds, videoIds };
+}
+
 function cloneConnectionsForCopiedNodes(connections: CanvasConnection[], idMap: Map<string, string>, stamp = Date.now()): CanvasConnection[] {
     if (!idMap.size) return [];
     const seen = new Set<string>();
@@ -8081,18 +8098,24 @@ function AtelierCanvasPage() {
                                               String(model || "").trim() ||
                                               String(chat.metadata?.chatCanvasImageModel || "").trim() ||
                                               resolveModelForCapability(effectiveConfig, undefined, "image");
+                                          const stampSize =
+                                              String(size || "").trim() || String(chat.metadata?.chatCanvasImageSize || "").trim() || undefined;
+                                          const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || undefined;
                                           const created = {
-                                              ...createCanvasNode(
-                                                  CanvasNodeType.Image,
-                                                  { x: anchor.position.x + anchor.width + 220, y: anchor.position.y + 80 + index * 120 },
-                                                  {
-                                                      prompt: written,
-                                                      composerContent: written,
-                                                      promptSyncAt: Date.now(),
-                                                      status: NODE_STATUS_IDLE,
-                                                      ...(size ? { size } : {}),
-                                                      ...(stampModel ? { model: stampModel } : {}),
-                                                  },
+                                              ...applyNodeConfigPatch(
+                                                  createCanvasNode(
+                                                      CanvasNodeType.Image,
+                                                      { x: anchor.position.x + anchor.width + 220, y: anchor.position.y + 80 + index * 120 },
+                                                      {
+                                                          prompt: written,
+                                                          composerContent: written,
+                                                          promptSyncAt: Date.now(),
+                                                          status: NODE_STATUS_IDLE,
+                                                          ...(stampQuality ? { quality: stampQuality } : {}),
+                                                          ...(stampModel ? { model: stampModel } : {}),
+                                                      },
+                                                  ),
+                                                  stampSize ? { size: stampSize } : {},
                                               ),
                                               ...(title ? { title } : {}),
                                           };
@@ -8121,20 +8144,26 @@ function AtelierCanvasPage() {
                                               String(model || "").trim() ||
                                               String(chat.metadata?.chatCanvasVideoModel || "").trim() ||
                                               resolveModelForCapability(effectiveConfig, undefined, "video");
+                                          const stampSize =
+                                              String(size || "").trim() || String(chat.metadata?.chatCanvasVideoSize || "").trim() || undefined;
+                                          const stampVquality =
+                                              String(vquality || "").trim() || String(chat.metadata?.chatCanvasVideoVquality || "").trim() || undefined;
                                           const created = {
-                                              ...createCanvasNode(
-                                                  CanvasNodeType.Video,
-                                                  { x: anchor.position.x + anchor.width + 220, y: anchor.position.y + 80 + index * 140 },
-                                                  {
-                                                      prompt: written,
-                                                      composerContent: written,
-                                                      promptSyncAt: Date.now(),
-                                                      status: NODE_STATUS_IDLE,
-                                                      ...(size ? { size } : {}),
-                                                      ...(stampModel ? { model: stampModel } : {}),
-                                                      ...(seconds ? { seconds } : {}),
-                                                      ...(vquality ? { vquality } : {}),
-                                                  },
+                                              ...applyNodeConfigPatch(
+                                                  createCanvasNode(
+                                                      CanvasNodeType.Video,
+                                                      { x: anchor.position.x + anchor.width + 220, y: anchor.position.y + 80 + index * 140 },
+                                                      {
+                                                          prompt: written,
+                                                          composerContent: written,
+                                                          promptSyncAt: Date.now(),
+                                                          status: NODE_STATUS_IDLE,
+                                                          ...(stampModel ? { model: stampModel } : {}),
+                                                          ...(seconds ? { seconds } : {}),
+                                                          ...(stampVquality ? { vquality: stampVquality } : {}),
+                                                      },
+                                                  ),
+                                                  stampSize ? { size: stampSize } : {},
                                               ),
                                               ...(title ? { title } : {}),
                                           };
@@ -9399,8 +9428,40 @@ function AtelierCanvasPage() {
     // 「Agent 写词 + 出图」：写 false 也要落盘（关掉是一种明确状态），所以不能用 undefined 省略。
     const handleChatImageUseAgentPromptChange = useCallback((nodeId: string, enabled: boolean) => handleConfigNodeChange(nodeId, { chatImageUseAgentPrompt: enabled }), [handleConfigNodeChange]);
     const handleChatSkillsChange = useCallback((nodeId: string, skillIds: string[]) => handleConfigNodeChange(nodeId, { chatSkillIds: skillIds }), [handleConfigNodeChange]);
-    const handleChatCanvasImageModelChange = useCallback((nodeId: string, model: string) => handleConfigNodeChange(nodeId, { chatCanvasImageModel: model }), [handleConfigNodeChange]);
-    const handleChatCanvasVideoModelChange = useCallback((nodeId: string, model: string) => handleConfigNodeChange(nodeId, { chatCanvasVideoModel: model }), [handleConfigNodeChange]);
+    /**
+     * 画布配置弹窗：写回对话节点，并把改动同步到与本对话连线关联的生图 / 生视频节点
+     * （双向连线都算；正在生成的节点跳过，避免中途改参）。
+     */
+    const handleChatCanvasGenSettingsChange = useCallback(
+        (chatNodeId: string, patch: ChatCanvasGenSettingsPatch) => {
+            const keys = Object.keys(patch) as Array<keyof ChatCanvasGenSettingsPatch>;
+            if (!keys.length) return;
+
+            const imagePatch: Partial<CanvasNodeData["metadata"]> = {};
+            const videoPatch: Partial<CanvasNodeData["metadata"]> = {};
+            if ("chatCanvasImageModel" in patch) imagePatch.model = String(patch.chatCanvasImageModel || "");
+            if ("chatCanvasImageSize" in patch) imagePatch.size = String(patch.chatCanvasImageSize || "");
+            if ("chatCanvasImageQuality" in patch) imagePatch.quality = String(patch.chatCanvasImageQuality || "");
+            if ("chatCanvasVideoModel" in patch) videoPatch.model = String(patch.chatCanvasVideoModel || "");
+            if ("chatCanvasVideoSize" in patch) videoPatch.size = String(patch.chatCanvasVideoSize || "");
+            if ("chatCanvasVideoVquality" in patch) videoPatch.vquality = String(patch.chatCanvasVideoVquality || "");
+
+            const syncImage = Object.keys(imagePatch).length > 0;
+            const syncVideo = Object.keys(videoPatch).length > 0;
+            const linked = collectChatLinkedMediaNodeIds(chatNodeId, nodesRef.current, connectionsRef.current);
+
+            const apply = (item: CanvasNodeData): CanvasNodeData => {
+                if (item.id === chatNodeId) return applyNodeConfigPatch(item, patch);
+                if (isNodeGeneratingRef.current(item.id)) return item;
+                if (syncImage && linked.imageIds.has(item.id)) return applyNodeConfigPatch(item, imagePatch);
+                if (syncVideo && linked.videoIds.has(item.id)) return applyNodeConfigPatch(item, videoPatch);
+                return item;
+            };
+            nodesRef.current = nodesRef.current.map(apply);
+            setNodes((prev) => prev.map(apply));
+        },
+        [],
+    );
     // 解绑时写 undefined 会被 patch 忽略，所以显式落成空串再在读取侧当「无 agent」处理。
     const handleChatAgentChange = useCallback((nodeId: string, agentId: string | undefined) => handleConfigNodeChange(nodeId, { agentId: agentId || "" }), [handleConfigNodeChange]);
     const handleDeleteChatMessage = useCallback(
@@ -15097,8 +15158,7 @@ function AtelierCanvasPage() {
                             onChatModesChange={handleChatModesChange}
                             onChatImageUseAgentPromptChange={handleChatImageUseAgentPromptChange}
                             onChatSkillsChange={handleChatSkillsChange}
-                            onChatCanvasImageModelChange={handleChatCanvasImageModelChange}
-                            onChatCanvasVideoModelChange={handleChatCanvasVideoModelChange}
+                            onChatCanvasGenSettingsChange={handleChatCanvasGenSettingsChange}
                             onChatAgentChange={handleChatAgentChange}
                             onDeleteChatMessage={handleDeleteChatMessage}
                             onInsertChatImage={handleInsertChatImage}

@@ -8,6 +8,8 @@ import { ModelPicker } from "@/components/model-picker";
 import { CanvasImagePreviewModal } from "@/components/canvas/canvas-image-preview-modal";
 import { CanvasPromptChipInput } from "@/components/canvas/canvas-prompt-chip-input";
 import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialog";
+import { imageAspectOptions, imageQualityOptions } from "@/components/image-settings-panel";
+import { videoResolutionOptions, videoSizeOptions } from "@/components/video-settings-panel";
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { imageExtension } from "@/lib/canvas/canvas-generation-helpers";
 import { withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
@@ -21,7 +23,15 @@ import { DEFAULT_CANVAS_FONT_SIZE, DEFAULT_CHAT_FONT_SIZE } from "@/constant/can
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { defaultConfig, resolveModelForCapability, useConfigStore } from "@/stores/use-config-store";
-import type { CanvasAssistantImage, CanvasAssistantMessage, CanvasNodeData } from "@/types/canvas";
+import type { CanvasAssistantImage, CanvasAssistantMessage, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
+
+/** 画布配置弹窗可改、并同步到关联图/视频节点的字段。 */
+export type ChatCanvasGenSettingsPatch = Partial<
+    Pick<
+        CanvasNodeMetadata,
+        "chatCanvasImageModel" | "chatCanvasVideoModel" | "chatCanvasImageSize" | "chatCanvasImageQuality" | "chatCanvasVideoSize" | "chatCanvasVideoVquality"
+    >
+>;
 
 const MIN_CHAT_FONT_SIZE = 10;
 const MAX_CHAT_FONT_SIZE = 48;
@@ -50,10 +60,11 @@ type CanvasChatContentProps = {
     /** 「Agent 写词 + 出图」开关（对话与生图都开时才显示）。 */
     onImageUseAgentPromptChange?: (nodeId: string, enabled: boolean) => void;
     onSkillsChange?: (nodeId: string, skillIds: string[]) => void;
-    /** 画布技能生图模型；传空串 = 跟随偏好。 */
-    onCanvasImageModelChange?: (nodeId: string, model: string) => void;
-    /** 画布技能视频模型；传空串 = 跟随偏好。 */
-    onCanvasVideoModelChange?: (nodeId: string, model: string) => void;
+    /**
+     * 画布技能生成参数（模型 / 画幅 / 分辨率）；空串字段 = 跟随偏好。
+     * 会写回本对话节点，并同步到与本对话连线关联的生图 / 生视频节点。
+     */
+    onCanvasGenSettingsChange?: (nodeId: string, patch: ChatCanvasGenSettingsPatch) => void;
     /** 绑定 / 解绑 agent（传 undefined = 回到普通对话）。 */
     onAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteMessage?: (nodeId: string, messageId: string) => void;
@@ -74,8 +85,7 @@ export function CanvasChatContent({
     onModesChange,
     onImageUseAgentPromptChange,
     onSkillsChange,
-    onCanvasImageModelChange,
-    onCanvasVideoModelChange,
+    onCanvasGenSettingsChange,
     onAgentChange,
     onDeleteMessage,
     onInsertImage,
@@ -162,11 +172,20 @@ export function CanvasChatContent({
     const activeAgent = useMemo(() => resolveCanvasAgent(node.metadata?.agentId, customAgents), [node.metadata?.agentId, customAgents]);
     const canvasImageModelStored = String(node.metadata?.chatCanvasImageModel || "").trim();
     const canvasVideoModelStored = String(node.metadata?.chatCanvasVideoModel || "").trim();
+    const canvasImageSizeStored = String(node.metadata?.chatCanvasImageSize || "").trim();
+    const canvasImageQualityStored = String(node.metadata?.chatCanvasImageQuality || "").trim();
+    const canvasVideoSizeStored = String(node.metadata?.chatCanvasVideoSize || "").trim();
+    const canvasVideoVqualityStored = String(node.metadata?.chatCanvasVideoVquality || "").trim();
     const canvasImageModelValue = canvasImageModelStored || CANVAS_MODEL_FOLLOW;
     const canvasVideoModelValue = canvasVideoModelStored || CANVAS_MODEL_FOLLOW;
     const preferenceImageModel = resolveModelForCapability(globalConfig, undefined, "image");
     const preferenceVideoModel = resolveModelForCapability(globalConfig, undefined, "video");
     const followOption = useMemo(() => [{ value: CANVAS_MODEL_FOLLOW, label: t("canvas.chat.followPreference"), title: t("canvas.chat.followPreference") }], [t]);
+    const imageSizeChoices = useMemo(() => imageAspectOptions.map((item) => ({ value: item.value, label: item.label })), []);
+    const imageQualityChoices = useMemo(() => imageQualityOptions.map((item) => ({ value: item.value, label: item.label })), []);
+    const videoSizeChoices = useMemo(() => videoSizeOptions.map((item) => ({ value: item.value, label: item.label })), []);
+    const videoResolutionChoices = useMemo(() => videoResolutionOptions.map((item) => ({ value: item.value, label: item.label })), []);
+    const patchCanvasGen = (patch: ChatCanvasGenSettingsPatch) => onCanvasGenSettingsChange?.(node.id, patch);
     // 画布会吞掉冒泡的 pointerdown（平移/缩放），antd 那套「点外部关闭」在这些浮层上本来就不生效，
     // 所以 pill 面板都在捕获阶段自己判：点到面板外 / 按 Esc 就收起。
     useEffect(() => {
@@ -741,7 +760,7 @@ export function CanvasChatContent({
                             {canvasModelsOpen ? (
                                 <div
                                     data-canvas-no-zoom
-                                    className="absolute bottom-full left-0 z-30 mb-1 w-80 rounded-xl border p-2.5 shadow-lg text-[20px]"
+                                    className="absolute bottom-full left-0 z-30 mb-1 w-[26rem] max-h-[min(70vh,36rem)] overflow-y-auto rounded-xl border p-2.5 shadow-lg text-[20px]"
                                     style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text }}
                                     onMouseDown={(event) => event.stopPropagation()}
                                     onPointerDown={(event) => event.stopPropagation()}
@@ -761,13 +780,13 @@ export function CanvasChatContent({
                                         </button>
                                     </div>
                                     <div className="mb-2 text-[18px] leading-snug opacity-55">{t("canvas.chat.canvasModelsHint")}</div>
-                                    <div className="space-y-2">
+                                    <div className="space-y-3">
                                         <div>
                                             <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasImageModel")}</div>
                                             <ModelPicker
                                                 config={{ ...globalConfig, model: canvasImageModelStored || preferenceImageModel }}
                                                 value={canvasImageModelValue}
-                                                onChange={(model) => onCanvasImageModelChange?.(node.id, model === CANVAS_MODEL_FOLLOW ? "" : model)}
+                                                onChange={(model) => patchCanvasGen({ chatCanvasImageModel: model === CANVAS_MODEL_FOLLOW ? "" : model })}
                                                 capability="image"
                                                 onMissingConfig={() => openConfigDialog(true)}
                                                 className="max-w-full"
@@ -776,12 +795,28 @@ export function CanvasChatContent({
                                                 extraOptions={followOption}
                                             />
                                         </div>
-                                        <div>
+                                        <CanvasSettingChoiceRow
+                                            label={t("canvas.chat.canvasImageSize")}
+                                            theme={theme}
+                                            choices={imageSizeChoices}
+                                            value={canvasImageSizeStored}
+                                            followLabel={t("canvas.chat.followPreference")}
+                                            onChange={(size) => patchCanvasGen({ chatCanvasImageSize: size })}
+                                        />
+                                        <CanvasSettingChoiceRow
+                                            label={t("canvas.chat.canvasImageQuality")}
+                                            theme={theme}
+                                            choices={imageQualityChoices}
+                                            value={canvasImageQualityStored}
+                                            followLabel={t("canvas.chat.followPreference")}
+                                            onChange={(quality) => patchCanvasGen({ chatCanvasImageQuality: quality })}
+                                        />
+                                        <div className="border-t pt-2" style={{ borderColor: withAlpha(theme.node.stroke, 0.55) }}>
                                             <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasVideoModel")}</div>
                                             <ModelPicker
                                                 config={{ ...globalConfig, model: canvasVideoModelStored || preferenceVideoModel }}
                                                 value={canvasVideoModelValue}
-                                                onChange={(model) => onCanvasVideoModelChange?.(node.id, model === CANVAS_MODEL_FOLLOW ? "" : model)}
+                                                onChange={(model) => patchCanvasGen({ chatCanvasVideoModel: model === CANVAS_MODEL_FOLLOW ? "" : model })}
                                                 capability="video"
                                                 onMissingConfig={() => openConfigDialog(true)}
                                                 className="max-w-full"
@@ -790,6 +825,22 @@ export function CanvasChatContent({
                                                 extraOptions={followOption}
                                             />
                                         </div>
+                                        <CanvasSettingChoiceRow
+                                            label={t("canvas.chat.canvasVideoSize")}
+                                            theme={theme}
+                                            choices={videoSizeChoices}
+                                            value={canvasVideoSizeStored}
+                                            followLabel={t("canvas.chat.followPreference")}
+                                            onChange={(size) => patchCanvasGen({ chatCanvasVideoSize: size })}
+                                        />
+                                        <CanvasSettingChoiceRow
+                                            label={t("canvas.chat.canvasVideoResolution")}
+                                            theme={theme}
+                                            choices={videoResolutionChoices}
+                                            value={canvasVideoVqualityStored}
+                                            followLabel={t("canvas.chat.followPreference")}
+                                            onChange={(vquality) => patchCanvasGen({ chatCanvasVideoVquality: vquality })}
+                                        />
                                     </div>
                                 </div>
                             ) : null}
@@ -1234,6 +1285,58 @@ export function CanvasChatContent({
                 />
             )}
         </div>
+    );
+}
+
+/** 画布配置弹窗里的画幅 / 分辨率胶囊行（含「跟随偏好」）。 */
+function CanvasSettingChoiceRow({
+    label,
+    theme,
+    choices,
+    value,
+    followLabel,
+    onChange,
+}: {
+    label: string;
+    theme: CanvasTheme;
+    choices: Array<{ value: string; label: string }>;
+    value: string;
+    followLabel: string;
+    onChange: (next: string) => void;
+}) {
+    const followActive = !value;
+    return (
+        <div>
+            <div className="mb-1 text-[18px] font-medium opacity-70">{label}</div>
+            <div className="flex flex-wrap gap-1.5">
+                <CanvasSettingPill active={followActive} theme={theme} onClick={() => onChange("")}>
+                    {followLabel}
+                </CanvasSettingPill>
+                {choices.map((item) => (
+                    <CanvasSettingPill key={item.value} active={value === item.value} theme={theme} onClick={() => onChange(item.value)}>
+                        {item.label}
+                    </CanvasSettingPill>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+function CanvasSettingPill({ active, theme, onClick, children }: { active: boolean; theme: CanvasTheme; onClick: () => void; children: ReactNode }) {
+    return (
+        <button
+            type="button"
+            className="h-7 rounded-full border px-2.5 text-[15px] transition"
+            style={{
+                borderColor: active ? "transparent" : theme.node.stroke,
+                background: active ? theme.toolbar.activeBg : withAlpha(theme.toolbar.panel, 0.45),
+                color: active ? theme.toolbar.activeText : theme.node.text,
+                opacity: active ? 1 : 0.72,
+            }}
+            onClick={onClick}
+        >
+            {children}
+        </button>
     );
 }
 
