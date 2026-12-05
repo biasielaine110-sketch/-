@@ -5,7 +5,7 @@
  * 保留 https / 空串 + storageKey。
  */
 
-const MEDIA_URL_KEYS = new Set(["content", "dataUrl", "url", "coverUrl", "thumbnailContent"]);
+const MEDIA_URL_KEYS = new Set(["content", "dataUrl", "url", "coverUrl", "thumbnailContent", "thumbnailUrl"]);
 
 function shouldStripMediaString(key: string, value: string, owner: Record<string, unknown> | null) {
     if (value.startsWith("blob:")) return true;

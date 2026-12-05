@@ -669,8 +669,80 @@ export async function backfillCanvasImageThumbnails(
     }
 }
 
+async function resolveChatMediaDisplayUrl<T extends { dataUrl?: string; storageKey?: string; kind?: "image" | "video"; sourceNodeId?: string; thumbnailUrl?: string }>(
+    item: T,
+    sourceNodes?: Map<string, CanvasNodeData>,
+): Promise<T> {
+    const kind = item.kind === "video" ? "video" : "image";
+    let dataUrl = String(item.dataUrl || "").trim();
+    let storageKey = String(item.storageKey || "").trim() || undefined;
+    let thumbnailUrl = String(item.thumbnailUrl || "").trim() || undefined;
+
+    const source = item.sourceNodeId && sourceNodes ? sourceNodes.get(item.sourceNodeId) : undefined;
+    if (!storageKey && source?.metadata?.storageKey) {
+        storageKey = source.metadata.storageKey;
+    }
+
+    // 落盘后 dataUrl 已被 scrub 成空串；仍带着 blob: 的是旧数据（必失效）。远程 https / data: 可直接显示。
+    if (storageKey && (!dataUrl || isDeadBlobUrl(dataUrl))) {
+        const resolved =
+            kind === "video"
+                ? await resolveMediaUrl(storageKey, "").catch(() => "")
+                : await resolveImageUrl(storageKey, "").catch(() => "");
+        if (resolved) dataUrl = resolved;
+        else {
+            const refreshed =
+                kind === "video"
+                    ? await refreshMediaUrl(storageKey, "").catch(() => "")
+                    : await refreshImageUrl(storageKey, "").catch(() => "");
+            if (refreshed) dataUrl = refreshed;
+        }
+    } else if ((!dataUrl || isDeadBlobUrl(dataUrl)) && source) {
+        const sourceContent = String(source.metadata?.content || "").trim();
+        if (usableDisplayUrl(sourceContent) && !isDeadBlobUrl(sourceContent)) {
+            dataUrl = sourceContent;
+        } else if (source.metadata?.storageKey) {
+            const key = source.metadata.storageKey;
+            const resolved =
+                kind === "video"
+                    ? await resolveMediaUrl(key, "").catch(() => "")
+                    : await resolveImageUrl(key, "").catch(() => "");
+            if (resolved) {
+                dataUrl = resolved;
+                storageKey = key;
+            }
+        }
+    } else if (dataUrl.startsWith("data:image/") && !storageKey) {
+        try {
+            const uploaded = await uploadImage(dataUrl);
+            dataUrl = uploaded.url;
+            storageKey = uploaded.storageKey;
+        } catch {
+            // keep inline data URL
+        }
+    }
+
+    if ((!thumbnailUrl || isDeadBlobUrl(thumbnailUrl)) && source) {
+        const thumb = String(source.metadata?.thumbnailContent || "").trim();
+        const thumbKey = source.metadata?.thumbnailStorageKey;
+        if (usableDisplayUrl(thumb) && !isDeadBlobUrl(thumb)) {
+            thumbnailUrl = thumb;
+        } else if (thumbKey) {
+            const resolvedThumb = await resolveImageUrl(thumbKey, "").catch(() => "");
+            if (resolvedThumb) thumbnailUrl = resolvedThumb;
+        }
+    } else if (thumbnailUrl && isDeadBlobUrl(thumbnailUrl)) {
+        thumbnailUrl = undefined;
+    }
+
+    if (dataUrl === item.dataUrl && storageKey === item.storageKey && thumbnailUrl === item.thumbnailUrl) {
+        return item;
+    }
+    return { ...item, dataUrl, storageKey, thumbnailUrl };
+}
+
 export async function hydrateAssistantImages(sessions: CanvasAssistantSession[]) {
-    const hydrateItem = async <T extends { dataUrl?: string; storageKey?: string }>(item: T) => {
+    const hydrateReference = async <T extends { dataUrl?: string; storageKey?: string }>(item: T) => {
         if (item.storageKey) return { ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl) };
         if (item.dataUrl?.startsWith("data:image/")) {
             const image = await uploadImage(item.dataUrl);
@@ -684,10 +756,46 @@ export async function hydrateAssistantImages(sessions: CanvasAssistantSession[])
             messages: await Promise.all(
                 session.messages.map(async (message) => ({
                     ...message,
-                    references: await Promise.all((message.references || []).map(hydrateItem)),
+                    references: await Promise.all((message.references || []).map(hydrateReference)),
+                    images: message.images?.length
+                        ? await Promise.all(message.images.map((image) => resolveChatMediaDisplayUrl(image)))
+                        : message.images,
                 })),
             ),
         })),
+    );
+}
+
+/**
+ * 对话节点气泡里的成片：落盘时 dataUrl/blob 会被 scrub 掉，只留 storageKey / sourceNodeId。
+ * 画布节点走 hydrateCanvasImages，气泡必须单独从本地库（或源节点）把可显示 URL 贴回来。
+ */
+export async function hydrateChatNodeMessageMedia(nodes: CanvasNodeData[]): Promise<CanvasNodeData[]> {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    return Promise.all(
+        nodes.map(async (node) => {
+            if (node.type !== CanvasNodeType.Chat) return node;
+            const messages = node.metadata?.messages;
+            if (!messages?.length) return node;
+            let changed = false;
+            const nextMessages = await Promise.all(
+                messages.map(async (message) => {
+                    if (!message.images?.length) return message;
+                    let messageChanged = false;
+                    const images = await Promise.all(
+                        message.images.map(async (image) => {
+                            const next = await resolveChatMediaDisplayUrl(image, byId);
+                            if (next !== image) messageChanged = true;
+                            return next;
+                        }),
+                    );
+                    if (messageChanged) changed = true;
+                    return messageChanged ? { ...message, images } : message;
+                }),
+            );
+            if (!changed) return node;
+            return { ...node, metadata: { ...node.metadata, messages: nextMessages } };
+        }),
     );
 }
 

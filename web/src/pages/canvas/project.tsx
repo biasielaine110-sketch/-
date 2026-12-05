@@ -328,6 +328,7 @@ import {
     hydrateAssistantImages,
     hydrateCanvasImages,
     hydrateCanvasMediaDeferred,
+    hydrateChatNodeMessageMedia,
     backfillCanvasImageThumbnails,
     imageExtension,
     isAudioFile,
@@ -1147,7 +1148,7 @@ function AtelierCanvasPage() {
                 setNodes((prev) => settleRestoringMedia(prev));
             }, PROJECT_MEDIA_RESTORE_SETTLE_MS);
 
-            const restoredNodes = await hydrateCanvasImages(restoredBase, {
+            const hydratedMediaNodes = await hydrateCanvasImages(restoredBase, {
                 mode: "fast",
                 onNode: (node) => {
                     if (thumbAbort.signal.aborted) return;
@@ -1157,6 +1158,11 @@ function AtelierCanvasPage() {
             }).catch((error) => {
                 console.warn("[canvas] 项目媒体恢复失败，先保留原始节点", error);
                 return restoredBase;
+            });
+            // 气泡成片依赖节点 storageKey / sourceNodeId：须在画布媒体 hydrate 之后再贴 URL。
+            const restoredNodes = await hydrateChatNodeMessageMedia(hydratedMediaNodes).catch((error) => {
+                console.warn("[canvas] 对话气泡媒体恢复失败，先保留节点", error);
+                return hydratedMediaNodes;
             });
             window.clearTimeout(settleTimer);
             if (flushTimer) window.clearTimeout(flushTimer);
@@ -1192,7 +1198,9 @@ function AtelierCanvasPage() {
                 const recovery = await recoverMissingMedia(nodesRef.current).catch(() => null);
                 if (!recovery || thumbAbort.signal.aborted) return;
                 if (recovery.recovered > 0) {
-                    setNodes((prev) => applyHydratedMedia(prev, recovery.nodes));
+                    const withChatMedia = await hydrateChatNodeMessageMedia(recovery.nodes).catch(() => recovery.nodes);
+                    if (thumbAbort.signal.aborted) return;
+                    setNodes((prev) => applyHydratedMedia(prev, withChatMedia));
                     // 正向反馈：让用户看见「这是找回来的，不是重新生成的」。
                     restoreNoticeRef.current(recovery.recovered);
                 }
@@ -1461,7 +1469,8 @@ function AtelierCanvasPage() {
     const rehydrateLocalMedia = useCallback(async () => {
         const currentNodes = nodesRef.current;
         if (currentNodes.length) {
-            const restored = await hydrateCanvasImages(currentNodes, { mode: "fast" });
+            const restoredMedia = await hydrateCanvasImages(currentNodes, { mode: "fast" });
+            const restored = await hydrateChatNodeMessageMedia(restoredMedia).catch(() => restoredMedia);
             setNodes((prev) => applyHydratedMedia(prev, restored));
         }
         const sessions = chatSessionsRef.current;
@@ -8247,7 +8256,7 @@ function AtelierCanvasPage() {
                                            * 成片回填对话气泡：用户不用切到画布也能看到结果，并点图继续改。
                                            * 同时把成片节点连回对话（成片 → Chat），下一轮 @/链接媒体才能带上它。
                                            */
-                                          if (ok && mediaUrl) {
+                                          if (ok && hasMedia) {
                                               const pairs = resolveConnectionPairs(targetId, nodeId, nodesRef.current, "source");
                                               if (pairs.length) {
                                                   const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
@@ -8290,7 +8299,7 @@ function AtelierCanvasPage() {
                                               hasMedia,
                                               mediaUrl: mediaUrl ? mediaUrl.slice(0, 240) : "",
                                               thumbnailUrl: String(done.metadata?.thumbnailContent || "").slice(0, 240),
-                                              embeddedInChat: ok && Boolean(mediaUrl),
+                                              embeddedInChat: ok && hasMedia,
                                               error: status === "error" ? errorDetails || t("canvas.projectPage.generationFailed") : undefined,
                                               promptPreview: nextPrompt.slice(0, 240),
                                           };
