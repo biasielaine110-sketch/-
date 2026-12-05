@@ -26,6 +26,7 @@ import {
     type ResolvedVideoMergeClip,
 } from "@/lib/canvas/video-merge";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
+import { createTrackedObjectURL, revokeTrackedObjectURLLater } from "@/lib/object-url";
 import { getMediaBlob } from "@/services/file-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, CanvasNodeMetadata, CanvasVideoMergeClip } from "@/types/canvas";
@@ -76,13 +77,13 @@ function useMergeStageSrc(url: string, storageKey?: string) {
         void (async () => {
             const stored = storageKey ? await getMediaBlob(storageKey).catch(() => null) : null;
             if (cancelled || !stored || !stored.size) return;
-            objectUrl = URL.createObjectURL(stored);
+            objectUrl = createTrackedObjectURL(stored);
             setSrc(objectUrl);
         })();
         return () => {
             cancelled = true;
-            // 只在确实建过 blob URL 时回收，避免把下面换源用的地址误撤销。
-            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            // 延迟回收：cleanup 时 <video> 可能还挂着旧 src，立刻 revoke 会刷 ERR_FILE_NOT_FOUND。
+            if (objectUrl) revokeTrackedObjectURLLater(objectUrl);
         };
     }, [candidates, storageKey]);
 

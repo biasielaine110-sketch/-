@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 
+import { createTrackedObjectURL, isDeadBlobUrl, isUsableMediaUrl, revokeTrackedObjectURLLater } from "@/lib/object-url";
 import { refreshImageUrl } from "@/services/image-storage";
 
 const MAX_CACHE = 96;
@@ -21,7 +22,7 @@ function scheduleOwnedUrlRevoke(url: string) {
     // A cache entry can be the live src of several mounted <img> elements at once (nodes
     // sharing the same source). Revoking on eviction would blank them mid-frame; the grace
     // period lets their recovery chain repaint from storage before the bytes go away.
-    window.setTimeout(() => URL.revokeObjectURL(url), OWNED_URL_REVOKE_DELAY_MS);
+    revokeTrackedObjectURLLater(url, OWNED_URL_REVOKE_DELAY_MS);
 }
 
 function touch(key: string, url: string) {
@@ -50,12 +51,18 @@ function clampDisplayEdge(maxEdge?: number) {
 /** Downscale large sources so canvas nodes don't keep multi‑MB bitmaps in GPU memory. */
 export async function getCanvasDisplaySrc(src: string, maxEdge = CANVAS_DISPLAY_MAX_EDGE): Promise<string> {
     if (!src || src.startsWith("data:image/svg")) return src;
+    // 死 blob 连 fetch / <img>.src 都不要碰 —— Chrome 会刷 `net::ERR_FILE_NOT_FOUND`。
+    if (isDeadBlobUrl(src) || !isUsableMediaUrl(src)) return "";
     const edge = clampDisplayEdge(maxEdge);
     const key = cacheKey(src, edge);
     const cached = cache.get(key);
     if (cached) {
-        touch(key, cached);
-        return cached;
+        if (isDeadBlobUrl(cached)) {
+            cache.delete(key);
+        } else {
+            touch(key, cached);
+            return cached;
+        }
     }
     const pending = inflight.get(key);
     if (pending) return pending;
@@ -122,7 +129,7 @@ export async function getCanvasDisplaySrc(src: string, maxEdge = CANVAS_DISPLAY_
                 touch(key, src);
                 return src;
             }
-            const url = URL.createObjectURL(blob);
+            const url = createTrackedObjectURL(blob);
             ownedUrls.add(url);
             touch(key, url);
             return url;
@@ -159,7 +166,8 @@ function buildCandidates(previewSrc?: string, src?: string) {
     const candidates: string[] = [];
     for (const value of [previewSrc, src]) {
         const url = String(value || "").trim();
-        if (!url || seen.has(url)) continue;
+        // 跳过死 blob，避免 <img src> 一挂上就刷 ERR_FILE_NOT_FOUND。
+        if (!url || seen.has(url) || isDeadBlobUrl(url)) continue;
         seen.add(url);
         candidates.push(url);
     }
@@ -226,11 +234,13 @@ export function CanvasDisplayImage({ src = "", previewSrc, maxEdge, className, a
 
     useEffect(() => {
         let cancelled = false;
-        if (!current) {
+        if (!current || isDeadBlobUrl(current)) {
             setDisplaySrc("");
+            if (current && isDeadBlobUrl(current)) void advance();
             return;
         }
-        setDisplaySrc(current);
+        // 先空着，等 getCanvasDisplaySrc 确认可解码再挂 src，避免死 blob 先闪一次 404。
+        setDisplaySrc("");
         void getCanvasDisplaySrc(current, edge).then((next) => {
             if (cancelled) return;
             if (next === "") {

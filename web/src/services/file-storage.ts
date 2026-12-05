@@ -6,6 +6,7 @@ import { describeVideoContainer, readVideoContainer, videoMimeForContainer, type
 import { fetchMediaBlobByRange } from "@/lib/media-range-fetch";
 import { decodeDurableBlob, deleteOpfsBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
 import { deleteDurableMediaBlob, getDurableMediaBlob, listDurableMediaKeys, putDurableMediaBlob, registerLegacyMediaStore } from "@/services/durable-idb";
+import { createTrackedObjectURL, isDeadBlobUrl, revokeTrackedObjectURL } from "@/lib/object-url";
 import { deleteLocalMediaBlob, isLocalMediaLibraryReady, readLocalMediaBlob, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
@@ -142,7 +143,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file"): Pr
     // Publish the object URL immediately so callers can paint the canvas while IndexedDB / disk
     // writes and metadata probing overlap — large ComfyUI DualClock mp4s used to wait on these
     // serially and felt like "pod finished, canvas blank for minutes".
-    const url = URL.createObjectURL(blob);
+    const url = createTrackedObjectURL(blob);
     objectUrls.set(storageKey, url);
     const isVideo = blob.type.startsWith("video/") || prefix === "video";
     const isAudio = blob.type.startsWith("audio/") || prefix === "audio";
@@ -159,7 +160,7 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     if (cached) return cached;
     const blob = await getMediaBlob(storageKey);
     if (!blob || blob.size <= 0) return usableMediaFallback(fallback);
-    const url = URL.createObjectURL(blob);
+    const url = createTrackedObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
 }
@@ -194,10 +195,10 @@ export async function refreshMediaUrl(storageKey?: string, fallback = "") {
     return resolveMediaUrl(storageKey, fallback);
 }
 
-/** Blob object URLs die on refresh; never treat them as a usable fallback. */
+/** 上一会话残留 / 已 revoke 的 blob 不能当回落；本页登记过的活 blob 可以。 */
 function usableMediaFallback(fallback = "") {
     const value = String(fallback || "").trim();
-    if (!value || value.startsWith("blob:")) return "";
+    if (!value || isDeadBlobUrl(value)) return "";
     return value;
 }
 
@@ -252,7 +253,7 @@ export async function getMediaBlob(storageKey: string) {
 
 export async function setMediaBlob(storageKey: string, blob: Blob) {
     await persistMediaBlob(storageKey, blob);
-    const url = URL.createObjectURL(blob);
+    const url = createTrackedObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
 }
@@ -261,7 +262,7 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
             const url = objectUrls.get(key);
-            if (url) URL.revokeObjectURL(url);
+            if (url) revokeTrackedObjectURL(url);
             objectUrls.delete(key);
             await deleteDurableMediaBlob(key);
             await store.removeItem(key);
@@ -338,7 +339,7 @@ export async function removeIndexedDbMedia(keys: Iterable<string>) {
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
             const url = objectUrls.get(key);
-            if (url) URL.revokeObjectURL(url);
+            if (url) revokeTrackedObjectURL(url);
             objectUrls.delete(key);
             await deleteDurableMediaBlob(key);
             await store.removeItem(key);

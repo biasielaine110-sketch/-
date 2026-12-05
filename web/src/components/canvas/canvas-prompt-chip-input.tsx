@@ -8,6 +8,7 @@ import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { readClipboardEventText } from "@/lib/canvas/clipboard-paste";
 import { imageReferenceAliases, parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
+import { isUsableMediaUrl } from "@/lib/object-url";
 import { isImeComposing, isPlainEnterKey } from "@/lib/keyboard-event";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -304,10 +305,11 @@ function MentionMenu({ rect, references, activeIndex, theme, onSelect }: { rect:
 
 function ReferencePreview({ reference }: { reference: CanvasResourceReference }) {
     // 只接受图片缩略图：视频 preview 若是成片 URL，挂 <video> 会在打开面板时同步解码卡顿。
-    if (reference.kind === "image" && reference.previewUrl) {
+    // 死 blob 一律退回图标，避免挂 <img> 刷 ERR_FILE_NOT_FOUND。
+    if (reference.kind === "image" && reference.previewUrl && isUsableMediaUrl(reference.previewUrl)) {
         return <img src={reference.previewUrl} alt="" loading="lazy" decoding="async" className="size-9 rounded-md object-cover" />;
     }
-    if (reference.kind === "video" && reference.previewUrl && !isHeavyMediaPreviewUrl(reference.previewUrl)) {
+    if (reference.kind === "video" && reference.previewUrl && isUsableMediaUrl(reference.previewUrl) && !isHeavyMediaPreviewUrl(reference.previewUrl)) {
         return <img src={reference.previewUrl} alt="" loading="lazy" decoding="async" className="size-9 rounded-md bg-black object-cover" />;
     }
     const Icon = reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
@@ -337,13 +339,17 @@ function createReferenceChip(
     wrapper.dataset.refLabel = reference.label;
     // H3 `<Picture N>` 等：UI 用缩略图，写回正文时保留尖括号原文，别收成 `图片N`。
     if (serializeAs) wrapper.dataset.refSerializeAs = serializeAs;
-    if (reference.kind === "image" && reference.previewUrl && !isHeavyMediaPreviewUrl(reference.previewUrl)) {
+    if (reference.kind === "image" && reference.previewUrl && isUsableMediaUrl(reference.previewUrl) && !isHeavyMediaPreviewUrl(reference.previewUrl)) {
         const image = document.createElement("img");
         image.src = reference.previewUrl;
         image.alt = reference.title;
         image.loading = "lazy";
         image.decoding = "async";
         image.className = "size-6 rounded object-cover";
+        // 预览地址中途被 revoke 时只藏图，别让破图留在 chip 里。
+        image.addEventListener("error", () => {
+            image.remove();
+        });
         wrapper.className = "mx-px inline-flex size-6 items-center justify-center overflow-hidden rounded align-middle";
         wrapper.appendChild(image);
         wrapper.addEventListener("click", (event) => {

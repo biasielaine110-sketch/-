@@ -2,6 +2,7 @@ import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import i18n from "@/i18n";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
+import { isUsableMediaUrl } from "@/lib/object-url";
 import { imageToDataUrl } from "@/services/image-storage";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
@@ -145,14 +146,15 @@ function pickResourcePreviewUrl(node: CanvasNodeData): string | undefined {
     const primary = meta?.images?.find((image) => image.id === primaryId) || meta?.images?.[0];
     for (const candidate of [meta?.thumbnailContent, primary?.thumbnailContent, ...(meta?.images || []).map((image) => image.thumbnailContent)]) {
         const value = String(candidate || "").trim();
-        if (value) return value;
+        // 跳过刷新残留 / 已 revoke 的 blob，避免 chip <img> 刷 ERR_FILE_NOT_FOUND。
+        if (value && isUsableMediaUrl(value)) return value;
     }
 
     // 视频成片不能当 chip 的 <video src>：选中节点时会同时拉多段片头解码。
     if (node.type === CanvasNodeType.Video) return undefined;
 
     const content = String(meta?.content || "").trim();
-    if (content) {
+    if (content && isUsableMediaUrl(content)) {
         if (/^data:video\//i.test(content)) return undefined;
         // ~36KB base64 ≈ 很小的缩略图；更大的 data: 原图放进几十个 chip 会卡死打开面板。
         if (/^data:image\//i.test(content) && content.length > 48_000) return undefined;
@@ -161,7 +163,7 @@ function pickResourcePreviewUrl(node: CanvasNodeData): string | undefined {
 
     const resource = getNodeDefinition(node.type)?.resource?.(node);
     const url = String(resource?.url || "").trim();
-    if (!url || /^data:video\//i.test(url)) return undefined;
+    if (!url || !isUsableMediaUrl(url) || /^data:video\//i.test(url)) return undefined;
     if (/^data:image\//i.test(url) && url.length > 48_000) return undefined;
     return url || undefined;
 }

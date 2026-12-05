@@ -6,6 +6,7 @@ import { readImageMeta } from "@/lib/image-utils";
 import { forceProxyMediaUrl, proxyMediaUrl } from "@/lib/api-proxy";
 import { decodeDurableBlob, deleteOpfsBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
 import { deleteDurableMediaBlob, getDurableMediaBlob, listDurableMediaKeys, putDurableMediaBlob, registerLegacyMediaStore } from "@/services/durable-idb";
+import { createTrackedObjectURL, isDeadBlobUrl, revokeTrackedObjectURL } from "@/lib/object-url";
 import { deleteLocalMediaBlob, getLocalMediaLibraryDirectory, isLocalMediaLibraryReady, readLocalMediaBlob, requestLocalMediaLibraryAccess, writeLocalMediaBlob } from "@/services/local-media-library";
 
 export type UploadedImage = {
@@ -65,7 +66,7 @@ export async function uploadImage(input: string | Blob): Promise<UploadedImage> 
     const remoteFallback = typeof input === "string" && /^https?:\/\//i.test(input.trim()) ? input.trim() : "";
     const blob = typeof input === "string" ? await fetchImageBlob(input) : await durableBlobCopy(input);
     const storageKey = `image:${nanoid()}`;
-    const url = URL.createObjectURL(blob);
+    const url = createTrackedObjectURL(blob);
     try {
         const meta = await readStrictImageMeta(url);
         objectUrls.set(storageKey, url);
@@ -105,7 +106,7 @@ export async function uploadImage(input: string | Blob): Promise<UploadedImage> 
             mimeType: blob.type || meta.mimeType,
         };
     } catch (error) {
-        URL.revokeObjectURL(url);
+        revokeTrackedObjectURL(url);
         objectUrls.delete(storageKey);
         throw error;
     }
@@ -233,7 +234,7 @@ async function createAndStoreThumbnail(sourceUrl: string, fullStorageKey: string
         if (!thumbBlob) return null;
         const storageKey = `${fullStorageKey}:thumb`;
         await persistImageBlob(storageKey, thumbBlob);
-        const url = URL.createObjectURL(thumbBlob);
+        const url = createTrackedObjectURL(thumbBlob);
         objectUrls.set(storageKey, url);
         return { url, storageKey };
     } catch {
@@ -288,7 +289,7 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (cached) return cached;
     const blob = await getImageBlob(storageKey);
     if (!blob || blob.size <= 0) return usableImageFallback(fallback);
-    const url = URL.createObjectURL(blob);
+    const url = createTrackedObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
 }
@@ -333,7 +334,7 @@ export async function getImageBlob(storageKey: string) {
 
 export async function setImageBlob(storageKey: string, blob: Blob) {
     await persistImageBlob(storageKey, blob);
-    const url = URL.createObjectURL(blob);
+    const url = createTrackedObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
 }
@@ -480,7 +481,7 @@ export async function deleteStoredImages(keys: Iterable<string>) {
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
             const url = objectUrls.get(key);
-            if (url) URL.revokeObjectURL(url);
+            if (url) revokeTrackedObjectURL(url);
             objectUrls.delete(key);
             await deleteDurableMediaBlob(key);
             await store.removeItem(key);
@@ -564,7 +565,7 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
     await Promise.all(
         Array.from(new Set(keys)).map(async (key) => {
             const url = objectUrls.get(key);
-            if (url) URL.revokeObjectURL(url);
+            if (url) revokeTrackedObjectURL(url);
             objectUrls.delete(key);
             await deleteDurableMediaBlob(key);
             await store.removeItem(key);
@@ -599,10 +600,10 @@ async function persistImageBlob(storageKey: string, blob: Blob, _options?: { def
     })();
 }
 
-/** Blob object URLs die after refresh/import; never treat them as a usable fallback. */
+/** 上一会话残留 / 已 revoke 的 blob 不能当回落；本页登记过的活 blob 可以。 */
 function usableImageFallback(fallback = "") {
     const value = String(fallback || "").trim();
-    if (!value || value.startsWith("blob:")) return "";
+    if (!value || isDeadBlobUrl(value)) return "";
     return value;
 }
 

@@ -6,6 +6,7 @@ import { ensureImageThumbnail, refreshImageUrl, resolveImageUrl, uploadImage } f
 import { refreshMediaUrl, resolveMediaUrl } from "@/services/file-storage";
 import { isLocalMediaLibraryPermissionLost } from "@/services/local-media-library";
 import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
+import { isDeadBlobUrl } from "@/lib/object-url";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
@@ -70,15 +71,12 @@ export type HydrateCanvasMediaOptions = {
     onNode?: (node: CanvasNodeData) => void;
 };
 
-function isDeadBlobUrl(url?: string) {
-    return Boolean(url?.startsWith("blob:"));
-}
-
 /** 远程图床 / 网关地址：本地字节丢了也能直接显示，刷新不应报「本地文件缺失」。 */
 function isRemoteHttpUrl(url?: string) {
     return /^https?:\/\//i.test(String(url || "").trim());
 }
 
+/** 可展示地址：死 blob（刷新残留 / 已 revoke）视为空；本页登记过的活 blob 保留。 */
 function usableDisplayUrl(url?: string) {
     const value = String(url || "").trim();
     if (!value || isDeadBlobUrl(value)) return "";
