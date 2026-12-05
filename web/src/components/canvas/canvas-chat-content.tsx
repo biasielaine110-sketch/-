@@ -49,6 +49,11 @@ type CanvasChatContentProps = {
     onAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteMessage?: (nodeId: string, messageId: string) => void;
     onInsertImage?: (image: CanvasAssistantImage) => void;
+    /** 气泡成片「继续改」：连回对话并预填草稿。 */
+    onReviseMedia?: (nodeId: string, image: CanvasAssistantImage) => void;
+    /** 定位画布上的成片节点。 */
+    onFocusGeneratedNode?: (nodeId: string) => void;
+    onClearComposeHint?: (nodeId: string) => void;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
 };
@@ -68,6 +73,9 @@ export function CanvasChatContent({
     onAgentChange,
     onDeleteMessage,
     onInsertImage,
+    onReviseMedia,
+    onFocusGeneratedNode,
+    onClearComposeHint,
     onFontSizeChange,
     onReorderLinkedMedia,
 }: CanvasChatContentProps) {
@@ -247,6 +255,18 @@ export function CanvasChatContent({
         syncedConnectedRef.current = connectedText;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [connectedText]);
+
+    useEffect(() => {
+        const hint = String(node.metadata?.chatComposeHint || "").trim();
+        if (!hint) return;
+        setDraft((prev) => {
+            const current = prev.trim();
+            if (!current) return hint;
+            if (current.includes(hint.trim())) return prev;
+            return `${hint}${current}`;
+        });
+        onClearComposeHint?.(node.id);
+    }, [node.id, node.metadata?.chatComposeHint, onClearComposeHint]);
 
     useEffect(() => {
         const list = listRef.current;
@@ -625,6 +645,8 @@ export function CanvasChatContent({
                             theme={theme}
                             fontSize={fontSize}
                             onInsertImage={onInsertImage}
+                            onReviseMedia={onReviseMedia ? (image) => onReviseMedia(node.id, image) : undefined}
+                            onFocusGeneratedNode={onFocusGeneratedNode}
                             onMaximize={() => setPreviewMessageId(message.id)}
                             onDelete={() => {
                                 if (previewMessageId === message.id) setPreviewMessageId(null);
@@ -1124,6 +1146,8 @@ function ChatBubble({
     theme,
     fontSize,
     onInsertImage,
+    onReviseMedia,
+    onFocusGeneratedNode,
     onMaximize,
     onDelete,
 }: {
@@ -1131,6 +1155,8 @@ function ChatBubble({
     theme: CanvasTheme;
     fontSize: number;
     onInsertImage?: (image: CanvasAssistantImage) => void;
+    onReviseMedia?: (image: CanvasAssistantImage) => void;
+    onFocusGeneratedNode?: (nodeId: string) => void;
     onMaximize: () => void;
     onDelete?: () => void;
 }) {
@@ -1206,25 +1232,84 @@ function ChatBubble({
                         className={`mt-2 grid gap-2 ${images.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}
                         onDoubleClick={(event) => event.stopPropagation()}
                     >
-                        {images.map((image) => (
-                            <div key={image.id} className="overflow-hidden rounded-xl border" style={{ borderColor: theme.node.stroke }}>
-                                <img src={image.dataUrl} alt={image.prompt || t("canvas.chat.generatedImage")} decoding="async" className="block max-h-56 w-full object-contain" draggable={false} />
-                                {onInsertImage ? (
+                        {images.map((image) => {
+                            const isVideo = image.kind === "video";
+                            const canRevise = Boolean(onReviseMedia && image.sourceNodeId);
+                            return (
+                                <div key={image.id} className="overflow-hidden rounded-xl border" style={{ borderColor: theme.node.stroke }}>
                                     <button
                                         type="button"
-                                        className="flex w-full items-center justify-center gap-1 border-t px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100"
-                                        style={{ borderColor: theme.node.stroke, background: theme.node.fill }}
+                                        className={`block w-full bg-black/5 p-0 text-left ${canRevise ? "cursor-pointer" : "cursor-default"}`}
+                                        title={canRevise ? t("canvas.chat.reviseMedia") : image.prompt || (isVideo ? t("canvas.chat.generatedVideo") : t("canvas.chat.generatedImage"))}
                                         onClick={(event) => {
                                             event.stopPropagation();
-                                            onInsertImage(image);
+                                            if (canRevise) onReviseMedia?.(image);
                                         }}
                                     >
-                                        <ImageIcon className="size-3" />
-                                        {t("canvas.chat.insertToCanvas")}
+                                        {isVideo ? (
+                                            <video
+                                                src={image.dataUrl}
+                                                poster={image.thumbnailUrl || undefined}
+                                                controls
+                                                playsInline
+                                                preload="metadata"
+                                                className="block max-h-56 w-full bg-black object-contain"
+                                                onClick={(event) => event.stopPropagation()}
+                                            />
+                                        ) : (
+                                            <img
+                                                src={image.dataUrl}
+                                                alt={image.prompt || t("canvas.chat.generatedImage")}
+                                                decoding="async"
+                                                className="block max-h-56 w-full object-contain"
+                                                draggable={false}
+                                            />
+                                        )}
                                     </button>
-                                ) : null}
-                            </div>
-                        ))}
+                                    <div className="flex border-t" style={{ borderColor: theme.node.stroke, background: theme.node.fill }}>
+                                        {canRevise ? (
+                                            <button
+                                                type="button"
+                                                className="flex flex-1 items-center justify-center gap-1 px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100"
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    onReviseMedia?.(image);
+                                                }}
+                                            >
+                                                <Pencil className="size-3" />
+                                                {t("canvas.chat.reviseMedia")}
+                                            </button>
+                                        ) : null}
+                                        {image.sourceNodeId && onFocusGeneratedNode ? (
+                                            <button
+                                                type="button"
+                                                className="flex flex-1 items-center justify-center gap-1 border-l px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100"
+                                                style={{ borderColor: theme.node.stroke }}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    onFocusGeneratedNode(image.sourceNodeId!);
+                                                }}
+                                            >
+                                                <Eye className="size-3" />
+                                                {t("canvas.chat.focusGeneratedNode")}
+                                            </button>
+                                        ) : onInsertImage ? (
+                                            <button
+                                                type="button"
+                                                className="flex flex-1 items-center justify-center gap-1 px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100"
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    onInsertImage(image);
+                                                }}
+                                            >
+                                                <ImageIcon className="size-3" />
+                                                {t("canvas.chat.insertToCanvas")}
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                </div>
+                            );
+                        })}
                     </div>
                 ) : null}
                 {text ? (

@@ -8172,8 +8172,47 @@ function AtelierCanvasPage() {
                                           const mediaUrl = String(done.metadata?.content || "").trim();
                                           const hasMedia = Boolean(mediaUrl || done.metadata?.storageKey);
                                           const errorDetails = String(done.metadata?.errorDetails || "").trim();
+                                          const ok = status === "success" && hasMedia;
+                                          /**
+                                           * 成片回填对话气泡：用户不用切到画布也能看到结果，并点图继续改。
+                                           * 同时把成片节点连回对话（成片 → Chat），下一轮 @/链接媒体才能带上它。
+                                           */
+                                          if (ok && mediaUrl) {
+                                              const pairs = resolveConnectionPairs(targetId, nodeId, nodesRef.current, "source");
+                                              if (pairs.length) {
+                                                  const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
+                                                  const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
+                                                  if (additions.length) {
+                                                      connectionsRef.current = [...connectionsRef.current, ...additions];
+                                                      setConnections(connectionsRef.current);
+                                                  }
+                                              }
+                                              const kind = done.type === CanvasNodeType.Video || resolvedMode === "video" ? ("video" as const) : ("image" as const);
+                                              const chatImage: CanvasAssistantImage = {
+                                                  id: `${assistantId}-${targetId}-${Date.now()}`,
+                                                  dataUrl: mediaUrl,
+                                                  storageKey: done.metadata?.storageKey,
+                                                  prompt: nextPrompt,
+                                                  kind,
+                                                  sourceNodeId: targetId,
+                                                  thumbnailUrl: String(done.metadata?.thumbnailContent || "").trim() || undefined,
+                                              };
+                                              setNodes((prev) => {
+                                                  const next = prev.map((item) => {
+                                                      if (item.id !== nodeId) return item;
+                                                      const messages = (item.metadata?.messages || []).map((message) => {
+                                                          if (message.id !== assistantId) return message;
+                                                          const images = [...(message.images || []).filter((image) => image.sourceNodeId !== targetId), chatImage];
+                                                          return { ...message, images };
+                                                      });
+                                                      return { ...item, metadata: { ...item.metadata, messages } };
+                                                  });
+                                                  nodesRef.current = next;
+                                                  return next;
+                                              });
+                                          }
                                           return {
-                                              ok: status === "success" && hasMedia,
+                                              ok,
                                               node_id: targetId,
                                               type: done.type,
                                               title: done.title,
@@ -8181,6 +8220,7 @@ function AtelierCanvasPage() {
                                               hasMedia,
                                               mediaUrl: mediaUrl ? mediaUrl.slice(0, 240) : "",
                                               thumbnailUrl: String(done.metadata?.thumbnailContent || "").slice(0, 240),
+                                              embeddedInChat: ok && Boolean(mediaUrl),
                                               error: status === "error" ? errorDetails || t("canvas.projectPage.generationFailed") : undefined,
                                               promptPreview: nextPrompt.slice(0, 240),
                                           };
@@ -9350,6 +9390,48 @@ function AtelierCanvasPage() {
         [stopGenerationForNode],
     );
     const handleInsertChatImage = useCallback((image: CanvasAssistantImage) => void insertAssistantImage(image), [insertAssistantImage]);
+
+    const handleClearChatComposeHint = useCallback((chatNodeId: string) => {
+        setNodes((prev) => prev.map((node) => (node.id === chatNodeId && node.metadata?.chatComposeHint ? { ...node, metadata: { ...node.metadata, chatComposeHint: undefined } } : node)));
+    }, []);
+
+    const handleFocusGeneratedNode = useCallback((targetNodeId: string) => {
+        const target = nodesRef.current.find((node) => node.id === targetNodeId);
+        if (!target) return;
+        setSelectedNodeIds(new Set([targetNodeId]));
+        setSelectedConnectionId(null);
+        setDialogNodeId(targetNodeId);
+    }, []);
+
+    const handleReviseChatMedia = useCallback(
+        (chatNodeId: string, image: CanvasAssistantImage) => {
+            const sourceId = String(image.sourceNodeId || "").trim();
+            if (sourceId) {
+                const pairs = resolveConnectionPairs(sourceId, chatNodeId, nodesRef.current, "source");
+                if (pairs.length) {
+                    const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
+                    const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
+                    if (additions.length) {
+                        connectionsRef.current = [...connectionsRef.current, ...additions];
+                        setConnections(connectionsRef.current);
+                    }
+                }
+            }
+            const chatNode = nodesRef.current.find((node) => node.id === chatNodeId);
+            const refs = chatNode ? buildNodeMentionReferences(chatNode, nodesRef.current, connectionsRef.current) : [];
+            const matched = sourceId ? refs.find((reference) => reference.nodeId === sourceId) : undefined;
+            const hint = matched?.label ? t("canvas.chat.reviseMediaHintWithRef", { label: matched.label }) : t("canvas.chat.reviseMediaHint");
+            setNodes((prev) => {
+                const next = prev.map((node) => (node.id === chatNodeId ? { ...node, metadata: { ...node.metadata, chatComposeHint: hint } } : node));
+                nodesRef.current = next;
+                return next;
+            });
+            setSelectedNodeIds(new Set([chatNodeId]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(chatNodeId);
+        },
+        [t],
+    );
     const handleEditText = useCallback((node: CanvasNodeData) => setTextEditNodeId(node.id), []);
     const handleAnnotate = useCallback(
         (node: CanvasNodeData) => {
@@ -15021,6 +15103,9 @@ function AtelierCanvasPage() {
                             onChatAgentChange={handleChatAgentChange}
                             onDeleteChatMessage={handleDeleteChatMessage}
                             onInsertChatImage={handleInsertChatImage}
+                            onReviseChatMedia={handleReviseChatMedia}
+                            onFocusGeneratedNode={handleFocusGeneratedNode}
+                            onClearChatComposeHint={handleClearChatComposeHint}
                             onFontSizeChange={handleFontSizeChange}
                             onReorderLinkedMedia={handleReorderLinkedMedia}
                             onEditText={handleEditText}

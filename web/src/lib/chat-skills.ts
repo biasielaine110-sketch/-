@@ -47,6 +47,8 @@ export type ChatSkillGenerateResult = {
     hasMedia?: boolean;
     mediaUrl?: string;
     thumbnailUrl?: string;
+    /** 成片是否已嵌进当前助手气泡，供模型向用户说明「可在对话里点图继续改」。 */
+    embeddedInChat?: boolean;
     error?: string;
     promptPreview?: string;
 };

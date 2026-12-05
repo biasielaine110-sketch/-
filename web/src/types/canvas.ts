@@ -691,6 +691,10 @@ export type CanvasNodeMetadata = {
     /** Enabled tool-type skill ids for this chat node (e.g. canvas, utils). */
     chatSkillIds?: string[];
     /**
+     * 气泡里点「继续改」时写入的待发送草稿；Chat 输入框读到后填入并清空。
+     */
+    chatComposeHint?: string;
+    /**
      * 绑定的 agent id（见 constant/canvas-agents.ts）。绑上之后这个 Chat 节点按 agent 的人设与技能跑：
      * 一次发送就让 agent 自己拆步骤、连调工具、干完再汇报，不用一轮轮喂指令。
      */
@@ -875,6 +879,12 @@ export type CanvasAssistantImage = {
     dataUrl: string;
     storageKey?: string;
     prompt: string;
+    /** 气泡里嵌的成片类型；缺省按图片处理。 */
+    kind?: "image" | "video";
+    /** 对应画布上的图片/视频节点，便于「点图继续改」。 */
+    sourceNodeId?: string;
+    /** 视频封面或缩略图（可选）。 */
+    thumbnailUrl?: string;
 };
 
 export type CanvasAssistantMessage = {
