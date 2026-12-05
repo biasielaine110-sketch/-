@@ -9870,6 +9870,102 @@ function AtelierCanvasPage() {
         [stopGenerationForNode],
     );
     const handleInsertChatImage = useCallback((image: CanvasAssistantImage) => void insertAssistantImage(image), [insertAssistantImage]);
+
+    /**
+     * 对话气泡「引用」：把图片变成可 @ 的画布资源（必要时建节点 + 连回对话），并返回 mention 条目。
+     * 已连线的图直接从当前 refs 算出标签，避免只插正文却解析不到参考图。
+     */
+    const handleResolveChatImageReference = useCallback(
+        async (chatNodeId: string, image: CanvasAssistantImage): Promise<CanvasResourceReference | null> => {
+            let sourceId = String(image.sourceNodeId || "").trim();
+            if (sourceId && !nodesRef.current.some((node) => node.id === sourceId)) sourceId = "";
+
+            if (!sourceId) {
+                const chatNode = nodesRef.current.find((node) => node.id === chatNodeId);
+                const anchor = chatNode
+                    ? { x: chatNode.position.x + (chatNode.width || 320) + 40, y: chatNode.position.y }
+                    : screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
+
+                if (image.kind === "video") {
+                    const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+                    const nextSize = fitNodeSize(spec.width, spec.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                    sourceId = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                    const node: CanvasNodeData = {
+                        id: sourceId,
+                        type: CanvasNodeType.Video,
+                        title: image.prompt.slice(0, 32) || t("canvas.chat.generatedVideo"),
+                        position: anchor,
+                        width: nextSize.width,
+                        height: nextSize.height,
+                        metadata: {
+                            content: image.dataUrl,
+                            storageKey: image.storageKey,
+                            thumbnailContent: image.thumbnailUrl,
+                            prompt: image.prompt,
+                            status: NODE_STATUS_SUCCESS,
+                        },
+                    };
+                    nodesRef.current = [...nodesRef.current, node];
+                    setNodes(nodesRef.current);
+                } else {
+                    const storedImage = image.storageKey
+                        ? { url: image.dataUrl, storageKey: image.storageKey, width: 1, height: 1, bytes: 0, mimeType: "image/png" }
+                        : await uploadGeneratedImage(image);
+                    const meta = storedImage.width === 1 && storedImage.height === 1 ? await readImageMeta(storedImage.url) : storedImage;
+                    const config = fitNodeSize(meta.width, meta.height);
+                    sourceId = `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                    const node: CanvasNodeData = {
+                        id: sourceId,
+                        type: CanvasNodeType.Image,
+                        title: image.prompt.slice(0, 32) || t("canvas.chat.generatedImage"),
+                        position: anchor,
+                        width: config.width,
+                        height: config.height,
+                        metadata: { ...imageMetadata({ ...storedImage, width: meta.width, height: meta.height }), prompt: image.prompt, status: NODE_STATUS_SUCCESS },
+                    };
+                    nodesRef.current = [...nodesRef.current, node];
+                    setNodes(nodesRef.current);
+                }
+
+                // 回写气泡 sourceNodeId，下次引用不用再物化。
+                setNodes((prev) => {
+                    const next = prev.map((node) => {
+                        if (node.id !== chatNodeId) return node;
+                        const messages = (node.metadata?.messages || []).map((message) => ({
+                            ...message,
+                            images: (message.images || []).map((item) => (item.id === image.id ? { ...item, sourceNodeId: sourceId } : item)),
+                        }));
+                        return { ...node, metadata: { ...node.metadata, messages } };
+                    });
+                    nodesRef.current = next;
+                    return next;
+                });
+            }
+
+            const linked = connectionsRef.current.some((connection) => connection.fromNodeId === sourceId && connection.toNodeId === chatNodeId);
+            if (!linked) {
+                const pairs = resolveConnectionPairs(sourceId, chatNodeId, nodesRef.current, "source");
+                const existing = new Set(connectionsRef.current.map((connection) => `${connection.fromNodeId}->${connection.toNodeId}`));
+                const additions = (pairs.length ? pairs : [{ fromNodeId: sourceId, toNodeId: chatNodeId }])
+                    .filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`))
+                    .map((pair) => ({ id: nanoid(), ...pair }));
+                if (additions.length) {
+                    connectionsRef.current = [...connectionsRef.current, ...additions];
+                    setConnections(connectionsRef.current);
+                }
+            }
+
+            const chatNode = nodesRef.current.find((node) => node.id === chatNodeId);
+            if (!chatNode) return null;
+            return (
+                buildNodeMentionReferences(chatNode, nodesRef.current, connectionsRef.current)
+                    .filter((reference) => reference.nodeId !== chatNodeId)
+                    .find((reference) => reference.nodeId === sourceId) || null
+            );
+        },
+        [screenToCanvas, size.height, size.width, t],
+    );
+
     const handleEditText = useCallback((node: CanvasNodeData) => setTextEditNodeId(node.id), []);
     const handleAnnotate = useCallback(
         (node: CanvasNodeData) => {
@@ -15569,6 +15665,7 @@ function AtelierCanvasPage() {
                             onChatAgentChange={handleChatAgentChange}
                             onDeleteChatMessage={handleDeleteChatMessage}
                             onInsertChatImage={handleInsertChatImage}
+                            onResolveChatImageReference={handleResolveChatImageReference}
                             onFontSizeChange={handleFontSizeChange}
                             onReorderLinkedMedia={handleReorderLinkedMedia}
                             onEditText={handleEditText}

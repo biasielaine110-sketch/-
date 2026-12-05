@@ -29,6 +29,8 @@ export type CanvasPromptChipInputHandle = {
     focus: () => void;
     getEditor: () => HTMLDivElement | null;
     selectRange: (start: number, end: number) => void;
+    /** 在光标处（或末尾）插入一张 @ 引用 chip，供对话气泡/链接媒体一键引用。 */
+    insertReference: (reference: CanvasResourceReference) => void;
 };
 
 type MentionState = {
@@ -50,11 +52,6 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const editorRef = useRef<HTMLDivElement>(null);
 
-    useImperativeHandle(ref, () => ({
-        focus: () => editorRef.current?.focus(),
-        getEditor: () => editorRef.current,
-        selectRange: (start, end) => selectEditableRange(editorRef.current, start, end),
-    }));
     const composingRef = useRef(false);
     // Track the last value emitted to the parent. An identical focused value is this component's own echo,
     // so skip rebuilding to preserve the caret and IME. Rebuild external changes even while focused.
@@ -106,17 +103,6 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
         syncMention();
     };
 
-    const syncMention = () => {
-        const text = textBeforeCaret();
-        const match = /@([^\s@]*)$/.exec(text);
-        if (!match || !activeReferences.length) {
-            closeMention();
-            return;
-        }
-        setMention({ query: match[1] || "", rect: caretRect() });
-        setActiveIndex(0);
-    };
-
     const closeMention = () => {
         setMention(null);
         setActiveIndex(0);
@@ -125,12 +111,14 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
     const insertReference = (reference: CanvasResourceReference) => {
         const editor = editorRef.current;
         if (!editor) return;
+        editor.focus();
         removeActiveMention();
         const chip = createReferenceChip(reference, theme, setImagePreview);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-        if (range) {
+        const caretInsideEditor = Boolean(range && editor.contains(range.commonAncestorContainer));
+        if (range && caretInsideEditor) {
             range.insertNode(space);
             range.insertNode(chip);
             range.setStartAfter(space);
@@ -143,6 +131,24 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
         }
         closeMention();
         emit(serializeEditor(editor));
+    };
+
+    useImperativeHandle(ref, () => ({
+        focus: () => editorRef.current?.focus(),
+        getEditor: () => editorRef.current,
+        selectRange: (start, end) => selectEditableRange(editorRef.current, start, end),
+        insertReference,
+    }));
+
+    const syncMention = () => {
+        const text = textBeforeCaret();
+        const match = /@([^\s@]*)$/.exec(text);
+        if (!match || !activeReferences.length) {
+            closeMention();
+            return;
+        }
+        setMention({ query: match[1] || "", rect: caretRect() });
+        setActiveIndex(0);
     };
 
     const showPlaceholder = !value.trim();

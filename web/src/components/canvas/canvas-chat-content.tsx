@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
 import { CanvasImagePreviewModal } from "@/components/canvas/canvas-image-preview-modal";
-import { CanvasPromptChipInput } from "@/components/canvas/canvas-prompt-chip-input";
+import { CanvasPromptChipInput, type CanvasPromptChipInputHandle } from "@/components/canvas/canvas-prompt-chip-input";
 import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
 import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialog";
 import { imageAspectOptions, imageQualityOptions } from "@/components/image-settings-panel";
@@ -118,6 +118,11 @@ type CanvasChatContentProps = {
     onAgentChange?: (nodeId: string, agentId: string | undefined) => void;
     onDeleteMessage?: (nodeId: string, messageId: string) => void;
     onInsertImage?: (image: CanvasAssistantImage) => void;
+    /**
+     * 气泡图尚未出现在 @ 列表时：物化/连线后返回可插入的引用。
+     * 已在 mentionReferences 里的图不会走到这里。
+     */
+    onResolveImageReference?: (image: CanvasAssistantImage) => Promise<CanvasResourceReference | null> | CanvasResourceReference | null;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
 };
@@ -138,11 +143,15 @@ export function CanvasChatContent({
     onAgentChange,
     onDeleteMessage,
     onInsertImage,
+    onResolveImageReference,
     onFontSizeChange,
     onReorderLinkedMedia,
 }: CanvasChatContentProps) {
     const { t } = useTranslation();
     const { message, modal } = App.useApp();
+    const composerRef = useRef<CanvasPromptChipInputHandle>(null);
+    /** 刚物化/连上、props 还没刷新前，先靠本地 extras 保住 chip 标签解析。 */
+    const [citeExtras, setCiteExtras] = useState<CanvasResourceReference[]>([]);
     const globalConfig = useConfigStore((state) => state.config);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const installedPacks = useChatSkillPacksStore((state) => state.packs);
@@ -315,8 +324,55 @@ export function CanvasChatContent({
     );
     const seededContent = (node.metadata?.content || "").trim();
     const contextText = connectedText || seededContent;
-    const activeReferences = mentionReferences.filter((reference) => reference.active);
-    const linkedMedia = useMemo(() => activeReferences.filter((reference) => reference.kind === "image" || reference.kind === "video"), [activeReferences]);    const textModel = resolveModelForCapability(globalConfig, node.metadata?.model, "text");
+    const composerReferences = useMemo(() => {
+        const byNodeId = new Map<string, CanvasResourceReference>();
+        for (const reference of mentionReferences) byNodeId.set(reference.nodeId, reference);
+        for (const reference of citeExtras) {
+            if (!byNodeId.has(reference.nodeId)) byNodeId.set(reference.nodeId, { ...reference, active: true });
+        }
+        return Array.from(byNodeId.values());
+    }, [citeExtras, mentionReferences]);
+
+    useEffect(() => {
+        if (!citeExtras.length) return;
+        const known = new Set(mentionReferences.map((reference) => reference.nodeId));
+        setCiteExtras((prev) => {
+            const next = prev.filter((reference) => !known.has(reference.nodeId));
+            return next.length === prev.length ? prev : next;
+        });
+    }, [citeExtras.length, mentionReferences]);
+
+    const activeReferences = composerReferences.filter((reference) => reference.active);
+    const linkedMedia = useMemo(() => activeReferences.filter((reference) => reference.kind === "image" || reference.kind === "video"), [activeReferences]);
+    const textModel = resolveModelForCapability(globalConfig, node.metadata?.model, "text");
+
+    const citeReference = (reference: CanvasResourceReference) => {
+        composerRef.current?.insertReference(reference);
+        composerRef.current?.focus();
+    };
+
+    const citeBubbleImage = async (image: CanvasAssistantImage) => {
+        const sourceId = String(image.sourceNodeId || "").trim();
+        let reference =
+            (sourceId ? activeReferences.find((item) => item.nodeId === sourceId) : undefined) ||
+            (sourceId ? citeExtras.find((item) => item.nodeId === sourceId) : undefined);
+        if (!reference && onResolveImageReference) {
+            try {
+                reference = (await onResolveImageReference(image)) || undefined;
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : String(error));
+                return;
+            }
+            if (reference) {
+                setCiteExtras((prev) => [...prev.filter((item) => item.nodeId !== reference!.nodeId), reference!]);
+            }
+        }
+        if (!reference) {
+            message.warning(t("canvas.chat.citeReferenceUnavailable"));
+            return;
+        }
+        citeReference(reference);
+    };
     const canSend = Boolean(draft.trim() || contextText || linkedMedia.length) && !loading && textEnabled;
     const storedFont = node.metadata?.fontSize;
     const fontSize = Math.max(
@@ -804,6 +860,21 @@ export function CanvasChatContent({
                                                             <Video className="inline size-2.5" />
                                                         </span>
                                                     ) : null}
+                                                    <button
+                                                        type="button"
+                                                        className="absolute left-0.5 top-0.5 inline-flex items-center gap-0.5 rounded bg-black/70 px-1 py-0.5 text-[9px] font-medium text-white opacity-90 transition hover:opacity-100"
+                                                        title={t("canvas.chat.citeReferenceHint")}
+                                                        aria-label={t("canvas.chat.citeReference")}
+                                                        onMouseDown={(event) => event.stopPropagation()}
+                                                        onPointerDown={(event) => event.stopPropagation()}
+                                                        onClick={(event) => {
+                                                            event.stopPropagation();
+                                                            citeReference(reference);
+                                                        }}
+                                                    >
+                                                        <AtSign className="size-2.5" />
+                                                        {t("canvas.chat.citeReference")}
+                                                    </button>
                                                 </span>
                                             </div>
                                         );
@@ -827,6 +898,7 @@ export function CanvasChatContent({
                             theme={theme}
                             fontSize={fontSize}
                             onInsertImage={onInsertImage}
+                            onCiteImage={citeBubbleImage}
                             onPreviewMedia={setPreviewMedia}
                             onMaximize={() => setPreviewMessageId(message.id)}
                             onDelete={() => {
@@ -863,9 +935,24 @@ export function CanvasChatContent({
                                     >
                                         <GripVertical className="size-3" />
                                     </span>
-                                    {reference.kind === "image" && reference.previewUrl ? <img src={reference.previewUrl} alt="" draggable={false} className="size-5 rounded object-cover" /> : null}
-                                    {reference.kind === "video" ? <Video className="size-4 opacity-70" /> : null}
-                                    <span className="truncate">{reference.label}</span>
+                                    <button
+                                        type="button"
+                                        className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-sm opacity-90 transition hover:opacity-100"
+                                        title={t("canvas.chat.citeReferenceHint")}
+                                        aria-label={`${t("canvas.chat.citeReference")} ${reference.label}`}
+                                        onMouseDown={(event) => event.stopPropagation()}
+                                        onPointerDown={(event) => event.stopPropagation()}
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            if (chipDrag.draggingId) return;
+                                            citeReference(reference);
+                                        }}
+                                    >
+                                        {reference.kind === "image" && reference.previewUrl ? <img src={reference.previewUrl} alt="" draggable={false} className="size-5 rounded object-cover" /> : null}
+                                        {reference.kind === "video" ? <Video className="size-4 opacity-70" /> : null}
+                                        <AtSign className="size-3 shrink-0 opacity-60" />
+                                        <span className="truncate">{reference.label}</span>
+                                    </button>
                                 </span>
                             );
                         })}
@@ -1395,8 +1482,9 @@ export function CanvasChatContent({
                         }}
                     >
                         <CanvasPromptChipInput
+                            ref={composerRef}
                             value={draft}
-                            references={mentionReferences}
+                            references={composerReferences}
                             onChange={updateDraft}
                             onSubmit={submit}
                             className="thin-scrollbar max-h-[288px] min-h-[132px] w-full cursor-text overflow-y-auto px-1 py-1 outline-none"
@@ -1446,7 +1534,7 @@ export function CanvasChatContent({
             />
 
             {previewMedia?.kind === "video" ? (
-                <ChatVideoPreviewModal media={previewMedia} theme={theme} onClose={() => setPreviewMedia(null)} onInsertImage={onInsertImage} />
+                <ChatVideoPreviewModal media={previewMedia} theme={theme} onClose={() => setPreviewMedia(null)} onInsertImage={onInsertImage} onCiteImage={citeBubbleImage} />
             ) : previewMedia ? (
                 <ChatImagePreviewHost media={previewMedia} onClose={() => setPreviewMedia(null)} />
             ) : null}
@@ -1571,6 +1659,7 @@ function ChatBubble({
     theme,
     fontSize,
     onInsertImage,
+    onCiteImage,
     onPreviewMedia,
     onMaximize,
     onDelete,
@@ -1579,6 +1668,7 @@ function ChatBubble({
     theme: CanvasTheme;
     fontSize: number;
     onInsertImage?: (image: CanvasAssistantImage) => void;
+    onCiteImage?: (image: CanvasAssistantImage) => void;
     onPreviewMedia?: (image: CanvasAssistantImage) => void;
     onMaximize: () => void;
     onDelete?: () => void;
@@ -1707,10 +1797,25 @@ function ChatBubble({
                                         </div>
                                     </button>
                                     <div className="flex border-t" style={{ borderColor: theme.node.stroke, background: theme.node.fill }}>
-                                        {onInsertImage ? (
+                                        {onCiteImage ? (
                                             <button
                                                 type="button"
                                                 className="flex flex-1 items-center justify-center gap-1 px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100"
+                                                title={t("canvas.chat.citeReferenceHint")}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    onCiteImage(image);
+                                                }}
+                                            >
+                                                <AtSign className="size-3" />
+                                                {t("canvas.chat.citeReference")}
+                                            </button>
+                                        ) : null}
+                                        {onInsertImage ? (
+                                            <button
+                                                type="button"
+                                                className={`flex flex-1 items-center justify-center gap-1 px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100 ${onCiteImage ? "border-l" : ""}`}
+                                                style={{ borderColor: theme.node.stroke }}
                                                 title={t("canvas.chat.createMediaCopy")}
                                                 onClick={(event) => {
                                                     event.stopPropagation();
@@ -1723,7 +1828,7 @@ function ChatBubble({
                                         ) : null}
                                         <button
                                             type="button"
-                                            className={`flex flex-1 items-center justify-center gap-1 px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100 ${onInsertImage ? "border-l" : ""}`}
+                                            className={`flex flex-1 items-center justify-center gap-1 px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100 ${onCiteImage || onInsertImage ? "border-l" : ""}`}
                                             style={{ borderColor: theme.node.stroke }}
                                             title={t("canvas.chat.downloadMedia")}
                                             onClick={(event) => {
@@ -1783,11 +1888,13 @@ function ChatVideoPreviewModal({
     theme,
     onClose,
     onInsertImage,
+    onCiteImage,
 }: {
     media: CanvasAssistantImage;
     theme: CanvasTheme;
     onClose: () => void;
     onInsertImage?: (image: CanvasAssistantImage) => void;
+    onCiteImage?: (image: CanvasAssistantImage) => void;
 }) {
     const { t } = useTranslation();
     const { message: toast } = App.useApp();
@@ -1823,6 +1930,17 @@ function ChatVideoPreviewModal({
                     <video src={src} poster={media.thumbnailUrl || undefined} controls autoPlay playsInline className="mx-auto max-h-[70dvh] w-full object-contain" />
                 </div>
                 <div className="flex flex-wrap gap-2 border-t p-3" style={{ borderColor: theme.node.stroke }}>
+                    {onCiteImage ? (
+                        <button
+                            type="button"
+                            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[18px] font-medium transition hover:opacity-100"
+                            style={{ borderColor: theme.node.stroke, background: theme.node.fill }}
+                            onClick={() => onCiteImage(media)}
+                        >
+                            <AtSign className="size-4" />
+                            {t("canvas.chat.citeReference")}
+                        </button>
+                    ) : null}
                     {onInsertImage ? (
                         <button
                             type="button"
