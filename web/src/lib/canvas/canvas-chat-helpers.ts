@@ -137,12 +137,12 @@ export function extractPromptFromReply(reply: string | null | undefined): string
 }
 
 export function resolveChatSendOptions(metadata?: CanvasNodeMetadata): ChatSendOptions {
-    if (metadata?.chatTextEnabled !== undefined || metadata?.chatImageEnabled !== undefined) {
+    // 对话窗口已去掉「生图」开关：直接出图改走「画布」技能；image 恒为 false。
+    if (metadata?.chatTextEnabled !== undefined) {
         return {
             text: metadata.chatTextEnabled !== false,
-            image: Boolean(metadata.chatImageEnabled),
+            image: false,
         };
     }
-    if (metadata?.generationMode === "image") return { text: false, image: true };
     return { text: true, image: false };
 }

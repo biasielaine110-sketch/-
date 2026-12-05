@@ -129,9 +129,9 @@ export function CanvasChatContent({
     onSend,
     onStop,
     onModelChange,
-    onImageModelChange,
+    onImageModelChange: _onImageModelChange,
     onModesChange,
-    onImageUseAgentPromptChange,
+    onImageUseAgentPromptChange: _onImageUseAgentPromptChange,
     onSkillsChange,
     onCanvasGenSettingsChange,
     onAgentChange,
@@ -170,9 +170,6 @@ export function CanvasChatContent({
     const loading = node.metadata?.status === "loading";
     const sendOptions = resolveChatSendOptions(node.metadata);
     const textEnabled = sendOptions.text;
-    const imageEnabled = sendOptions.image;
-    /** 先写词再出图：两路从并行改成串行，生图吃 agent 写好的提示词。 */
-    const imageUseAgentPrompt = Boolean(node.metadata?.chatImageUseAgentPrompt);
     const enabledSkillIds = resolveChatSkillIds(node.metadata?.chatSkillIds);
     const canvasSkillEnabled = enabledSkillIds.includes("canvas");
     const skills = useMemo(() => listChatSkills(), [installedPacks, skillOrder]);
@@ -311,8 +308,7 @@ export function CanvasChatContent({
     const contextText = connectedText || seededContent;
     const activeReferences = mentionReferences.filter((reference) => reference.active);
     const linkedMedia = useMemo(() => activeReferences.filter((reference) => reference.kind === "image" || reference.kind === "video"), [activeReferences]);    const textModel = resolveModelForCapability(globalConfig, node.metadata?.model, "text");
-    const imageModel = resolveModelForCapability(globalConfig, node.metadata?.imageModel, "image");
-    const canSend = Boolean(draft.trim() || contextText || linkedMedia.length) && !loading && (textEnabled || imageEnabled);
+    const canSend = Boolean(draft.trim() || contextText || linkedMedia.length) && !loading && textEnabled;
     const storedFont = node.metadata?.fontSize;
     const fontSize = Math.max(
         MIN_CHAT_FONT_SIZE,
@@ -368,11 +364,9 @@ export function CanvasChatContent({
     const chipDrag = useOrderDrag(reorderChips);
 
     const placeholder = useMemo(() => {
-        if (textEnabled && imageEnabled) return t("canvas.chat.placeholderBoth");
-        if (imageEnabled) return t("canvas.chat.placeholderImage");
         if (contextText) return t("canvas.chat.placeholderLinked");
         return t("canvas.chat.placeholder");
-    }, [contextText, imageEnabled, t, textEnabled]);
+    }, [contextText, t]);
 
     useEffect(() => {
         const previous = syncedConnectedRef.current;
@@ -479,13 +473,13 @@ export function CanvasChatContent({
 
     const submit = () => {
         const text = draft.trim() || contextText;
-        if ((!text && !linkedMedia.length) || loading || (!textEnabled && !imageEnabled)) return;
+        if ((!text && !linkedMedia.length) || loading || !textEnabled) return;
         setDraft("");
         onSend(node.id, text, { ...sendOptions, linkedMedia });
     };
 
     const continueSuggestion = t("canvas.chat.continueSuggestion");
-    const canQuickContinue = !loading && (textEnabled || imageEnabled);
+    const canQuickContinue = !loading && textEnabled;
     const submitContinueSuggestion = () => {
         if (!canQuickContinue) return;
         setDraft("");
@@ -493,22 +487,13 @@ export function CanvasChatContent({
     };
 
     const toggleText = () => {
-        const next: ChatSendOptions = { text: !textEnabled, image: imageEnabled };
-        if (!next.text && !next.image) next.image = true;
+        // 无「生图」模式后，对话开关关掉也仍保持可对话（避免落到无模式）。
+        const next: ChatSendOptions = { text: !textEnabled, image: false };
+        if (!next.text) next.text = true;
         onModesChange?.(node.id, next);
         if (next.text && !textEnabled) {
             const nextModel = resolveModelForCapability(globalConfig, undefined, "text");
             if (nextModel) onModelChange(node.id, nextModel);
-        }
-    };
-
-    const toggleImage = () => {
-        const next: ChatSendOptions = { text: textEnabled, image: !imageEnabled };
-        if (!next.text && !next.image) next.text = true;
-        onModesChange?.(node.id, next);
-        if (next.image && !imageEnabled) {
-            const nextModel = resolveModelForCapability(globalConfig, undefined, "image");
-            if (nextModel) onImageModelChange?.(node.id, nextModel);
         }
     };
 
@@ -686,12 +671,10 @@ export function CanvasChatContent({
         }
     };
 
-    const sendLabel = textEnabled && imageEnabled ? t("canvas.chat.sendBoth") : imageEnabled ? t("canvas.chat.generateImage") : t("canvas.chat.send");
-
-    const headerRows = (textEnabled ? 1 : 0) + (imageEnabled ? 1 : 0);
+    const sendLabel = t("canvas.chat.send");
 
     return (
-        <div className={`canvas-chat-shell flex h-full w-full cursor-move flex-col overflow-hidden text-[20px] ${headerRows > 1 ? "pt-32" : "pt-16"}`} style={{ color: theme.node.text }}>
+        <div className="canvas-chat-shell flex h-full w-full cursor-move flex-col overflow-hidden pt-16 text-[20px]" style={{ color: theme.node.text }}>
             <div className="absolute inset-x-2 top-2 z-20 flex flex-col gap-1.5">
                 <div className="flex items-center gap-2">
                     <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[20px] font-medium opacity-80" style={{ background: withAlpha(theme.toolbar.panel, 0.87), borderColor: theme.node.stroke }}>
@@ -713,20 +696,6 @@ export function CanvasChatContent({
                         </div>
                     ) : null}
                 </div>
-                {imageEnabled ? (
-                    <div className="cursor-auto" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-                        <ModelPicker
-                            config={{ ...globalConfig, model: imageModel }}
-                            value={imageModel}
-                            onChange={(model) => onImageModelChange?.(node.id, model)}
-                            capability="image"
-                            onMissingConfig={() => openConfigDialog(true)}
-                            className="max-w-full"
-                            fullWidth
-                            placeholder={t("canvas.chat.selectImageModel")}
-                        />
-                    </div>
-                ) : null}
             </div>
 
             <div
@@ -863,8 +832,7 @@ export function CanvasChatContent({
 
                 <div className="mb-1.5 flex flex-wrap items-center gap-1">
                     <ModeToggle active={textEnabled} label={t("canvas.chat.modeText")} icon={<MessageSquareText className="size-4" />} theme={theme} onClick={toggleText} />
-                    <ModeToggle active={imageEnabled} label={t("canvas.chat.modeImage")} icon={<ImageIcon className="size-4" />} theme={theme} onClick={toggleImage} />
-                    {/* 「画布」单独提出：右侧齿轮配置生图/视频模型（默认跟随偏好）。 */}
+                    {/* 「画布」单独提出：右侧齿轮配置生图/视频模型（默认跟随偏好）。生图改走画布技能，不再单独开「生图」开关。 */}
                     {textEnabled ? (
                         <div className="relative flex items-center gap-0.5" ref={canvasModelsRootRef}>
                             <ModeToggle
@@ -1182,17 +1150,6 @@ export function CanvasChatContent({
                             ) : null}
                         </div>
                     ) : null}
-                    {/* 只有「对话 + 生图」同时开着才有意义：agent / 文本模型先写词，生图再用这段词。 */}
-                    {textEnabled && imageEnabled ? (
-                        <ModeToggle
-                            active={imageUseAgentPrompt}
-                            label={t("canvas.chat.imageUseAgentPrompt")}
-                            title={t("canvas.chat.imageUseAgentPromptHint")}
-                            icon={<Sparkles className="size-4" />}
-                            theme={theme}
-                            onClick={() => onImageUseAgentPromptChange?.(node.id, !imageUseAgentPrompt)}
-                        />
-                    ) : null}
                     {textEnabled ? (
                         <div className="relative" ref={agentRootRef}>
                             <ModeToggle
@@ -1413,10 +1370,6 @@ export function CanvasChatContent({
                                 <Square className="size-3.5 fill-current" />
                                 <span className="text-[20px] font-medium">{t("canvas.chat.stop")}</span>
                             </>
-                        ) : textEnabled && imageEnabled ? (
-                            <SendHorizontal className="size-5" />
-                        ) : imageEnabled ? (
-                            <ImageIcon className="size-5" />
                         ) : (
                             <SendHorizontal className="size-5" />
                         )}
