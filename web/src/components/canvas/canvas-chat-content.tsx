@@ -1,18 +1,21 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { Bot, Check, Copy, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { Bot, Check, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
+import { CanvasImagePreviewModal } from "@/components/canvas/canvas-image-preview-modal";
 import { CanvasPromptChipInput } from "@/components/canvas/canvas-prompt-chip-input";
 import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialog";
 import { useOrderDrag } from "@/hooks/use-order-drag";
+import { imageExtension } from "@/lib/canvas/canvas-generation-helpers";
 import { withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { resolveChatSendOptions, type ChatSendOptions } from "@/lib/canvas/canvas-chat-helpers";
 import { getChatSkillDisplayName, getChatSkillListHint, listChatSkills, resolveChatSkillIds, splitChatSkillsByVisibility } from "@/lib/chat-skills";
 import { localSkillPackDisplayName, parseSkillSources } from "@/lib/chat-skill-pack";
+import { saveBlobAs } from "@/lib/fs/save-blob";
 import { listCanvasAgents, parseCanvasAgentSources, resolveCanvasAgent } from "@/constant/canvas-agents";
 import { DEFAULT_CANVAS_FONT_SIZE, DEFAULT_CHAT_FONT_SIZE } from "@/constant/canvas";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
@@ -98,6 +101,7 @@ export function CanvasChatContent({
     const [draft, setDraft] = useState("");
     const [draftEditorOpen, setDraftEditorOpen] = useState(false);
     const [previewMessageId, setPreviewMessageId] = useState<string | null>(null);
+    const [previewMedia, setPreviewMedia] = useState<CanvasAssistantImage | null>(null);
     const listRef = useRef<HTMLDivElement>(null);
     const syncedConnectedRef = useRef("");
     const restoredScrollNodeRef = useRef<string | null>(null);
@@ -656,6 +660,7 @@ export function CanvasChatContent({
                             theme={theme}
                             fontSize={fontSize}
                             onInsertImage={onInsertImage}
+                            onPreviewMedia={setPreviewMedia}
                             onMaximize={() => setPreviewMessageId(message.id)}
                             onDelete={() => {
                                 if (previewMessageId === message.id) setPreviewMessageId(null);
@@ -1215,6 +1220,19 @@ export function CanvasChatContent({
                 readOnly
                 onClose={() => setPreviewMessageId(null)}
             />
+
+            {previewMedia?.kind === "video" ? (
+                <ChatVideoPreviewModal media={previewMedia} theme={theme} onClose={() => setPreviewMedia(null)} onInsertImage={onInsertImage} />
+            ) : (
+                <CanvasImagePreviewModal
+                    open={Boolean(previewMedia && previewMedia.kind !== "video")}
+                    src={previewMedia?.dataUrl}
+                    title={previewMedia?.prompt || t("canvas.chat.generatedImage")}
+                    fileName={(previewMedia?.prompt || "chat-image").slice(0, 48)}
+                    info={previewMedia ? { title: previewMedia.prompt || t("canvas.chat.generatedImage"), prompt: previewMedia.prompt, nodeId: previewMedia.sourceNodeId } : null}
+                    onClose={() => setPreviewMedia(null)}
+                />
+            )}
         </div>
     );
 }
@@ -1244,6 +1262,7 @@ function ChatBubble({
     theme,
     fontSize,
     onInsertImage,
+    onPreviewMedia,
     onMaximize,
     onDelete,
 }: {
@@ -1251,6 +1270,7 @@ function ChatBubble({
     theme: CanvasTheme;
     fontSize: number;
     onInsertImage?: (image: CanvasAssistantImage) => void;
+    onPreviewMedia?: (image: CanvasAssistantImage) => void;
     onMaximize: () => void;
     onDelete?: () => void;
 }) {
@@ -1288,6 +1308,21 @@ function ChatBubble({
         onMaximize();
     };
 
+    const downloadMedia = (image: CanvasAssistantImage) => {
+        const isVideo = image.kind === "video";
+        const base = (image.prompt || (isVideo ? "chat-video" : "chat-image")).slice(0, 48).replace(/[\\/:*?"<>|]+/g, "_") || (isVideo ? "chat-video" : "chat-image");
+        const name = isVideo ? `${base}.mp4` : `${base}.${imageExtension(image.dataUrl)}`;
+        void saveBlobAs(image.dataUrl, name)
+            .then((result) => {
+                if (result.method === "draft") {
+                    toast.success(t("canvas.draft.savedToFolder", { name: result.fileName, folder: result.folderName || "" }));
+                }
+            })
+            .catch((error: unknown) => {
+                toast.error(t("canvas.chat.mediaDownloadFailed", { error: error instanceof Error ? error.message : String(error) }));
+            });
+    };
+
     return (
         <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
             <div
@@ -1322,46 +1357,75 @@ function ChatBubble({
                 </div>
                 {text ? <div>{message.text}</div> : message.role === "assistant" && !images.length ? "…" : null}
                 {images.length ? (
-                    <div
-                        className={`mt-2 grid gap-2 ${images.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}
-                        onDoubleClick={(event) => event.stopPropagation()}
-                    >
+                    <div className={`mt-2 grid gap-2 ${images.length > 1 ? "grid-cols-2" : "grid-cols-1"}`} onDoubleClick={(event) => event.stopPropagation()}>
                         {images.map((image) => {
                             const isVideo = image.kind === "video";
                             return (
                                 <div key={image.id} className="overflow-hidden rounded-xl border" style={{ borderColor: theme.node.stroke }}>
-                                    {isVideo ? (
-                                        <video
-                                            src={image.dataUrl}
-                                            poster={image.thumbnailUrl || undefined}
-                                            controls
-                                            playsInline
-                                            preload="metadata"
-                                            className="block max-h-56 w-full bg-black object-contain"
-                                        />
-                                    ) : (
-                                        <img
-                                            src={image.dataUrl}
-                                            alt={image.prompt || t("canvas.chat.generatedImage")}
-                                            decoding="async"
-                                            className="block max-h-56 w-full object-contain"
-                                            draggable={false}
-                                        />
-                                    )}
-                                    {!image.sourceNodeId && onInsertImage ? (
+                                    <button
+                                        type="button"
+                                        className="block w-full cursor-zoom-in bg-black/5 p-0 text-left"
+                                        title={t("canvas.chat.doubleClickImagePreview")}
+                                        onDoubleClick={(event) => {
+                                            event.stopPropagation();
+                                            event.preventDefault();
+                                            onPreviewMedia?.(image);
+                                        }}
+                                        onClick={(event) => event.stopPropagation()}
+                                    >
+                                        {isVideo ? (
+                                            <video
+                                                src={image.dataUrl}
+                                                poster={image.thumbnailUrl || undefined}
+                                                controls
+                                                playsInline
+                                                preload="metadata"
+                                                className="block max-h-56 w-full bg-black object-contain"
+                                                onDoubleClick={(event) => {
+                                                    event.stopPropagation();
+                                                    event.preventDefault();
+                                                    onPreviewMedia?.(image);
+                                                }}
+                                            />
+                                        ) : (
+                                            <img
+                                                src={image.dataUrl}
+                                                alt={image.prompt || t("canvas.chat.generatedImage")}
+                                                decoding="async"
+                                                className="block max-h-56 w-full object-contain"
+                                                draggable={false}
+                                            />
+                                        )}
+                                    </button>
+                                    <div className="flex border-t" style={{ borderColor: theme.node.stroke, background: theme.node.fill }}>
+                                        {onInsertImage ? (
+                                            <button
+                                                type="button"
+                                                className="flex flex-1 items-center justify-center gap-1 px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100"
+                                                title={t("canvas.chat.createMediaCopy")}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    onInsertImage(image);
+                                                }}
+                                            >
+                                                <CopyPlus className="size-3" />
+                                                {t("canvas.chat.createMediaCopy")}
+                                            </button>
+                                        ) : null}
                                         <button
                                             type="button"
-                                            className="flex w-full items-center justify-center gap-1 border-t px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100"
-                                            style={{ borderColor: theme.node.stroke, background: theme.node.fill }}
+                                            className={`flex flex-1 items-center justify-center gap-1 px-2 py-1.5 text-[10px] font-medium opacity-80 transition hover:opacity-100 ${onInsertImage ? "border-l" : ""}`}
+                                            style={{ borderColor: theme.node.stroke }}
+                                            title={t("canvas.chat.downloadMedia")}
                                             onClick={(event) => {
                                                 event.stopPropagation();
-                                                onInsertImage(image);
+                                                downloadMedia(image);
                                             }}
                                         >
-                                            <ImageIcon className="size-3" />
-                                            {t("canvas.chat.insertToCanvas")}
+                                            <Download className="size-3" />
+                                            {t("canvas.chat.downloadMedia")}
                                         </button>
-                                    ) : null}
+                                    </div>
                                 </div>
                             );
                         })}
@@ -1385,6 +1449,76 @@ function ChatBubble({
                         </button>
                     </div>
                 ) : null}
+            </div>
+        </div>
+    );
+}
+
+function ChatVideoPreviewModal({
+    media,
+    theme,
+    onClose,
+    onInsertImage,
+}: {
+    media: CanvasAssistantImage;
+    theme: CanvasTheme;
+    onClose: () => void;
+    onInsertImage?: (image: CanvasAssistantImage) => void;
+}) {
+    const { t } = useTranslation();
+    const { message: toast } = App.useApp();
+
+    const download = () => {
+        const base = (media.prompt || "chat-video").slice(0, 48).replace(/[\\/:*?"<>|]+/g, "_") || "chat-video";
+        void saveBlobAs(media.dataUrl, `${base}.mp4`)
+            .then((result) => {
+                if (result.method === "draft") {
+                    toast.success(t("canvas.draft.savedToFolder", { name: result.fileName, folder: result.folderName || "" }));
+                }
+            })
+            .catch((error: unknown) => {
+                toast.error(t("canvas.chat.mediaDownloadFailed", { error: error instanceof Error ? error.message : String(error) }));
+            });
+    };
+
+    return (
+        <div className="fixed inset-0 z-[4000] flex items-center justify-center bg-black/70 p-4" data-canvas-no-zoom onClick={onClose} onWheel={(event) => event.stopPropagation()}>
+            <div
+                className="flex max-h-[90dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border shadow-2xl"
+                style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text }}
+                onClick={(event) => event.stopPropagation()}
+            >
+                <div className="flex items-center justify-between gap-2 border-b px-4 py-3" style={{ borderColor: theme.node.stroke }}>
+                    <div className="min-w-0 truncate text-[20px] font-semibold">{media.prompt || t("canvas.chat.generatedVideo")}</div>
+                    <button type="button" className="grid size-7 place-items-center rounded-md opacity-70 transition hover:opacity-100" onClick={onClose} aria-label={t("common.close")}>
+                        <X className="size-4" />
+                    </button>
+                </div>
+                <div className="min-h-0 flex-1 bg-black p-3">
+                    <video src={media.dataUrl} poster={media.thumbnailUrl || undefined} controls autoPlay playsInline className="mx-auto max-h-[70dvh] w-full object-contain" />
+                </div>
+                <div className="flex flex-wrap gap-2 border-t p-3" style={{ borderColor: theme.node.stroke }}>
+                    {onInsertImage ? (
+                        <button
+                            type="button"
+                            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[18px] font-medium transition hover:opacity-100"
+                            style={{ borderColor: theme.node.stroke, background: theme.node.fill }}
+                            onClick={() => onInsertImage(media)}
+                        >
+                            <CopyPlus className="size-4" />
+                            {t("canvas.chat.createMediaCopy")}
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[18px] font-medium transition hover:opacity-100"
+                        style={{ borderColor: theme.node.stroke, background: theme.node.fill }}
+                        onClick={download}
+                    >
+                        <Download className="size-4" />
+                        {t("canvas.chat.downloadMedia")}
+                    </button>
+                </div>
             </div>
         </div>
     );

@@ -8567,15 +8567,41 @@ function AtelierCanvasPage() {
 
     const insertAssistantImage = useCallback(
         async (image: CanvasAssistantImage) => {
+            const center = screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
+            if (image.kind === "video") {
+                const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+                const nextSize = fitNodeSize(spec.width, spec.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                const id = `video-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                const node: CanvasNodeData = {
+                    id,
+                    type: CanvasNodeType.Video,
+                    title: image.prompt.slice(0, 32) || t("canvas.chat.generatedVideo"),
+                    position: { x: center.x - nextSize.width / 2, y: center.y - nextSize.height / 2 },
+                    width: nextSize.width,
+                    height: nextSize.height,
+                    metadata: {
+                        content: image.dataUrl,
+                        storageKey: image.storageKey,
+                        thumbnailContent: image.thumbnailUrl,
+                        prompt: image.prompt,
+                        status: NODE_STATUS_SUCCESS,
+                    },
+                };
+                setNodes((prev) => [...prev, node]);
+                setSelectedNodeIds(new Set([id]));
+                setSelectedConnectionId(null);
+                setDialogNodeId(id);
+                message.success(t("canvas.chat.mediaCopyCreated"));
+                return;
+            }
             const storedImage = image.storageKey ? { url: image.dataUrl, storageKey: image.storageKey, width: 1, height: 1, bytes: 0, mimeType: "image/png" } : await uploadGeneratedImage(image);
             const meta = storedImage.width === 1 && storedImage.height === 1 ? await readImageMeta(storedImage.url) : storedImage;
             const config = fitNodeSize(meta.width, meta.height);
-            const center = screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
             const id = `image-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             const node: CanvasNodeData = {
                 id,
                 type: CanvasNodeType.Image,
-                title: image.prompt.slice(0, 32) || "Generated Image",
+                title: image.prompt.slice(0, 32) || t("canvas.chat.generatedImage"),
                 position: { x: center.x - config.width / 2, y: center.y - config.height / 2 },
                 width: config.width,
                 height: config.height,
@@ -8586,8 +8612,9 @@ function AtelierCanvasPage() {
             setSelectedNodeIds(new Set([id]));
             setSelectedConnectionId(null);
             setDialogNodeId(id);
+            message.success(t("canvas.chat.mediaCopyCreated"));
         },
-        [screenToCanvas, size.height, size.width],
+        [message, screenToCanvas, size.height, size.width, t],
     );
 
     const insertAssistantText = useCallback(
