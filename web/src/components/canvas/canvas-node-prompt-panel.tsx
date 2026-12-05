@@ -85,7 +85,7 @@ type CanvasNodePromptPanelProps = {
     generateLabel?: string;
 };
 
-export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfigChange, onContentChange, onGenerate, onStop, mentionReferences = [], onReorderReferences, onRemoveReference, onPreviewReference, onImageSettingsOpenChange, scheduledAt, onSchedule, onCancelSchedule, modeOverride, embedded, hideModelRow, hideSchedule, allowSubmitWhileRunning, generateLabel }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onPromptChange, onConfigChange, onContentChange, onGenerate, onStop, mentionReferences = [], onReorderReferences, onRemoveReference, onPreviewReference, onImageSettingsOpenChange, scheduledAt, onSchedule, onCancelSchedule, modeOverride, embedded, hideModelRow, hideSchedule, allowSubmitWhileRunning, generateLabel }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const globalConfig = useEffectiveConfig();
@@ -99,8 +99,6 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     // Inline text-mode 「优化」 still uses the H3 instruction (skill → library fallback).
     const h3PromptSource = useMemo(() => resolveH3OptimizeSystemPrompt(skillPacks, textPrompts), [skillPacks, textPrompts]);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
-    const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
-    const isEditingExistingContent = hasTextContent || hasImageContent;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [localRunning, setLocalRunning] = useState(false);
     const [optimizing, setOptimizing] = useState(false);
