@@ -227,14 +227,14 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_image_node",
                     description:
-                        "ONLY when the user explicitly asks to generate an image / put one on the canvas. Do NOT call this just because the user pasted a script, outline, or discussion. Creates an image node and immediately generates it. Optionally wire reference image nodes. After later text revision requests, update_node_prompt on this node_id then generate_node again.",
+                        "ONLY when the user explicitly asks to generate an image / put one on the canvas. Do NOT call this just because the user pasted a script, outline, or discussion. Creates an image node and immediately generates it. Optionally wire reference image nodes. After later text revision requests, update_node_prompt on this node_id then generate_node again. Do NOT pass model/size unless the user explicitly names an image model or aspect ratio — the chat UI canvas gear already configures generation defaults. Never pass the chat/text model id as model.",
                     parameters: {
                         type: "object",
                         properties: {
                             prompt: { type: "string", description: "Image generation prompt" },
                             title: { type: "string", description: "Node title" },
-                            size: { type: "string", description: "Aspect ratio e.g. 16:9, 9:16, 1:1" },
-                            model: { type: "string", description: "Optional image model id" },
+                            size: { type: "string", description: "Aspect ratio e.g. 16:9, 9:16, 1:1 — omit to use the canvas gear setting" },
+                            model: { type: "string", description: "Optional IMAGE model id only when the user names one; omit to use the canvas gear / preference. Never the chat/text model." },
                             reference_node_ids: {
                                 type: "array",
                                 items: { type: "string" },
@@ -251,16 +251,16 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_node",
                     description:
-                        "ONLY when the user explicitly asks to generate a video / put one on the canvas. Do NOT call this just because the user pasted a script, outline, or discussion. Creates a video node and immediately generates it. Optionally wire reference image/audio nodes. After later text revision requests, update_node_prompt on this node_id then generate_node again.",
+                        "ONLY when the user explicitly asks to generate a video / put one on the canvas. Do NOT call this just because the user pasted a script, outline, or discussion. Creates a video node and immediately generates it. Optionally wire reference image/audio nodes. After later text revision requests, update_node_prompt on this node_id then generate_node again. Do NOT pass model/size/vquality unless the user explicitly names them — the chat UI canvas gear already configures generation defaults. Never pass the chat/text model id as model.",
                     parameters: {
                         type: "object",
                         properties: {
                             prompt: { type: "string", description: "Video generation prompt" },
                             title: { type: "string", description: "Node title" },
-                            size: { type: "string", description: "Aspect ratio e.g. 16:9, 9:16" },
-                            model: { type: "string", description: "Optional video model / workflow id" },
+                            size: { type: "string", description: "Aspect ratio e.g. 16:9, 9:16 — omit to use the canvas gear setting" },
+                            model: { type: "string", description: "Optional VIDEO model / workflow id only when the user names one; omit to use the canvas gear / preference. Never the chat/text model." },
                             seconds: { type: "string", description: "Duration in seconds, e.g. 5 / 10 / 15" },
-                            vquality: { type: "string", description: "Quality / resolution enum if the channel needs it" },
+                            vquality: { type: "string", description: "Quality / resolution enum if the channel needs it — omit to use the canvas gear setting" },
                             reference_node_ids: {
                                 type: "array",
                                 items: { type: "string" },

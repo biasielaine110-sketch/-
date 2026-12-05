@@ -8104,11 +8104,17 @@ function AtelierCanvasPage() {
                                           const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
                                           const index = agentCreatedNodes++;
                                           const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                                          /**
+                                           * 模型优先级：齿轮配置 → 工具参数里**合法的生图模型** → 偏好。
+                                           * 对话模型常把顶部「对话模型」名塞进 model，绝不能盖过齿轮/偏好里的生图模型。
+                                           */
+                                          const gearImageModel = String(chat.metadata?.chatCanvasImageModel || "").trim();
+                                          const argImageModel = String(model || "").trim();
+                                          const validArgImageModel = argImageModel && selectableModelsByCapability(effectiveConfig, "image").includes(argImageModel) ? argImageModel : "";
                                           const stampModel =
-                                              String(model || "").trim() ||
-                                              String(chat.metadata?.chatCanvasImageModel || "").trim() ||
-                                              resolveModelForCapability(effectiveConfig, undefined, "image");
-                                          const stampSize = String(size || "").trim() || resolveChatCanvasImageSize(chat.metadata);
+                                              gearImageModel || validArgImageModel || resolveModelForCapability(effectiveConfig, undefined, "image");
+                                          const gearImageSize = String(chat.metadata?.chatCanvasImageSize || "").trim();
+                                          const stampSize = gearImageSize || String(size || "").trim() || resolveChatCanvasImageSize(chat.metadata);
                                           const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
                                           const created = {
                                               ...applyNodeConfigPatch(
@@ -8149,13 +8155,17 @@ function AtelierCanvasPage() {
                                           const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
                                           const index = agentCreatedNodes++;
                                           const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                                          /** 同生图：齿轮优先；工具参数仅在其为合法视频模型时才采纳，避免对话模型名污染。 */
+                                          const gearVideoModel = String(chat.metadata?.chatCanvasVideoModel || "").trim();
+                                          const argVideoModel = String(model || "").trim();
+                                          const validArgVideoModel = argVideoModel && selectableModelsByCapability(effectiveConfig, "video").includes(argVideoModel) ? argVideoModel : "";
                                           const stampModel =
-                                              String(model || "").trim() ||
-                                              String(chat.metadata?.chatCanvasVideoModel || "").trim() ||
-                                              resolveModelForCapability(effectiveConfig, undefined, "video");
-                                          const stampSize = String(size || "").trim() || resolveChatCanvasVideoSize(chat.metadata);
+                                              gearVideoModel || validArgVideoModel || resolveModelForCapability(effectiveConfig, undefined, "video");
+                                          const gearVideoSize = String(chat.metadata?.chatCanvasVideoSize || "").trim();
+                                          const stampSize = gearVideoSize || String(size || "").trim() || resolveChatCanvasVideoSize(chat.metadata);
+                                          const gearVideoVquality = String(chat.metadata?.chatCanvasVideoVquality || "").trim();
                                           const rawVquality =
-                                              String(vquality || "").trim() || resolveChatCanvasVideoVquality(chat.metadata, stampModel);
+                                              gearVideoVquality || String(vquality || "").trim() || resolveChatCanvasVideoVquality(chat.metadata, stampModel);
                                           // 分辨率按当前模型白名单吸附（H3 → 768p横/竖；其它族保留 720/480…）。
                                           const videoChoiceConfig = { ...effectiveConfig, model: stampModel };
                                           const resolutionChoices = videoResolutionChoicesFor(videoChoiceConfig);
