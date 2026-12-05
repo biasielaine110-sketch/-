@@ -739,51 +739,123 @@ export function CanvasChatContent({
     };
 
     /**
-     * 消息列表按住中键拖动：快速滑动内容（2× 位移），挂 window 监听避免冒泡/捕获丢事件。
-     * 不是画布抓手平移。
+     * 消息列表内容拖动查看（对齐脚本生成器表体手感）：
+     * - 中键按住拖：快速滑动内容（约 2.5×），不用抓手光标
+     * - 空格 + 左键拖：与脚本表相同的 grab 平移
      */
-    const middleScrollRef = useRef<{ pointerId: number; startY: number; scrollTop: number } | null>(null);
-    const MIDDLE_SCROLL_SPEED = 2;
+    const MIDDLE_SCROLL_SPEED = 2.5;
+    const [spacePanArmed, setSpacePanArmed] = useState(false);
+    const [listPanMode, setListPanMode] = useState<"middle" | "space" | null>(null);
+    const spaceHeldRef = useRef(false);
+    const spaceHoverRef = useRef(false);
+    const listPanRef = useRef<{
+        pointerId: number;
+        startX: number;
+        startY: number;
+        scrollLeft: number;
+        scrollTop: number;
+        mode: "middle" | "space";
+        speed: number;
+    } | null>(null);
 
     useEffect(() => {
-        const onMove = (event: PointerEvent) => {
-            const state = middleScrollRef.current;
-            if (!state || state.pointerId !== event.pointerId) return;
-            const list = listRef.current;
-            if (!list) return;
-            event.preventDefault();
-            list.scrollTop = state.scrollTop - (event.clientY - state.startY) * MIDDLE_SCROLL_SPEED;
+        const isEditableTarget = (target: EventTarget | null) => {
+            if (!(target instanceof Element)) return false;
+            return (
+                target instanceof HTMLInputElement ||
+                target instanceof HTMLTextAreaElement ||
+                target instanceof HTMLSelectElement ||
+                Boolean(target.closest("[contenteditable='true'],[data-canvas-text-input]"))
+            );
         };
-        const onUp = (event: PointerEvent) => {
-            const state = middleScrollRef.current;
-            if (!state || state.pointerId !== event.pointerId) return;
-            middleScrollRef.current = null;
-            listRef.current?.classList.remove("select-none");
+        const syncArmed = () => setSpacePanArmed(spaceHeldRef.current && spaceHoverRef.current);
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.code !== "Space") return;
+            spaceHeldRef.current = true;
+            if (isEditableTarget(event.target)) return;
+            // 悬停在消息列表上时挡掉页面空格滚动，与脚本表一致。
+            if (spaceHoverRef.current) event.preventDefault();
+            syncArmed();
         };
-        window.addEventListener("pointermove", onMove, { passive: false });
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+        const handleKeyUp = (event: KeyboardEvent) => {
+            if (event.code !== "Space") return;
+            spaceHeldRef.current = false;
+            if (listPanRef.current?.mode === "space") {
+                listPanRef.current = null;
+                setListPanMode(null);
+            }
+            syncArmed();
+        };
+        const handleBlur = () => {
+            spaceHeldRef.current = false;
+            listPanRef.current = null;
+            setListPanMode(null);
+            syncArmed();
+        };
+        window.addEventListener("keydown", handleKeyDown);
+        window.addEventListener("keyup", handleKeyUp);
+        window.addEventListener("blur", handleBlur);
         return () => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
-            window.removeEventListener("pointercancel", onUp);
+            window.removeEventListener("keydown", handleKeyDown);
+            window.removeEventListener("keyup", handleKeyUp);
+            window.removeEventListener("blur", handleBlur);
         };
     }, []);
+
+    const endListPan = (pointerId?: number) => {
+        const pan = listPanRef.current;
+        if (!pan) return;
+        if (pointerId != null && pan.pointerId !== pointerId) return;
+        listPanRef.current = null;
+        setListPanMode(null);
+        try {
+            if (pointerId != null) listRef.current?.releasePointerCapture(pointerId);
+        } catch {
+            // ignore
+        }
+    };
 
     const handleListPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
         // 列表区域一律不冒泡到节点拖拽；标题条仍可拖动窗口。
         event.stopPropagation();
-        if (event.button !== 1) return;
-        event.preventDefault();
         const list = listRef.current;
         if (!list) return;
-        middleScrollRef.current = { pointerId: event.pointerId, startY: event.clientY, scrollTop: list.scrollTop };
-        list.classList.add("select-none");
+
+        const middle = event.button === 1;
+        const spaceLeft = event.button === 0 && spacePanArmed;
+        if (!middle && !spaceLeft) return;
+
+        event.preventDefault();
+        const mode = middle ? "middle" : "space";
+        listPanRef.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            scrollLeft: list.scrollLeft,
+            scrollTop: list.scrollTop,
+            mode,
+            speed: middle ? MIDDLE_SCROLL_SPEED : 1,
+        };
+        setListPanMode(mode);
         try {
             list.setPointerCapture(event.pointerId);
         } catch {
             // ignore
         }
+    };
+
+    const handleListPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+        const pan = listPanRef.current;
+        if (!pan || pan.pointerId !== event.pointerId) return;
+        const list = listRef.current;
+        if (!list) return;
+        event.preventDefault();
+        list.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX) * pan.speed;
+        list.scrollTop = pan.scrollTop - (event.clientY - pan.startY) * pan.speed;
+    };
+
+    const handleListPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+        endListPan(event.pointerId);
     };
 
     const sendLabel = t("canvas.chat.send");
@@ -840,11 +912,28 @@ export function CanvasChatContent({
             <div
                 ref={listRef}
                 data-canvas-no-zoom
-                className="thin-scrollbar min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-3 pb-2 pt-1"
+                data-canvas-scroll-managed="self"
+                className={`thin-scrollbar min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain px-3 pb-2 pt-1 ${
+                    listPanMode === "space"
+                        ? "cursor-grabbing select-none"
+                        : listPanMode === "middle"
+                          ? "select-none"
+                          : spacePanArmed
+                            ? "cursor-grab"
+                            : ""
+                }`}
                 onWheel={(event) => event.stopPropagation()}
+                onPointerEnter={() => {
+                    spaceHoverRef.current = true;
+                    setSpacePanArmed(spaceHeldRef.current);
+                }}
+                onPointerLeave={() => {
+                    spaceHoverRef.current = false;
+                    setSpacePanArmed(false);
+                }}
                 onMouseDown={(event) => {
-                    // 左键点空白仍可能拖节点；可交互控件 / 中键滚动必须拦住。
-                    if (event.button === 1) {
+                    // 左键点空白仍可能拖节点；空格平移 / 中键滚动必须拦住。
+                    if (event.button === 1 || (event.button === 0 && spacePanArmed)) {
                         event.preventDefault();
                         event.stopPropagation();
                         return;
@@ -858,7 +947,14 @@ export function CanvasChatContent({
                         event.stopPropagation();
                     }
                 }}
+                onDragStart={(event) => {
+                    // 中键/空格拖时禁止拖出图片。
+                    if (listPanRef.current) event.preventDefault();
+                }}
                 onPointerDown={handleListPointerDown}
+                onPointerMove={handleListPointerMove}
+                onPointerUp={handleListPointerUp}
+                onPointerCancel={handleListPointerUp}
             >
                 {contextText || linkedMedia.length ? (
                     <div className="space-y-2 rounded-xl border px-3 py-2 leading-relaxed opacity-80" style={{ ...bodyTextStyle, background: theme.node.panel, borderColor: theme.node.stroke }}>
