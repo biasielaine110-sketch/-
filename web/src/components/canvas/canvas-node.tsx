@@ -1007,8 +1007,8 @@ function LoadingContent({
     // 否则用户看到「生成中 4 秒」会以为在跑付费任务（2026-11-19 反馈）。
     const restoring = Boolean(metadata?.mediaRestoring);
     const elapsed = useElapsedSeconds(!restoring, nodeId);
-    // 转超过约 2 分钟再亮「重新取回」，避免刚提交就误点；有 task id 才显示。
-    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && elapsed >= 120;
+    // 转超过约 30 秒再亮「重新取回」，避免刚提交就误点；有 task id 才传 onRefetchVideoTask。
+    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && elapsed >= 30;
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
@@ -2588,7 +2588,7 @@ function ImageContent({
     const queueLabel = useNativeVideoQueueLabel(node.id, node.metadata);
     const elapsed = useElapsedSeconds(isGenerating && !restoring, node.id);
     const canRefetchVideo =
-        isVideo && Boolean(onRefetchVideoTask) && Boolean(node.metadata?.videoTask?.id) && isGenerating && !restoring && elapsed >= 120;
+        isVideo && Boolean(onRefetchVideoTask) && Boolean(node.metadata?.videoTask?.id) && isGenerating && !restoring && elapsed >= 30;
 
     useEffect(() => {
         if (!batchExpanded) setSelectedIds(new Set());
@@ -2721,7 +2721,8 @@ function ImageContent({
                     {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
                 </div>
             ) : null}
-            {(canCancel || canRefetchVideo) && displaySrc ? (
+            {/* 没出画面时也要能点「重新取回」——卡在转圈正是最需要这颗按钮的时候。 */}
+            {canCancel || canRefetchVideo ? (
                 <div className="absolute bottom-2.5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2">
                     {canRefetchVideo ? (
                         <button
@@ -2991,7 +2992,7 @@ function ImageSlotStatus({
     const isLoading = image?.status === "loading";
     const elapsed = useElapsedSeconds(isLoading && !restoring, nodeId);
     const failed = image?.status === "error" || (!isLoading && !image?.content && !image?.thumbnailContent);
-    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (failed || (isLoading && elapsed >= 120));
+    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (failed || (isLoading && elapsed >= 30));
     const message = failed
         ? image?.errorDetails || (image?.status === "error" ? t("canvas.node.failed") : t("canvas.generation.mediaMissing"))
         : restoring

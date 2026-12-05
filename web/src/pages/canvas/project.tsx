@@ -7084,25 +7084,21 @@ function AtelierCanvasPage() {
                             // the RunningHub 文武双全 graph maps it onto `ref_videos.ref_video_0`.
                             referenceVideos: generationContext.referenceVideos || [],
                             onTaskCreated: (task) => {
-                                setNodes((prev) =>
-                                    prev.map((item) =>
-                                        item.id === videoId
-                                            ? {
-                                                  ...item,
-                                                  metadata: {
-                                                      ...item.metadata,
-                                                      videoTask: {
-                                                          id: task.id,
-                                                          provider: task.provider,
-                                                          model: task.model,
-                                                          ...(task.apiKey ? { apiKey: task.apiKey } : {}),
-                                                          createdAt: Date.now(),
-                                                      },
-                                                  },
-                                              }
-                                            : item,
-                                    ),
+                                const stamp = {
+                                    id: task.id,
+                                    provider: task.provider,
+                                    model: task.model,
+                                    ...(task.apiKey ? { apiKey: task.apiKey } : {}),
+                                    createdAt: Date.now(),
+                                };
+                                const next = nodesRef.current.map((item) =>
+                                    item.id === videoId ? { ...item, metadata: { ...item.metadata, videoTask: stamp } } : item,
                                 );
+                                nodesRef.current = next;
+                                setNodes(next);
+                                // 立刻落盘：卡死刷新后还能凭 task id「重新取回成片」。
+                                updateProject(projectId, { nodes: next });
+                                void flushCanvasStorePersist();
                             },
                         });
                         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -7527,25 +7523,20 @@ function AtelierCanvasPage() {
                             referenceAudios: context?.referenceAudios || [],
                             referenceVideos: context?.referenceVideos || [],
                             onTaskCreated: (task) => {
-                                setNodes((prev) =>
-                                    prev.map((item) =>
-                                        item.id === node.id
-                                            ? {
-                                                  ...item,
-                                                  metadata: {
-                                                      ...item.metadata,
-                                                      videoTask: {
-                                                          id: task.id,
-                                                          provider: task.provider,
-                                                          model: task.model,
-                                                          ...(task.apiKey ? { apiKey: task.apiKey } : {}),
-                                                          createdAt: Date.now(),
-                                                      },
-                                                  },
-                                              }
-                                            : item,
-                                    ),
+                                const stamp = {
+                                    id: task.id,
+                                    provider: task.provider,
+                                    model: task.model,
+                                    ...(task.apiKey ? { apiKey: task.apiKey } : {}),
+                                    createdAt: Date.now(),
+                                };
+                                const next = nodesRef.current.map((item) =>
+                                    item.id === node.id ? { ...item, metadata: { ...item.metadata, videoTask: stamp } } : item,
                                 );
+                                nodesRef.current = next;
+                                setNodes(next);
+                                updateProject(projectId, { nodes: next });
+                                void flushCanvasStorePersist();
                             },
                         });
                         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -8956,13 +8947,33 @@ function AtelierCanvasPage() {
     );
 
     /**
+     * 只掐掉该节点上卡住的旧轮询 / FIFO，**不**把节点打成「已取消」。
+     * 「重新取回成片」专用：若走 stopGenerationForNode，会先变 idle + requestCanceled，
+     * 续查还没跑完界面就像没反应，成功结果也可能被取消态盖掉。
+     */
+    const abortGenerationControllersForNode = useCallback((nodeId: string) => {
+        const affectedNodeIds = new Set<string>([nodeId]);
+        for (const [jobId, request] of [...generationRequestsRef.current]) {
+            if (request.runningNodeId !== nodeId && request.originNodeId !== nodeId && request.targetNodeId !== nodeId) continue;
+            request.controller.abort();
+            generationRequestsRef.current.delete(jobId);
+            affectedNodeIds.add(request.targetNodeId);
+            affectedNodeIds.add(request.originNodeId);
+        }
+        cancelNativeVideoQueueJobsForNodes(affectedNodeIds);
+        setGenerationEpoch((value) => value + 1);
+    }, []);
+
+    /**
      * 「重新取回成片」：用节点上已存的上游 task id 再查一次，**不重新提交**。
      * 先掐掉卡住的旧轮询，再 resume；适合后台已出片、前台一直转圈。
      */
     const handleRefetchVideoTask = useCallback(
         async (node: CanvasNodeData) => {
             if (node.type !== CanvasNodeType.Video) return;
-            const taskMeta = node.metadata?.videoTask;
+            // 用 ref 里最新快照：按钮闭包里的 node 可能还是点下去那一帧的旧 props。
+            const latest = nodesRef.current.find((item) => item.id === node.id) || node;
+            const taskMeta = latest.metadata?.videoTask;
             if (!taskMeta?.id) {
                 message.warning(t("canvas.videoTaskRecover.missing"));
                 return;
@@ -8971,13 +8982,18 @@ function AtelierCanvasPage() {
                 message.warning(t("canvas.videoTaskRecover.pluginExpired"));
                 return;
             }
-            stopGenerationForNode(node.id);
-            const generationConfig = { ...buildGenerationConfig(effectiveConfig, node, "video"), count: "1" };
-            const controller = startGenerationRequest(node.id, node.id);
+            abortGenerationControllersForNode(latest.id);
+            const generationConfig = { ...buildGenerationConfig(effectiveConfig, latest, "video"), count: "1" };
+            // 渠道 / Key 以节点当前视频模型为准；task.model 在 AutoDL 上可能是 workflowId，不能拿去判就绪。
+            if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                openConfigDialog(true);
+                return;
+            }
+            const controller = startGenerationRequest(latest.id, latest.id);
             message.info(t("canvas.videoTaskRecover.fetching"));
             setNodes((prev) =>
                 prev.map((item) => {
-                    if (item.id !== node.id) return item;
+                    if (item.id !== latest.id) return item;
                     const images = item.metadata?.images?.length
                         ? item.metadata.images.map((image, index) =>
                               index === item.metadata!.images!.length - 1 || image.id === item.metadata?.primaryImageId
@@ -9012,9 +9028,13 @@ function AtelierCanvasPage() {
                 );
                 if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
                 const video = await storeGeneratedVideo(videoResult);
-                const videoSize = fitNodeSize(video.width || node.width, video.height || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                const videoSize = fitNodeSize(video.width || latest.width, video.height || latest.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const meta = videoMetadata(video);
-                const versionId = node.metadata?.primaryImageId || node.metadata?.images?.find((image) => image.status === "loading")?.id || nanoid();
+                const versionId =
+                    latest.metadata?.primaryImageId ||
+                    latest.metadata?.images?.find((image) => image.status === "loading")?.id ||
+                    nodesRef.current.find((item) => item.id === latest.id)?.metadata?.primaryImageId ||
+                    nanoid();
                 const version: CanvasNodeImage = {
                     id: versionId,
                     status: NODE_STATUS_SUCCESS,
@@ -9025,44 +9045,54 @@ function AtelierCanvasPage() {
                     bytes: meta.bytes || 0,
                     mimeType: meta.mimeType || "video/mp4",
                 };
-                setNodes((prev) =>
-                    prev.map((item) => {
-                        if (item.id !== node.id) return item;
-                        const images = item.metadata?.images?.length
-                            ? item.metadata.images.map((image) => (image.id === versionId || image.status === "loading" ? version : image))
-                            : [version];
-                        return {
-                            ...item,
-                            width: videoSize.width,
-                            height: videoSize.height,
-                            position: {
-                                x: item.position.x + item.width / 2 - videoSize.width / 2,
-                                y: item.position.y + item.height / 2 - videoSize.height / 2,
-                            },
-                            metadata: {
-                                ...item.metadata,
-                                ...meta,
-                                images,
-                                primaryImageId: version.id,
-                                errorDetails: undefined,
-                                videoTask: undefined,
-                            },
-                        };
-                    }),
-                );
+                const nextNodes = nodesRef.current.map((item) => {
+                    if (item.id !== latest.id) return item;
+                    const images = item.metadata?.images?.length
+                        ? item.metadata.images.map((image) => (image.id === versionId || image.status === "loading" ? version : image))
+                        : [version];
+                    return {
+                        ...item,
+                        width: videoSize.width,
+                        height: videoSize.height,
+                        position: {
+                            x: item.position.x + item.width / 2 - videoSize.width / 2,
+                            y: item.position.y + item.height / 2 - videoSize.height / 2,
+                        },
+                        metadata: {
+                            ...item.metadata,
+                            ...meta,
+                            images,
+                            primaryImageId: version.id,
+                            errorDetails: undefined,
+                            mediaRestoring: undefined,
+                            videoTask: undefined,
+                        },
+                    };
+                });
+                // 与正常出片同口径：同步 ref + 项目 JSON，避免下一拍 autosave 用旧快照把成片盖掉。
+                nodesRef.current = nextNodes;
+                setNodes(nextNodes);
+                updateProject(projectId, { nodes: nextNodes });
+                await flushCanvasStorePersist();
                 message.success(t("canvas.videoTaskRecover.success"));
             } catch (error) {
-                if (isGenerationCanceled(error)) return;
+                if (isGenerationCanceled(error)) {
+                    // 只有续查自己的 controller 被取消才提示；掐旧轮询的 Abort 不应误伤这里。
+                    if (controller.signal.aborted) message.warning(t("common.requestCanceled"));
+                    return;
+                }
                 const detail = error instanceof Error ? error.message : String(error);
                 setNodes((prev) =>
                     prev.map((item) =>
-                        item.id === node.id
+                        item.id === latest.id
                             ? {
                                   ...item,
                                   metadata: {
                                       ...item.metadata,
                                       status: NODE_STATUS_ERROR,
                                       errorDetails: detail,
+                                      // 失败也留着 task，还能再点一次取回
+                                      videoTask: item.metadata?.videoTask || taskMeta,
                                   },
                               }
                             : item,
@@ -9070,10 +9100,10 @@ function AtelierCanvasPage() {
                 );
                 message.error(t("canvas.videoTaskRecover.failed", { detail }));
             } finally {
-                finishGenerationRequest(node.id, controller);
+                finishGenerationRequest(latest.id, controller);
             }
         },
-        [effectiveConfig, finishGenerationRequest, message, startGenerationRequest, stopGenerationForNode, t],
+        [abortGenerationControllersForNode, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, projectId, startGenerationRequest, t, updateProject],
     );
     const handleNodeContextMenu = useCallback((event: ReactMouseEvent, nodeId: string) => {
         if (isCanvasTextInteractionTarget(event.target)) return;
