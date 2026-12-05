@@ -484,6 +484,14 @@ export function CanvasChatContent({
         onSend(node.id, text, { ...sendOptions, linkedMedia });
     };
 
+    const continueSuggestion = t("canvas.chat.continueSuggestion");
+    const canQuickContinue = !loading && (textEnabled || imageEnabled);
+    const submitContinueSuggestion = () => {
+        if (!canQuickContinue) return;
+        setDraft("");
+        onSend(node.id, continueSuggestion, { ...sendOptions, linkedMedia });
+    };
+
     const toggleText = () => {
         const next: ChatSendOptions = { text: !textEnabled, image: imageEnabled };
         if (!next.text && !next.image) next.image = true;
@@ -1304,6 +1312,27 @@ export function CanvasChatContent({
                         <span className="truncate">{t("canvas.chat.agentActiveHint", { name: activeAgent.name })}</span>
                     </div>
                 ) : null}
+
+                <div className="mb-1.5 flex flex-wrap gap-1.5">
+                    <button
+                        type="button"
+                        disabled={!canQuickContinue}
+                        className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[18px] font-medium transition disabled:opacity-35"
+                        style={{
+                            borderColor: theme.node.stroke,
+                            background: withAlpha(theme.toolbar.panel, 0.72),
+                            color: theme.node.text,
+                        }}
+                        title={t("canvas.chat.continueSuggestionHint")}
+                        aria-label={t("canvas.chat.continueSuggestion")}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={submitContinueSuggestion}
+                    >
+                        <Sparkles className="size-3.5 shrink-0 opacity-70" />
+                        <span className="truncate">{continueSuggestion}</span>
+                    </button>
+                </div>
 
                 <div className="flex items-end gap-2 rounded-2xl border px-2 py-1.5" style={{ background: theme.node.fill, borderColor: theme.node.stroke }}>
                     <div

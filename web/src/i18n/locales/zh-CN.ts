@@ -1359,6 +1359,8 @@ export default {
             placeholderBoth: "输入对话内容或图片描述，@ 可引用资源，Enter 发送",
             send: "发送",
             stop: "取消",
+            continueSuggestion: "按照你的建议继续",
+            continueSuggestionHint: "一键把这句话发进当前对话",
             sendBoth: "发送对话并生成图片",
             generateImage: "生成图片",
             generatedImage: "生成的图片",

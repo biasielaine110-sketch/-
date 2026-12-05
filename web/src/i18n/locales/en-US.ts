@@ -1353,6 +1353,8 @@ export default {
             placeholderBoth: "Type a message and/or describe an image. Use @ to mention resources, Enter to send",
             send: "Send",
             stop: "Cancel",
+            continueSuggestion: "Continue with your suggestion",
+            continueSuggestionHint: "Send this phrase into the current chat in one click",
             sendBoth: "Send chat and generate image",
             generateImage: "Generate image",
             generatedImage: "Generated image",
