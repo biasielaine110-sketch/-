@@ -478,12 +478,20 @@ export function CanvasChatContent({
         onSend(node.id, text, { ...sendOptions, linkedMedia });
     };
 
-    const continueSuggestion = t("canvas.chat.continueSuggestion");
-    const canQuickContinue = !loading && textEnabled;
-    const submitContinueSuggestion = () => {
-        if (!canQuickContinue) return;
+    const canQuickReply = !loading && textEnabled;
+    const quickReplies = useMemo(
+        () =>
+            [
+                { key: "continue", label: t("canvas.chat.continueSuggestion"), hint: t("canvas.chat.continueSuggestionHint"), icon: Sparkles },
+                { key: "image", label: t("canvas.chat.confirmGenerateImage"), hint: t("canvas.chat.confirmGenerateImageHint"), icon: ImageIcon },
+                { key: "video", label: t("canvas.chat.confirmGenerateVideo"), hint: t("canvas.chat.confirmGenerateVideoHint"), icon: Video },
+            ] as const,
+        [t],
+    );
+    const submitQuickReply = (text: string) => {
+        if (!canQuickReply || !text.trim()) return;
         setDraft("");
-        onSend(node.id, continueSuggestion, { ...sendOptions, linkedMedia });
+        onSend(node.id, text.trim(), { ...sendOptions, linkedMedia });
     };
 
     const toggleText = () => {
@@ -1318,24 +1326,30 @@ export function CanvasChatContent({
                 ) : null}
 
                 <div className="mb-1.5 flex flex-wrap gap-1.5">
-                    <button
-                        type="button"
-                        disabled={!canQuickContinue}
-                        className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[18px] font-medium transition disabled:opacity-35"
-                        style={{
-                            borderColor: theme.node.stroke,
-                            background: withAlpha(theme.toolbar.panel, 0.72),
-                            color: theme.node.text,
-                        }}
-                        title={t("canvas.chat.continueSuggestionHint")}
-                        aria-label={t("canvas.chat.continueSuggestion")}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={submitContinueSuggestion}
-                    >
-                        <Sparkles className="size-3.5 shrink-0 opacity-70" />
-                        <span className="truncate">{continueSuggestion}</span>
-                    </button>
+                    {quickReplies.map((item) => {
+                        const Icon = item.icon;
+                        return (
+                            <button
+                                key={item.key}
+                                type="button"
+                                disabled={!canQuickReply}
+                                className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[18px] font-medium transition disabled:opacity-35"
+                                style={{
+                                    borderColor: theme.node.stroke,
+                                    background: withAlpha(theme.toolbar.panel, 0.72),
+                                    color: theme.node.text,
+                                }}
+                                title={item.hint}
+                                aria-label={item.label}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onClick={() => submitQuickReply(item.label)}
+                            >
+                                <Icon className="size-3.5 shrink-0 opacity-70" />
+                                <span className="truncate">{item.label}</span>
+                            </button>
+                        );
+                    })}
                 </div>
 
                 <div className="flex items-end gap-2 rounded-2xl border px-2 py-1.5" style={{ background: theme.node.fill, borderColor: theme.node.stroke }}>
