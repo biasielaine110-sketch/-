@@ -37,7 +37,8 @@ type MentionState = {
 
 type Token =
     | { type: "text"; value: string }
-    | { type: "reference"; label: string };
+    /** label = 规范 chip 标签（如 `图片1`）；serializeAs = 写回正文的原文（如 `<Picture 1>`）。 */
+    | { type: "reference"; label: string; serializeAs?: string };
 
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
 // Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
@@ -86,8 +87,8 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
                 return;
             }
             const reference = referenceByLabel.get(token.label);
-            if (reference) editor.append(createReferenceChip(reference, theme, setImagePreview));
-            else editor.append(document.createTextNode(token.label));
+            if (reference) editor.append(createReferenceChip(reference, theme, setImagePreview, token.serializeAs));
+            else editor.append(document.createTextNode(token.serializeAs || token.label));
         });
         lastEmittedRef.current = value;
     }, [tokens, referenceByLabel, theme, value]);
@@ -325,10 +326,17 @@ function isHeavyMediaPreviewUrl(url: string) {
     return /\.(mp4|webm|mov|m4v)(\?|$)/i.test(value);
 }
 
-function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
+function createReferenceChip(
+    reference: CanvasResourceReference,
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes],
+    onImagePreview: (url: string) => void,
+    serializeAs?: string,
+) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.refLabel = reference.label;
+    // H3 `<Picture N>` 等：UI 用缩略图，写回正文时保留尖括号原文，别收成 `图片N`。
+    if (serializeAs) wrapper.dataset.refSerializeAs = serializeAs;
     if (reference.kind === "image" && reference.previewUrl && !isHeavyMediaPreviewUrl(reference.previewUrl)) {
         const image = document.createElement("img");
         image.src = reference.previewUrl;
@@ -393,7 +401,7 @@ function serializeNodes(nodes: NodeListOf<ChildNode>) {
         if (node.nodeType === Node.TEXT_NODE) result += node.textContent || "";
         if (!(node instanceof HTMLElement)) return;
         const label = node.dataset.refLabel;
-        if (label) result += label;
+        if (label) result += node.dataset.refSerializeAs || label;
         else if (node.tagName === "BR") result += "\n";
         else result += serializeNodes(node.childNodes);
     });
@@ -485,11 +493,11 @@ function placeCaretAtEnd(element: HTMLElement) {
 /**
  * 把正文拆成纯文本 + 引用 chip。
  *
- * `Picture 1` / `Image 1` / `图1` 与 `@图片1` 视为同一张图（用户 2026-12-05）：
- * 命中别名时 token.label 仍写回**规范 chip 标签**（`图片1`）。
+ * `Picture 1` / `Image 1` / `图1` / `<Picture 1>` 与 `@图片1` 视为同一张图：
+ * 命中别名时 token.label 用**规范 chip 标签**（`图片1`）去挂缩略图。
  *
- * `<Picture 1>` / `<Image 1>` **整段保留尖括号**（用户 2026-12-05）：不收成 chip，
- * 否则序列化会丢掉 `<>`；锁定解析仍把它们等同 `@图片1`。
+ * `<Picture 1>` / `<Image 1>` 整段收成 chip（含尖括号，避免只吃掉中间留下空 `<>`），
+ * 并用 serializeAs 把尖括号原文写回正文（H3 结构 token 不能丢）。
  */
 function parseTokens(value: string, labels: string[]): Token[] {
     if (!labels.length) return value ? [{ type: "text", value }] : [];
@@ -508,14 +516,6 @@ function parseTokens(value: string, labels: string[]): Token[] {
             if (!aliasToCanonical.has(alias)) aliasToCanonical.set(alias, label);
         }
     }
-    // 保护 `<Picture N>` / `<Image N>`：禁止把括号里的 Picture 1 单独收成 chip 留下空 `<>`。
-    const protectedSpans: Array<{ start: number; end: number }> = [];
-    for (const span of value.matchAll(/<\s*(?:Picture|Image)\s*[1-9]\d?\s*>/gi)) {
-        if (span.index == null) continue;
-        protectedSpans.push({ start: span.index, end: span.index + span[0].length });
-    }
-    const insideProtected = (start: number, length: number) =>
-        protectedSpans.some((span) => start >= span.start && start + length <= span.end);
 
     const aliases = Array.from(aliasToCanonical.keys()).sort((a, b) => b.length - a.length);
     const escaped = aliases.map(escapeRegExp).join("|");
@@ -524,10 +524,12 @@ function parseTokens(value: string, labels: string[]): Token[] {
     let lastIndex = 0;
     for (const match of value.matchAll(pattern)) {
         if (match.index === undefined) continue;
-        if (insideProtected(match.index, match[0].length)) continue;
         if (match.index > lastIndex) tokens.push({ type: "text", value: value.slice(lastIndex, match.index) });
         const raw = match[0];
-        tokens.push({ type: "reference", label: aliasToCanonical.get(raw) || raw });
+        const label = aliasToCanonical.get(raw) || raw;
+        // 尖括号形式写回原文；其余别名统一收成规范标签。
+        const serializeAs = /^<\s*(?:Picture|Image)\s*[1-9]\d?\s*>$/i.test(raw) ? raw : undefined;
+        tokens.push(serializeAs ? { type: "reference", label, serializeAs } : { type: "reference", label });
         lastIndex = match.index + match[0].length;
     }
     if (lastIndex < value.length) tokens.push({ type: "text", value: value.slice(lastIndex) });
