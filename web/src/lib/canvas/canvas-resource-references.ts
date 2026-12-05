@@ -116,7 +116,6 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
     return nodes.flatMap((node): CanvasResourceReference[] => {
         const kind = resourceKind(node);
         if (!kind) return [];
-        const resource = getNodeDefinition(node.type)?.resource?.(node);
         const index = counts[kind]++;
         const label = labelForKind(kind, index);
         return [
@@ -126,12 +125,45 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 kind,
                 label,
                 title: node.title || label,
-                previewUrl: node.metadata?.content || resource?.url,
+                // 芯片 / 提示词内嵌缩略图专用：绝不能塞整图 data URL 或成片视频，
+                // 否则选中「连了很多资产的视频节点」时一次解码几十张全尺寸图会明显卡顿。
+                previewUrl: pickResourcePreviewUrl(node),
                 text: resourceText(node),
                 active,
             },
         ];
     });
+}
+
+/**
+ * 参考图 chip / @提及菜单的预览地址。
+ * 优先 thumbnail；没有缩略图时才用小体积 https 原图；超大 data: / 视频本体一律不挂预览（退回图标）。
+ */
+function pickResourcePreviewUrl(node: CanvasNodeData): string | undefined {
+    const meta = node.metadata;
+    const primaryId = meta?.primaryImageId || meta?.images?.[0]?.id;
+    const primary = meta?.images?.find((image) => image.id === primaryId) || meta?.images?.[0];
+    for (const candidate of [meta?.thumbnailContent, primary?.thumbnailContent, ...(meta?.images || []).map((image) => image.thumbnailContent)]) {
+        const value = String(candidate || "").trim();
+        if (value) return value;
+    }
+
+    // 视频成片不能当 chip 的 <video src>：选中节点时会同时拉多段片头解码。
+    if (node.type === CanvasNodeType.Video) return undefined;
+
+    const content = String(meta?.content || "").trim();
+    if (content) {
+        if (/^data:video\//i.test(content)) return undefined;
+        // ~36KB base64 ≈ 很小的缩略图；更大的 data: 原图放进几十个 chip 会卡死打开面板。
+        if (/^data:image\//i.test(content) && content.length > 48_000) return undefined;
+        return content;
+    }
+
+    const resource = getNodeDefinition(node.type)?.resource?.(node);
+    const url = String(resource?.url || "").trim();
+    if (!url || /^data:video\//i.test(url)) return undefined;
+    if (/^data:image\//i.test(url) && url.length > 48_000) return undefined;
+    return url || undefined;
 }
 
 function labelForKind(kind: CanvasResourceKind, index: number) {

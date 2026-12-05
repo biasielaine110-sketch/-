@@ -483,7 +483,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                     </span>
                                     {reference.kind === "image" && reference.previewUrl ? (
                                         <span className="group/ref relative inline-flex shrink-0">
-                                            <img src={reference.previewUrl} alt="" draggable={false} className="size-6 rounded object-cover" />
+                                            <img src={reference.previewUrl} alt="" draggable={false} loading="lazy" decoding="async" className="size-6 rounded object-cover" />
                                             {canPreview ? (
                                                 // 悬停时缩略图右下角浮出「放大」角标，提示这里可以双击。
                                                 <Maximize2 className="pointer-events-none absolute -bottom-1 -right-1 size-2.5 rounded-sm bg-black/60 p-px text-white opacity-0 transition-opacity group-hover/ref:opacity-100" />

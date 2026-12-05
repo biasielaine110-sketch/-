@@ -298,8 +298,13 @@ function MentionMenu({ rect, references, activeIndex, theme, onSelect }: { rect:
 }
 
 function ReferencePreview({ reference }: { reference: CanvasResourceReference }) {
-    if (reference.kind === "image" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="size-9 rounded-md object-cover" />;
-    if (reference.kind === "video" && reference.previewUrl) return <video src={reference.previewUrl} className="size-9 rounded-md bg-black object-cover" muted preload="metadata" />;
+    // 只接受图片缩略图：视频 preview 若是成片 URL，挂 <video> 会在打开面板时同步解码卡顿。
+    if (reference.kind === "image" && reference.previewUrl) {
+        return <img src={reference.previewUrl} alt="" loading="lazy" decoding="async" className="size-9 rounded-md object-cover" />;
+    }
+    if (reference.kind === "video" && reference.previewUrl && !isHeavyMediaPreviewUrl(reference.previewUrl)) {
+        return <img src={reference.previewUrl} alt="" loading="lazy" decoding="async" className="size-9 rounded-md bg-black object-cover" />;
+    }
     const Icon = reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
     return (
         <span className="grid size-9 shrink-0 place-items-center rounded-md bg-black/10">
@@ -308,14 +313,24 @@ function ReferencePreview({ reference }: { reference: CanvasResourceReference })
     );
 }
 
+function isHeavyMediaPreviewUrl(url: string) {
+    const value = String(url || "").trim();
+    if (!value) return true;
+    if (/^data:video\//i.test(value)) return true;
+    if (/^data:image\//i.test(value) && value.length > 48_000) return true;
+    return /\.(mp4|webm|mov|m4v)(\?|$)/i.test(value);
+}
+
 function createReferenceChip(reference: CanvasResourceReference, theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.refLabel = reference.label;
-    if (reference.kind === "image" && reference.previewUrl) {
+    if (reference.kind === "image" && reference.previewUrl && !isHeavyMediaPreviewUrl(reference.previewUrl)) {
         const image = document.createElement("img");
         image.src = reference.previewUrl;
         image.alt = reference.title;
+        image.loading = "lazy";
+        image.decoding = "async";
         image.className = "size-6 rounded object-cover";
         wrapper.className = "mx-px inline-flex size-6 items-center justify-center overflow-hidden rounded align-middle";
         wrapper.appendChild(image);

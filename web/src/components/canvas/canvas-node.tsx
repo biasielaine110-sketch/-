@@ -232,6 +232,29 @@ export const CanvasNode = React.memo(function CanvasNode({
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const [hovered, setHovered] = useState(false);
+    /**
+     * 提示词面板（尤其是多资产视频节点）挂载很重：等选中框先画一帧再挂，
+     * 避免点击后整段交互卡住、像「选中才弹文本框特别顿」。
+     */
+    const [panelReady, setPanelReady] = useState(false);
+    useEffect(() => {
+        if (!showPanel) {
+            setPanelReady(false);
+            return;
+        }
+        let alive = true;
+        let inner = 0;
+        const outer = window.requestAnimationFrame(() => {
+            inner = window.requestAnimationFrame(() => {
+                if (alive) setPanelReady(true);
+            });
+        });
+        return () => {
+            alive = false;
+            window.cancelAnimationFrame(outer);
+            if (inner) window.cancelAnimationFrame(inner);
+        };
+    }, [showPanel]);
     const definition = getNodeDefinition(data.type);
     const [isEditingContent, setIsEditingContent] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -669,7 +692,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 onMouseDown={(event) => onConnectStart(event, data.id, "source")}
             />
 
-            {showPanel && !isGroup && renderPanel ? <div className="absolute left-1/2 top-full z-[70] w-[600px] max-w-none -translate-x-1/2 pt-4">{renderPanel(data)}</div> : null}
+            {showPanel && panelReady && !isGroup && renderPanel ? <div className="absolute left-1/2 top-full z-[70] w-[600px] max-w-none -translate-x-1/2 pt-4">{renderPanel(data)}</div> : null}
         </div>
     );
 });

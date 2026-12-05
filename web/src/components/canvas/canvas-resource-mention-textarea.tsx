@@ -339,8 +339,19 @@ function MentionMenu({ textarea, caretIndex, references, activeIndex, theme, onS
 }
 
 function ReferencePreview({ reference }: { reference: CanvasResourceReference }) {
-    if (reference.kind === "image" && reference.previewUrl) return <img src={reference.previewUrl} alt="" className="size-9 rounded-md object-cover" />;
-    if (reference.kind === "video" && reference.previewUrl) return <video src={reference.previewUrl} className="size-9 rounded-md bg-black object-cover" muted preload="metadata" />;
+    const preview = String(reference.previewUrl || "").trim();
+    const heavy =
+        !preview ||
+        /^data:video\//i.test(preview) ||
+        (/^data:image\//i.test(preview) && preview.length > 48_000) ||
+        /\.(mp4|webm|mov|m4v)(\?|$)/i.test(preview);
+    if (reference.kind === "image" && preview && !heavy) {
+        return <img src={preview} alt="" loading="lazy" decoding="async" className="size-9 rounded-md object-cover" />;
+    }
+    // 视频只用图片海报；不要挂成片 <video>，打开提及菜单会卡一下。
+    if (reference.kind === "video" && preview && !heavy) {
+        return <img src={preview} alt="" loading="lazy" decoding="async" className="size-9 rounded-md bg-black object-cover" />;
+    }
     const Icon = reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
     return (
         <span className="grid size-9 shrink-0 place-items-center rounded-md bg-black/10">
