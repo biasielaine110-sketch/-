@@ -14,7 +14,16 @@ import { useOrderDrag } from "@/hooks/use-order-drag";
 import { imageExtension } from "@/lib/canvas/canvas-generation-helpers";
 import { withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { resolveChatSendOptions, type ChatSendOptions } from "@/lib/canvas/canvas-chat-helpers";
+import {
+    CHAT_CANVAS_DEFAULT_IMAGE_SIZE,
+    CHAT_CANVAS_DEFAULT_VIDEO_SIZE,
+    CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY,
+    resolveChatCanvasImageSize,
+    resolveChatCanvasVideoSize,
+    resolveChatCanvasVideoVquality,
+    resolveChatSendOptions,
+    type ChatSendOptions,
+} from "@/lib/canvas/canvas-chat-helpers";
 import { getChatSkillDisplayName, getChatSkillListHint, listChatSkills, resolveChatSkillIds, splitChatSkillsByVisibility } from "@/lib/chat-skills";
 import { localSkillPackDisplayName, parseSkillSources } from "@/lib/chat-skill-pack";
 import { normalizeAutodlH3Resolution } from "@/lib/autodl-h3-comfy";
@@ -25,13 +34,6 @@ import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { defaultConfig, resolveModelForCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import type { CanvasAssistantImage, CanvasAssistantMessage, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
-
-/** 画布技能生图默认画幅：16:9(2k)。 */
-export const CHAT_CANVAS_DEFAULT_IMAGE_SIZE = "2048x1152";
-/** 画布技能生视频默认画幅：横屏 16:9。 */
-export const CHAT_CANVAS_DEFAULT_VIDEO_SIZE = "16:9";
-/** 画布技能生视频默认分辨率：720（H3 族会吸附成 768p横）。 */
-export const CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY = "720";
 
 /** 画布配置弹窗可改、并同步到关联图/视频节点的字段。 */
 export type ChatCanvasGenSettingsPatch = Partial<
@@ -54,7 +56,9 @@ function chatCanvasVideoChoices(config: AiConfig, model: string, sizeLabel: (lab
 
 /** 把画质收到当前模型白名单里；空则回默认 720，H3 再按画幅吸附成 768p横/竖。 */
 function snapChatCanvasVideoVquality(raw: string, model: string, size: string, resolutions: Array<{ value: string }>) {
-    const preferred = String(raw || "").trim() || CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY;
+    const preferred =
+        String(raw || "").trim() ||
+        resolveChatCanvasVideoVquality({ chatCanvasVideoVquality: "", chatCanvasVideoSize: size }, model);
     if (resolutions.some((item) => item.value === preferred)) return preferred;
     const sizeHint = String(size || "").trim() || CHAT_CANVAS_DEFAULT_VIDEO_SIZE;
     const normalized = normalizeAutodlH3Resolution(preferred, model, sizeHint);
@@ -232,9 +236,14 @@ export function CanvasChatContent({
     );
     const videoSizeChoices = videoChoices.sizes;
     const videoResolutionChoices = videoChoices.resolutions;
-    const effectiveImageSize = canvasImageSizeStored || CHAT_CANVAS_DEFAULT_IMAGE_SIZE;
-    const effectiveVideoSize = snapChatCanvasVideoSize(canvasVideoSizeStored, videoSizeChoices);
-    const effectiveVideoVquality = snapChatCanvasVideoVquality(canvasVideoVqualityStored, effectiveVideoModel, effectiveVideoSize, videoResolutionChoices);
+    const effectiveImageSize = resolveChatCanvasImageSize(node.metadata);
+    const effectiveVideoSize = snapChatCanvasVideoSize(resolveChatCanvasVideoSize(node.metadata), videoSizeChoices);
+    const effectiveVideoVquality = snapChatCanvasVideoVquality(
+        resolveChatCanvasVideoVquality(node.metadata, effectiveVideoModel),
+        effectiveVideoModel,
+        effectiveVideoSize,
+        videoResolutionChoices,
+    );
     const patchCanvasGen = (patch: ChatCanvasGenSettingsPatch) => onCanvasGenSettingsChange?.(node.id, patch);
     const patchCanvasVideoModel = (model: string) => {
         const nextModel = model === CANVAS_MODEL_FOLLOW ? "" : model;

@@ -264,13 +264,15 @@ import {
     type ScriptTaskKind,
     type ScriptTaskRun,
 } from "@/lib/canvas/script-task-run";
-import { extractPromptFromReply, type ChatSendOptions } from "@/lib/canvas/canvas-chat-helpers";
 import {
-    CHAT_CANVAS_DEFAULT_IMAGE_SIZE,
     CHAT_CANVAS_DEFAULT_VIDEO_SIZE,
-    CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY,
-    type ChatCanvasGenSettingsPatch,
-} from "@/components/canvas/canvas-chat-content";
+    extractPromptFromReply,
+    resolveChatCanvasImageSize,
+    resolveChatCanvasVideoSize,
+    resolveChatCanvasVideoVquality,
+    type ChatSendOptions,
+} from "@/lib/canvas/canvas-chat-helpers";
+import { type ChatCanvasGenSettingsPatch } from "@/components/canvas/canvas-chat-content";
 import { videoResolutionChoicesFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { buildJianyingBundle, secondsToMicro, type JianyingDraftClip } from "@/lib/canvas/jianying-draft";
@@ -8106,10 +8108,7 @@ function AtelierCanvasPage() {
                                               String(model || "").trim() ||
                                               String(chat.metadata?.chatCanvasImageModel || "").trim() ||
                                               resolveModelForCapability(effectiveConfig, undefined, "image");
-                                          const stampSize =
-                                              String(size || "").trim() ||
-                                              String(chat.metadata?.chatCanvasImageSize || "").trim() ||
-                                              CHAT_CANVAS_DEFAULT_IMAGE_SIZE;
+                                          const stampSize = String(size || "").trim() || resolveChatCanvasImageSize(chat.metadata);
                                           const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
                                           const created = {
                                               ...applyNodeConfigPatch(
@@ -8154,14 +8153,9 @@ function AtelierCanvasPage() {
                                               String(model || "").trim() ||
                                               String(chat.metadata?.chatCanvasVideoModel || "").trim() ||
                                               resolveModelForCapability(effectiveConfig, undefined, "video");
-                                          const stampSize =
-                                              String(size || "").trim() ||
-                                              String(chat.metadata?.chatCanvasVideoSize || "").trim() ||
-                                              CHAT_CANVAS_DEFAULT_VIDEO_SIZE;
+                                          const stampSize = String(size || "").trim() || resolveChatCanvasVideoSize(chat.metadata);
                                           const rawVquality =
-                                              String(vquality || "").trim() ||
-                                              String(chat.metadata?.chatCanvasVideoVquality || "").trim() ||
-                                              CHAT_CANVAS_DEFAULT_VIDEO_VQUALITY;
+                                              String(vquality || "").trim() || resolveChatCanvasVideoVquality(chat.metadata, stampModel);
                                           // 分辨率按当前模型白名单吸附（H3 → 768p横/竖；其它族保留 720/480…）。
                                           const videoChoiceConfig = { ...effectiveConfig, model: stampModel };
                                           const resolutionChoices = videoResolutionChoicesFor(videoChoiceConfig);
