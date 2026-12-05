@@ -365,6 +365,21 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                                 <Form.Item label={t("config.preferences.systemPrompt")} className="mb-6">
                                     <CanvasFindReplaceTextArea rows={4} value={config.systemPrompt} resetKey="system-prompt" placeholder={t("config.preferences.systemPromptPlaceholder")} onChange={(value) => updateConfig("systemPrompt", value)} />
                                 </Form.Item>
+                                <Form.Item label={t("config.preferences.cursorApiKey")} className="mb-2" extra={t("config.preferences.cursorApiKeyHint")}>
+                                    <Input.Password
+                                        value={config.cursorApiKey || ""}
+                                        placeholder={t("config.preferences.cursorApiKeyPlaceholder")}
+                                        autoComplete="off"
+                                        onChange={(event) => updateConfig("cursorApiKey", event.target.value)}
+                                    />
+                                </Form.Item>
+                                <Form.Item label={t("config.preferences.cursorAgentModel")} className="mb-6">
+                                    <Input
+                                        value={config.cursorAgentModel || "composer-2.5"}
+                                        placeholder="composer-2.5"
+                                        onChange={(event) => updateConfig("cursorAgentModel", event.target.value)}
+                                    />
+                                </Form.Item>
                                 <MochianiPreferenceForm value={config.mochiani} onChange={(mochiani) => updateConfig("mochiani", mochiani)} />
                                 <TextPromptLibraryPreferences prompts={config.textPrompts || []} onChange={(textPrompts) => updateConfig("textPrompts", textPrompts)} />
                             </Form>

@@ -35,7 +35,7 @@ import { listCanvasAgents, parseCanvasAgentSources, resolveCanvasAgent } from "@
 import { DEFAULT_CANVAS_FONT_SIZE, DEFAULT_CHAT_FONT_SIZE } from "@/constant/canvas";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
-import { defaultConfig, resolveModelForCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { CURSOR_AGENT_MODEL_ID, defaultConfig, isCursorAgentModel, resolveModelForCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import type { CanvasAssistantImage, CanvasAssistantMessage, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 /** 画布配置弹窗可改、并同步到关联图/视频节点的字段。 */
@@ -897,12 +897,25 @@ export function CanvasChatContent({
                             <ModelPicker
                                 config={{ ...globalConfig, model: textModel, reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort }}
                                 value={textModel}
-                                onChange={(model) => onModelChange(node.id, model)}
+                                onChange={(model) => {
+                                    if (isCursorAgentModel(model) && !String(globalConfig.cursorApiKey || "").trim()) {
+                                        openConfigDialog(true, "preferences");
+                                        return;
+                                    }
+                                    onModelChange(node.id, model);
+                                }}
                                 capability="text"
                                 onMissingConfig={() => openConfigDialog(true)}
                                 className="max-w-full"
                                 fullWidth
                                 placeholder={t("canvas.chat.selectTextModel")}
+                                extraOptions={[
+                                    {
+                                        value: CURSOR_AGENT_MODEL_ID,
+                                        label: t("canvas.chat.cursorAgentOption"),
+                                        title: t("canvas.chat.cursorAgentOptionHint"),
+                                    },
+                                ]}
                             />
                         </div>
                     ) : null}

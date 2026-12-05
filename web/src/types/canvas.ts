@@ -756,6 +756,10 @@ export type CanvasNodeMetadata = {
      * 一次发送就让 agent 自己拆步骤、连调工具、干完再汇报，不用一轮轮喂指令。
      */
     agentId?: string;
+    /**
+     * Cursor SDK 本地 agent id：AI 对话选「Cursor Agent」后续聊用 `Agent.resume`。
+     */
+    cursorAgentId?: string;
     imageModel?: string;
     annotations?: CanvasAnnotation[];
     grid?: CanvasGridMeta;

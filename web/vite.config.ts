@@ -9,6 +9,7 @@ import { defineConfig, type Plugin } from "vite";
 
 import { outboundFetch } from "./api/outbound-fetch.js";
 import { handleCanvasBridge } from "./api/canvas-bridge.js";
+import { handleCursorAgent } from "./api/cursor-agent.js";
 import { handleMioraQueue } from "./api/miora-queue.js";
 import { handleTempMediaRequest } from "./functions/_lib/temp-media.js";
 
@@ -221,6 +222,31 @@ function mioraQueuePlugin(): Plugin {
     };
 }
 
+/** Cursor Agent bridge：画布 AI 对话 → `@cursor/sdk`（仅本地 Node，浏览器不能直跑 SDK）。 */
+function cursorAgentPlugin(): Plugin {
+    const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
+        const pathname = (req.url || "").split("?")[0];
+        if (!pathname.startsWith("/api/cursor-agent")) {
+            next();
+            return;
+        }
+        void handleCursorAgent(req, res).catch((error: unknown) => {
+            if (res.headersSent) return;
+            res.statusCode = 500;
+            res.end(error instanceof Error ? error.message : String(error));
+        });
+    };
+    return {
+        name: "cursor-agent-bridge",
+        configureServer(server) {
+            server.middlewares.stack.unshift({ route: "", handle: handler });
+        },
+        configurePreviewServer(server) {
+            server.middlewares.stack.unshift({ route: "", handle: handler });
+        },
+    };
+}
+
 /** Local `/api/temp-media` — same handler as Pages/Vercel, for apipath reference rehosting. */
 function tempMediaPlugin(): Plugin {
     const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
@@ -306,7 +332,7 @@ function manualChunks(id: string) {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), apiProxyPlugin(), canvasBridgePlugin(), mioraQueuePlugin(), tempMediaPlugin()],
+    plugins: [react(), apiProxyPlugin(), canvasBridgePlugin(), mioraQueuePlugin(), cursorAgentPlugin(), tempMediaPlugin()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),

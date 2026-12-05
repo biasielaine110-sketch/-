@@ -23,7 +23,7 @@ import { buildCanvasAgentSystemPrompt, resolveCanvasAgent } from "@/constant/can
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { requestVideoGeneration, requestVideoUpscale, resolveUpscaleSourceVideoUrl, resumeVideoGeneration, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
-import { defaultConfig, encodeChannelModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, encodeChannelModel, isCursorAgentModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
 import { autodlH3DurationSeconds, isAutodlH3ComfyVideoModel, normalizeAutodlH3Resolution, resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
@@ -277,7 +277,6 @@ import {
     type ChatSendOptions,
 } from "@/lib/canvas/canvas-chat-helpers";
 import { CanvasChatContent, type ChatCanvasGenSettingsPatch } from "@/components/canvas/canvas-chat-content";
-import { videoResolutionChoicesFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { buildJianyingBundle, secondsToMicro, type JianyingDraftClip } from "@/lib/canvas/jianying-draft";
 import {
@@ -8116,12 +8115,14 @@ function AtelierCanvasPage() {
                  *  - 技能：节点自己勾的 **∪** agent 自带的（并集，不会把用户勾的吞掉）；
                  *  - 轮数：agent 自己的 maxToolRounds（普通对话仍是默认 6 轮），多步任务才跑得完。
                  */
+                const usingCursorAgent = isCursorAgentModel(textConfig?.model);
                 const agent = resolveCanvasAgent(sourceNode.metadata?.agentId, useCanvasAgentsStore.getState().agents);
                 const nodeSkillIds = resolveChatSkillIds(sourceNode.metadata?.chatSkillIds);
                 const skillIds = agent ? Array.from(new Set([...nodeSkillIds, ...agent.skillIds])) : nodeSkillIds;
-                const skillTools = resolveChatSkillTools(skillIds);
-                const skillsHint = chatSkillsSystemHint(skillIds);
-                const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
+                // Cursor Agent 第一版纯文本：不挂画布 function tools，避免假 OpenAI 工具协议。
+                const skillTools = usingCursorAgent ? [] : resolveChatSkillTools(skillIds);
+                const skillsHint = usingCursorAgent ? "" : chatSkillsSystemHint(skillIds);
+                const agentHint = usingCursorAgent ? "" : agent ? buildCanvasAgentSystemPrompt(agent) : "";
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
                 const hasCanvasGenTools = skillTools.some((tool) =>
                     /^(create_image_nodes?|create_video_nodes?|create_video_merge_node|generate_nodes?)$/.test(tool.function.name),
@@ -8163,6 +8164,20 @@ function AtelierCanvasPage() {
                 };
                 const answer = await requestImageQuestion(textConfig!, messagesWithSkills, (streamed) => updateAssistantMessage({ text: streamed }), {
                     signal: controller.signal,
+                    ...(usingCursorAgent
+                        ? {
+                              cursorAgentId: sourceNode.metadata?.cursorAgentId,
+                              onCursorAgentId: (cursorAgentId) => {
+                                  setNodes((prev) => {
+                                      const next = prev.map((node) =>
+                                          node.id === nodeId ? { ...node, metadata: { ...node.metadata, cursorAgentId } } : node,
+                                      );
+                                      nodesRef.current = next;
+                                      return next;
+                                  });
+                              },
+                          }
+                        : {}),
                     ...(skillTools.length ? { maxToolRounds: toolRoundBudget } : agent ? { maxToolRounds: agent.maxToolRounds } : {}),
                     ...(skillTools.length
                         ? {

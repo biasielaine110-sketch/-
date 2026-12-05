@@ -151,6 +151,12 @@ export type AiConfig = {
      */
     mjFlavor: string;
     systemPrompt: string;
+    /**
+     * Cursor Agent API Key（Dashboard → API Keys）。仅用于画布选「Cursor Agent」时走本机 SDK 桥。
+     */
+    cursorApiKey: string;
+    /** Cursor Agent 模型 id，默认 composer-2.5。 */
+    cursorAgentModel: string;
     reasoningEffort: ReasoningEffort;
     /** direct = browser→API (no Vercel 60s cap); proxy = via /api/proxy for CORS. */
     apiTransport: ApiTransport;
@@ -204,6 +210,15 @@ const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 
 /** Local WorkBuddy ImageGen / VideoGen via Vite /api/miora file queue (no API key). */
 export const WORKBUDDY_CHANNEL_ID = "workbuddy";
+
+/** 画布 AI 对话里的 Cursor Agent 哨兵模型（经本机 `/api/cursor-agent` 桥接，扣 Cursor 额度）。 */
+export const CURSOR_AGENT_CHANNEL_ID = "cursor";
+export const CURSOR_AGENT_MODEL_NAME = "agent";
+export const CURSOR_AGENT_MODEL_ID = `${CURSOR_AGENT_CHANNEL_ID}${CHANNEL_MODEL_SEPARATOR}${CURSOR_AGENT_MODEL_NAME}`;
+
+export function isCursorAgentModel(value: string | undefined | null) {
+    return String(value || "").trim() === CURSOR_AGENT_MODEL_ID;
+}
 
 export function createWorkbuddyChannel(): ModelChannel {
     return {
@@ -277,6 +292,8 @@ export const defaultConfig: AiConfig = {
     videoRhInstanceType: "default",
     mjFlavor: "standard",
     systemPrompt: "",
+    cursorApiKey: "",
+    cursorAgentModel: "composer-2.5",
     reasoningEffort: "auto",
     // Default via same-origin proxy — most relay APIs block browser CORS.
     apiTransport: "proxy",
@@ -420,6 +437,8 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
     const defaultModel = capability === "image" ? config.imageModel : capability === "video" ? config.videoModel : capability === "audio" ? config.audioModel : config.textModel;
     const fallbackModel = capability === "image" ? defaultConfig.imageModel : capability === "video" ? defaultConfig.videoModel : capability === "audio" ? defaultConfig.audioModel : defaultConfig.textModel;
     const selectable = selectableModelsByCapability(config, capability);
+    // Cursor Agent 是 ModelPicker extraOptions 哨兵，不在渠道表里，必须原样保留。
+    if (capability === "text" && currentModel && isCursorAgentModel(currentModel)) return currentModel;
     if (currentModel && selectable.includes(currentModel)) return currentModel;
     if (defaultModel && selectable.includes(defaultModel)) return defaultModel;
     /**
@@ -464,6 +483,8 @@ export function resolveModelScript(config: AiConfig, value: string) {
 
 function isAiConfigReady(config: AiConfig, model: string) {
     if (!model.trim()) return false;
+    // Cursor Agent：只认偏好里的 cursorApiKey（或服务端 CURSOR_API_KEY 兜底由桥处理；前端仍要求填 Key）。
+    if (isCursorAgentModel(model)) return Boolean(String(config.cursorApiKey || "").trim());
     // Resolve through the model's own API group first: an independent-API model can be ready
     // (or not) independently of the channel's unified endpoint/key.
     const request = resolveModelRequestConfig(config, model);

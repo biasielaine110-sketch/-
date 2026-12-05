@@ -1,7 +1,8 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
-import { buildApiUrl, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { buildApiUrl, isCursorAgentModel, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { requestCursorAgentChat } from "@/services/api/cursor-agent";
 import { proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { axiosLoopbackTransport } from "@/lib/local-network-access";
 import { isProxiedApiUrl, isTimeoutFailure, isTransportFailure, withProxyFallback } from "./net-transport";
@@ -385,6 +386,9 @@ export type ChatRequestOptions = RequestOptions & {
     onToolStart?: (name: string, callId: string) => void;
     onToolEnd?: (name: string, callId: string, output: string) => void;
     maxToolRounds?: number;
+    /** Cursor Agent 续聊 id（画布 Chat 节点 metadata.cursorAgentId）。 */
+    cursorAgentId?: string;
+    onCursorAgentId?: (agentId: string) => void;
 };
 
 const QUALITY_BASE: Record<string, number> = {
@@ -4447,6 +4451,14 @@ export function isEmptyChatAnswer(text: string) {
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: ChatRequestOptions) {
+    // Cursor Agent：走本机 Node 桥；第一版不进 OpenAI function-calling / 画布技能循环。
+    if (isCursorAgentModel(config.model || config.textModel)) {
+        return requestCursorAgentChat(config, messages, onDelta, {
+            signal: options?.signal,
+            cursorAgentId: options?.cursorAgentId,
+            onCursorAgentId: options?.onCursorAgentId,
+        });
+    }
     if (options?.tools?.length && options.executeTool) {
         return requestChatWithTools(config, messages, onDelta, options);
     }
@@ -4499,11 +4511,22 @@ export async function requestChatWithTools(
     onDelta: (text: string) => void,
     options: ChatRequestOptions,
 ): Promise<string> {
+    if (isCursorAgentModel(config.model || config.textModel)) {
+        return requestCursorAgentChat(config, messages, onDelta, {
+            signal: options.signal,
+            cursorAgentId: options.cursorAgentId,
+            onCursorAgentId: options.onCursorAgentId,
+        });
+    }
     const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
     const tools = options.tools || [];
     const executeTool = options.executeTool;
     if (!tools.length || !executeTool) {
-        return requestImageQuestion(config, messages, onDelta, { signal: options.signal });
+        return requestImageQuestion(config, messages, onDelta, {
+            signal: options.signal,
+            cursorAgentId: options.cursorAgentId,
+            onCursorAgentId: options.onCursorAgentId,
+        });
     }
 
     const script = resolveModelScript(config, config.model || config.textModel);
