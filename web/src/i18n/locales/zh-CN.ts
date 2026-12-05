@@ -1402,7 +1402,7 @@ export default {
             skills: "Skills",
             skillsTitle: "工具 Skills",
             skillCanvas: "画布",
-            skillCanvasDesc: "读写画布节点；仅生图/生视频时创建新节点（不落文本节点）；可按文字意见改提示词后重生成",
+            skillCanvasDesc: "读写画布节点；仅生图/生视频时创建新节点（不落文本节点）；资产/关键帧/视频按三列排布；可按文字意见改提示词后重生成",
             canvasModelsTitle: "画布生成模型",
             canvasModelsHint: "画布技能建图 / 建视频时使用；模型可选「跟随偏好」。风格与图片节点同款。生图：角色固定 9:16，场景/道具固定 16:9；视频画幅与分辨率按本面板选择（默认横屏 16:9 · 720，H3 为 768 横等）。改动会同步到关联节点。",
             canvasStyle: "风格",
@@ -1418,7 +1418,7 @@ export default {
             skillUtils: "工具",
             skillUtilsDesc: "获取当前时间等实用工具",
             skillsSystemHint:
-                "你可以使用以下工具操作画布与环境（需要时再调用）：{{tools}}。\n默认行为：勾选画布后仍优先正常对话。用户发来剧本、大纲、对白、讨论、改稿等文字内容时，只在聊天气泡里做文字回复 / 分析 / 改写，不要创建文本节点，也不要主动调用 create_image_node / create_video_node / generate_node，不要因为「看起来像要拍/要画」就自行生图或建节点。\n禁止 create_text_node：普通文字一律留在对话回复里；只有用户明确要求生图 / 出图 / 画一张 / 生成图片 / 生成视频 / 铺到画布时，才建图片或视频节点。回答关于节点/连接的问题时，先用工具读取真实数据，不要臆造。\n多张生图必须用 create_image_nodes 一次传入全部 prompt：先一次性建齐节点，再并行生成；禁止 create_image_node 一张等完再下一张。多段视频同理用 create_video_nodes。单张/单段才用 create_image_node / create_video_node。\n一旦用户明确要求生成：① create_image_nodes / create_image_node / create_video_nodes / create_video_node 建节点并生成 → ② 等到结束（成片会自动嵌进助手气泡，embeddedInChat=true）→ ③ 向用户汇报结果 → ④ 用户再用文字提出修改意见时：改写提示词，对同一 node_id 调用 update_node_prompt，再 generate_node 重生成；不要等用户点图，也不要只口头改词不调用工具。生成可能较久，按 status / error / hasMedia / embeddedInChat 如实说明，不要假装已经出片。\n生图时必须标明 asset_role：character→9:16，scene/prop→16:9（硬规则，不受齿轮生图画幅影响）。视频的画幅与分辨率只跟齿轮配置，不要传 size/vquality。风格与模型仍以齿轮为准；不要把当前对话模型 id 填进 create_* 的 model 参数，除非用户明确点名要用某个生图/生视频模型。",
+                "你可以使用以下工具操作画布与环境（需要时再调用）：{{tools}}。\n默认行为：勾选画布后仍优先正常对话。用户发来剧本、大纲、对白、讨论、改稿等文字内容时，只在聊天气泡里做文字回复 / 分析 / 改写，不要创建文本节点，也不要主动调用 create_image_node / create_video_node / generate_node，不要因为「看起来像要拍/要画」就自行生图或建节点。\n禁止 create_text_node：普通文字一律留在对话回复里；只有用户明确要求生图 / 出图 / 画一张 / 生成图片 / 生成视频 / 铺到画布时，才建图片或视频节点。回答关于节点/连接的问题时，先用工具读取真实数据，不要臆造。\n多张生图必须用 create_image_nodes 一次传入全部 prompt：先一次性建齐节点，再并行生成；禁止 create_image_node 一张等完再下一张。多段视频同理用 create_video_nodes。单张/单段才用 create_image_node / create_video_node。\n一旦用户明确要求生成：① create_image_nodes / create_image_node / create_video_nodes / create_video_node 建节点并生成 → ② 等到结束（成片会自动嵌进助手气泡，embeddedInChat=true）→ ③ 向用户汇报结果 → ④ 用户再用文字提出修改意见时：改写提示词，对同一 node_id 调用 update_node_prompt，再 generate_node 重生成；不要等用户点图，也不要只口头改词不调用工具。生成可能较久，按 status / error / hasMedia / embeddedInChat 如实说明，不要假装已经出片。\n生图时必须标明 asset_role：character→9:16，scene/prop→16:9（硬规则，不受齿轮生图画幅影响）。排布：第1列角色/场景/道具资产图，第2列镜头关键帧（image_kind=keyframe + shot_no，标题可写「镜头N关键帧」），第3列单镜视频（shot_no 与关键帧同号，排在该关键帧右侧）。视频的画幅与分辨率只跟齿轮配置，不要传 size/vquality。风格与模型仍以齿轮为准；不要把当前对话模型 id 填进 create_* 的 model 参数，除非用户明确点名要用某个生图/生视频模型。",
             skillsUsing: "正在调用工具：{{name}}…",
             skillsUnknownTool: "未知工具：{{name}}",
             skillsNodeNotFound: "未找到节点：{{id}}",

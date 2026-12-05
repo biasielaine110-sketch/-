@@ -201,6 +201,7 @@ import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/li
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
 import { buildNodeMentionReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, findFreeSlotCenter, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
+import { findChatCanvasLayoutSlot, resolveChatCanvasPlacement } from "@/lib/canvas/canvas-chat-layout";
 import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
@@ -8061,16 +8062,39 @@ function AtelierCanvasPage() {
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
                 const hasCanvasGenTools = skillTools.some((tool) => /^(create_image_nodes?|create_video_nodes?|generate_node)$/.test(tool.function.name));
                 const toolRoundBudget = Math.max(agent?.maxToolRounds ?? 6, hasCanvasGenTools ? 12 : 6);
-                /** 对话只落生图/生视频节点：右侧同列往下排，避开已有节点，避免叠压。 */
-                const placeChatGenNode = (type: typeof CanvasNodeType.Image | typeof CanvasNodeType.Video) => {
-                    const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
-                    const spec = getNodeSpec(type);
-                    return findFreeSlotCenter({
-                        anchor,
-                        size: { width: spec.width, height: spec.height },
+                /**
+                 * 对话画布三列排布：
+                 * ① 角色/场景/道具资产图；② 镜头关键帧；③ 对应镜头视频（有关键帧时贴在同号关键帧右侧）。
+                 */
+                const placeChatGenNode = (input: {
+                    media: "image" | "video";
+                    assetRole?: string;
+                    imageKind?: string;
+                    shotNo?: number;
+                    title?: string;
+                    prompt?: string;
+                    size?: { width: number; height: number };
+                }) => {
+                    const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                    const placement = resolveChatCanvasPlacement({
+                        media: input.media,
+                        assetRole: input.assetRole,
+                        imageKind: input.imageKind,
+                        shotNo: input.shotNo,
+                        title: input.title,
+                        prompt: input.prompt,
+                    });
+                    const spec = getNodeSpec(input.media === "video" ? CanvasNodeType.Video : CanvasNodeType.Image);
+                    const slot = findChatCanvasLayoutSlot({
+                        chatNode: chat,
+                        media: input.media,
+                        size: input.size || { width: spec.width, height: spec.height },
+                        placement,
+                        nodes: nodesRef.current,
                         occupied: collectCanvasOccupied(nodesRef.current),
                         gap: CANVAS_FREE_SPACE_GAP,
                     });
+                    return { slot, placement };
                 };
                 const answer = await requestImageQuestion(textConfig!, messagesWithSkills, (streamed) => updateAssistantMessage({ text: streamed }), {
                     signal: controller.signal,
@@ -8102,7 +8126,7 @@ function AtelierCanvasPage() {
                                        * 这里**不能**用上面的 `createNode`：它只 setNodes 不同步 nodesRef，
                                        * 同一轮里紧接着的 connect_nodes 会找不到刚建的节点。
                                        */
-                                      createImageNode: ({ title, prompt, size, model, assetRole, referenceNodeIds }) => {
+                                      createImageNode: ({ title, prompt, size, model, assetRole, imageKind, shotNo, referenceNodeIds }) => {
                                           const written = (prompt || "").trim();
                                           if (!written) return null;
                                           agentWrittenPrompt = written;
@@ -8121,7 +8145,14 @@ function AtelierCanvasPage() {
                                           const stampSize = resolveChatCanvasImageSizeForAsset(assetKind, chat.metadata, size);
                                           const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
                                           const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
-                                          const slot = placeChatGenNode(CanvasNodeType.Image);
+                                          const { slot, placement } = placeChatGenNode({
+                                              media: "image",
+                                              assetRole,
+                                              imageKind,
+                                              shotNo,
+                                              title,
+                                              prompt: written,
+                                          });
                                           const created = {
                                               ...applyNodeConfigPatch(
                                                   createCanvasNode(
@@ -8132,6 +8163,8 @@ function AtelierCanvasPage() {
                                                           composerContent: written,
                                                           promptSyncAt: Date.now(),
                                                           status: NODE_STATUS_IDLE,
+                                                          chatLayoutColumn: placement.column,
+                                                          ...(placement.shotNo ? { chatShotNo: placement.shotNo } : {}),
                                                           ...(stampQuality ? { quality: stampQuality } : {}),
                                                           ...(stampModel ? { model: stampModel } : {}),
                                                           ...(stampStyleTemplateId ? { styleTemplateId: stampStyleTemplateId } : {}),
@@ -8155,7 +8188,7 @@ function AtelierCanvasPage() {
                                           setConnections(connectionsRef.current);
                                           return created.id;
                                       },
-                                      createVideoNode: ({ title, prompt, model, seconds, referenceNodeIds }) => {
+                                      createVideoNode: ({ title, prompt, model, seconds, shotNo, referenceNodeIds }) => {
                                           const written = (prompt || "").trim();
                                           if (!written) return null;
                                           agentWrittenPrompt = written;
@@ -8188,7 +8221,12 @@ function AtelierCanvasPage() {
                                                     resolutionChoices[0]?.value ||
                                                     rawVquality;
                                           }
-                                          const slot = placeChatGenNode(CanvasNodeType.Video);
+                                          const { slot, placement } = placeChatGenNode({
+                                              media: "video",
+                                              shotNo,
+                                              title,
+                                              prompt: written,
+                                          });
                                           const created = {
                                               ...applyNodeConfigPatch(
                                                   createCanvasNode(
@@ -8199,6 +8237,8 @@ function AtelierCanvasPage() {
                                                           composerContent: written,
                                                           promptSyncAt: Date.now(),
                                                           status: NODE_STATUS_IDLE,
+                                                          chatLayoutColumn: placement.column,
+                                                          ...(placement.shotNo ? { chatShotNo: placement.shotNo } : {}),
                                                           ...(stampModel ? { model: stampModel } : {}),
                                                           ...(seconds ? { seconds } : {}),
                                                           ...(stampVquality ? { vquality: stampVquality } : {}),

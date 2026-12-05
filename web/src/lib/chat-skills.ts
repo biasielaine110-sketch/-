@@ -72,6 +72,10 @@ export type ChatSkillCanvasContext = {
         model?: string;
         /** character / scene / prop — 决定 9:16 / 16:9 硬规则 */
         assetRole?: string;
+        /** asset | keyframe — 排布列；省略则按标题/角色推断 */
+        imageKind?: string;
+        /** 镜头号：关键帧列与视频列按同号对齐 */
+        shotNo?: number;
         referenceNodeIds?: string[];
     }) => string | null;
     /** 建空白视频节点（带提示词），用于对话驱动画布生视频。 */
@@ -82,6 +86,8 @@ export type ChatSkillCanvasContext = {
         model?: string;
         seconds?: string;
         vquality?: string;
+        /** 镜头号：有同号关键帧时视频排在该关键帧右侧 */
+        shotNo?: number;
         referenceNodeIds?: string[];
     }) => string | null;
     /**
@@ -211,7 +217,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_image_nodes",
                     description:
-                        "PREFERRED when the user wants multiple images. Creates ALL image nodes first, then generates them in parallel in one shot. Do NOT call create_image_node repeatedly one-by-one across rounds. ONLY when the user explicitly asks to generate images. Do NOT pass model/size unless the user names them — use the canvas gear defaults. Never pass the chat/text model id as model.",
+                        "PREFERRED when the user wants multiple images. Creates ALL image nodes first, then generates them in parallel. Layout: column1=character/scene/prop assets, column2=shot keyframes. Always set asset_role for assets; for keyframes set image_kind=keyframe and shot_no (e.g. 7). Title like「镜头7关键帧」also works. Do NOT pass chat/text model as model.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -222,11 +228,20 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                                     type: "object",
                                     properties: {
                                         prompt: { type: "string", description: "Image generation prompt" },
-                                        title: { type: "string", description: "Node title" },
+                                        title: { type: "string", description: "Node title (include 镜头N关键帧 when it is a shot keyframe)" },
                                         asset_role: {
                                             type: "string",
                                             enum: ["character", "scene", "prop"],
-                                            description: "Asset kind: character→9:16, scene/prop→16:9 (hard rule). Always set this for character/scene/prop images.",
+                                            description: "Asset kind → column1 + size hard rule (character 9:16, scene/prop 16:9).",
+                                        },
+                                        image_kind: {
+                                            type: "string",
+                                            enum: ["asset", "keyframe"],
+                                            description: "Layout column. asset→col1; keyframe→col2. Omit to infer from asset_role/title.",
+                                        },
+                                        shot_no: {
+                                            type: "integer",
+                                            description: "Shot number for keyframes (and later matching videos). Required for keyframe shots when possible.",
                                         },
                                         size: {
                                             type: "string",
@@ -254,7 +269,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_image_node",
                     description:
-                        "ONLY when the user explicitly asks for a SINGLE image. For multiple images use create_image_nodes instead. Set asset_role=character|scene|prop whenever generating a character/scene/prop (character forced 9:16, scene/prop forced 16:9). Do NOT pass the chat/text model id as model.",
+                        "ONLY for a SINGLE image. Prefer create_image_nodes for batches. Set asset_role for character/scene/prop (col1). For shot keyframes set image_kind=keyframe + shot_no (col2). Never pass chat/text model as model.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -263,7 +278,16 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                             asset_role: {
                                 type: "string",
                                 enum: ["character", "scene", "prop"],
-                                description: "Asset kind: character→9:16, scene/prop→16:9 (hard rule). Always set for character/scene/prop images.",
+                                description: "Asset kind → column1 + size hard rule.",
+                            },
+                            image_kind: {
+                                type: "string",
+                                enum: ["asset", "keyframe"],
+                                description: "Layout column. asset→col1; keyframe→col2.",
+                            },
+                            shot_no: {
+                                type: "integer",
+                                description: "Shot number for keyframes (matched by later videos).",
                             },
                             size: {
                                 type: "string",
@@ -286,7 +310,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_nodes",
                     description:
-                        "PREFERRED when the user wants multiple videos. Creates ALL video nodes first, then generates them in parallel. Video aspect ratio / resolution ALWAYS come from the chat Canvas gear — do NOT pass size/vquality. Never pass the chat/text model id as model.",
+                        "PREFERRED for multiple videos. Creates ALL video nodes first, then generates in parallel. Layout column3: set shot_no so shot N video sits to the right of shot N keyframe. Aspect/resolution from Canvas gear only. Never pass chat/text model as model.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -297,7 +321,11 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                                     type: "object",
                                     properties: {
                                         prompt: { type: "string", description: "Video generation prompt" },
-                                        title: { type: "string", description: "Node title" },
+                                        title: { type: "string", description: "Node title (include 镜头N when possible)" },
+                                        shot_no: {
+                                            type: "integer",
+                                            description: "Shot number — places this video beside the matching keyframe in column2.",
+                                        },
                                         model: { type: "string", description: "Optional VIDEO model / workflow id only when the user names one" },
                                         seconds: { type: "string", description: "Duration in seconds, e.g. 5 / 10 / 15" },
                                         reference_node_ids: {
@@ -321,12 +349,16 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_node",
                     description:
-                        "ONLY when the user explicitly asks for a SINGLE video. For multiple videos use create_video_nodes. Video aspect ratio / resolution ALWAYS come from the chat Canvas gear — do NOT pass size/vquality. Never pass the chat/text model id as model.",
+                        "ONLY for a SINGLE video. Prefer create_video_nodes for batches. Set shot_no to align with that shot's keyframe (col3 beside col2). Aspect/resolution from Canvas gear only. Never pass chat/text model as model.",
                     parameters: {
                         type: "object",
                         properties: {
                             prompt: { type: "string", description: "Video generation prompt" },
                             title: { type: "string", description: "Node title" },
+                            shot_no: {
+                                type: "integer",
+                                description: "Shot number — places this video beside the matching keyframe.",
+                            },
                             model: { type: "string", description: "Optional VIDEO model / workflow id only when the user names one; omit to use the canvas gear / preference. Never the chat/text model." },
                             seconds: { type: "string", description: "Duration in seconds, e.g. 5 / 10 / 15" },
                             reference_node_ids: {
@@ -863,6 +895,13 @@ function readReferenceNodeIds(args: Record<string, unknown>) {
     return raw.map((item) => String(item || "").trim()).filter(Boolean);
 }
 
+function readShotNo(args: Record<string, unknown>): number | undefined {
+    const raw = args.shot_no ?? args.shotNo;
+    const value = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    return Math.floor(value);
+}
+
 function readImageBatchItems(args: Record<string, unknown>) {
     const raw = args.images;
     if (!Array.isArray(raw)) return [] as Record<string, unknown>[];
@@ -893,6 +932,8 @@ async function createImageNodes(context: ChatSkillCanvasContext, args: Record<st
             size: String(item.size ?? "").trim() || undefined,
             model: String(item.model ?? "").trim() || undefined,
             assetRole: String(item.asset_role ?? "").trim() || undefined,
+            imageKind: String(item.image_kind ?? "").trim() || undefined,
+            shotNo: readShotNo(item),
             referenceNodeIds: readReferenceNodeIds(item),
         });
         if (!nodeId) continue;
@@ -905,7 +946,7 @@ async function createImageNodes(context: ChatSkillCanvasContext, args: Record<st
         count: created.length,
         node_ids: created.map((item) => item.nodeId),
         type: CanvasNodeType.Image,
-        next: "All image nodes were created first; generation runs in parallel. Character=9:16, scene/prop=16:9.",
+        next: "All image nodes were created first; generation runs in parallel. Layout: assets col1, keyframes col2 (set shot_no). Character=9:16, scene/prop=16:9.",
     };
     if (!context.generateNode) return { ...base, generates: created.map((item) => ({ ok: false, node_id: item.nodeId, error: chatText("skillsGenerateUnavailable") })) };
     const generates = await Promise.all(
@@ -927,6 +968,8 @@ async function createImageNode(context: ChatSkillCanvasContext, args: Record<str
         size: String(args.size ?? "").trim() || undefined,
         model: String(args.model ?? "").trim() || undefined,
         assetRole: String(args.asset_role ?? "").trim() || undefined,
+        imageKind: String(args.image_kind ?? "").trim() || undefined,
+        shotNo: readShotNo(args),
         referenceNodeIds: readReferenceNodeIds(args),
     });
     if (!nodeId) return { error: chatText("skillsWriteUnavailable") };
@@ -942,7 +985,7 @@ async function createImageNode(context: ChatSkillCanvasContext, args: Record<str
         node_id: nodeId,
         type: CanvasNodeType.Image,
         promptPreview: prompt.slice(0, 240),
-        next: "Generation runs inside create_image_node. Character=9:16, scene/prop=16:9. For multiple images prefer create_image_nodes.",
+        next: "Generation runs inside create_image_node. Assets→col1, keyframes→col2 (shot_no). Character=9:16, scene/prop=16:9. Prefer create_image_nodes for batches.",
     };
     if (!context.generateNode) return { ...base, generate: { ok: false, error: chatText("skillsGenerateUnavailable") } };
     const generated = await context.generateNode({ nodeId, mode: "image", prompt });
@@ -964,6 +1007,7 @@ async function createVideoNodes(context: ChatSkillCanvasContext, args: Record<st
             prompt,
             model: String(item.model ?? "").trim() || undefined,
             seconds: String(item.seconds ?? "").trim() || undefined,
+            shotNo: readShotNo(item),
             referenceNodeIds: readReferenceNodeIds(item),
         });
         if (!nodeId) continue;
@@ -976,7 +1020,7 @@ async function createVideoNodes(context: ChatSkillCanvasContext, args: Record<st
         count: created.length,
         node_ids: created.map((item) => item.nodeId),
         type: CanvasNodeType.Video,
-        next: "All video nodes were created first; generation runs in parallel. Aspect ratio/resolution come from the Canvas gear.",
+        next: "All video nodes were created first; generation runs in parallel. Set shot_no so each video sits beside its keyframe. Aspect/resolution from Canvas gear.",
     };
     if (!context.generateNode) return { ...base, generates: created.map((item) => ({ ok: false, node_id: item.nodeId, error: chatText("skillsGenerateUnavailable") })) };
     const generates = await Promise.all(
@@ -997,6 +1041,7 @@ async function createVideoNode(context: ChatSkillCanvasContext, args: Record<str
         prompt,
         model: String(args.model ?? "").trim() || undefined,
         seconds: String(args.seconds ?? "").trim() || undefined,
+        shotNo: readShotNo(args),
         referenceNodeIds: readReferenceNodeIds(args),
     });
     if (!nodeId) return { error: chatText("skillsWriteUnavailable") };
@@ -1006,7 +1051,7 @@ async function createVideoNode(context: ChatSkillCanvasContext, args: Record<str
         node_id: nodeId,
         type: CanvasNodeType.Video,
         promptPreview: prompt.slice(0, 240),
-        next: "Generation runs inside create_video_node. Aspect ratio/resolution come from the Canvas gear. For multiple videos prefer create_video_nodes.",
+        next: "Generation runs inside create_video_node. Set shot_no to align with keyframe. Aspect/resolution from Canvas gear. Prefer create_video_nodes for batches.",
     };
     if (!context.generateNode) return { ...base, generate: { ok: false, error: chatText("skillsGenerateUnavailable") } };
     const generated = await context.generateNode({ nodeId, mode: "video", prompt });

@@ -722,6 +722,14 @@ export type CanvasNodeMetadata = {
      */
     chatCanvasStyleTemplateId?: string;
     /**
+     * 对话画布三列排布：asset=角色/场景/道具，keyframe=镜头关键帧，video=对应视频。
+     */
+    chatLayoutColumn?: "asset" | "keyframe" | "video";
+    /**
+     * 对话画布镜头号：关键帧与视频按同号对齐（第 N 镜视频排在第 N 镜关键帧右侧）。
+     */
+    chatShotNo?: number;
+    /**
      * 绑定的 agent id（见 constant/canvas-agents.ts）。绑上之后这个 Chat 节点按 agent 的人设与技能跑：
      * 一次发送就让 agent 自己拆步骤、连调工具、干完再汇报，不用一轮轮喂指令。
      */
