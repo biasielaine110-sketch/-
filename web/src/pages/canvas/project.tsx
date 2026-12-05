@@ -8022,9 +8022,11 @@ function AtelierCanvasPage() {
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
                 // agent 建的文本节点按顺序往下排，避免全叠在同一个点上。
                 let agentCreatedNodes = 0;
+                const hasCanvasGenTools = skillTools.some((tool) => /^(create_image_node|create_video_node|generate_node)$/.test(tool.function.name));
+                const toolRoundBudget = Math.max(agent?.maxToolRounds ?? 6, hasCanvasGenTools ? 12 : 6);
                 const answer = await requestImageQuestion(textConfig!, messagesWithSkills, (streamed) => updateAssistantMessage({ text: streamed }), {
                     signal: controller.signal,
-                    ...(agent ? { maxToolRounds: agent.maxToolRounds } : {}),
+                    ...(skillTools.length ? { maxToolRounds: toolRoundBudget } : agent ? { maxToolRounds: agent.maxToolRounds } : {}),
                     ...(skillTools.length
                         ? {
                               tools: skillTools,
@@ -8067,6 +8069,121 @@ function AtelierCanvasPage() {
                                           nodesRef.current = next;
                                           setNodes(next);
                                           return created.id;
+                                      },
+                                      createImageNode: ({ title, prompt, size, model, referenceNodeIds }) => {
+                                          const written = (prompt || "").trim();
+                                          if (!written) return null;
+                                          agentWrittenPrompt = written;
+                                          const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                                          const index = agentCreatedNodes++;
+                                          const created = {
+                                              ...createCanvasNode(
+                                                  CanvasNodeType.Image,
+                                                  { x: anchor.position.x + anchor.width + 220, y: anchor.position.y + 80 + index * 120 },
+                                                  {
+                                                      prompt: written,
+                                                      composerContent: written,
+                                                      promptSyncAt: Date.now(),
+                                                      status: NODE_STATUS_IDLE,
+                                                      ...(size ? { size } : {}),
+                                                      ...(model ? { model } : {}),
+                                                  },
+                                              ),
+                                              ...(title ? { title } : {}),
+                                          };
+                                          nodesRef.current = [...nodesRef.current, created];
+                                          setNodes(nodesRef.current);
+                                          const linkIds = [...(referenceNodeIds || []), nodeId];
+                                          for (const fromId of linkIds) {
+                                              const pairs = resolveConnectionPairs(fromId, created.id, nodesRef.current, "source");
+                                              if (!pairs.length) continue;
+                                              const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
+                                              const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
+                                              if (!additions.length) continue;
+                                              connectionsRef.current = [...connectionsRef.current, ...additions];
+                                          }
+                                          setConnections(connectionsRef.current);
+                                          return created.id;
+                                      },
+                                      createVideoNode: ({ title, prompt, size, model, seconds, vquality, referenceNodeIds }) => {
+                                          const written = (prompt || "").trim();
+                                          if (!written) return null;
+                                          agentWrittenPrompt = written;
+                                          const anchor = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                                          const index = agentCreatedNodes++;
+                                          const created = {
+                                              ...createCanvasNode(
+                                                  CanvasNodeType.Video,
+                                                  { x: anchor.position.x + anchor.width + 220, y: anchor.position.y + 80 + index * 140 },
+                                                  {
+                                                      prompt: written,
+                                                      composerContent: written,
+                                                      promptSyncAt: Date.now(),
+                                                      status: NODE_STATUS_IDLE,
+                                                      ...(size ? { size } : {}),
+                                                      ...(model ? { model } : {}),
+                                                      ...(seconds ? { seconds } : {}),
+                                                      ...(vquality ? { vquality } : {}),
+                                                  },
+                                              ),
+                                              ...(title ? { title } : {}),
+                                          };
+                                          nodesRef.current = [...nodesRef.current, created];
+                                          setNodes(nodesRef.current);
+                                          const linkIds = [...(referenceNodeIds || []), nodeId];
+                                          for (const fromId of linkIds) {
+                                              const pairs = resolveConnectionPairs(fromId, created.id, nodesRef.current, "source");
+                                              if (!pairs.length) continue;
+                                              const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
+                                              const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
+                                              if (!additions.length) continue;
+                                              connectionsRef.current = [...connectionsRef.current, ...additions];
+                                          }
+                                          setConnections(connectionsRef.current);
+                                          return created.id;
+                                      },
+                                      generateNode: async ({ nodeId: targetId, mode, prompt }) => {
+                                          const latest = nodesRef.current.find((item) => item.id === targetId);
+                                          if (!latest) {
+                                              return { ok: false, node_id: targetId, status: "idle", error: t("canvas.chat.skillsNodeNotFound", { id: targetId }) };
+                                          }
+                                          const resolvedMode = mode || (latest.type === CanvasNodeType.Video ? "video" : "image");
+                                          const nextPrompt = (prompt || latest.metadata?.composerContent || latest.metadata?.prompt || "").trim();
+                                          if (!nextPrompt) {
+                                              return { ok: false, node_id: targetId, status: String(latest.metadata?.status || "idle"), error: t("canvas.chat.skillsEmptyPrompt") };
+                                          }
+                                          try {
+                                              await generateNodeRef.current?.(targetId, resolvedMode, nextPrompt);
+                                          } catch (error) {
+                                              const failed = nodesRef.current.find((item) => item.id === targetId);
+                                              return {
+                                                  ok: false,
+                                                  node_id: targetId,
+                                                  type: failed?.type || latest.type,
+                                                  title: failed?.title || latest.title,
+                                                  status: String(failed?.metadata?.status || "error"),
+                                                  hasMedia: Boolean(failed?.metadata?.content || failed?.metadata?.storageKey),
+                                                  error: error instanceof Error ? error.message : String(error),
+                                                  promptPreview: nextPrompt.slice(0, 240),
+                                              };
+                                          }
+                                          const done = nodesRef.current.find((item) => item.id === targetId) || latest;
+                                          const status = String(done.metadata?.status || "idle");
+                                          const mediaUrl = String(done.metadata?.content || "").trim();
+                                          const hasMedia = Boolean(mediaUrl || done.metadata?.storageKey);
+                                          const errorDetails = String(done.metadata?.errorDetails || "").trim();
+                                          return {
+                                              ok: status === "success" && hasMedia,
+                                              node_id: targetId,
+                                              type: done.type,
+                                              title: done.title,
+                                              status,
+                                              hasMedia,
+                                              mediaUrl: mediaUrl ? mediaUrl.slice(0, 240) : "",
+                                              thumbnailUrl: String(done.metadata?.thumbnailContent || "").slice(0, 240),
+                                              error: status === "error" ? errorDetails || t("canvas.projectPage.generationFailed") : undefined,
+                                              promptPreview: nextPrompt.slice(0, 240),
+                                          };
                                       },
                                       connectNodes: (fromNodeId, toNodeId) => {
                                           const pairs = resolveConnectionPairs(fromNodeId, toNodeId, nodesRef.current, "source");
