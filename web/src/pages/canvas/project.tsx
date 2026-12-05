@@ -8068,7 +8068,7 @@ function AtelierCanvasPage() {
                 const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
                 const hasCanvasGenTools = skillTools.some((tool) =>
-                    /^(create_image_nodes?|create_video_nodes?|create_video_merge_node|generate_node)$/.test(tool.function.name),
+                    /^(create_image_nodes?|create_video_nodes?|create_video_merge_node|generate_nodes?)$/.test(tool.function.name),
                 );
                 const toolRoundBudget = Math.max(agent?.maxToolRounds ?? 6, hasCanvasGenTools ? 12 : 6);
                 /**

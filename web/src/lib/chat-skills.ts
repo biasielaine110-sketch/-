@@ -183,7 +183,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "update_node_prompt",
                     description:
-                        "Write text into a canvas node's prompt/input box (video, image, audio, config composer) or text-node body. When the user describes how to change a generated image/video, rewrite the full prompt here on that node_id, then call generate_node. Prefer the node_id from the previous generate_node / create_* result when ambiguous.",
+                        "Write text into a canvas node's prompt/input box (video, image, audio, config composer) or text-node body. For a SINGLE node revision you may update here then generate_node — or pass prompt directly to generate_node. When revising MULTIPLE shots/images, do NOT call this repeatedly; put every revised prompt into generate_nodes in one call instead.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -400,9 +400,45 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
             {
                 type: "function",
                 function: {
+                    name: "generate_nodes",
+                    description:
+                        "PREFERRED when the user wants to revise/regenerate MULTIPLE existing image or video nodes (e.g. 5 shots need changes). Pass EVERY node in ONE call: prompts are written first, then ALL generations run in parallel. NEVER loop generate_node one shot after another. Single node only → generate_node.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            nodes: {
+                                type: "array",
+                                description: "All nodes to revise/regenerate together",
+                                items: {
+                                    type: "object",
+                                    properties: {
+                                        node_id: { type: "string", description: "Image or video node id" },
+                                        mode: {
+                                            type: "string",
+                                            enum: ["image", "video"],
+                                            description: "Override generation mode; default from node type",
+                                        },
+                                        prompt: {
+                                            type: "string",
+                                            description: "Full revised prompt for this node (recommended on feedback). Written before generate.",
+                                        },
+                                    },
+                                    required: ["node_id"],
+                                    additionalProperties: false,
+                                },
+                            },
+                        },
+                        required: ["nodes"],
+                        additionalProperties: false,
+                    },
+                },
+            },
+            {
+                type: "function",
+                function: {
                     name: "generate_node",
                     description:
-                        "ONLY when the user explicitly asks to (re)generate an existing image/video node. Do not auto-trigger from scripts or chat alone. Waits until this round finishes (success or error); finished media embeds in the assistant bubble. After text feedback, call update_node_prompt then generate_node again on the same node_id.",
+                        "ONLY for a SINGLE existing image/video node (re)generate. If the user names 2+ shots/images to fix, you MUST use generate_nodes once instead. Do not auto-trigger from scripts alone. Waits until this node finishes; media embeds in the assistant bubble.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -757,6 +793,8 @@ async function executeBuiltinTool(name: string, args: Record<string, unknown>, c
             return jsonResult(await createVideoNode(context, args));
         case "create_video_merge_node":
             return jsonResult(createVideoMergeNode(context, args));
+        case "generate_nodes":
+            return jsonResult(await generateNodes(context, args));
         case "generate_node":
             return jsonResult(await generateNode(context, args));
         case "get_current_time":
@@ -1103,6 +1141,70 @@ function createVideoMergeNode(context: ChatSkillCanvasContext, args: Record<stri
     };
 }
 
+function readGenerateBatchItems(args: Record<string, unknown>) {
+    const raw = args.nodes;
+    if (!Array.isArray(raw)) return [] as Record<string, unknown>[];
+    return raw.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object");
+}
+
+/**
+ * 多节点改词 + 重生：先同步写完所有提示词，再 Promise.all 并行生成。
+ * 用户一次点名多个镜头/图片时必须走这里，避免 generate_node 一轮一个。
+ */
+async function generateNodes(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
+    if (!context.generateNode) return { error: chatText("skillsGenerateUnavailable") };
+    const items = readGenerateBatchItems(args);
+    if (!items.length) return { error: chatText("skillsEmptyPrompt") };
+
+    const jobs: { nodeId: string; mode?: "image" | "video"; prompt?: string }[] = [];
+    for (const item of items) {
+        const nodeId = String(item.node_id || "").trim();
+        if (!nodeId) continue;
+        const prompt = String(item.prompt ?? "").trim() || undefined;
+        if (prompt) {
+            // 批量改词：先落盘，再并发生成（generate 回调也会带 prompt 兜底）。
+            const written = updateNodePrompt(context, nodeId, prompt, "replace");
+            if (written && typeof written === "object" && "error" in written && written.error) {
+                jobs.push({ nodeId, prompt });
+                continue;
+            }
+        }
+        const modeRaw = String(item.mode || "").trim().toLowerCase();
+        const mode = modeRaw === "video" || modeRaw === "image" ? modeRaw : undefined;
+        jobs.push({ nodeId, mode, prompt });
+    }
+    if (!jobs.length) return { error: chatText("skillsNodeNotFound", { id: "?" }) };
+
+    if (jobs.length === 1) context.selectNode?.(jobs[0].nodeId);
+
+    const generates = await Promise.all(
+        jobs.map(async (job) => {
+            try {
+                const generate = await context.generateNode!({ nodeId: job.nodeId, mode: job.mode, prompt: job.prompt });
+                return { node_id: job.nodeId, generate };
+            } catch (error) {
+                return {
+                    node_id: job.nodeId,
+                    generate: {
+                        ok: false,
+                        node_id: job.nodeId,
+                        status: "error",
+                        error: error instanceof Error ? error.message : String(error),
+                    } satisfies ChatSkillGenerateResult,
+                };
+            }
+        }),
+    );
+
+    return {
+        ok: true,
+        count: generates.length,
+        node_ids: generates.map((item) => item.node_id),
+        generates,
+        next: "All listed nodes were revised (if prompts given) and regenerated in parallel. Summarize successes/failures; do not regenerate the same set one-by-one with generate_node.",
+    };
+}
+
 async function generateNode(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
     if (!context.generateNode) return { error: chatText("skillsGenerateUnavailable") };
     const nodeId = String(args.node_id || "").trim();
@@ -1111,6 +1213,7 @@ async function generateNode(context: ChatSkillCanvasContext, args: Record<string
     const modeRaw = String(args.mode || "").trim().toLowerCase();
     const mode = modeRaw === "video" || modeRaw === "image" ? modeRaw : undefined;
     const prompt = String(args.prompt ?? "").trim() || undefined;
+    if (prompt) updateNodePrompt(context, nodeId, prompt, "replace");
     context.selectNode?.(nodeId);
     const result = await context.generateNode({ nodeId, mode, prompt });
     return result;
