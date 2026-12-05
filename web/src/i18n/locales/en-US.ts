@@ -416,6 +416,7 @@ export default {
         autodlNoTaskId: "AutoDL did not return a task_id",
         autodlTaskFailed: "AutoDL ComfyUI task failed",
         autodlNoResults: "AutoDL task succeeded but results is empty",
+        autodlResultDownloadFailed: "AutoDL finished, but pulling the clip from TOS via the site proxy failed ({{detail}}). Retry; parallel shots are rate-limited on download.",
         autodlComfyAuthFailed: "AutoDL ComfyUI auth failed (401/403). Create a token in the ComfyUI group at autodl.art → Token management. Base URL=https://autodl.art/api/v1; model=workflow_id.",
         autodlComfyWrongBaseUrl: "AutoDL ComfyUI (H3 / IndexTTS) cannot use an OpenSpeech base URL. Create a separate channel: Base URL=https://autodl.art/api/v1 with a ComfyUI-group token (see autodl.art/docs/comfyui_api).",
         autodlIndexTtsRefRequired: "IndexTTS2 (indextts2-v1) requires a speaker reference audio (prompt_simple). Attach a reference audio to the node, then generate.",

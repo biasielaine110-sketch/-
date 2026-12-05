@@ -14,7 +14,7 @@ import {
     shouldUseAutodlComfyVideoBuiltin,
 } from "@/lib/autodl-h3-comfy";
 import { dataUrlToFile, compressReferenceDataUrl, getDataUrlByteSize } from "@/lib/image-utils";
-import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { downloadRemoteMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { resolveApiTransport, proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, forceProxyApiUrl, isKnownDirectCorsUrl, isLocalNetworkUrl, isTunnelCorsUrl, rewriteLocalMediaUrl } from "@/lib/api-proxy";
@@ -1323,8 +1323,33 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
                         })
                         .filter(Boolean) as string[];
                     if (!list.length) throw new Error(apiText("autodlNoResults"));
+                    const remoteUrl = String(list[0] || "").trim();
                     const id = nanoid();
-                    pluginVideoResults.set(id, { url: list[0], mimeType: "video/mp4" });
+                    /**
+                     * AutoDL H3 成片多在 `*.tos-cn-beijing.volces.com`：无 ACAO。
+                     * 若只把签名 URL 交给后续 `storeGeneratedVideo`，并行收片时 `/api/proxy` 易
+                     * `net::ERR_FAILED`，再退直连就刷 CORS，节点看起来像「视频没回来」。
+                     * 这里在任务成功当下就把字节搬进内存（分片 + 并发闸 + 重试），失败直接抛给用户重试。
+                     */
+                    let blob: Blob | null = null;
+                    let lastDownloadError: unknown;
+                    for (let attempt = 0; attempt < 4; attempt += 1) {
+                        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+                        try {
+                            blob = await downloadRemoteMediaBlob(remoteUrl, options?.signal);
+                            if (blob?.size) break;
+                            blob = null;
+                        } catch (error) {
+                            lastDownloadError = error;
+                            if (options?.signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+                            await new Promise((resolve) => window.setTimeout(resolve, 1500 * (attempt + 1)));
+                        }
+                    }
+                    if (!blob?.size) {
+                        const detail = lastDownloadError instanceof Error ? lastDownloadError.message : String(lastDownloadError || "");
+                        throw new Error(apiText("autodlResultDownloadFailed", { detail: detail.slice(0, 160) || "?" }));
+                    }
+                    pluginVideoResults.set(id, { blob, url: remoteUrl, mimeType: blob.type.startsWith("video/") ? blob.type : "video/mp4" });
                     return { id, provider: "plugin", model: workflowId };
                 }
             if (performance.now() >= deadline) throw new Error(apiText("videoTaskTimedOut"));
