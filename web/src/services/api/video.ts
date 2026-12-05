@@ -8,7 +8,6 @@ import {
     autodlH3MaxRefImages,
     autodlH3RequiresRefAudio,
     autodlH3SupportsRefAudio,
-    isAutodlH3AdlInt8Workflow,
     isAutodlH3ComfyVideoModel,
     normalizeAutodlH3Duration,
     normalizeAutodlH3Resolution,
@@ -1263,15 +1262,11 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
     }
     const audioUrls = await resolveAutodlComfyAudioUrls(options?.referenceAudios || [], options?.signal);
     // AutoDL body: duration must be an integer (seconds), see https://autodl.art/docs/comfyui_api/
+    // ⚠️ 只提交工作流 input_rules 里声明过的键。多传 `image` / `image_url` 等别名会被上游直接打回
+    // 「存在未定义的参数」（2026-12-05：minimax_h3_zm_nono 等严校验工作流）。
     const body: Record<string, unknown> = { prompt, duration, resolution };
-    const adlInt8 = isAutodlH3AdlInt8Workflow(workflowId);
     refs.forEach((url, index) => {
         body[`ref_image_${index}`] = url;
-        // adl_int8 input_rules only declare ref_image_* — skip legacy image / image_url aliases.
-        if (!adlInt8 && index === 0) {
-            body.image = url;
-            body.image_url = url;
-        }
     });
     const supportsAudio = autodlH3SupportsRefAudio(workflowId);
     const requiresAudio = autodlH3RequiresRefAudio(workflowId);
