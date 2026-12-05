@@ -267,7 +267,8 @@ import {
 import {
     CHAT_CANVAS_DEFAULT_VIDEO_SIZE,
     extractPromptFromReply,
-    resolveChatCanvasImageSize,
+    resolveChatCanvasImageAssetKind,
+    resolveChatCanvasImageSizeForAsset,
     resolveChatCanvasVideoSize,
     resolveChatCanvasVideoVquality,
     type ChatSendOptions,
@@ -8090,7 +8091,7 @@ function AtelierCanvasPage() {
                                        * 这里**不能**用上面的 `createNode`：它只 setNodes 不同步 nodesRef，
                                        * 同一轮里紧接着的 connect_nodes 会找不到刚建的节点。
                                        */
-                                      createImageNode: ({ title, prompt, size, model, referenceNodeIds }) => {
+                                      createImageNode: ({ title, prompt, size, model, assetRole, referenceNodeIds }) => {
                                           const written = (prompt || "").trim();
                                           if (!written) return null;
                                           agentWrittenPrompt = written;
@@ -8104,8 +8105,9 @@ function AtelierCanvasPage() {
                                           const validArgImageModel = argImageModel && selectableModelsByCapability(effectiveConfig, "image").includes(argImageModel) ? argImageModel : "";
                                           const stampModel =
                                               gearImageModel || validArgImageModel || resolveModelForCapability(effectiveConfig, undefined, "image");
-                                          const gearImageSize = String(chat.metadata?.chatCanvasImageSize || "").trim();
-                                          const stampSize = gearImageSize || String(size || "").trim() || resolveChatCanvasImageSize(chat.metadata);
+                                          /** 角色 9:16、场景/道具 16:9；其它才跟齿轮 / 参数。 */
+                                          const assetKind = resolveChatCanvasImageAssetKind({ assetRole, title, prompt: written });
+                                          const stampSize = resolveChatCanvasImageSizeForAsset(assetKind, chat.metadata, size);
                                           const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
                                           const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
                                           const slot = placeChatGenNode(CanvasNodeType.Image);
@@ -8142,7 +8144,7 @@ function AtelierCanvasPage() {
                                           setConnections(connectionsRef.current);
                                           return created.id;
                                       },
-                                      createVideoNode: ({ title, prompt, size, model, seconds, vquality, referenceNodeIds }) => {
+                                      createVideoNode: ({ title, prompt, model, seconds, referenceNodeIds }) => {
                                           const written = (prompt || "").trim();
                                           if (!written) return null;
                                           agentWrittenPrompt = written;
@@ -8153,12 +8155,10 @@ function AtelierCanvasPage() {
                                           const validArgVideoModel = argVideoModel && selectableModelsByCapability(effectiveConfig, "video").includes(argVideoModel) ? argVideoModel : "";
                                           const stampModel =
                                               gearVideoModel || validArgVideoModel || resolveModelForCapability(effectiveConfig, undefined, "video");
-                                          const gearVideoSize = String(chat.metadata?.chatCanvasVideoSize || "").trim();
-                                          const stampSize = gearVideoSize || String(size || "").trim() || resolveChatCanvasVideoSize(chat.metadata);
-                                          const gearVideoVquality = String(chat.metadata?.chatCanvasVideoVquality || "").trim();
+                                          /** 视频画幅 / 分辨率只跟齿轮配置（含默认），不吃工具参数里的 size/vquality。 */
+                                          const stampSize = resolveChatCanvasVideoSize(chat.metadata);
                                           const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
-                                          const rawVquality =
-                                              gearVideoVquality || String(vquality || "").trim() || resolveChatCanvasVideoVquality(chat.metadata, stampModel);
+                                          const rawVquality = resolveChatCanvasVideoVquality(chat.metadata, stampModel);
                                           // 分辨率按当前模型白名单吸附（H3 → 768p横/竖；其它族保留 720/480…）。
                                           const videoChoiceConfig = { ...effectiveConfig, model: stampModel };
                                           const resolutionChoices = videoResolutionChoicesFor(videoChoiceConfig);

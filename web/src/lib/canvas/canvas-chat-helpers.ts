@@ -1,6 +1,61 @@
 import { isAutodlH3ComfyVideoModel, normalizeAutodlH3Resolution, resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { resolveScriptAssetDirectSize } from "@/lib/canvas/script-asset-batch";
+import type { ScriptAssetRole } from "@/constant/story-script";
 import type { CanvasNodeMetadata } from "@/types/canvas";
+
+/** 对话生图时的资产分类：决定角色 / 场景 / 道具画幅硬规则。 */
+export type ChatCanvasImageAssetKind = "character" | "scene" | "prop" | "other";
+
+const CHAT_CANVAS_ASSET_KIND_ALIASES: Record<string, ChatCanvasImageAssetKind> = {
+    character: "character",
+    role: "character",
+    char: "character",
+    角色: "character",
+    人物: "character",
+    scene: "scene",
+    场景: "scene",
+    prop: "prop",
+    props: "prop",
+    道具: "prop",
+};
+
+/**
+ * 从工具参数 / 标题 / 提示词推断资产分类。
+ * 显式 `asset_role` 优先；否则看标题与提示词里的「角色/人物/场景/道具」等关键词。
+ */
+export function resolveChatCanvasImageAssetKind(input: {
+    assetRole?: string | null;
+    title?: string | null;
+    prompt?: string | null;
+}): ChatCanvasImageAssetKind {
+    const explicit = String(input.assetRole || "").trim().toLowerCase();
+    if (explicit && CHAT_CANVAS_ASSET_KIND_ALIASES[explicit]) return CHAT_CANVAS_ASSET_KIND_ALIASES[explicit];
+    const blob = `${String(input.title || "")}\n${String(input.prompt || "")}`;
+    if (/(角色|人物|character|主角|配角|女主|男主)/i.test(blob)) return "character";
+    if (/(场景|环境|scene|室内|室外|背景板)/i.test(blob)) return "scene";
+    if (/(道具|物品|prop|物件)/i.test(blob)) return "prop";
+    return "other";
+}
+
+/**
+ * 对话生图画幅：
+ *  - 角色 → 固定 9:16（与脚本资产生图同款硬规则）；
+ *  - 场景 / 道具 → 固定 16:9；
+ *  - 其它 → 齿轮配置 / 传入 size / 默认。
+ */
+export function resolveChatCanvasImageSizeForAsset(
+    kind: ChatCanvasImageAssetKind,
+    metadata?: Pick<CanvasNodeMetadata, "chatCanvasImageSize"> | null,
+    argSize = "",
+): string {
+    if (kind === "character" || kind === "scene" || kind === "prop") {
+        return resolveScriptAssetDirectSize(kind as ScriptAssetRole);
+    }
+    const gear = String(metadata?.chatCanvasImageSize || "").trim();
+    const arg = String(argSize || "").trim();
+    return gear || arg || resolveChatCanvasImageSize(metadata);
+}
 
 export type ChatSendOptions = {
     text: boolean;
