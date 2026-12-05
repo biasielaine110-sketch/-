@@ -1,14 +1,21 @@
 /**
  * Cursor Agent 本地桥：浏览器画布「AI 对话」→ 本机 Node → `@cursor/sdk`。
- * 第一版只回传 assistant 文本（tools: []），多轮靠 agentId resume。
+ * - 流式文本经 SSE 回传
+ * - 画布技能以 customTools 注册；调用时 SSE 下发 tool_call，浏览器执行后 POST tool-result
+ * - 多轮靠 agentId resume；内置 shell/编辑工具关闭，只开 mcp（承载 customTools）
  */
 
+import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const apiDir = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CWD = resolve(apiDir, "../..");
 const DEFAULT_MODEL = "composer-2.5";
+const TOOL_WAIT_MS = 5 * 60 * 1000;
+
+/** @type {Map<string, { pending: Map<string, { resolve: (v: string) => void, reject: (e: Error) => void }>, closed: boolean }>} */
+const sessions = new Map();
 
 function readJsonBody(req) {
     return new Promise((resolveBody, reject) => {
@@ -48,6 +55,123 @@ function extractAssistantText(event) {
         .join("");
 }
 
+function closeSession(sessionId, reason) {
+    const session = sessions.get(sessionId);
+    if (!session) return;
+    session.closed = true;
+    for (const [, waiter] of session.pending) {
+        waiter.reject(new Error(reason || "Cursor Agent 会话已结束"));
+    }
+    session.pending.clear();
+    sessions.delete(sessionId);
+}
+
+/**
+ * 浏览器回传画布技能执行结果。
+ * POST /api/cursor-agent/tool-result  { sessionId, callId, result?, error? }
+ */
+async function handleToolResult(req, res) {
+    let body;
+    try {
+        body = await readJsonBody(req);
+    } catch {
+        sendJson(res, 400, { error: "请求体不是合法 JSON" });
+        return;
+    }
+    const sessionId = String(body.sessionId || "").trim();
+    const callId = String(body.callId || "").trim();
+    if (!sessionId || !callId) {
+        sendJson(res, 400, { error: "缺少 sessionId 或 callId" });
+        return;
+    }
+    const session = sessions.get(sessionId);
+    if (!session || session.closed) {
+        sendJson(res, 404, { error: "会话不存在或已结束" });
+        return;
+    }
+    const waiter = session.pending.get(callId);
+    if (!waiter) {
+        sendJson(res, 404, { error: "找不到对应的工具调用" });
+        return;
+    }
+    session.pending.delete(callId);
+    if (body.error) {
+        waiter.resolve(`工具执行失败：${String(body.error)}`);
+    } else {
+        waiter.resolve(typeof body.result === "string" ? body.result : JSON.stringify(body.result ?? ""));
+    }
+    sendJson(res, 200, { ok: true });
+}
+
+/**
+ * @param {Array<{ name?: string, description?: string, parameters?: Record<string, unknown> }>} toolDefs
+ * @param {string} sessionId
+ * @param {import("node:http").ServerResponse} res
+ */
+function buildCustomTools(toolDefs, sessionId, res) {
+    /** @type {Record<string, import("@cursor/sdk").SDKCustomTool>} */
+    const customTools = {};
+    for (const def of toolDefs) {
+        const name = String(def?.name || "").trim();
+        if (!name || customTools[name]) continue;
+        const description = String(def.description || name);
+        const inputSchema =
+            def.parameters && typeof def.parameters === "object"
+                ? def.parameters
+                : { type: "object", properties: {}, additionalProperties: true };
+
+        customTools[name] = {
+            description,
+            inputSchema,
+            annotations: {
+                title: name,
+                openWorldHint: true,
+                destructiveHint: /^(create_|generate_|update_|connect_)/.test(name),
+            },
+            execute: async (args, context) => {
+                const session = sessions.get(sessionId);
+                if (!session || session.closed) {
+                    return { content: [{ type: "text", text: "会话已关闭，无法执行画布技能" }], isError: true };
+                }
+                const callId = String(context?.toolCallId || randomUUID());
+                const resultPromise = new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => {
+                        session.pending.delete(callId);
+                        reject(new Error(`画布技能超时：${name}`));
+                    }, TOOL_WAIT_MS);
+                    session.pending.set(callId, {
+                        resolve: (value) => {
+                            clearTimeout(timer);
+                            resolve(value);
+                        },
+                        reject: (error) => {
+                            clearTimeout(timer);
+                            reject(error);
+                        },
+                    });
+                });
+
+                writeSse(res, {
+                    type: "tool_call",
+                    sessionId,
+                    callId,
+                    name,
+                    args: args && typeof args === "object" ? args : {},
+                });
+
+                try {
+                    const result = await resultPromise;
+                    return String(result ?? "");
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    return { content: [{ type: "text", text: message }], isError: true };
+                }
+            },
+        };
+    }
+    return customTools;
+}
+
 /**
  * @param {import("node:http").IncomingMessage} req
  * @param {import("node:http").ServerResponse} res
@@ -69,8 +193,13 @@ export async function handleCursorAgent(req, res) {
         return;
     }
 
+    if (req.method === "POST" && pathname === "/api/cursor-agent/tool-result") {
+        await handleToolResult(req, res);
+        return;
+    }
+
     if (req.method !== "POST" || pathname !== "/api/cursor-agent/chat") {
-        sendJson(res, 405, { error: "仅支持 POST /api/cursor-agent/chat" });
+        sendJson(res, 405, { error: "仅支持 POST /api/cursor-agent/chat 或 /api/cursor-agent/tool-result" });
         return;
     }
 
@@ -87,6 +216,7 @@ export async function handleCursorAgent(req, res) {
     const agentId = String(body.agentId || "").trim();
     const modelId = String(body.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
     const cwd = String(body.cwd || DEFAULT_CWD).trim() || DEFAULT_CWD;
+    const toolDefs = Array.isArray(body.tools) ? body.tools : [];
 
     if (!apiKey) {
         sendJson(res, 401, { error: "缺少 Cursor API Key。请在画布偏好设置里填写，或设置环境变量 CURSOR_API_KEY。" });
@@ -97,6 +227,9 @@ export async function handleCursorAgent(req, res) {
         return;
     }
 
+    const sessionId = randomUUID();
+    sessions.set(sessionId, { pending: new Map(), closed: false });
+
     res.statusCode = 200;
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -105,42 +238,43 @@ export async function handleCursorAgent(req, res) {
     if (typeof res.flushHeaders === "function") res.flushHeaders();
 
     let disposed = false;
-    const abort = () => {
-        disposed = true;
-        try {
-            res.end();
-        } catch {
-            // ignore
-        }
-    };
     req.on("close", () => {
         disposed = true;
+        closeSession(sessionId, "客户端断开连接");
     });
+
+    writeSse(res, { type: "session", sessionId });
 
     let agent;
     try {
         const { Agent } = await import("@cursor/sdk");
+        const customTools = buildCustomTools(toolDefs, sessionId, res);
+        const hasCanvasTools = Object.keys(customTools).length > 0;
+
         const common = {
             apiKey,
             model: { id: modelId },
-            // 第一版纯文本：不给内置工具，避免误改仓库文件。
-            tools: [],
+            // 关闭内置文件/终端工具；有画布技能时仅开放 mcp（承载 customTools）。
+            tools: hasCanvasTools ? ["mcp"] : [],
+            ...(hasCanvasTools ? { local: { cwd, settingSources: [], customTools } } : { local: { cwd, settingSources: [] } }),
         };
 
         if (agentId) {
             agent = await Agent.resume(agentId, {
-                ...common,
-                local: { cwd, settingSources: [] },
+                apiKey: common.apiKey,
+                model: common.model,
+                tools: common.tools,
+                local: common.local,
             });
         } else {
             agent = await Agent.create({
                 ...common,
                 name: "Canvas Chat",
-                local: { cwd, settingSources: [] },
             });
         }
 
-        const run = await agent.send(prompt);
+        // resume 后若本轮才带上技能，用 send 的 local.customTools 覆盖。
+        const run = await agent.send(prompt, hasCanvasTools ? { local: { customTools } } : undefined);
         let lastAssistant = "";
         let runId = "";
 
@@ -150,10 +284,17 @@ export async function handleCursorAgent(req, res) {
             if (event?.type === "assistant") {
                 const text = extractAssistantText(event);
                 if (!text) continue;
-                // stream 里 assistant 事件多为累计全文；只推增量。
                 const delta = text.startsWith(lastAssistant) ? text.slice(lastAssistant.length) : text;
                 lastAssistant = text;
                 if (delta) writeSse(res, { type: "delta", text: delta });
+            } else if (event?.type === "tool_call") {
+                // SDK 也会发 tool_call 状态事件；真正执行走 customTools.execute → 我们另发的 tool_call。
+                writeSse(res, {
+                    type: "tool_status",
+                    name: event.name,
+                    status: event.status,
+                    callId: event.call_id,
+                });
             } else if (event?.type === "status" && event.status === "ERROR") {
                 writeSse(res, { type: "error", message: event.message || "Cursor Agent 运行失败" });
             }
@@ -181,6 +322,7 @@ export async function handleCursorAgent(req, res) {
                 agentId: finalAgentId,
                 runId: result?.id || runId,
                 status: result?.status || "finished",
+                sessionId,
             });
         }
     } catch (error) {
@@ -189,8 +331,9 @@ export async function handleCursorAgent(req, res) {
                 ? error.message
                 : String(error || "Cursor Agent 启动失败");
         const retryable = Boolean(error && typeof error === "object" && "isRetryable" in error && error.isRetryable);
-        writeSse(res, { type: "error", message, retryable });
+        writeSse(res, { type: "error", message, retryable, sessionId });
     } finally {
+        closeSession(sessionId, "本轮结束");
         try {
             if (agent && typeof agent[Symbol.asyncDispose] === "function") {
                 await agent[Symbol.asyncDispose]();

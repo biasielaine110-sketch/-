@@ -1410,7 +1410,7 @@ export default {
             selectModel: "Select model",
             selectTextModel: "Text model",
             cursorAgentOption: "Cursor Agent",
-            cursorAgentOptionHint: "Uses the local Cursor SDK bridge and your Cursor quota (text chat only in v1)",
+            cursorAgentOptionHint: "Uses the local Cursor SDK bridge and your Cursor quota; can call canvas skills to lay out images/videos"
             cursorAgentMissingKey: "Add your Cursor API Key in Preferences first",
             selectImageModel: "Image model",
             editMessageTitle: "Edit message",
@@ -2625,7 +2625,7 @@ export default {
             systemPromptPlaceholder: "For example: You are a visual director specializing in cinematic, photorealistic imagery.",
             cursorApiKey: "Cursor API Key",
             cursorApiKeyPlaceholder: "cursor_…",
-            cursorApiKeyHint: "Used when AI Chat selects Cursor Agent. Create a key in Cursor Dashboard → API Keys. Runs through the local Node bridge and uses your Cursor quota. Not available on static-only hosting.",
+            cursorApiKeyHint: "Used when AI Chat selects Cursor Agent. Create a key in Cursor Dashboard → API Keys. Runs through the local Node bridge with canvas skills; uses your Cursor quota. Not available on static-only hosting.",
             cursorAgentModel: "Cursor Agent model",
             textPromptLibrary: "Text node prompt library",
             textPromptLibraryDescription: "These prompts can be applied from text nodes. Add, edit, remove, reorder, and toggle them here. Turning one off hides it from the text-node library without deleting it.",

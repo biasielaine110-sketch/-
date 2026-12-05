@@ -8119,10 +8119,10 @@ function AtelierCanvasPage() {
                 const agent = resolveCanvasAgent(sourceNode.metadata?.agentId, useCanvasAgentsStore.getState().agents);
                 const nodeSkillIds = resolveChatSkillIds(sourceNode.metadata?.chatSkillIds);
                 const skillIds = agent ? Array.from(new Set([...nodeSkillIds, ...agent.skillIds])) : nodeSkillIds;
-                // Cursor Agent 第一版纯文本：不挂画布 function tools，避免假 OpenAI 工具协议。
-                const skillTools = usingCursorAgent ? [] : resolveChatSkillTools(skillIds);
-                const skillsHint = usingCursorAgent ? "" : chatSkillsSystemHint(skillIds);
-                const agentHint = usingCursorAgent ? "" : agent ? buildCanvasAgentSystemPrompt(agent) : "";
+                // Cursor Agent 与普通对话共用画布技能；Cursor 侧经 SDK customTools + SSE 回传执行。
+                const skillTools = resolveChatSkillTools(skillIds);
+                const skillsHint = chatSkillsSystemHint(skillIds);
+                const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
                 const hasCanvasGenTools = skillTools.some((tool) =>
                     /^(create_image_nodes?|create_video_nodes?|create_video_merge_node|generate_nodes?)$/.test(tool.function.name),

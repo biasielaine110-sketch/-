@@ -4451,12 +4451,16 @@ export function isEmptyChatAnswer(text: string) {
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: ChatRequestOptions) {
-    // Cursor Agent：走本机 Node 桥；第一版不进 OpenAI function-calling / 画布技能循环。
+    // Cursor Agent：走本机 Node 桥；画布技能经 SSE tool_call ↔ tool-result 回传浏览器执行。
     if (isCursorAgentModel(config.model || config.textModel)) {
         return requestCursorAgentChat(config, messages, onDelta, {
             signal: options?.signal,
             cursorAgentId: options?.cursorAgentId,
             onCursorAgentId: options?.onCursorAgentId,
+            tools: options?.tools,
+            executeTool: options?.executeTool,
+            onToolStart: options?.onToolStart,
+            onToolEnd: options?.onToolEnd,
         });
     }
     if (options?.tools?.length && options.executeTool) {
@@ -4516,6 +4520,10 @@ export async function requestChatWithTools(
             signal: options.signal,
             cursorAgentId: options.cursorAgentId,
             onCursorAgentId: options.onCursorAgentId,
+            tools: options.tools,
+            executeTool: options.executeTool,
+            onToolStart: options.onToolStart,
+            onToolEnd: options.onToolEnd,
         });
     }
     const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);

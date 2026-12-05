@@ -1,16 +1,20 @@
 /**
- * 浏览器端 Cursor Agent 客户端：请求本机 Vite `/api/cursor-agent/chat`，映射 SSE → onDelta。
+ * 浏览器端 Cursor Agent 客户端：
+ * - SSE 流式文本
+ * - tool_call → 执行画布技能 → POST /api/cursor-agent/tool-result
  */
 
-import type { AiTextMessage } from "@/services/api/image";
+import type { AiTextMessage, ChatToolDefinition } from "@/services/api/image";
 import type { AiConfig } from "@/stores/use-config-store";
 
 export type CursorAgentChatOptions = {
     signal?: AbortSignal;
-    /** 续聊用的 Cursor agent id（节点 metadata.cursorAgentId）。 */
     cursorAgentId?: string;
-    /** 本轮结束后回写 agentId，供下一轮 resume。 */
     onCursorAgentId?: (agentId: string) => void;
+    tools?: ChatToolDefinition[];
+    executeTool?: (name: string, args: Record<string, unknown>) => Promise<string>;
+    onToolStart?: (name: string, callId: string) => void;
+    onToolEnd?: (name: string, callId: string, output: string) => void;
 };
 
 type SsePayload = {
@@ -21,6 +25,10 @@ type SsePayload = {
     runId?: string;
     status?: string;
     retryable?: boolean;
+    sessionId?: string;
+    callId?: string;
+    name?: string;
+    args?: Record<string, unknown>;
 };
 
 function messageText(content: AiTextMessage["content"]): string {
@@ -47,13 +55,11 @@ function buildCursorPrompt(messages: AiTextMessage[]): string {
     if (!cleaned.length) return "";
 
     const lastUser = [...cleaned].reverse().find((item) => item.role === "user");
-    // 续聊时服务端 resume 已有上下文，只发最新用户句。
     if (cleaned.length === 1 && cleaned[0].role === "user") return cleaned[0].content;
     if (lastUser && cleaned.filter((item) => item.role === "user").length === 1 && cleaned.length <= 2) {
         return lastUser.content;
     }
 
-    // 首轮把近期历史压成一段，避免丢失画布侧拼好的 system / 技能说明。
     return cleaned
         .map((item) => {
             if (item.role === "system") return `【系统】\n${item.content}`;
@@ -61,6 +67,17 @@ function buildCursorPrompt(messages: AiTextMessage[]): string {
             return `【用户】\n${item.content}`;
         })
         .join("\n\n");
+}
+
+function serializeTools(tools: ChatToolDefinition[] | undefined) {
+    if (!tools?.length) return [];
+    return tools
+        .map((tool) => ({
+            name: String(tool.function?.name || "").trim(),
+            description: String(tool.function?.description || tool.function?.name || "").trim(),
+            parameters: (tool.function?.parameters || { type: "object", properties: {} }) as Record<string, unknown>,
+        }))
+        .filter((tool) => tool.name);
 }
 
 async function readErrorMessage(response: Response): Promise<string> {
@@ -77,8 +94,20 @@ async function readErrorMessage(response: Response): Promise<string> {
     }
 }
 
+async function postToolResult(sessionId: string, callId: string, payload: { result?: string; error?: string }, signal?: AbortSignal) {
+    const response = await fetch("/api/cursor-agent/tool-result", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId, callId, ...payload }),
+        signal,
+    });
+    if (!response.ok) {
+        throw new Error(await readErrorMessage(response));
+    }
+}
+
 /**
- * 调用本机 Cursor Agent 桥，流式回写文本；返回完整 assistant 文本。
+ * 调用本机 Cursor Agent 桥；支持画布技能工具回传。
  */
 export async function requestCursorAgentChat(
     config: AiConfig,
@@ -96,6 +125,7 @@ export async function requestCursorAgentChat(
 
     const model = String(config.cursorAgentModel || "composer-2.5").trim() || "composer-2.5";
     const resumeId = String(options?.cursorAgentId || "").trim();
+    const bridgeTools = serializeTools(options?.tools);
 
     const response = await fetch("/api/cursor-agent/chat", {
         method: "POST",
@@ -103,10 +133,10 @@ export async function requestCursorAgentChat(
         body: JSON.stringify({
             apiKey,
             prompt: resumeId
-                ? // 续聊：只发最新用户句
-                  messageText([...messages].reverse().find((item) => item.role === "user")?.content || "") || prompt
+                ? messageText([...messages].reverse().find((item) => item.role === "user")?.content || "") || prompt
                 : prompt,
             model,
+            tools: bridgeTools,
             ...(resumeId ? { agentId: resumeId } : {}),
         }),
         signal: options?.signal,
@@ -125,11 +155,46 @@ export async function requestCursorAgentChat(
     let assembled = "";
     let sawDone = false;
     let lastError = "";
+    let sessionId = "";
+
+    const runTool = async (payload: SsePayload) => {
+        const callId = String(payload.callId || "").trim();
+        const name = String(payload.name || "").trim();
+        if (!sessionId || !callId || !name) return;
+        options?.onToolStart?.(name, callId);
+        try {
+            if (!options?.executeTool) {
+                await postToolResult(sessionId, callId, { error: `未配置画布技能执行器：${name}` }, options?.signal);
+                options?.onToolEnd?.(name, callId, `未配置画布技能执行器：${name}`);
+                return;
+            }
+            const output = await options.executeTool(name, (payload.args || {}) as Record<string, unknown>);
+            const text = String(output ?? "");
+            await postToolResult(sessionId, callId, { result: text }, options?.signal);
+            options?.onToolEnd?.(name, callId, text);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            try {
+                await postToolResult(sessionId, callId, { error: message }, options?.signal);
+            } catch {
+                // ignore secondary failure
+            }
+            options?.onToolEnd?.(name, callId, message);
+        }
+    };
 
     const handlePayload = (payload: SsePayload) => {
+        if (payload.type === "session" && payload.sessionId) {
+            sessionId = String(payload.sessionId);
+            return;
+        }
         if (payload.type === "delta" && typeof payload.text === "string" && payload.text) {
             assembled += payload.text;
             onDelta(assembled);
+            return;
+        }
+        if (payload.type === "tool_call") {
+            void runTool(payload);
             return;
         }
         if (payload.type === "done") {
