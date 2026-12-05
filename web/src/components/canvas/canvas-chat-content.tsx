@@ -281,9 +281,11 @@ export function CanvasChatContent({
             const insideSkills = skillsOpen && Boolean(target && skillsRootRef.current?.contains(target));
             const insideAgent = agentOpen && Boolean(target && agentRootRef.current?.contains(target));
             const insideCanvasModels = canvasModelsOpen && Boolean(target && canvasModelsRootRef.current?.contains(target));
-            // antd Select 下拉挂到 body，点选项不算面板内，但仍要放行。
+            // antd Select / 风格模板面板都 portal 到 body：点选项不算齿轮面板内，但仍要放行，
+            // 否则 pointerdown 捕获阶段先关弹层，onChange 永远到不了（表现为一直「不指定风格」）。
             const insideAntDropdown = Boolean(target?.closest(".ant-select-dropdown"));
-            if (insideSkills || insideAgent || insideCanvasModels || insideAntDropdown) return;
+            const insideStylePicker = Boolean(target?.closest(".canvas-style-picker"));
+            if (insideSkills || insideAgent || insideCanvasModels || insideAntDropdown || insideStylePicker) return;
             setSkillsOpen(false);
             setAgentOpen(false);
             setCanvasModelsOpen(false);
