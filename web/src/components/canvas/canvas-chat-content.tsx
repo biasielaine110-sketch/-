@@ -676,8 +676,11 @@ export function CanvasChatContent({
         }
     };
 
-    /** 消息列表上按住滚轮（中键）拖动：只滚动对话内容，不拖节点、不平移画布。 */
-    const middleScrollRef = useRef<{ pointerId: number; lastY: number } | null>(null);
+    /**
+     * 消息列表按住中键拖动：按脚本表「空格拖动」同款绝对位移滑动内容，
+     * 不是画布抓手平移；光标也不用 grab/grabbing。
+     */
+    const middleScrollRef = useRef<{ pointerId: number; startY: number; scrollTop: number } | null>(null);
     const handleListPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
         // 列表区域一律不冒泡到节点拖拽；标题条仍可拖动窗口。
         event.stopPropagation();
@@ -685,18 +688,16 @@ export function CanvasChatContent({
         event.preventDefault();
         const list = listRef.current;
         if (!list) return;
-        middleScrollRef.current = { pointerId: event.pointerId, lastY: event.clientY };
+        middleScrollRef.current = { pointerId: event.pointerId, startY: event.clientY, scrollTop: list.scrollTop };
         list.setPointerCapture(event.pointerId);
-        list.style.cursor = "grabbing";
+        list.classList.add("select-none");
     };
     const handleListPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
         const state = middleScrollRef.current;
         if (!state || state.pointerId !== event.pointerId) return;
         const list = listRef.current;
         if (!list) return;
-        const dy = event.clientY - state.lastY;
-        state.lastY = event.clientY;
-        if (dy) list.scrollTop -= dy;
+        list.scrollTop = state.scrollTop - (event.clientY - state.startY);
     };
     const endListMiddleScroll = (event: ReactPointerEvent<HTMLDivElement>) => {
         const state = middleScrollRef.current;
@@ -704,7 +705,7 @@ export function CanvasChatContent({
         middleScrollRef.current = null;
         const list = listRef.current;
         if (!list) return;
-        list.style.cursor = "";
+        list.classList.remove("select-none");
         try {
             list.releasePointerCapture(event.pointerId);
         } catch {
