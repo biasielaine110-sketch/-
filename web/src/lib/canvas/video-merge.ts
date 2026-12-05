@@ -1,5 +1,4 @@
-import { preferPublicMediaUrl } from "@/lib/api-proxy";
-import { portableMediaUrls } from "@/lib/media-portable";
+import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { getMediaBlob } from "@/services/file-storage";
 import { CanvasNodeType, type CanvasNodeData, type CanvasVideoMergeClip } from "@/types/canvas";
 
