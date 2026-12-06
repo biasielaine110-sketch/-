@@ -8050,7 +8050,7 @@ function AtelierCanvasPage() {
      */
     const chatSendQueueRef = useRef(new Map<string, { text: string; options: ChatSendOptions; messageId: string }[]>());
     const chatQueueBusyRef = useRef(new Set<string>());
-    const drainChatSendQueueRef = useRef<(nodeId: string) => void>(() => undefined);
+    const drainChatSendQueueRef = useRef<(nodeId: string, attempt?: number) => void>(() => undefined);
     const sendChatMessageRef = useRef<
         ((nodeId: string, text: string, options?: ChatSendOptions, internal?: { queuedMessageId?: string }) => Promise<string>) | null
     >(null);
@@ -8074,7 +8074,11 @@ function AtelierCanvasPage() {
         }
         if (node.metadata?.status === NODE_STATUS_LOADING) {
             if (attempt >= 60) return;
-            window.setTimeout(() => drainChatSendQueueRef.current(nodeId), 250);
+            /**
+             * 🔴 必须把 `attempt + 1` 传下去。以前这里只传 `nodeId`，`attempt` 每次都重新从 0 起算，
+             * 「最多 60 次」这条上限从来没生效过 —— 节点真卡住时会 250ms 一次永远空转。
+             */
+            window.setTimeout(() => drainChatSendQueueRef.current(nodeId, attempt + 1), 250);
             return;
         }
         const queue = chatSendQueueRef.current.get(nodeId);
