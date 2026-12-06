@@ -1380,6 +1380,7 @@ export default {
             queueSend: "Queue message",
             queueSendHint: "Send this right after the current turn finishes (runs in order)",
             queuedBadge: "Queued",
+            queueSkipped: "(Not executed: the model config isn't ready yet. Set it up and send again.)",
             sendBoth: "Send chat and generate image",
             generateImage: "Generate image",
             generatedImage: "Generated image",

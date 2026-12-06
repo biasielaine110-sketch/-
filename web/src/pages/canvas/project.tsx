@@ -8036,10 +8036,29 @@ function AtelierCanvasPage() {
             .catch(() => "")
             .finally(() => {
                 chatQueueBusyRef.current.delete(nodeId);
+                /**
+                 * 兜底：这条要是**根本没跑起来**（模型配置没就绪 → `openConfigDialog` 后早退、
+                 * 节点中途被删），气泡会永远停在「排队中」，用户以为它还在等。
+                 * 这里把它从「排队中」翻成一条错误提示，别让人干等。
+                 */
+                const latest = nodesRef.current.find((item) => item.id === nodeId);
+                const stuck = latest?.metadata?.messages?.some((message) => message.id === next.messageId && message.queued);
+                if (latest && stuck) {
+                    setNodes((prev) =>
+                        prev.map((node) => {
+                            if (node.id !== nodeId) return node;
+                            const messages = (node.metadata?.messages || []).map((message) => {
+                                if (message.id !== next.messageId || !message.queued) return message;
+                                return { ...message, queued: false, role: "error" as const, text: `${message.text}\n\n${t("canvas.chat.queueSkipped")}` };
+                            });
+                            return { ...node, metadata: { ...node.metadata, messages } };
+                        }),
+                    );
+                }
                 // 这一条可能压根没跑起来（配置没就绪 / 节点中途被删），继续排下一条。
                 window.setTimeout(() => drainChatSendQueueRef.current(nodeId), 0);
             });
-    }, []);
+    }, [t]);
     drainChatSendQueueRef.current = drainChatSendQueue;
 
     const sendChatMessage = useCallback(

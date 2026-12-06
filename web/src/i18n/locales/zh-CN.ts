@@ -1387,6 +1387,7 @@ export default {
             queueSend: "排队发送",
             queueSendHint: "当前这轮跑完后，自动接着发送这条内容（按顺序执行）",
             queuedBadge: "排队中",
+            queueSkipped: "（这条没执行：模型配置还没就绪。配好模型后再发一次即可。）",
             sendBoth: "发送对话并生成图片",
             generateImage: "生成图片",
             generatedImage: "生成的图片",
