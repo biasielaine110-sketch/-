@@ -23,6 +23,19 @@ type Props = {
     className?: string;
     style?: CSSProperties;
     placeholder?: string;
+    /**
+     * 引用 chip 写回正文时带上 `@`（`@图片1` / `@视频 1`）。
+     *
+     * 🔴 只给 **AI 对话窗口** 打开。以前这里只写裸标签 `图片1`，chat 正文里看不出
+     * 这是个引用，模型读起来就是普通名词（用户 2026-12-06：「文本输入窗口还是写的
+     * 图片1，没有带上 @，导致会产生不好的对话效果」）。`@图片N` 本来就是本仓
+     * 资产锁定 / 提及的统一语法（`imageReferenceAliases` 的首个别名），所以对
+     * 解析侧完全兼容，不需要额外改识别逻辑。
+     *
+     * 节点提示词面板（`canvas-node-prompt-panel`）保持默认 false —— 那边的正文会
+     * 直接进脚本生成器/铺链模板，口径不能跟着对话一起动。
+     */
+    referenceAtPrefix?: boolean;
 };
 
 export type CanvasPromptChipInputHandle = {
@@ -46,7 +59,7 @@ type Token =
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
 // Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
 export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Props>(function CanvasPromptChipInput(
-    { value, references, onChange, onSubmit, onDoubleClick, className, style, placeholder },
+    { value, references, onChange, onSubmit, onDoubleClick, className, style, placeholder, referenceAtPrefix = false },
     ref,
 ) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -64,7 +77,7 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
     const referenceByLabel = useMemo(() => new Map(activeReferences.map((item) => [item.label, item])), [activeReferences]);
     // Match longer labels first so a shorter label cannot split a longer one.
     const activeLabels = useMemo(() => Array.from(new Set(activeReferences.map((item) => item.label))).sort((a, b) => b.length - a.length), [activeReferences]);
-    const tokens = useMemo(() => parseTokens(value, activeLabels), [value, activeLabels]);
+    const tokens = useMemo(() => parseTokens(value, activeLabels, referenceAtPrefix), [value, activeLabels, referenceAtPrefix]);
 
     const candidates = useMemo(() => {
         if (!mention) return [];
@@ -88,8 +101,18 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
             if (reference) editor.append(createReferenceChip(reference, theme, setImagePreview, token.serializeAs));
             else editor.append(document.createTextNode(token.serializeAs || token.label));
         });
-        lastEmittedRef.current = value;
-    }, [tokens, referenceByLabel, theme, value]);
+        // chip 的序列化文本可能与进来的 value 不同（对话窗口给裸 `图片1` 补 `@`）。
+        // 不同步回去，父级 draft 就还是旧文本，发出去又变回没 `@` 的样子。
+        // 只在 atPrefix 场景同步 —— 节点提示词面板的老行为（`Picture 1` 收成 `图片1`、
+        // 但不回写 value）一个字节都不能动。
+        const restored = referenceAtPrefix ? serializeEditor(editor) : value;
+        if (restored !== value) {
+            lastEmittedRef.current = restored;
+            onChange(restored);
+        } else {
+            lastEmittedRef.current = value;
+        }
+    }, [tokens, referenceByLabel, theme, value, referenceAtPrefix]);
 
     const emit = (next: string) => {
         lastEmittedRef.current = next;
@@ -113,7 +136,8 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
         if (!editor) return;
         editor.focus();
         removeActiveMention();
-        const chip = createReferenceChip(reference, theme, setImagePreview);
+        // 对话窗口引用写 `@图片1`（referenceAtPrefix），节点提示词面板仍是裸 `图片1`。
+        const chip = createReferenceChip(reference, theme, setImagePreview, referenceAtPrefix ? referenceSerializeText(reference.label) : undefined);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
@@ -334,6 +358,13 @@ function isHeavyMediaPreviewUrl(url: string) {
     return /\.(mp4|webm|mov|m4v)(\?|$)/i.test(value);
 }
 
+/** chip 写回正文的引用原文：`图片1` → `@图片1`（已经带 `@` 的不重复加）。 */
+function referenceSerializeText(label: string) {
+    const value = String(label || "").trim();
+    if (!value) return value;
+    return value.startsWith("@") ? value : `@${value}`;
+}
+
 function createReferenceChip(
     reference: CanvasResourceReference,
     theme: (typeof canvasThemes)[keyof typeof canvasThemes],
@@ -370,7 +401,8 @@ function createReferenceChip(
         const text = document.createElement("span");
         text.className = "block truncate";
         // Always show the stable @ label in-editor; full text stays on title tooltip.
-        text.textContent = reference.label;
+        // 对话窗口（referenceAtPrefix）连**看得见的文字**也要带 `@`，否则用户眼里仍是「图片1」。
+        text.textContent = serializeAs?.startsWith("@") ? serializeAs : reference.label;
         wrapper.appendChild(text);
     }
     return wrapper;
@@ -511,11 +543,14 @@ function placeCaretAtEnd(element: HTMLElement) {
  * `<Picture 1>` / `<Image 1>` 整段收成 chip（含尖括号，避免只吃掉中间留下空 `<>`），
  * 并用 serializeAs 把尖括号原文写回正文（H3 结构 token 不能丢）。
  */
-function parseTokens(value: string, labels: string[]): Token[] {
+function parseTokens(value: string, labels: string[], atPrefix = false): Token[] {
     if (!labels.length) return value ? [{ type: "text", value }] : [];
     const aliasToCanonical = new Map<string, string>();
     for (const label of labels) {
         aliasToCanonical.set(label, label);
+        // 所有 kind 都认 `@标签`（对话窗口插入的就是这个形状；视频/音频没有
+        // `imageReferenceAliases` 那套方言，只能在这里补）。
+        aliasToCanonical.set(`@${label}`, label);
         for (const alias of imageReferenceAliases(label)) {
             if (!aliasToCanonical.has(alias)) aliasToCanonical.set(alias, label);
         }
@@ -539,8 +574,18 @@ function parseTokens(value: string, labels: string[]): Token[] {
         if (match.index > lastIndex) tokens.push({ type: "text", value: value.slice(lastIndex, match.index) });
         const raw = match[0];
         const label = aliasToCanonical.get(raw) || raw;
-        // 尖括号形式写回原文；其余别名统一收成规范标签。
-        const serializeAs = /^<\s*(?:Picture|Image)\s*[1-9]\d?\s*>$/i.test(raw) ? raw : undefined;
+        // 尖括号形式写回原文；`@图片1` 这类**用户/对话窗口本来就这么写的**也要原样保留，
+        // 否则 chip 一旦重建（`parseTokens` → `createReferenceChip`）那个 `@` 就被抹掉，
+        // 正文又退回裸 `图片1`（2026-12-06 用户反馈的正是这个）。
+        // `atPrefix`（对话窗口）下连裸标签也补成 `@图片1` —— 旧草稿里存的 `图片1`
+        // 打开后同样会归一，不用让用户重新引用一遍。
+        // H3 英文方言（`Picture 1` / `Image 1`）维持老口径「收成规范标签」，不吃 @。
+        const englishDialect = /^\s*(?:Picture|Image)\s*[1-9]\d?\s*$/i.test(raw);
+        const serializeAs = /^<\s*(?:Picture|Image)\s*[1-9]\d?\s*>$/i.test(raw) || raw.startsWith("@")
+            ? raw
+            : atPrefix && !englishDialect
+              ? referenceSerializeText(label)
+              : undefined;
         tokens.push(serializeAs ? { type: "reference", label, serializeAs } : { type: "reference", label });
         lastIndex = match.index + match[0].length;
     }

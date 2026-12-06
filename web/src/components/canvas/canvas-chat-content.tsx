@@ -1657,6 +1657,7 @@ export function CanvasChatContent({
                             references={composerReferences}
                             onChange={updateDraft}
                             onSubmit={submit}
+                            referenceAtPrefix
                             className="thin-scrollbar max-h-[288px] min-h-[132px] w-full cursor-text overflow-y-auto px-1 py-1 outline-none"
                             style={{ ...bodyTextStyle, color: theme.node.text, background: "transparent" }}
                             placeholder={placeholder}
