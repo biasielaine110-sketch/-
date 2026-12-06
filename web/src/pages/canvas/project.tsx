@@ -2417,22 +2417,76 @@ function AtelierCanvasPage() {
     // connection, group membership, merge slot and mention label. The payload of the type being left
     // is parked in metadata (see lib/canvas/node-type-conversion) instead of dropped, so converting
     // back brings the previous media and knobs with it and the asset cleanup keeps the file.
-    const convertNodeTypeById = useCallback(
-        (nodeId: string, targetType: CanvasNodeType) => {
-            const node = nodesRef.current.find((item) => item.id === nodeId);
-            if (!node || !nodeConversionTargets(node.type).includes(targetType)) return;
-            // Generation writes its result back into the node by id; switching the type underneath it
-            // would land image bytes on a video node (and vice versa).
-            if (isNodeGenerating(nodeId)) {
+    /**
+     * 把一个**选区**批量转成同一种类型（用户 2026-12-06：「选择多个视频节点需要能够批量转成 mochiani 节点，
+     * 现在批量点只有第一个视频节点窗口转成了」）。
+     *
+     * 以前右键菜单只把「光标下那个节点」交给 `convertNodeTypeById`，多选也是点一次转一个 ——
+     * 其余节点看起来「没有任何变化」。现在按选区来：
+     *  · 先过滤：类型允许转成目标的才参与（视频→MochiAni / 视频→图像 / 图像→视频），
+     *    正在生成的跳过并统一提示一次（生成结果按 id 回写，换掉类型会把字节写到错的地方）；
+     *  · 再逐个就地转换（id 不变，连线 / 分组 / 合并槽位全跟着走）；
+     *  · **尺寸变大时重新落位**：视频节点 → MochiAni 会从 420×236 涨到 560×820，
+     *    原地不动就会盖住右边的邻居（用户明确要求「主要避免叠压」）。
+     *    锚点保留原中心，压到东西就往右让到第一列空地（`findFreeColumnX`，落位只走这一套）。
+     */
+    const convertNodesToType = useCallback(
+        (nodeIds: readonly string[], targetType: CanvasNodeType) => {
+            const ids = new Set(nodeIds.filter(Boolean));
+            if (!ids.size) return;
+            const candidates = nodesRef.current.filter((node) => ids.has(node.id) && nodeConversionTargets(node.type).includes(targetType));
+            if (!candidates.length) return;
+            const busy = candidates.filter((node) => isNodeGenerating(node.id));
+            const ready = candidates.filter((node) => !isNodeGenerating(node.id));
+            if (!ready.length) {
                 message.warning(t("canvas.controls.convertBusy"));
                 return;
             }
-            const converted = convertNodeType(node, targetType);
-            if (converted === node) return;
-            setNodes((prev) => prev.map((item) => (item.id === nodeId ? converted : item)));
-            if (convertedNodeKeptMedia(converted, node.type as CanvasNodeType)) message.info(t("canvas.controls.convertKeptMedia"));
+            if (busy.length) message.warning(t("canvas.controls.convertBusySkipped", { count: busy.length }));
+
+            // 占位：除了这次要转的节点以外，画布上所有实体（组框不算，见 collectCanvasOccupied）
+            const occupied = collectCanvasOccupied(
+                nodesRef.current,
+                ready.map((node) => node.id),
+            );
+            const patches = new Map<string, CanvasNodeData>();
+            let keptMedia = false;
+            for (const node of ready) {
+                const converted = convertNodeType(node, targetType);
+                if (converted === node) continue;
+                if (convertedNodeKeptMedia(converted, node.type as CanvasNodeType)) keptMedia = true;
+                // 只有尺寸变了才重新落位（同尺寸原地换类型，保持用户摆好的位置）
+                if (converted.width !== node.width || converted.height !== node.height) {
+                    const centerX = node.position.x + node.width / 2;
+                    const centerY = node.position.y + node.height / 2;
+                    const top = Math.round(centerY - converted.height / 2);
+                    const x = findFreeColumnX({
+                        desiredX: Math.round(centerX - converted.width / 2),
+                        width: converted.width,
+                        top,
+                        height: converted.height,
+                        occupied,
+                        gap: CANVAS_FREE_SPACE_GAP,
+                    });
+                    converted.position = { x, y: top };
+                    occupied.push({ x, y: top, width: converted.width, height: converted.height });
+                }
+                patches.set(node.id, converted);
+            }
+            if (!patches.size) return;
+            setNodes((prev) => prev.map((item) => patches.get(item.id) || item));
+            nodesRef.current = nodesRef.current.map((item) => patches.get(item.id) || item);
+            if (keptMedia) message.info(t("canvas.controls.convertKeptMedia"));
         },
-        [isNodeGenerating, t],
+        [isNodeGenerating, message, t],
+    );
+
+    /** 单节点转换（老的调用点保留）：直接走上面那条批量，语义完全一致。 */
+    const convertNodeTypeById = useCallback(
+        (nodeId: string, targetType: CanvasNodeType) => {
+            convertNodesToType([nodeId], targetType);
+        },
+        [convertNodesToType],
     );
 
     const copySelectedNodes = useCallback(() => {
@@ -9736,6 +9790,28 @@ function AtelierCanvasPage() {
         return ids.length >= 2 ? ids : [];
     }, [contextMenu, nodes, selectedNodeIds]);
 
+    /**
+     * 右键「转换为 …」作用在**整个选区**上（用户 2026-12-06：多选视频节点批量转 MochiAni，
+     * 以前只转光标下那一个）。这里给每个目标类型各自数一份：混合选区里只有「能转成这个目标的」
+     * 才算数（例如同时选了图片和视频，「转为 MochiAni 节点」只数视频节点）。
+     *
+     * **正在生成的节点不计入** —— 它们会被批量转换跳过，菜单上的「N 个」必须等于实际会转的数量，
+     * 否则用户点下去发现少转了一个。
+     */
+    const convertTargetCounts = useMemo(() => {
+        const counts: Partial<Record<CanvasNodeType, number>> = {};
+        if (!contextMenu || contextMenu.type !== "node" || selectedNodeIds.size < 2) return counts;
+        const byId = new Map(nodes.map((node) => [node.id, node]));
+        for (const id of selectedNodeIds) {
+            const node = byId.get(id);
+            if (!node || isNodeGenerating(id)) continue;
+            for (const target of nodeConversionTargets(node.type)) {
+                counts[target] = (counts[target] || 0) + 1;
+            }
+        }
+        return counts;
+    }, [contextMenu, isNodeGenerating, nodes, selectedNodeIds]);
+
     /** 批量一键生成的「错峰」定时器：离开画布时清掉，别让已经离开的页面继续偷偷提交任务。 */
     const batchGenerateTimersRef = useRef<Set<number>>(new Set());
     /**
@@ -16195,9 +16271,12 @@ function AtelierCanvasPage() {
                         onOpenAudioTools={openAudioTools}
                         onOpenAudioMerge={openAudioMerge}
                         onConvertType={(node, targetType) => {
-                            convertNodeTypeById(node.id, targetType);
+                            // 多选时作用于整个选区（菜单上会标「N 个」）；单选就是它自己。
+                            const ids = selectedNodeIds.size > 1 ? Array.from(selectedNodeIds) : [node.id];
+                            convertNodesToType(ids, targetType);
                             setContextMenu(null);
                         }}
+                        convertCounts={convertTargetCounts}
                         batchGenerateCount={batchGenerateNodeIds.length}
                         onBatchGenerate={() => handleBatchGenerate(batchGenerateNodeIds)}
                         groupCount={groupableNodeIds.length}

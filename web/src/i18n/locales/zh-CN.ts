@@ -2175,6 +2175,8 @@ export default {
             convertToImage: "转换为图像节点",
             convertToMochiani: "转换为 MochiAni 节点",
             convertBusy: "该节点正在生成，请先停止生成再转换节点类型。",
+            convertBusySkipped: "有 {{count}} 个节点正在生成，已跳过；其余节点已转换。",
+            convertCountSuffix: "（{{count}} 个）",
             convertKeptMedia: "节点类型已切换，原素材已保留；转换回原类型即可恢复。",
         },
         contextMenu: {

@@ -53,6 +53,7 @@ export function CanvasNodeContextMenu({
     onOpenAudioTools,
     onOpenAudioMerge,
     onConvertType,
+    convertCounts,
     batchGenerateCount = 0,
     onBatchGenerate,
     groupCount = 0,
@@ -98,6 +99,14 @@ export function CanvasNodeContextMenu({
     onOpenAudioMerge?: () => void;
     /** Switch the node's generation type in place (image ↔ video); connections are kept. */
     onConvertType?: (node: CanvasNodeData, targetType: CanvasNodeType) => void;
+    /**
+     * 每个目标类型在**选区里**可转的节点数（多选时才有值）。
+     *
+     * 多选右键「转换为 …」作用于整个选区（用户 2026-12-06），所以菜单得把数量标出来，
+     * 否则用户以为还是只转光标下那一个。混合选区里各目标的数量可以不同 ——
+     * 例如同时选了图片和视频，「转为 MochiAni 节点」只有视频节点能转。
+     */
+    convertCounts?: Partial<Record<CanvasNodeType, number>>;
     /** 选区里可批量生成的节点数（图片 / 视频）。>=2 才在菜单顶部出现「一键生成」。 */
     batchGenerateCount?: number;
     onBatchGenerate?: () => void;
@@ -138,7 +147,18 @@ export function CanvasNodeContextMenu({
     // Image and video nodes are the same generation slot in two flavours; a video node can also
     // become a MochiAni node (same prompt + same incoming references, work goes to the bridge).
     // Other node types have no target and simply never show the entry.
-    const convertTargets = node ? nodeConversionTargets(node.type) : [];
+    //
+    // 多选时取**光标节点 ∪ 选区里真有节点能转的目标**：混合选区（图片 + 视频）光标落在图片上，
+    // 「转为 MochiAni 节点」也得出现，否则那几个视频就转不了（转换本身按选区生效）。
+    const convertTargets = node
+        ? Array.from(
+              new Set([
+                  ...nodeConversionTargets(node.type),
+                  // convertCounts 只在多选时才有值（单选服务端直接返回空），所以不用另传选区数。
+                  ...(Object.keys(convertCounts || {}) as CanvasNodeType[]).filter((target) => (convertCounts?.[target] || 0) > 0),
+              ]),
+          )
+        : [];
     const showBatchGenerate = menu.type === "node" && Boolean(node) && batchGenerateCount > 1 && Boolean(onBatchGenerate);
     const showGroup = menu.type === "node" && Boolean(node) && groupCount > 1 && Boolean(onGroupSelected);
     // h3 提示词优化作用在**选区**上（点一次逐个转格式），所以哪怕只选了 1 个也出现。
@@ -462,28 +482,32 @@ export function CanvasNodeContextMenu({
                 targets (图像 / MochiAni), so this renders one item per target in declared order. */}
             {convertTargets.length && onConvertType && node ? (
                 <div className="mb-1 border-b pb-1" style={{ borderColor: theme.toolbar.border }}>
-                    {convertTargets.map((target) => (
-                        <MenuButton
-                            key={target}
-                            icon={
-                                target === CanvasNodeType.Video ? (
-                                    <Video className="size-4" />
-                                ) : target === CanvasNodeType.Mochiani ? (
-                                    <Clapperboard className="size-4" />
-                                ) : (
-                                    <ImageIcon className="size-4" />
-                                )
-                            }
-                            label={t(CONVERT_LABEL_KEYS[target] || "canvas.controls.convertToImage")}
-                            onClick={() => {
-                                // Close an open fullscreen preview first: it is showing the payload of the
-                                // type we are about to leave.
-                                onBeforeAction?.();
-                                onConvertType(node, target);
-                                onClose();
-                            }}
-                        />
-                    ))}
+                    {convertTargets.map((target) => {
+                        /** 多选时把「这次会有几个节点被转」标出来；单选不显示数量。 */
+                        const count = convertCounts?.[target] || 0;
+                        return (
+                            <MenuButton
+                                key={target}
+                                icon={
+                                    target === CanvasNodeType.Video ? (
+                                        <Video className="size-4" />
+                                    ) : target === CanvasNodeType.Mochiani ? (
+                                        <Clapperboard className="size-4" />
+                                    ) : (
+                                        <ImageIcon className="size-4" />
+                                    )
+                                }
+                                label={`${t(CONVERT_LABEL_KEYS[target] || "canvas.controls.convertToImage")}${count > 1 ? t("canvas.controls.convertCountSuffix", { count }) : ""}`}
+                                onClick={() => {
+                                    // Close an open fullscreen preview first: it is showing the payload of the
+                                    // type we are about to leave.
+                                    onBeforeAction?.();
+                                    onConvertType(node, target);
+                                    onClose();
+                                }}
+                            />
+                        );
+                    })}
                 </div>
             ) : null}
             {/* 替换首图：图片节点专属的结构操作（同「转换为 XX」一样不进可排序工具列表）。

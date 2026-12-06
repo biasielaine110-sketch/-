@@ -2169,6 +2169,8 @@ export default {
             convertToImage: "Convert to image node",
             convertToMochiani: "Convert to MochiAni node",
             convertBusy: "This node is still generating — stop it before switching the node type.",
+            convertBusySkipped: "{{count}} node(s) are still generating and were skipped; the rest were converted.",
+            convertCountSuffix: " ({{count}} nodes)",
             convertKeptMedia: "Node type switched. The previous media was kept — switch back to restore it.",
         },
         contextMenu: {

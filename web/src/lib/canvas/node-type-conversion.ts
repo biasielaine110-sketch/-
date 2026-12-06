@@ -119,6 +119,76 @@ function restoreMedia(target: MetadataBag, snapshot: MetadataBag) {
     }
 }
 
+/**
+ * MochiAni → 视频节点：把面板里那条成片变成节点的媒体。
+ *
+ * 以前只认「这个节点曾经是视频节点时留下的 payload」。但 MochiAni 节点上的片子往往是它自己生成的
+ * （`createBridgeVideoNode` 只在用户点「放到画布」时才把 `content` 镜像回宿主节点），没点过就**没有 payload**
+ * —— 转完是一个**空视频节点**（用户 2026-12-06 截图里那个「空视频节点」就是这么来的）。
+ *
+ * 兜底顺序：本机留档 `localKey`（不会过期）→ 面板里的远程 `videoUrl`（MochiAni 临时地址）。
+ * `content` 故意留空、由 `restoredUrl` 用 `storageKey` 顶上 —— 远程地址可能早就失效，
+ * 别让它抢了播放源（远程失效时再回退反而更糟）。
+ */
+function adoptMochianiRunVideo(target: MetadataBag, parked: MetadataBag) {
+    if (hasRenderableMedia(target)) return;
+    const run = parked.mochianiRun as MetadataBag | undefined;
+    if (!run || typeof run !== "object") return;
+    const localKey = typeof run.localKey === "string" ? run.localKey : "";
+    const remote = typeof run.videoUrl === "string" ? run.videoUrl : "";
+    if (!localKey && !remote) return;
+    if (localKey) {
+        target.storageKey = localKey;
+        target.content = restoredUrl("", localKey);
+        if (typeof run.localMime === "string" && run.localMime) target.mimeType = run.localMime;
+        if (typeof run.localBytes === "number" && run.localBytes > 0) target.bytes = run.localBytes;
+        if (typeof run.localDurationMs === "number" && run.localDurationMs > 0) target.durationMs = run.localDurationMs;
+        return;
+    }
+    target.content = remote;
+}
+
+/**
+ * 视频节点的尺寸：宽取 spec 的宽，高按媒体真实比例算。
+ *
+ * 从 MochiAni 面板（560×820）收回成视频节点时，以前**沿用面板尺寸** —— 一段 16:9 的片子被塞进
+ * 一块巨大的竖框里居中，用户看到的就是「转完大小和效果都不对」。
+ *
+ * 比例来源，按可信度排：
+ *  1. `naturalWidth / naturalHeight`（节点是真视频、且元数据已探过）；
+ *  2. MochiAni 的画幅偏好 `mochianiConfig.aspectRatio`（默认 9:16）—— 成片就是按它出的，
+ *     MochiAni 节点本身不存自然尺寸，不读这个就会把竖屏片子按 16:9 摆；
+ *  3. spec 的默认比例。
+ */
+function videoNodeSizeFor(media: MetadataBag, parked: MetadataBag) {
+    const spec = getNodeSpec(CanvasNodeType.Video);
+    const width = spec.width;
+    const w = Number(media.naturalWidth) || 0;
+    const h = Number(media.naturalHeight) || 0;
+    if (w > 0 && h > 0) {
+        const height = Math.round((width * h) / w);
+        return { width, height: Math.max(160, Math.min(1100, height)) };
+    }
+    const config = parked.mochianiConfig as MetadataBag | undefined;
+    const ratio = parseAspectRatio(config?.aspectRatio);
+    if (ratio > 0) {
+        const height = Math.round(width * ratio);
+        return { width, height: Math.max(160, Math.min(1100, height)) };
+    }
+    return { width, height: spec.height };
+}
+
+/** `"9:16"` / `"16/9"` → 高宽比（0.563… / 1.777…）。认不出来返回 0。 */
+function parseAspectRatio(value: unknown) {
+    if (typeof value !== "string") return 0;
+    const match = value.match(/^\s*(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)\s*$/);
+    if (!match) return 0;
+    const w = Number(match[1]);
+    const h = Number(match[2]);
+    if (!(w > 0) || !(h > 0)) return 0;
+    return h / w;
+}
+
 export function convertNodeType(node: CanvasNodeData, targetType: CanvasNodeType): CanvasNodeData {
     const sourceType = node.type as CanvasNodeType;
     // Only the declared pairs convert, and only into a real target of that pair.
@@ -145,16 +215,31 @@ export function convertNodeType(node: CanvasNodeData, targetType: CanvasNodeType
     if (restored) restoreMedia(metadata, restored);
 
     // Status is recomputed rather than parked: a stale "error" must not follow the media around.
-    metadata.status = restored && hasRenderableMedia(restored) ? "success" : "idle";
     delete metadata.errorDetails;
+    // MochiAni → 视频：面板里的成片就是节点的媒体（没「放到画布」过的那些全靠这条兜底）。
+    if (targetType === CanvasNodeType.Video) adoptMochianiRunVideo(metadata, parked);
+    metadata.status = hasRenderableMedia(metadata) ? "success" : "idle";
 
     // Only a title the user never touched follows the node to its new type.
     const spec = getNodeSpec(targetType);
     const title = node.title === getNodeSpec(sourceType).title ? spec.title : node.title;
-    // MochiAni 节点是一整块生成面板：塞进视频节点那个框里什么都看不见。只放大、不缩小。
-    const grow = targetType === CanvasNodeType.Mochiani;
-    const width = grow ? Math.max(node.width, spec.width) : node.width;
-    const height = grow ? Math.max(node.height, spec.height) : node.height;
+    /**
+     * 目标尺寸：
+     *  · 变 MochiAni（一整块生成面板，塞进视频节点那个框里什么都看不见）：只放大、不缩小；
+     *  · 从 MochiAni 收回成视频节点：**缩回去**，按成片真实比例算高（见 `videoNodeSizeFor`）。
+     *    沿用 560×820 面板尺寸就是用户报的「大小和效果有问题」。
+     *  · 图片 ⇄ 视频：沿用原尺寸（老行为，非空节点之间尺寸本来就由用户定）。
+     */
+    let width = node.width;
+    let height = node.height;
+    if (targetType === CanvasNodeType.Mochiani) {
+        width = Math.max(node.width, spec.width);
+        height = Math.max(node.height, spec.height);
+    } else if (sourceType === CanvasNodeType.Mochiani && targetType === CanvasNodeType.Video) {
+        const fit = videoNodeSizeFor(metadata, parked);
+        width = fit.width;
+        height = fit.height;
+    }
 
     return { ...node, type: targetType, title, width, height, metadata: metadata as CanvasNodeData["metadata"] };
 }
