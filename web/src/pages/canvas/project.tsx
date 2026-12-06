@@ -18,7 +18,13 @@ import {
     type AiTextMessage,
     type GeneratedImageResult,
 } from "@/services/api/image";
-import { chatSkillsSystemHint, executeChatSkillTool, resolveChatSkillIds, resolveChatSkillTools } from "@/lib/chat-skills";
+import {
+    chatSkillsSystemHint,
+    executeChatSkillTool,
+    resolveChatSkillIds,
+    resolveChatSkillTools,
+    type ChatSkillGenerateResult,
+} from "@/lib/chat-skills";
 import { buildCanvasAgentSystemPrompt, resolveCanvasAgent } from "@/constant/canvas-agents";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
@@ -8252,6 +8258,12 @@ function AtelierCanvasPage() {
                     });
                     return { slot, placement };
                 };
+                /**
+                 * 本轮对话的「生成闸门」：同一个 node_id 只允许真正跑一次。
+                 * 模型经常对同一个资产既调 generate_nodes 又调 generate_node（或在 items 里重复列同一个 node_id），
+                 * 放开并发就是「一张图被改 2～3 次」——用户只提了一句修改，画布上却生成多张。
+                 */
+                const chatGenerationRuns = new Map<string, { prompt: string; run: Promise<ChatSkillGenerateResult> }>();
                 const answer = await requestImageQuestion(textConfig!, messagesWithSkills, (streamed) => updateAssistantMessage({ text: streamed }), {
                     signal: controller.signal,
                     ...(usingCursorAgent
@@ -8525,11 +8537,26 @@ function AtelierCanvasPage() {
                                           if (!nextPrompt) {
                                               return { ok: false, node_id: targetId, status: String(latest.metadata?.status || "idle"), error: t("canvas.chat.skillsEmptyPrompt") };
                                           }
+                                          /**
+                                           * 同一轮对话里同一个节点只真跑一次：
+                                           *  - 提示词没变 → 直接复用本轮已经跑出来的结果，绝不发第二次请求；
+                                           *  - 确实换了词 → 等上一跑收尾后再跑这一次（串行，不并发）。
+                                           * 模型经常对同一个资产既调 generate_nodes 又调 generate_node，
+                                           * 放开并发就是「一张图被改 2～3 次」。
+                                           */
+                                          const priorRun = chatGenerationRuns.get(targetId);
+                                          if (priorRun && priorRun.prompt === nextPrompt) return priorRun.run;
+                                          if (priorRun) await priorRun.run.catch(() => undefined);
+                                          let settleRun: (value: ChatSkillGenerateResult) => void = () => undefined;
+                                          const run = new Promise<ChatSkillGenerateResult>((resolve) => {
+                                              settleRun = resolve;
+                                          });
+                                          chatGenerationRuns.set(targetId, { prompt: nextPrompt, run });
                                           try {
                                               await generateNodeRef.current?.(targetId, resolvedMode, nextPrompt);
                                           } catch (error) {
                                               const failed = nodesRef.current.find((item) => item.id === targetId);
-                                              return {
+                                              const failedResult: ChatSkillGenerateResult = {
                                                   ok: false,
                                                   node_id: targetId,
                                                   type: failed?.type || latest.type,
@@ -8539,6 +8566,8 @@ function AtelierCanvasPage() {
                                                   error: error instanceof Error ? error.message : String(error),
                                                   promptPreview: nextPrompt.slice(0, 240),
                                               };
+                                              settleRun(failedResult);
+                                              return failedResult;
                                           }
                                           const done = nodesRef.current.find((item) => item.id === targetId) || latest;
                                           const status = String(done.metadata?.status || "idle");
@@ -8584,7 +8613,7 @@ function AtelierCanvasPage() {
                                                   return next;
                                               });
                                           }
-                                          return {
+                                          const doneResult: ChatSkillGenerateResult = {
                                               ok,
                                               node_id: targetId,
                                               type: done.type,
@@ -8597,6 +8626,8 @@ function AtelierCanvasPage() {
                                               error: status === "error" ? errorDetails || t("canvas.projectPage.generationFailed") : undefined,
                                               promptPreview: nextPrompt.slice(0, 240),
                                           };
+                                          settleRun(doneResult);
+                                          return doneResult;
                                       },
                                       connectNodes: (fromNodeId, toNodeId) => {
                                           const pairs = resolveConnectionPairs(fromNodeId, toNodeId, nodesRef.current, "source");

@@ -1292,7 +1292,12 @@ async function generateNodes(context: ChatSkillCanvasContext, args: Record<strin
     const items = readGenerateBatchItems(args);
     if (!items.length) return { error: chatText("skillsEmptyPrompt") };
 
-    let jobs: { nodeId: string; mode?: "image" | "video"; prompt?: string }[] = [];
+    /**
+     * 同一个 node_id 只留一个 job：模型经常在 items 里重复列同一个节点，
+     * 不去重就会对**同一个资产**并发跑 2～3 次生图（用户只改一张图，画布上却出现多张）。
+     * 后出现的条目覆盖前面的 —— 通常是模型最后给出的那版修订 prompt。
+     */
+    const jobByNodeId = new Map<string, { nodeId: string; mode?: "image" | "video"; prompt?: string }>();
     for (const item of items) {
         const nodeId = String(item.node_id || "").trim();
         if (!nodeId) continue;
@@ -1300,15 +1305,17 @@ async function generateNodes(context: ChatSkillCanvasContext, args: Record<strin
         if (prompt) {
             // 批量改词：先落盘，再并发生成（generate 回调也会带 prompt 兜底）。
             const written = updateNodePrompt(context, nodeId, prompt, "replace");
-            if (written && typeof written === "object" && "error" in written && written.error) {
-                jobs.push({ nodeId, prompt });
+            const writeFailed = Boolean(written && typeof written === "object" && "error" in written && written.error);
+            if (writeFailed) {
+                jobByNodeId.set(nodeId, { nodeId, prompt });
                 continue;
             }
         }
         const modeRaw = String(item.mode || "").trim().toLowerCase();
         const mode = modeRaw === "video" || modeRaw === "image" ? modeRaw : undefined;
-        jobs.push({ nodeId, mode, prompt });
+        jobByNodeId.set(nodeId, { nodeId, mode, prompt });
     }
+    let jobs = [...jobByNodeId.values()];
     if (!jobs.length) return { error: chatText("skillsNodeNotFound", { id: "?" }) };
 
     const mentionedIds = mentionedNodeIdSet(context);
