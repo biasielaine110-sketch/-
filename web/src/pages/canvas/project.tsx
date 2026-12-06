@@ -28,7 +28,7 @@ import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNa
 import { autodlH3DurationSeconds, isAutodlH3ComfyVideoModel, normalizeAutodlH3Resolution, resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
-import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, uploadMediaFile } from "@/services/file-storage";
+import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, setMediaBlob, uploadMediaFile } from "@/services/file-storage";
 import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
 import { nanoid } from "nanoid";
@@ -205,6 +205,7 @@ import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, planRigh
 import { findChatCanvasLayoutSlot, resolveChatCanvasPlacement } from "@/lib/canvas/canvas-chat-layout";
 import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
 import { buildAbShotPipelineVideoPrompt } from "@/lib/canvas/ab-shot-prompt-format";
+import { transcodeVideoToH264 } from "@/lib/canvas/video-transcode";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
 import { collectH3OptimizeTargets, collectScheme04FormatTargets, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
@@ -2147,6 +2148,66 @@ function AtelierCanvasPage() {
         [createNode],
     );
 
+    /**
+     * 从 MochiAni（画布 / 漫剧编辑器）把一条已有的图 / 视频**拉回我们画布**，落成对应节点。
+     *
+     * 与 `createBridgeVideoNode` 的区别只有两点：① 图片也能进；② **标题沿用 MochiAni 那边的名字**
+     * （素材叫「女模」，回来节点就叫「女模」）—— 用户 2026-12-06 明确要求「回来的节点保持原名」。
+     *
+     * 🔴 第三参是 **Blob（字节）**，不是 URL：远程桥要 `x-mochiani-token` 头，而
+     *    `<img src>` / `uploadImage(url)` 都带不上自定义头。所以字节由节点自己取好再交进来。
+     */
+    const createBridgeMediaNode = useCallback(
+        async (kind: "image" | "video", blob: Blob, title?: string, position?: Position) => {
+            const name = (title || "").trim() || (kind === "video" ? "MochiAni 视频" : "MochiAni 图片");
+            const nodeId = createNode(kind === "video" ? CanvasNodeType.Video : CanvasNodeType.Image, position);
+            let mediaFields: {
+                storageKey?: string;
+                bytes?: number;
+                mimeType?: string;
+                durationMs?: number;
+                thumbnailContent?: string;
+                thumbnailStorageKey?: string;
+                naturalWidth?: number;
+                naturalHeight?: number;
+                content?: string;
+            } = {};
+            // 落地失败要把真实原因丢回给调用方（它汇总成一条提示）；以前这里吞成 warn，
+            // 结果用户只看到「节点建出来了但一片空白」。
+            if (kind === "video") {
+                const media = await uploadMediaFile(blob, "video");
+                mediaFields = {
+                    content: media.url,
+                    storageKey: media.storageKey,
+                    bytes: media.bytes,
+                    mimeType: media.mimeType,
+                    durationMs: media.durationMs,
+                    naturalWidth: media.width,
+                    naturalHeight: media.height,
+                };
+            } else {
+                const image = await uploadImage(blob);
+                mediaFields = {
+                    content: image.url,
+                    storageKey: image.storageKey,
+                    bytes: image.bytes,
+                    mimeType: image.mimeType,
+                    thumbnailContent: image.thumbnailUrl,
+                    thumbnailStorageKey: image.thumbnailStorageKey,
+                    naturalWidth: image.width,
+                    naturalHeight: image.height,
+                };
+            }
+            const patch: Partial<CanvasNodeMetadata> = { status: NODE_STATUS_SUCCESS, ...mediaFields };
+            const applyPatch = (node: CanvasNodeData): CanvasNodeData =>
+                node.id === nodeId ? { ...node, title: name, metadata: { ...node.metadata, ...patch } } : node;
+            setNodes((prev) => prev.map(applyPatch));
+            nodesRef.current = nodesRef.current.map(applyPatch);
+            return nodeId;
+        },
+        [createNode],
+    );
+
     const createMergeNode = useCallback(
         (position?: Position, sourceImageIds?: string[]) => {
             const mergeId = createNode(CanvasNodeType.Merge, position);
@@ -4064,16 +4125,21 @@ function AtelierCanvasPage() {
 
     const pasteClipboardImageFile = useCallback(
         (file: File, position: Position = getPastePosition()) => {
-            if (!file.type.startsWith("image/")) return false;
-            // 以前是 `void createImageFileNode(...)` + 立刻弹「已添加」：解码 / 落库一失败，
-            // 用户只看到成功提示、画布上什么也没有 —— 这就是「粘贴不上」最迷惑的一种。
+            /**
+             * 🔴 以前这里是 `if (!file.type.startsWith("image/")) return false;` —— 静默丢弃。
+             *    剪贴板里的图**有一半情况 MIME 是空的**（Windows 截图工具、从某些软件复制的位图、
+             *    PNG 剪贴板只给 `image/png` 的 `getType` 失败），用户在画布上 Ctrl+V 半天没反应，
+             *    也不知道是被拒了还是卡住了。现在：认不出类型也照样往下试，真解不开再报真因。
+             */
             void (async () => {
                 try {
                     await createImageFileNode(file, position);
                     message.success(t("canvas.projectPage.clipboardImageAdded"));
                 } catch (error) {
                     console.error("[canvas] clipboard image failed", error);
-                    message.error(t("canvas.projectPage.clipboardImageFailed"));
+                    // 把真实原因带出来（HEIC 浏览器解不了 / 8 秒读取超时 / 落库失败），别只剩一句笼统话
+                    const detail = error instanceof Error ? error.message.trim() : "";
+                    message.error(detail || t("canvas.projectPage.clipboardImageFailed"));
                 }
             })();
             return true;
@@ -4102,7 +4168,10 @@ function AtelierCanvasPage() {
                     else await createImageFileNode(file, position);
                 } catch (error) {
                     console.error("[canvas] file node failed", error);
-                    message.error(t("canvas.projectPage.clipboardImageFailed"));
+                    // 上传层给的才是真原因（「视频保存失败：这条是 ProRes 编码……」），
+                    // 以前一律吞成「剪贴板图片添加失败」，用户只知道「拖不进去」。
+                    const detail = error instanceof Error ? error.message.trim() : "";
+                    message.error(detail || t("canvas.projectPage.clipboardImageFailed"));
                 }
             }
         },
@@ -4160,7 +4229,10 @@ function AtelierCanvasPage() {
                 const imageType = imageItem.types.find((type) => type.startsWith("image/"));
                 if (!imageType) return;
                 const blob = await imageItem.getType(imageType);
-                const file = new File([blob], "clipboard-image.png", { type: imageType });
+                // 扩展名跟着真实 MIME 走：以前一律叫 `.png`，HEIC / JPEG 会被贴错名字
+                // （HEIC 顶着 .png 更像「格式不支持」而不是「名字写错了」）。
+                const subtype = imageType.split("/")[1]?.split(";")[0]?.replace(/\+.*$/, "") || "png";
+                const file = new File([blob], `clipboard-image.${subtype}`, { type: imageType });
                 pasteClipboardImageFile(file);
                 return;
             }
@@ -4680,8 +4752,13 @@ function AtelierCanvasPage() {
                 // 剪贴板里的图常常没有文件名（`File.name === ""`），补一个，否则节点标题会是空白。
                 const named = files.map((file, index) => {
                     if (file.name) return file;
-                    const extension = file.type.split("/")[1]?.split(";")[0] || "bin";
-                    return new File([file], `clipboard-${Date.now()}-${index + 1}.${extension}`, { type: file.type || "application/octet-stream" });
+                    /**
+                     * 扩展名按 MIME 猜；MIME 也空就给个中性的 `image` ——
+                     * 以前写 `bin`，会导致「拦截器判成图片 → 用 .bin 名字去解码 → 报格式不支持」，
+                     * 用户完全看不懂。现在至少名字不误导，真解不开由解码层说清原因。
+                     */
+                    const extension = file.type.split("/")[1]?.split(";")[0] || "image";
+                    return new File([file], `clipboard-${Date.now()}-${index + 1}.${extension}`, { type: file.type || "image/png" });
                 });
                 createNodesFromFiles(named, position);
                 return;
@@ -6262,7 +6339,7 @@ function AtelierCanvasPage() {
 
     const handleImageInputChange = useCallback(
         async (event: ReactChangeEvent<HTMLInputElement>) => {
-            const files = Array.from(event.target.files || []).filter((f) => f.type.startsWith("image/") || f.type.startsWith("video/") || isAudioFile(f) || isDocumentFile(f));
+            const files = Array.from(event.target.files || []).filter(isPasteableNodeFile);
             if (!files.length) {
                 uploadTargetRef.current = null;
                 event.target.value = "";
@@ -6389,8 +6466,21 @@ function AtelierCanvasPage() {
     const handleDrop = useCallback(
         (event: ReactDragEvent<HTMLDivElement>) => {
             event.preventDefault();
-            const files = Array.from(event.dataTransfer.files).filter((item) => item.type.startsWith("image/") || item.type.startsWith("video/") || isAudioFile(item) || isDocumentFile(item));
+            const dropped = Array.from(event.dataTransfer.files);
+            /**
+             * 🔴 用 `isPasteableNodeFile` 而不是 `type.startsWith("video/")`：
+             *    Windows 资源管理器拖出的 .mp4 / .mov 常常 MIME 为空，旧写法直接把它们丢掉，
+             *    而且**连提示都没有**（2026-12-06 用户报的「mp4 和 mov 拖不进画布」）。
+             */
+            const files = dropped.filter(isPasteableNodeFile);
+            if (!files.length && dropped.length) {
+                // 有文件但全被判成不支持 —— 必须说清是什么，别让用户以为鼠标坏了
+                const names = dropped.map((item) => item.name).filter(Boolean).slice(0, 3).join("、");
+                message.warning(`这些文件的格式画布收不了：${names}${dropped.length > 3 ? " 等" : ""}`);
+                return;
+            }
             if (!files.length) {
+                // 拖进来的是纯文本 / 网页片段：落成文本节点
                 const plainText = event.dataTransfer.getData("text/plain")?.trim();
                 if (plainText) {
                     const pos = screenToCanvas(event.clientX, event.clientY);
@@ -8023,7 +8113,7 @@ function AtelierCanvasPage() {
                                 ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
                                 : null;
                         })
-                        .filter((item): item is { id: string; title: string; url: string; storageKey?: string } => Boolean(item)),
+                        .filter((item): item is NonNullable<typeof item> => Boolean(item)),
                 ];
                 const uniqueVideos = Array.from(new Map(videoSources.map((item) => [item.id, item])).values());
                 const playableVideos = (
@@ -8556,7 +8646,7 @@ function AtelierCanvasPage() {
                                 ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
                                 : null;
                         })
-                        .filter((item): item is { id: string; title: string; url: string; storageKey?: string } => Boolean(item)),
+                        .filter((item): item is NonNullable<typeof item> => Boolean(item)),
                 ];
                 const uniqueVideos = Array.from(new Map(videoSources.map((item) => [item.id, item])).values());
                 const videoFrames = (
@@ -8987,6 +9077,60 @@ function AtelierCanvasPage() {
             message.warning(t("canvas.mediaRecover.goneInline"));
         },
         [message, t],
+    );
+
+    /**
+     * 「转码成 H.264」：把这条浏览器播不了的视频（HEVC / ProRes / MPEG-4 Part2…）交给本机
+     * `tools/video-transcode` 服务转一遍，成功后**原地替换**节点字节。
+     *
+     * 🔴 为什么必须交给本机服务：Chrome 没有 HEVC 解码器，前端连解帧都做不到（详见
+     *    `lib/canvas/video-transcode.ts` 顶部说明）。服务不在线就如实报错，绝不假装在转。
+     * 🔴 替换时保留原 storageKey 不变、只覆盖字节：连线 / 引用 / 下游节点全按 id + storageKey
+     *    找文件，换 key 会让下游全部断链。
+     */
+    const handleTranscodeVideoNode = useCallback(
+        async (node: CanvasNodeData) => {
+            if (node.type !== CanvasNodeType.Video) return;
+            const latest = nodesRef.current.find((item) => item.id === node.id) || node;
+            const storageKey = String(latest.metadata?.storageKey || "").trim();
+            const transcode = latest.metadata?.transcodeNeeded;
+            if (!storageKey) {
+                message.warning("这条视频本地没有字节可转（可能已被清理），只能重新导入或重新生成");
+                return;
+            }
+            const raw = await getMediaBlob(storageKey);
+            if (!raw || !raw.size) {
+                message.warning("本地找不到这条视频的原始字节，无法转码");
+                return;
+            }
+            const hide = message.loading("正在检查本机转码服务…", 0);
+            try {
+                const result = await transcodeVideoToH264(raw, { fileName: transcode?.fileName || latest.title });
+                hide();
+                const replaced = await setMediaBlob(storageKey, result.blob);
+                if (!replaced) throw new Error("转码成功但写回本地库失败（存储空间可能已满）");
+                // 宽高沿用原节点（转码不缩放）；只把字节 / 格式 / 待转码标记换掉。
+                const patchMetadata = (item: CanvasNodeData["metadata"]) => ({
+                    ...item,
+                    content: replaced,
+                    status: NODE_STATUS_SUCCESS,
+                    mimeType: "video/mp4",
+                    bytes: result.blob.size,
+                    // 转完了就必须把「待转码」摘掉，否则 UI 会一直挂着按钮。
+                    transcodeNeeded: undefined,
+                    errorDetails: undefined,
+                    mediaRestoring: undefined,
+                });
+                setNodes((prev) => prev.map((item) => (item.id === latest.id ? { ...item, metadata: patchMetadata(item.metadata) } : item)));
+                nodesRef.current = nodesRef.current.map((item) => (item.id === latest.id ? { ...item, metadata: patchMetadata(item.metadata) } : item));
+                message.success(`转码完成（${(result.durationMs / 1000).toFixed(1)}s），已替换为 H.264`);
+            } catch (error) {
+                hide();
+                const detail = error instanceof Error ? error.message.trim() : "";
+                message.error(detail || "转码失败");
+            }
+        },
+        [message],
     );
 
     /**
@@ -15466,6 +15610,7 @@ function AtelierCanvasPage() {
                             if (reference) handleNodeViewImage(reference);
                         }}
                         onCreateVideo={(videoUrl, prompt, options) => createBridgeVideoNode(videoUrl, prompt, undefined, options?.hostNodeId)}
+                        onCreateMediaNode={createBridgeMediaNode}
                         onConfigChange={handleConfigNodeChange}
                     />
                 );
@@ -15747,6 +15892,7 @@ function AtelierCanvasPage() {
                             onRetry={handleNodeRetry}
                             onRecoverMedia={handleRecoverNodeMedia}
                             onRefetchVideoTask={handleRefetchVideoTask}
+                            onTranscodeVideoNode={handleTranscodeVideoNode}
                             onCancelGeneration={stopGenerationForNode}
                             onGenerateImage={generateImageFromTextNode}
                             onCreateChat={createChatFromTextNode}

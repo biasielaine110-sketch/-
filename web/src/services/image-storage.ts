@@ -62,13 +62,38 @@ async function durableBlobCopy(input: Blob): Promise<Blob> {
     return new Blob([buffer], { type: input.type || "application/octet-stream" });
 }
 
+/**
+ * 是不是 HEIC/HEIF。
+ *
+ * 不能只看 `blob.type` —— 拖进来的 iPhone 照片常常 type 是空串或 `application/octet-stream`。
+ * 所以按字节认：ISO-BMFF 的 `ftyp` box，major brand / compatible brands 里出现 `heic|heix|hevc|hevx|mif1|msf1|heim|heis`。
+ */
+async function isHeicBlob(blob: Blob): Promise<boolean> {
+    if (/^image\/hei[cf]$|^image\/heif/i.test(blob.type || "")) return true;
+    if (blob.size < 12) return false;
+    try {
+        const head = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
+        // 前 4 字节是 box 长度，紧接着必须是 "ftyp"
+        if (String.fromCharCode(head[4], head[5], head[6], head[7]) !== "ftyp") return false;
+        const brands = String.fromCharCode(...head.slice(8, 64)).replace(/\0/g, "");
+        return /heic|heix|hevc|hevx|mif1|msf1|heim|heis/i.test(brands);
+    } catch {
+        return false;
+    }
+}
+
 export async function uploadImage(input: string | Blob): Promise<UploadedImage> {
     const remoteFallback = typeof input === "string" && /^https?:\/\//i.test(input.trim()) ? input.trim() : "";
     const blob = typeof input === "string" ? await fetchImageBlob(input) : await durableBlobCopy(input);
+    // HEIC/HEIF：iPhone 默认格式，Chrome 解不了（截图里那种「读不出来」多半是它）。
+    // 别让它在 8 秒超时后只丢一句笼统的「图片读取失败」——这格式在浏览器里就是解不开，直接说清怎么绕。
+    if (await isHeicBlob(blob)) {
+        throw new Error("HEIC/HEIF 图片浏览器解不了 —— 用系统「预览/照片」另存为 PNG 或 JPG 再拖进来");
+    }
     const storageKey = `image:${nanoid()}`;
     const url = createTrackedObjectURL(blob);
     try {
-        const meta = await readStrictImageMeta(url);
+        const meta = await readStrictImageMeta(url, { mime: blob.type, bytes: blob.size });
         objectUrls.set(storageKey, url);
         // IndexedDB 必须写成功（刷新靠它）；本地文件夹镜像走后台，避免大图卡在
         // File System Access 上把「生成中」挂几分钟（对齐 file-storage 大视频策略）。
@@ -183,23 +208,42 @@ export async function fetchRemoteImageBlob(url: string): Promise<Blob | null> {
     }
 }
 
-function readStrictImageMeta(url: string) {
+/**
+ * 严格读图尺寸：解不开就是解不开（不猜尺寸）。
+ *
+ * 🔴 报错必须带「是什么格式、多大」：用户报「剪贴板图片读不出来」时，
+ *    一句「图片读取失败」既不能区分 HEIC（浏览器根本不支持）和截断文件（重新复制即可），
+ *    也没法判断是不是文件太大。HEIC 在 `uploadImage` 里已被单独拦掉，这里补上兜底描述。
+ */
+function readStrictImageMeta(url: string, hint?: { mime?: string; bytes?: number }) {
+    const describe = () => {
+        const mime = (hint?.mime || url.match(/^data:([^;]+)/)?.[1] || "").toLowerCase();
+        const size = hint?.bytes;
+        const sizeText = size ? `${(size / 1024 / 1024).toFixed(2)}MB` : "";
+        // 浏览器解不了的常见格式：TIFF / BMP 变种 / CMYK JPEG / 部分 AVIF
+        const known = /tiff?|x-canon-cr2|photoshop/.test(mime)
+            ? "（TIFF / PSD 这类浏览器解不开，先另存为 PNG 或 JPG）"
+            : mime === "image/avif"
+              ? "（部分 AVIF 编码 Chrome 解不了，另存为 JPG 再试）"
+              : "";
+        return `${i18n.t("common.imageReadFailed")}${mime ? `：格式 ${mime}` : ""}${sizeText ? `，${sizeText}` : ""}${known}`;
+    };
     return new Promise<{ width: number; height: number; mimeType: string }>((resolve, reject) => {
         const image = new Image();
-        const timer = window.setTimeout(() => reject(new Error(i18n.t("common.imageReadFailed"))), 8000);
+        const timer = window.setTimeout(() => reject(new Error(`${describe()}（读取超时 8 秒）`)), 8000);
         image.onload = () => {
             window.clearTimeout(timer);
             const width = image.naturalWidth || image.width;
             const height = image.naturalHeight || image.height;
             if (!width || !height) {
-                reject(new Error(i18n.t("common.imageReadFailed")));
+                reject(new Error(describe()));
                 return;
             }
             resolve({ width, height, mimeType: url.match(/^data:([^;]+)/)?.[1] || "image/png" });
         };
         image.onerror = () => {
             window.clearTimeout(timer);
-            reject(new Error(i18n.t("common.imageReadFailed")));
+            reject(new Error(describe()));
         };
         image.src = url;
     });

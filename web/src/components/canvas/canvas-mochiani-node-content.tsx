@@ -6,6 +6,7 @@ import {
     CircleCheck,
     Clapperboard,
     Coins,
+    Download,
     ExternalLink,
     Film,
     ImagePlus,
@@ -28,6 +29,13 @@ import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-refer
 import { shrinkImageDataUrl, shrinkImageDataUrls } from "@/lib/canvas/mochiani-payload";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
 import { imageToDataUrl } from "@/services/image-storage";
+import {
+    IMPORT_SCOPE_LABEL,
+    fetchImportBlob,
+    listMochianiImportItems,
+    type ImportItem,
+    type ImportScope,
+} from "@/lib/canvas/canvas-mochiani-import";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import { CanvasNodePromptPanel } from "./canvas-node-prompt-panel";
@@ -287,6 +295,16 @@ type Props = {
      * 于是「脚本链路里连到合并节点的那根线」能直接读到这段视频（用户 2026-11-10 第 01 条）。
      */
     onCreateVideo: (videoUrl: string, prompt?: string, options?: { hostNodeId?: string }) => Promise<string>;
+    /**
+     * 把 MochiAni 那边**已有**的图 / 视频拉回我们画布（用户 2026-12-06）。
+     *
+     * 与 `onCreateVideo` 的区别：图片也能进，且**节点标题沿用 MochiAni 的名字**。
+     *
+     * 🔴 收的是 **Blob**（字节），不是 URL：桥在远程模式要 `x-mochiani-token` 头，
+     * 而 `<img src>` / `uploadImage(url)` 都带不上自定义头 —— 传地址给画布等于公网场景一律 401。
+     * 所以由节点自己带 token 取好字节，再把 Blob 交出去落地。
+     */
+    onCreateMediaNode?: (kind: "image" | "video", blob: Blob, title?: string) => Promise<string>;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
 };
 
@@ -768,7 +786,7 @@ function formatWaitTime(seconds: number) {
     return `${mm}:${ss}`;
 }
 
-export function CanvasMochianiNodeContent({ node, references, onDetachReference, onReorderReferences, onPreviewReference, onCreateVideo, onConfigChange }: Props) {
+export function CanvasMochianiNodeContent({ node, references, onDetachReference, onReorderReferences, onPreviewReference, onCreateVideo, onCreateMediaNode, onConfigChange }: Props) {
     const { message } = App.useApp();
     const themeMode = useThemeStore((state) => state.theme);
     const theme = canvasThemes[themeMode];
@@ -1026,6 +1044,71 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
             setTidying(false);
         }
     }, [bridgeBase, refreshContext]);
+
+    // ---------------------------------------------------------------- 从 MochiAni 取回
+    /** 取回面板是否展开。 */
+    const [importOpen, setImportOpen] = useState(false);
+    /**
+     * 取回范围。⚠️ 这里 **不能** 读 `isCarton` —— 那个常量在下面（~1421 行）才定义，
+     * state 初始化写在它上面，直接引用会踩 TDZ。改用 `targetKindRef`，
+     * 它在节点挂载/切目标时同步镜像（991 / 1000 / 1008 行）。
+     */
+    const [importScope, setImportScope] = useState<ImportScope | "all">(
+        () => (targetKindRef.current === "carton" ? "character" : "canvas"),
+    );
+    const [importItems, setImportItems] = useState<ImportItem[]>([]);
+    const [importPicked, setImportPicked] = useState<Set<string>>(new Set());
+    const [importLoading, setImportLoading] = useState(false);
+    const [importBusy, setImportBusy] = useState(false);
+
+    const loadImportItems = useCallback(
+        async (scope: ImportScope | "all") => {
+            if (!onCreateMediaNode) {
+                message.warning("当前画布版本不支持取回，先刷新页面");
+                return;
+            }
+            setImportLoading(true);
+            try {
+                const items = await listMochianiImportItems(bridgeBase, targetPageRef.current || "", scope);
+                setImportItems(items);
+                setImportPicked(new Set());
+                if (!items.length) message.info("这边没有可回传的图或视频");
+            } catch (err) {
+                message.warning(err instanceof Error ? err.message : String(err));
+                setImportItems([]);
+            } finally {
+                setImportLoading(false);
+            }
+        },
+        [bridgeBase, message, onCreateMediaNode],
+    );
+
+    /** 勾选的条目逐条拉回画布。失败只记一条提示，不打断其余。 */
+    const runImport = useCallback(async () => {
+        if (!onCreateMediaNode) return;
+        const picked = importItems.filter((item) => importPicked.has(item.id));
+        if (!picked.length) {
+            message.warning("先勾选要取回的内容");
+            return;
+        }
+        setImportBusy(true);
+        let ok = 0;
+        const failed: string[] = [];
+        for (const item of picked) {
+            try {
+                // 先带 token 把字节取回来，再交给画布入库（远程桥必须这么做，见 fetchImportBlob 注释）
+                const fetched = await fetchImportBlob(bridgeBase, item);
+                await onCreateMediaNode(fetched.kind, fetched.blob, item.name);
+                ok += 1;
+            } catch (err) {
+                failed.push(`${item.name}（${err instanceof Error ? err.message : String(err)}）`);
+            }
+        }
+        setImportBusy(false);
+        if (ok) message.success(`已取回 ${ok} 个到画布${failed.length ? `，${failed.length} 个失败` : ""}`);
+        if (failed.length) message.warning(`这些没取回来：${failed.join("；")}`);
+        setImportPicked(new Set());
+    }, [bridgeBase, importItems, importPicked, message, onCreateMediaNode]);
 
     /** `params` / 参数缓存一变就同步镜像，供异步回读对齐时用。 */
     useEffect(() => {
@@ -1988,6 +2071,29 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                         {tidying ? <Loader2 size={11} className="animate-spin" /> : <LayoutGrid size={11} />} 整理
                     </button>
                 )}
+                {/* 取回：把对面挑中的图 / 视频搬回本画布（节点标题沿用原名）。两个目标都有 */}
+                <button
+                    type="button"
+                    onClick={() => {
+                        if (!healthOk) {
+                            message.warning("本机桥还没连上，先点「刷新」确认桥在跑");
+                            return;
+                        }
+                        if (targetKindRef.current !== "carton") setImportScope("canvas");
+                        else setImportScope("character");
+                        setImportOpen((prev) => {
+                            const next = !prev;
+                            if (next) void loadImportItems(targetKindRef.current === "carton" ? "character" : "canvas");
+                            return next;
+                        });
+                    }}
+                    className="flex items-center gap-1 text-[11px] transition hover:opacity-100"
+                    style={{ opacity: healthOk ? 0.6 : 0.35, cursor: healthOk ? "pointer" : "not-allowed" }}
+                    aria-disabled={!healthOk}
+                    title="把 MochiAni 那边的图 / 视频挑几张搬回本画布（节点保留原名）"
+                >
+                    <Download size={11} /> 取回
+                </button>
                 <button
                     type="button"
                     onClick={() => void (async () => {
@@ -2043,7 +2149,123 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5" data-canvas-no-zoom>
-                {/* ② 连接 / 目标 */}
+                {/* ①.2 从 MochiAni 取回：勾选 → 逐条搬回画布 */}
+            {importOpen ? (
+                <div className="shrink-0 rounded-md px-2 py-1.5" style={{ border: softBorder }} data-canvas-no-zoom>
+                    <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="opacity-60">取回范围</span>
+                        <Select
+                            size="small"
+                            value={importScope}
+                            style={{ minWidth: 96 }}
+                            onChange={(value) => {
+                                setImportScope(value as ImportScope | "all");
+                                void loadImportItems(value as ImportScope | "all");
+                            }}
+                            options={(
+                                [
+                                    { value: "all", label: "全部" },
+                                    ...(isCarton
+                                        ? [
+                                              { value: "character", label: IMPORT_SCOPE_LABEL.character },
+                                              { value: "scene", label: IMPORT_SCOPE_LABEL.scene },
+                                              { value: "prop", label: IMPORT_SCOPE_LABEL.prop },
+                                              { value: "shot-image", label: IMPORT_SCOPE_LABEL["shot-image"] },
+                                              { value: "shot-video", label: IMPORT_SCOPE_LABEL["shot-video"] },
+                                          ]
+                                        : [{ value: "canvas", label: IMPORT_SCOPE_LABEL.canvas }]),
+                                ] as { value: string; label: string }[]
+                            )}
+                        />
+                        <button
+                            type="button"
+                            onClick={() => void loadImportItems(importScope)}
+                            className="flex items-center gap-1 opacity-50 transition hover:opacity-100"
+                            disabled={importLoading}
+                        >
+                            {importLoading ? <Loader2 size={10} className="animate-spin" /> : <RefreshCw size={10} />} 列表
+                        </button>
+                        <span className="opacity-35">{importItems.length} 项</span>
+                        <button
+                            type="button"
+                            onClick={() => setImportOpen(false)}
+                            className="ml-auto flex items-center gap-1 opacity-45 transition hover:opacity-100"
+                            title="收起"
+                        >
+                            <X size={10} /> 收起
+                        </button>
+                    </div>
+                    {importLoading ? (
+                        <div className="flex items-center gap-1.5 py-2 text-[11px] opacity-50">
+                            <Loader2 size={11} className="animate-spin" /> 正在读 MochiAni 那边的清单……
+                            <span className="opacity-60">页面被切到后台会读不到，切到前台再点「列表」</span>
+                        </div>
+                    ) : !importItems.length ? (
+                        <div className="py-2 text-[11px] leading-snug opacity-45">
+                            没有可回传的内容。漫剧编辑器要先在那边生成素材 / 分镜图 / 分镜视频；读完记得把对应页签切到前台。
+                        </div>
+                    ) : (
+                        <>
+                            <div className="max-h-56 overflow-y-auto pr-0.5">
+                                <div className="grid grid-cols-1 gap-1">
+                                    {importItems.map((item) => {
+                                        const checked = importPicked.has(item.id);
+                                        const isVideo = item.kind === "video";
+                                        return (
+                                            <label
+                                                key={item.id}
+                                                className="flex cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-[11px] transition hover:bg-white/5"
+                                                style={{ border: checked ? "1px solid #f472b6" : "1px solid transparent" }}
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    checked={checked}
+                                                    onChange={() => {
+                                                        setImportPicked((prev) => {
+                                                            const next = new Set(prev);
+                                                            if (next.has(item.id)) next.delete(item.id);
+                                                            else next.add(item.id);
+                                                            return next;
+                                                        });
+                                                    }}
+                                                />
+                                                {isVideo ? <Video size={11} className="shrink-0 opacity-70" /> : <ImagePlus size={11} className="shrink-0 opacity-70" />}
+                                                <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
+                                                <span className="shrink-0 text-[10px] opacity-35">{item.scope}</span>
+                                            </label>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                            <div className="mt-1.5 flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const all = importItems.every((item) => importPicked.has(item.id));
+                                        setImportPicked(all ? new Set() : new Set(importItems.map((item) => item.id)));
+                                    }}
+                                    className="text-[10px] opacity-45 transition hover:opacity-90"
+                                >
+                                    {importItems.every((item) => importPicked.has(item.id)) ? "取消全选" : "全选"}
+                                </button>
+                                <span className="text-[10px] opacity-35">已选 {importPicked.size}</span>
+                                <Button
+                                    size="small"
+                                    type="primary"
+                                    className="ml-auto"
+                                    loading={importBusy}
+                                    disabled={!importPicked.size}
+                                    onClick={() => void runImport()}
+                                >
+                                    取回到画布
+                                </Button>
+                            </div>
+                        </>
+                    )}
+                </div>
+            ) : null}
+
+            {/* ② 连接 / 目标 */}
                 <div className="rounded-md px-2 py-1.5 text-[11px]" style={{ border: softBorder }}>
                     {healthError ? (
                         <div className="flex items-start gap-1.5" style={{ color: "#f87171" }}>

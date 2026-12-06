@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -563,7 +563,23 @@ export function CanvasChatContent({
         () =>
             [
                 { key: "continue", label: t("canvas.chat.continueSuggestion"), hint: t("canvas.chat.continueSuggestionHint"), icon: Sparkles },
-                { key: "image", label: t("canvas.chat.confirmGenerateImage"), hint: t("canvas.chat.confirmGenerateImageHint"), icon: ImageIcon },
+                {
+                    // 「梳理资产提示词」必须排在「确认并生图」**左边**（用户 2026-12-06 明确顺序）：
+                    // 先把资产提示词理清楚，再确认生图，符合实际操作顺序。
+                    key: "organizeAssets",
+                    label: t("canvas.chat.organizeAssetPrompts"),
+                    hint: t("canvas.chat.organizeAssetPromptsHint"),
+                    text: t("canvas.chat.organizeAssetPromptsMessage"),
+                    icon: ListChecks,
+                },
+                {
+                    key: "image",
+                    label: t("canvas.chat.confirmGenerateImage"),
+                    hint: t("canvas.chat.confirmGenerateImageHint"),
+                    // 发出的是正文，不是按钮标签：点「确认并生图」→ 发送「确认并生成相关资产图。」
+                    text: t("canvas.chat.confirmGenerateImageMessage"),
+                    icon: ImageIcon,
+                },
                 { key: "organize15s", label: t("canvas.chat.organizeVideoPrompts15s"), hint: t("canvas.chat.organizeVideoPrompts15sHint"), icon: Pencil },
                 {
                     key: "video",

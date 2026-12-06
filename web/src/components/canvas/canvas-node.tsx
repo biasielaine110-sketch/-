@@ -108,6 +108,8 @@ type CanvasNodeProps = {
      * 后台已出片、前台一直转圈时用。
      */
     onRefetchVideoTask?: (node: CanvasNodeData) => void | Promise<void>;
+    /** 「转码成 H.264」：浏览器播不了的视频（HEVC / ProRes…）交给本机 ffmpeg 服务转码。 */
+    onTranscodeVideoNode?: (node: CanvasNodeData) => void | Promise<void>;
     onCancelGeneration?: (nodeId: string) => void;
     onGenerateImage?: (node: CanvasNodeData) => void;
     onCreateChat?: (node: CanvasNodeData) => void;
@@ -155,6 +157,11 @@ type NodeContentRendererProps = {
     onRecoverMedia?: (node: CanvasNodeData) => void | Promise<void>;
     /** 「重新取回成片」：续查上游已提交任务，不重新生成。 */
     onRefetchVideoTask?: (node: CanvasNodeData) => void | Promise<void>;
+    /**
+     * 「转码成 H.264」：这条视频浏览器播不了（HEVC / ProRes / MPEG-4 Part2…，
+     * 见 `metadata.transcodeNeeded`）时，交给本机 ffmpeg 服务转一遍再原地替换字节。
+     */
+    onTranscodeVideoNode?: (node: CanvasNodeData) => void | Promise<void>;
     onCancelGeneration?: (nodeId: string) => void;
     onGenerateImage?: (node: CanvasNodeData) => void;
     onCreateChat?: (node: CanvasNodeData) => void;
@@ -224,6 +231,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onRetry,
     onRecoverMedia,
     onRefetchVideoTask,
+    onTranscodeVideoNode,
     onCancelGeneration,
     onGenerateImage,
     onCreateChat,
@@ -655,6 +663,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onRetry={onRetry}
                         onRecoverMedia={onRecoverMedia}
                         onRefetchVideoTask={onRefetchVideoTask}
+                        onTranscodeVideoNode={onTranscodeVideoNode}
                         onCancelGeneration={onCancelGeneration}
                         onGenerateImage={onGenerateImage}
                         onCreateChat={onCreateChat}
@@ -2451,10 +2460,43 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
     );
 }, videoPlayerPropsEqual);
 
-function VideoNodeContent({ node, theme, onDeleteBatchImage }: NodeContentRendererProps) {
+function VideoNodeContent({ node, theme, onDeleteBatchImage, onTranscodeVideoNode }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const content = String(node.metadata?.content || "").trim();
     const storageKey = String(node.metadata?.storageKey || "").trim();
+    const transcode = node.metadata?.transcodeNeeded;
+    const [transcoding, setTranscoding] = useState(false);
+    /**
+     * 「这条浏览器解不开」的浮层（2026-12-06）。
+     *
+     * 🔴 以前这条视频会在入库时被直接拒掉，用户拖进来什么都没发生 —— 素材和文件名一起没了。
+     *    现在字节照常存下、节点照常建，这里负责说清「为什么播不了 + 怎么救我」。
+     *    转码必须在**本机服务**做（Chrome 没有 HEVC 解码器），所以按钮点下去服务不在线时
+     *    要明确报「去双击 start-transcode.bat」，不能静默失败。
+     */
+    const transcodeBanner = transcode ? (
+        <div className="absolute inset-x-0 bottom-0 z-30 flex flex-col gap-1.5 border-t px-2.5 py-2 backdrop-blur-md" style={{ background: withAlpha(theme.toolbar.panel, 0.92), borderColor: theme.toolbar.border, color: theme.node.text }}>
+            <span className="text-[13px] leading-snug opacity-85">{transcode.reason}</span>
+            <button
+                type="button"
+                disabled={transcoding || !onTranscodeVideoNode}
+                className="inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] font-medium transition disabled:opacity-45"
+                style={{ background: theme.node.text, color: theme.node.fill }}
+                title="用本机 ffmpeg 转成 H.264 MP4（需在本机启动转码服务）"
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    if (!onTranscodeVideoNode || transcoding) return;
+                    setTranscoding(true);
+                    void Promise.resolve(onTranscodeVideoNode(node)).finally(() => setTranscoding(false));
+                }}
+            >
+                <RefreshCw className={`size-3.5 shrink-0 ${transcoding ? "animate-spin" : ""}`} />
+                <span>{transcoding ? "转码中…" : "转码成 H.264"}</span>
+            </button>
+        </div>
+    ) : null;
     // 🔴 刷新后 content 被 scrub 成空，但 storageKey 还在。以前这里直接画「空视频」，
     // 播放器根本挂不上，也就无法从 IndexedDB 自愈 —— 用户看到的就是「导入视频刷新丢失」。
     if (!content && !storageKey)
@@ -2469,6 +2511,7 @@ function VideoNodeContent({ node, theme, onDeleteBatchImage }: NodeContentRender
             <CanvasLazyMedia>
                 <CanvasNodeVideoPlayer src={content} posterSrc={node.metadata?.thumbnailContent} storageKey={storageKey || undefined} mimeType={node.metadata?.mimeType} model={node.metadata?.model} memoryKey={node.id} />
             </CanvasLazyMedia>
+            {transcodeBanner}
             <button
                 type="button"
                 className="absolute right-2.5 top-2.5 z-30 grid size-8 place-items-center rounded-full border shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"

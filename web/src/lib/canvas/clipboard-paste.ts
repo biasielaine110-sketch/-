@@ -106,12 +106,23 @@ export function resolveClipboardMediaKind(file: File): "document" | "audio" | "v
     return "image";
 }
 
+/**
+ * 拖入 / 选择框里能变成节点的文件。
+ *
+ * 🔴 **必须按扩展名兜底，不能只看 `file.type`**：Windows 资源管理器拖出来的 .mp4 / .mov
+ *    经常是**空 MIME**（`""`）—— 尤其 .mov（QuickTime 在系统里没注册到 Chrome 的 MIME 表）。
+ *    画布原来写的是 `type.startsWith("video/")`，于是这些文件在 `handleDrop` 第一步就被
+ *    过滤掉，**一条提示都不给**，用户只看到「拖不进去」。2026-12-06 用户反馈的正是这个。
+ */
+export const IMPORTABLE_NODE_FILE_EXT =
+    /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif|tiff?|mp4|mov|webm|mkv|m4v|avi|mpe?g|ts|mp3|wav|m4a|m4b|aac|ogg|oga|flac|opus|wma|aif|aiff|amr|weba)$/i;
+
 /** 剪贴板里能变成节点的文件（含「type 为空、只靠扩展名认出」的情况）。 */
 export function isPasteableNodeFile(file: File) {
     const type = (file.type || "").toLowerCase();
     if (type.startsWith("image/") || type.startsWith("video/") || type.startsWith("audio/")) return true;
     if (isDocumentFile(file) || isAudioFile(file)) return true;
-    return /\.(png|jpe?g|webp|gif|bmp|avif|heic|mp4|mov|webm|mkv|m4v|mp3|wav|m4a|aac|ogg|flac)$/i.test(file.name || "");
+    return IMPORTABLE_NODE_FILE_EXT.test(file.name || "");
 }
 
 /** 纯文本本身就是一张 `data:` 图 / 一段媒体（开发者工具、编辑器里复制 base64 很常见）。 */

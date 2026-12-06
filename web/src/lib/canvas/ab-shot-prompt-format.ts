@@ -140,7 +140,9 @@ function collectAbShotSubjects(
         if (!name) continue;
         const role = assetRoleOf(reference.nodeId);
         const kind: AbShotSubjectLine["kind"] = role === "character" ? "character" : role === "scene" ? "scene" : "other";
-        const description = cleanAbShotAssetDescription(String(node?.metadata?.prompt || "")) || defaultAbShotAssetDescription(name, kind);
+        // 资产锁定只写「这是谁的参考图 + 锁什么」，**不二次描述**图上长相 / 穿搭 / 画幅：
+        // 那些已经长在 `<Picture N>` 那张参考图里，再抄一遍既啰嗦又容易和参考图打架。
+        const description = defaultAbShotAssetDescription(name, kind, role);
         out.push({ pictureIndex, name, role, description, kind });
     }
     return out;
@@ -165,8 +167,7 @@ function buildAbShotSubjectDefinitions(subjects: AbShotSubjectLine[]): string {
         }
         // 多场景 / 道具 / 站位图：继续占 Subject 序号，避免丢掉 Picture 绑定。
         subjectOrdinal += 1;
-        const tag = item.kind === "scene" ? "场景" : item.role === "blocking" ? "站位" : item.role === "prop" ? "道具" : "参考";
-        lines.push(`<Subject ${subjectOrdinal}>（${item.name}）＝${picture}：${item.description || `${item.name}${tag}参考。`}`);
+        lines.push(`<Subject ${subjectOrdinal}>（${item.name}）＝${picture}：${item.description || defaultAbShotAssetDescription(item.name, item.kind, item.role)}`);
     }
     return lines.join("\n");
 }
@@ -345,27 +346,17 @@ function buildAbShotSoundscape(shots: Array<{ row?: StoryScriptRow; videoPrompt:
     return "环境音与人声、必要音效；无额外配乐。";
 }
 
-function defaultAbShotAssetDescription(name: string, kind: AbShotSubjectLine["kind"]): string {
-    if (kind === "character") return `${name}人物参考，锁定面容、发型、服装、体型。`;
-    if (kind === "scene") return `${name}场景参考，锁定场景布局、空间、光影氛围。`;
-    return `${name}参考。`;
-}
-
-/** 资产图提示词 → subject 描述：去掉锁定行 / 合规尾巴，压成一段。 */
-function cleanAbShotAssetDescription(prompt: string): string {
-    let text = String(prompt || "").trim();
-    if (!text) return "";
-    text = text
-        .replace(/^-?\s*\*\*资产锁定：\*\*\s*\n?(?:@图片\d+[^\n]*\n?)*/gimu, "")
-        .replace(/^资产绑定：[^\n]*\n*/gimu, "")
-        .replace(/^(?:@图片\d+锁定为[^\n]+\n*)+/gimu, "")
-        .replace(/\n*【禁止项】[\s\S]*$/u, "")
-        .replace(/\n*【强制声明】[\s\S]*$/u, "")
-        .replace(/\n+/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-    if (text.length > 220) text = `${text.slice(0, 220).replace(/[，,、\s]+$/u, "")}…`;
-    return text;
+/** 资产锁定短句：只声明「这是谁的参考图 + 锁什么」，不复制原图提示词（避免二次描述）。 */
+function defaultAbShotAssetDescription(
+    _name: string,
+    kind: AbShotSubjectLine["kind"],
+    role: ScriptAssetRole | null,
+): string {
+    if (kind === "character") return "设计师人物参考，锁定面容、发型、服装、体型。";
+    if (kind === "scene") return "设计师场景参考，锁定场景布局、空间结构、光影氛围。";
+    if (role === "blocking") return "设计师站位参考，锁定机位、构图与人物相对位置。";
+    if (role === "prop") return "设计师道具参考，锁定外形、材质与配色。";
+    return "设计师参考图，锁定主体外形与配色。";
 }
 
 /** 方案04 八段标签块 → 连贯散文（去掉 `- **标签：**`）。 */
