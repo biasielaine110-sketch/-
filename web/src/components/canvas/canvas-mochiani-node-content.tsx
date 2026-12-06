@@ -430,35 +430,75 @@ async function resolveBridgeOrigin(origin: string, token: string) {
 async function bridgeFetch(base: string, path: string, init?: RequestInit): Promise<BridgeBody> {
     const { origin, token } = parseBridgeAddress(base);
     const target = await resolveBridgeOrigin(origin, token);
-    let response: Response;
-    try {
-        response = await fetch(`${target}${path}`, {
-            ...init,
-            headers: {
-                "Content-Type": "application/json",
-                ...(token ? { "x-mochiani-token": token } : {}),
-                ...(init?.headers || {}),
-            },
-        });
-    } catch {
-        /**
-         * 桥没起时浏览器只会给一句 `Failed to fetch`（公网那边是 Tailscale Funnel 回的 502，
-         * 502 响应不带 CORS 头，前端连状态码都拿不到，控制台还会刷一堆 CORS preflight 报错）。
-         * 这两句错误看着像「配置写错了」，其实九成是**本机桥进程没在跑**，必须说清楚怎么救。
-         */
+    /** 连都没连上（桥没跑 / Funnel 502 / DNS）。 */
+    const connectIssue = () => {
         const local = /127\.0\.0\.1|localhost|\[::1\]/i.test(target);
-        throw new Error(
+        return new Error(
             local
                 ? "本机桥没在运行：双击 tools\\mochiani-bridge\\start-guard.bat 启动守护（窗口最小化，别关）"
                 : "连不上本机桥：多半是桥进程没跑，Tailscale Funnel 回 502（浏览器只会报 Failed to fetch / CORS）。在电脑上双击 tools\\mochiani-bridge\\start-guard.bat，看到「桥在线」再重试",
         );
+    };
+    const CONNECT = "__mochianiBridgeConnect__";
+    const BODY = "__mochianiBridgeBody__";
+    const attempt = async () => {
+        let response: Response;
+        try {
+            response = await fetch(`${target}${path}`, {
+                ...init,
+                headers: {
+                    "Content-Type": "application/json",
+                    ...(token ? { "x-mochiani-token": token } : {}),
+                    ...(init?.headers || {}),
+                },
+            });
+        } catch {
+            throw new Error(CONNECT);
+        }
+        // 502/503/504 是 Funnel 自己回的（桥没起），不是桥的业务状态 —— 单独翻成人话。
+        if (response.status === 502 || response.status === 503 || response.status === 504) {
+            throw new Error(`本机桥没在运行（公网入口回 HTTP ${response.status}）：双击 tools\\mochiani-bridge\\start-guard.bat 启动守护后再试`);
+        }
+        try {
+            return { response, text: await response.text() };
+        } catch {
+            // 头已经到了、body 半路断。浏览器给的也是同一句 `Failed to fetch`，
+            // 但这一种**桥是好的**，重试一次通常就过去了。
+            throw new Error(BODY);
+        }
+    };
+
+    let response: Response;
+    let text: string;
+    try {
+        ({ response, text } = await attempt());
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message === CONNECT) throw connectIssue();
+        if (/^本机桥没在运行（公网入口回/.test(message)) throw error;
+        /**
+         * 🔴 到这里只剩「响应传到一半断了」（2026-12-06 用户报「模型 / 渠道：Failed to fetch」）。
+         * `/api/models` 是 200KB+ 的大 JSON，Tailscale Funnel 实测同一个请求 6 / 15 / 24 秒都有，
+         * 断在中途时浏览器只扔一句英文 `Failed to fetch` —— 原先 `response.text()` 漏在 try 外面，
+         * 这句原文就直接显示在面板上了，看着像配置错。
+         *
+         * 只对 GET 重试：POST 可能已经产生了副作用（提交 / 确认任务），重发等于重复扣费。
+         */
+        if (init?.method && init.method !== "GET") throw connectIssue();
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        try {
+            ({ response, text } = await attempt());
+        } catch (retryError) {
+            const retryMessage = retryError instanceof Error ? retryError.message : String(retryError);
+            if (retryMessage === CONNECT) throw connectIssue();
+            if (/^本机桥没在运行（公网入口回/.test(retryMessage)) throw retryError;
+            throw new Error(
+                /127\.0\.0\.1|localhost|\[::1\]/i.test(target)
+                    ? "读本机桥数据时连接被中断（重试一次也没成）：看一眼桥窗口还在不在，再点「重新读取」"
+                    : `公网中继把响应传到一半断了（重试一次也没成）：MochiAni 桥是在跑的（账户/节点都能读到），但 ${new URL(target).host} 这条链路太慢。多试一次「重新读取」，或在同一台电脑上改用本机地址`,
+            );
+        }
     }
-    if (response.status === 502 || response.status === 503 || response.status === 504) {
-        throw new Error(
-            `本机桥没在运行（公网入口回 HTTP ${response.status}）：双击 tools\\mochiani-bridge\\start-guard.bat 启动守护后再试`,
-        );
-    }
-    const text = await response.text();
     let data: Record<string, unknown> | null = null;
     try {
         data = JSON.parse(text) as Record<string, unknown>;

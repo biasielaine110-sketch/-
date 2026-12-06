@@ -34,6 +34,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const PORT = Number(process.env.MOCHIANI_BRIDGE_PORT || 17399);
 const HOST = process.env.MOCHIANI_BRIDGE_HOST || "127.0.0.1";
@@ -2904,7 +2905,33 @@ function send(res, status, body) {
     res.statusCode = status;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    res.end(JSON.stringify(body));
+    const json = JSON.stringify(body);
+    /**
+     * 🔴 **大 JSON 必须压缩**（2026-12-06：`/api/models` 227 KB，公网 Tailscale Funnel 实测
+     * 6 / 15 / 24 秒三次都不一样，抖得很厉害；浏览器在 body 传到一半断开时只会扔
+     * `TypeError: Failed to fetch`，面板上就显示「模型 / 渠道：Failed to fetch」，
+     * 而 /health、/api/context、/api/account 这些小响应一直是好的 —— 那个假象骗过我们一轮）。
+     *
+     * 227 KB → 压缩后约 20~30 KB，在 10~40 KB/s 的中继上差 7~10 倍。
+     * 浏览器 `fetch` 会自动解压，前端一行都不用改；只压 `send()` 出来的 JSON，
+     * 媒体流走的是另外的裸 write 分支，不受影响。
+     */
+    const acceptsGzip = res.mochianiAcceptsGzip === true;
+    if (acceptsGzip && json.length >= 1024) {
+        try {
+            const zipped = gzipSync(Buffer.from(json, "utf8"));
+            res.setHeader("Content-Encoding", "gzip");
+            res.setHeader("Vary", "Accept-Encoding");
+            res.setHeader("Content-Length", zipped.length);
+            res.end(zipped);
+            return;
+        } catch {
+            // 压缩失败就老实发原文，别把接口弄挂。
+            res.removeHeader("Content-Encoding");
+            res.removeHeader("Vary");
+        }
+    }
+    res.end(json);
 }
 
 function readBody(req) {
@@ -3267,6 +3294,8 @@ function readRequestToken(req, url) {
 }
 
 async function handle(req, res) {
+    // 让 send() 知道能不能 gzip（见 send() 里那段：/api/models 227 KB 走公网会拖到 20 秒以上）。
+    res.mochianiAcceptsGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""));
     if (req.method === "OPTIONS") {
         cors(res);
         res.statusCode = 204;
@@ -3293,7 +3322,7 @@ async function handle(req, res) {
         send(res, 200, {
             ok: true,
             service: "mochiani-canvas-bridge",
-            version: "1.6.12",
+            version: "1.6.13",
             mcp: { ...mcpState, root: MCP_ROOT, url: MCP_URL },
             pollMs: POLL_MS,
             jobs: jobs.size,
