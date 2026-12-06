@@ -1368,6 +1368,10 @@ export default {
             stop: "取消",
             continueSuggestion: "按照你的建议继续",
             continueSuggestionHint: "一键把这句话发进当前对话",
+            // 「识别资产内容」必须排在「确认并生图」**左边**（用户 2026-12-06 明确顺序）：先让助手看清资产与音频，再确认生图。
+            identifyAssets: "识别资产内容",
+            identifyAssetsHint: "一键请助手识别我连进来的资产图与音频（只认内容，不生成）",
+            identifyAssetsMessage: "识别我提供给你的资产和音频内容。",
             organizeAssetPrompts: "梳理资产提示词",
             organizeAssetPromptsHint: "一键请助手把各资产（角色/场景/道具）的提示词梳理清楚",
             // 实际发送的正文（按钮标签只用于显示）。

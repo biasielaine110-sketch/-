@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, ListEnd, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, ListEnd, MessageSquareText, Minus, Music, Pencil, Plus, ScanSearch, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -349,7 +349,17 @@ export function CanvasChatContent({
     }, [citeExtras.length, mentionReferences]);
 
     const activeReferences = composerReferences.filter((reference) => reference.active);
-    const linkedMedia = useMemo(() => activeReferences.filter((reference) => reference.kind === "image" || reference.kind === "video"), [activeReferences]);
+    /**
+     * 「已链接媒体」= 连进这个对话节点的图片 / 视频 / **音频**。
+     *
+     * 🔴 音频必须收（用户 2026-12-06：「给 ai 对话窗口输入音频节点，没有在引用的位置显示出来」）：
+     * 以前只收 image|video，连了音频 chips 里能 @ 到、引用区却一张都没有，看着像根本没连上。
+     * 发送时不会因此多传什么 —— `resolveCanvasReferenceImages()` 内部只挑 `kind === "image"`。
+     */
+    const linkedMedia = useMemo(
+        () => activeReferences.filter((reference) => reference.kind === "image" || reference.kind === "video" || reference.kind === "audio"),
+        [activeReferences],
+    );
     const textModel = resolveModelForCapability(globalConfig, node.metadata?.model, "text");
 
     const citeReference = (reference: CanvasResourceReference) => {
@@ -565,6 +575,16 @@ export function CanvasChatContent({
         () =>
             [
                 { key: "continue", label: t("canvas.chat.continueSuggestion"), hint: t("canvas.chat.continueSuggestionHint"), icon: Sparkles },
+                {
+                    // 「识别资产内容」排在「确认并生图」**左边**（用户 2026-12-06 第 02 轮）：
+                    // 顺序 识别资产 → 梳理资产提示词 → 确认并生图，正好是实际操作顺序；
+                    // 发出的是正文「识别我提供给你的资产和音频内容。」，不是按钮标签。
+                    key: "identifyAssets",
+                    label: t("canvas.chat.identifyAssets"),
+                    hint: t("canvas.chat.identifyAssetsHint"),
+                    text: t("canvas.chat.identifyAssetsMessage"),
+                    icon: ScanSearch,
+                },
                 {
                     // 「梳理资产提示词」必须排在「确认并生图」**左边**（用户 2026-12-06 明确顺序）：
                     // 先把资产提示词理清楚，再确认生图，符合实际操作顺序。
@@ -1020,7 +1040,17 @@ export function CanvasChatContent({
                                                     <GripVertical className="size-3" />
                                                 </span>
                                                 <span className="relative min-w-0 flex-1">
-                                                    {reference.kind === "image" && reference.previewUrl ? (
+                                                    {reference.kind === "audio" ? (
+                                                        // 音频没有可当封面的帧：图标 + 标题，和图片 / 视频同一排显示，
+                                                        // 让「连进来的音轨」在引用区能被看见（用户 2026-12-06）。
+                                                        <div
+                                                            className="flex h-full w-32 flex-col justify-end gap-0.5 px-1.5 pb-1"
+                                                            title={reference.title}
+                                                        >
+                                                            <Music className="size-3.5 shrink-0 opacity-60" />
+                                                            <span className="truncate text-[10px] leading-tight opacity-80">{reference.title}</span>
+                                                        </div>
+                                                    ) : reference.kind === "image" && reference.previewUrl ? (
                                                         <img src={reference.previewUrl} alt={reference.title} decoding="async" className="pointer-events-none h-full w-full select-none object-cover" draggable={false} />
                                                     ) : reference.kind === "video" && reference.previewUrl ? (
                                                         <video src={reference.previewUrl} muted playsInline preload="metadata" className="pointer-events-none h-full w-full object-cover" draggable={false} />
