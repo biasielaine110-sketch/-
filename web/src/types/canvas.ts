@@ -282,6 +282,20 @@ export type CanvasMochianiRun = {
     at?: number;
     log?: Array<{ at: string; message: string }>;
     warnings?: string[];
+    /**
+     * 成片已经在**本机媒体库**留了一份（`storageKey`）。
+     *
+     * MochiAni 回的是 `tencentcloud.mochiani.com/temporary/…` 临时地址，会过期；
+     * 桥重启后 `/api/jobs/:id` 也可能查不到这个任务。用户「离开节点再回来 / 隔天再打开」
+     * 就再也找不到那段片子了 —— 所以任务一完成就把字节落到本机，预览与「放到画布」
+     * 都优先吃这份副本。
+     */
+    localKey?: string;
+    localBytes?: number;
+    localMime?: string;
+    localDurationMs?: number;
+    /** 留档失败的原因（本地库满了 / 地址过期），拿来在面板上给用户一句实话。 */
+    localError?: string;
 };
 
 export type CanvasNodeMetadata = {

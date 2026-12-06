@@ -29,9 +29,11 @@ import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-refer
 import { shrinkImageDataUrl, shrinkImageDataUrls } from "@/lib/canvas/mochiani-payload";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
 import { imageToDataUrl } from "@/services/image-storage";
+import { resolvePlayableVideoUrl, uploadMediaFile } from "@/services/file-storage";
 import {
     IMPORT_SCOPE_LABEL,
     fetchImportBlob,
+    fetchMediaBlobViaBridge,
     listMochianiImportItems,
     type ImportItem,
     type ImportScope,
@@ -798,6 +800,25 @@ type MochianiSessionSnapshot = {
 
 const mochianiSession = new Map<string, MochianiSessionSnapshot>();
 
+/**
+ * 成片的**本机留档**：`job.id → 本机媒体库里的副本`。
+ *
+ * 为什么必须要这一层（用户原话：「离开节点后就断掉了…能不能保留这个节点之前渲染的视频内容，不然我去哪里找」）：
+ *  · 节点滚出视口就被卸载 → 轮询停了；回来时靠 `metadata.mochianiRun` 的快照 + `/api/jobs/:id` 捞。
+ *  · 但**桥重启过 / 任务被清 / 超过保留期**，`/api/jobs/:id` 就是 404 —— 快照里只有那个会过期的
+ *    `tencentcloud.mochiani.com/temporary/…` 地址，隔天打开就是黑屏，用户只能去 MochiAni 站里翻。
+ *  · 所以任务 done 的那一刻就把字节下到本机（`uploadMediaFile(..., "video")` → `storageKey`），
+ *    预览、「放到画布」、下载全都优先吃这份副本。
+ *
+ * 放模块级的原因同 `autoConfirmJobIds`：要跨「卸载 → 重挂」活着，避免重复下载同一支片子。
+ */
+type LocalArchive = { storageKey: string; bytes: number; mimeType: string; durationMs: number };
+const localArchives = new Map<string, LocalArchive>();
+/** 留档失败的原因，同样按 job.id 记着 —— 写进快照才能在重挂后还看得见。 */
+const localArchiveErrors = new Map<string, string>();
+/** 正在下载的任务 id，防止重挂后并发下两遍。 */
+const archivingJobIds = new Set<string>();
+
 /** 等待时长 → `03:07`。 */
 function formatWaitTime(seconds: number) {
     const total = Math.max(0, Math.floor(seconds));
@@ -894,6 +915,8 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
     const [busy, setBusy] = useState("");
     const [error, setError] = useState("");
     const [placedNodeId, setPlacedNodeId] = useState("");
+    /** 本机留档副本解析出的可播地址（`storageKey` → objectURL）。空 = 还没留过档。 */
+    const [localVideoSrc, setLocalVideoSrc] = useState("");
 
     const pollingRef = useRef<number | null>(null);
     const lastSnapshotRef = useRef("");
@@ -922,6 +945,12 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
     /** 任务快照落 metadata：节点被裁掉重挂后还能把进度捞回来。 */
     const persistRun = useCallback(
         (next: MochianiJob | null) => {
+            /**
+             * 本机留档（见 `localArchives`）：成片下好以后要把 `storageKey` 一起写进快照，
+             * 否则「桥重启 + 临时地址过期」两件事撞上就真的找不回来了。
+             * 这里统一从 map 取，`persistRun` 就不会因为调用时机（下载完成前后）而把字段写丢。
+             */
+            const archive = next ? localArchives.get(next.id) : null;
             const snapshot = next
                 ? {
                       id: next.id,
@@ -936,9 +965,29 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                       at: Date.now(),
                       warnings: next.warnings || [],
                       log: next.log.slice(-8),
+                      ...(archive
+                          ? {
+                                localKey: archive.storageKey,
+                                localBytes: archive.bytes,
+                                localMime: archive.mimeType,
+                                localDurationMs: archive.durationMs,
+                            }
+                          : {}),
+                      ...(next && !archive && localArchiveErrors.has(next.id) ? { localError: localArchiveErrors.get(next.id) } : {}),
                   }
                 : undefined;
-            const signature = JSON.stringify(snapshot?.stage || "") + "|" + JSON.stringify(snapshot?.videoUrl || "") + "|" + String(snapshot?.log?.length || 0) + "|" + JSON.stringify(snapshot?.error || "");
+            const signature =
+                JSON.stringify(snapshot?.stage || "") +
+                "|" +
+                JSON.stringify(snapshot?.videoUrl || "") +
+                "|" +
+                String(snapshot?.log?.length || 0) +
+                "|" +
+                JSON.stringify(snapshot?.error || "") +
+                "|" +
+                JSON.stringify(snapshot?.localKey || "") +
+                "|" +
+                JSON.stringify(snapshot?.localError || "");
             if (signature === lastSnapshotRef.current) return;
             lastSnapshotRef.current = signature;
             onConfigChange(node.id, { mochianiRun: snapshot });
@@ -1348,11 +1397,72 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
             const saved = node.metadata?.mochianiRun;
             if (!saved?.id || restoredRef.current) return;
             restoredRef.current = true;
+            /**
+             * 复活一个「已完成」的任务：成片字节留过档或至少存着远程地址。
+             *
+             * 用途是「桥把任务丢了也别让片子跟着消失」—— 桥重启 / 任务被清 / 隔天再打开，
+             * `/api/jobs/:id` 会 404，而用户要的只是「之前那段片子还在」。
+             */
+            const reviveFromSnapshot = () => {
+                if (!saved.videoUrl && !saved.localKey) return false;
+                setJob({
+                    id: saved.id,
+                    kind: targetKindRef.current === "carton" ? "carton" : "canvas",
+                    stage: "done",
+                    prompt: saved.prompt || "",
+                    nodeId: saved.nodeId || "",
+                    taskId: "",
+                    operationId: "",
+                    videoUrl: saved.videoUrl || "",
+                    work: { pageId: targetPageRef.current, origin: "" },
+                    estimate: null,
+                    model: null,
+                    modelTarget: saved.modelKey || saved.channelId ? { modelKey: saved.modelKey, channelId: saved.channelId } : null,
+                    imageCount: 0,
+                    warnings: saved.warnings || [],
+                    error: "",
+                    createdAt: "",
+                    updatedAt: "",
+                    log: saved.log || [],
+                });
+                return true;
+            };
             try {
                 const data = await bridgeFetch(bridgeBase, `/api/jobs/${encodeURIComponent(saved.id)}`);
-                if (data.job) setJob(data.job);
+                if (data.job) {
+                    setJob(data.job as MochianiJob);
+                    return;
+                }
+                reviveFromSnapshot();
             } catch {
-                // 桥没开就先算了，用户点刷新还能再连
+                /**
+                 * 桥没开 / 404 / 网络断：先在本地把上次的成片端上来（能播、能「放到画布」、能下载），
+                 * 不要因为「查不到任务」就让预览区空着 —— 那正是用户说的「去哪里找」。
+                 * 还在跑的任务这里没片子可复活，只能给一句实话。
+                 */
+                if (reviveFromSnapshot()) return;
+                if (["planning", "submitting", "generating"].includes(saved.stage)) {
+                    setJob({
+                        id: saved.id,
+                        kind: "canvas",
+                        stage: "error",
+                        prompt: saved.prompt || "",
+                        nodeId: saved.nodeId || "",
+                        taskId: "",
+                        operationId: "",
+                        videoUrl: "",
+                        work: { pageId: targetPageRef.current, origin: "" },
+                        estimate: null,
+                        model: null,
+                        modelTarget: null,
+                        imageCount: 0,
+                        warnings: saved.warnings || [],
+                        error: "桥那边已经没有这个任务了（桥重启过 / 任务被清），这一段没有产出成片。重新点「生成」即可 —— 这次的成片一出来就会在本机留一份，不会再丢。",
+                        createdAt: "",
+                        updatedAt: "",
+                        log: saved.log || [],
+                    });
+                }
             }
         };
         const cached = mochianiSession.get(node.id);
@@ -1439,6 +1549,94 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
     useEffect(() => {
         persistRun(job);
     }, [job, persistRun]);
+
+    /**
+     * 成片一出来就在**本机留一份**。
+     *
+     * 用户报的是「离开节点后就断掉了……能不能保留这个节点之前渲染的视频内容，不然我去哪里找」：
+     * 生成要跑几分钟，节点滚出视口就被卸载（轮询也停），桥那边一重启 `/api/jobs/:id` 就查不到了，
+     * 而 MochiAni 给的是会过期的临时地址 —— 于是那段片子等于没了。
+     *
+     * 所以 done 的那一刻做一次落盘：
+     *  ① 先走桥代下（`/api/asset-media?url=`，本机下得动、不受 CDN 跨域限制）；
+     *  ② 桥不通再退回直连地址（`uploadMediaFile(url)`，CDN 允许跨域时可用）；
+     *  ③ 都失败就如实记一句，别假装成功。
+     * 存下来的 `storageKey` 会写进 `metadata.mochianiRun.localKey`，重挂 / 换机器打开都还在。
+     */
+    useEffect(() => {
+        const videoUrl = String(job?.videoUrl || "");
+        if (!job || job.stage !== "done" || !videoUrl) return;
+        if (localArchives.has(job.id) || archivingJobIds.has(job.id)) return;
+        // 已经是本机地址（上一版留下的 blob 副本）就不必再下一遍
+        if (/^(blob:|data:|idb:)/i.test(videoUrl)) return;
+        archivingJobIds.add(job.id);
+        let cancelled = false;
+        const run = async () => {
+            const failures: string[] = [];
+            try {
+                const blob = await fetchMediaBlobViaBridge(bridgeBase, videoUrl, "video").catch((error) => {
+                    failures.push(`桥代下失败：${error instanceof Error ? error.message : String(error)}`);
+                    return null;
+                });
+                const media = blob ? await uploadMediaFile(blob, "video") : await uploadMediaFile(videoUrl, "video").catch((error) => {
+                    failures.push(`直连失败：${error instanceof Error ? error.message : String(error)}`);
+                    return null;
+                });
+                if (!media) throw new Error(failures.join("；") || "拿不到视频字节");
+                if (cancelled) return;
+                localArchives.set(job.id, {
+                    storageKey: media.storageKey,
+                    bytes: media.bytes ?? 0,
+                    mimeType: media.mimeType,
+                    durationMs: media.durationMs ?? 0,
+                });
+                localArchiveErrors.delete(job.id);
+                // 重新写一遍快照，把 localKey 带上（预览 / 放到画布 / 下载都优先吃它）
+                persistRun(job);
+            } catch (error) {
+                const reason = error instanceof Error ? error.message : String(error);
+                localArchiveErrors.set(job.id, reason);
+                persistRun(job);
+                if (!cancelled) {
+                    message.warning(`成片没能存到本机（${reason}）—— 现在还能播，但 MochiAni 的临时地址过期后就只能去它站里找`);
+                }
+            } finally {
+                archivingJobIds.delete(job.id);
+            }
+        };
+        void run();
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [job?.id, job?.stage, job?.videoUrl, bridgeBase]);
+
+    /**
+     * 有本机副本就解析成可播地址（`storageKey` → objectURL）。
+     *
+     * 预览与「原片」外链都优先用它：MochiAni 的临时地址过期、桥重启后查不到任务，
+     * 只要这一份还在，节点上就还能看到那段片子。
+     */
+    useEffect(() => {
+        const saved = node.metadata?.mochianiRun;
+        const key = String(saved?.localKey || "");
+        if (!key) {
+            setLocalVideoSrc("");
+            return;
+        }
+        let cancelled = false;
+        void resolvePlayableVideoUrl({ url: saved?.videoUrl || job?.videoUrl || "", storageKey: key })
+            .then((url) => {
+                if (!cancelled) setLocalVideoSrc(url || "");
+            })
+            .catch(() => {
+                if (!cancelled) setLocalVideoSrc("");
+            });
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [node.metadata?.mochianiRun?.localKey, node.metadata?.mochianiRun?.id, node.metadata?.mochianiRun?.videoUrl]);
 
     const selectedModel = useMemo(() => models.find((item) => item.modelKey === modelKey) || null, [models, modelKey]);
     const selectedChannel = useMemo(
@@ -1972,10 +2170,12 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
     };
 
     const placeOnCanvas = async () => {
-        if (!job?.videoUrl) return;
+        /** 优先用本机副本（`blob:`）：远程临时地址可能已经过期，拿它去下会失败。 */
+        const source = localVideoSrc || job?.videoUrl || "";
+        if (!source) return;
         setBusy("place");
         try {
-            const nodeId = await onCreateVideo(job.videoUrl, job.prompt, { hostNodeId: node.id });
+            const nodeId = await onCreateVideo(source, job?.prompt, { hostNodeId: node.id });
             setPlacedNodeId(nodeId);
             message.success("视频已经落到画布上了");
         } catch (err) {
@@ -2072,7 +2272,12 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
         if (jobStage === "cancelled") return { icon: <Video size={18} className="opacity-40" />, text: "已停止，可以重新生成一版", color: theme.node.placeholder };
         return { icon: <Video size={18} className="opacity-40" />, text: "生成完成后在这里预览（也能「放到画布」变成视频节点）", color: theme.node.placeholder };
     })();
-    const jobVideoUrl = job?.videoUrl || "";
+    /**
+     * 预览地址：**本机副本优先**，其次远程地址，最后快照里记下的那个（桥查不到任务时还能播）。
+     */
+    const jobVideoUrl = localVideoSrc || job?.videoUrl || node.metadata?.mochianiRun?.videoUrl || "";
+    /** 当前这一支片子的留档失败原因（能给用户一句实话）。 */
+    const archiveError = job?.id ? localArchiveErrors.get(job.id) || node.metadata?.mochianiRun?.localError || "" : node.metadata?.mochianiRun?.localError || "";
     /** 提示词面板的「运行中」：预检请求在飞 / 任务在跑，主按钮变成「停止」。 */
     const panelRunning = busy === "plan" || ["planning", "submitting", "generating"].includes(jobStage);
     const stageColor = jobStage === "done" ? "success" : jobStage === "error" || jobStage === "blocked" ? "error" : jobStage ? "processing" : "default";
@@ -2186,6 +2391,14 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                         >
                             <ExternalLink size={10} /> 原片
                         </a>
+                        {localVideoSrc ? (
+                            <span
+                                className="absolute left-1.5 top-1.5 rounded bg-black/65 px-1.5 py-0.5 text-[10px] text-white/80 backdrop-blur"
+                                title="成片已存到本机媒体库：桥重启 / MochiAni 临时地址过期后，这段片子依然在这里"
+                            >
+                                已存本机
+                            </span>
+                        ) : null}
                     </>
                 ) : (
                     <div
@@ -2197,6 +2410,12 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                     </div>
                 )}
             </div>
+            {/* 留档失败：片子还在，但一过期就找不回来了 —— 说清楚，别让用户以为已经存好 */}
+            {archiveError && jobVideoUrl ? (
+                <div className="shrink-0 text-[11px] leading-snug" style={{ color: "#fbbf24" }}>
+                    这段片子没能存到本机（{archiveError}）—— 现在能播，临时地址过期后就没有了，建议先点「放到画布」留一份。
+                </div>
+            ) : null}
 
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5" data-canvas-no-zoom>
                 {/* ①.2 从 MochiAni 取回：勾选 → 逐条搬回画布 */}

@@ -141,6 +141,52 @@ export async function fetchImportBlob(base: string, item: ImportItem): Promise<{
     }
 }
 
+/**
+ * 已知媒体地址 → **走桥代下**取字节（`GET /api/asset-media?url=…&kind=…`）。
+ *
+ * 用在「MochiAni 成片要在本机留档」这条链上：`tencentcloud.mochiani.com` 的临时地址
+ * 不给跨域，浏览器直下必失败，但桥在本机（或用户的电脑上）下就没这问题。
+ * 失败一律抛错，由调用方决定是放弃还是只提示。
+ */
+export async function fetchMediaBlobViaBridge(base: string, mediaUrl: string, kind: "image" | "video"): Promise<Blob> {
+    const target = String(mediaUrl || "").trim();
+    if (!target) throw new Error("没有媒体地址");
+    const { origin, token } = parseBridge(base);
+    const query = new URLSearchParams({ url: target, kind });
+    const timeoutMs = kind === "video" ? 300000 : 120000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetch(`${origin}/api/asset-media?${query.toString()}`, {
+            headers: authHeaders(token),
+            signal: controller.signal,
+        });
+        const type = String(response.headers.get("content-type") || "");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (type.includes("application/json")) {
+            const text = await response.text();
+            let reason = text.slice(0, 160);
+            try {
+                const parsed = JSON.parse(text) as BridgeBody;
+                reason = String(parsed.error || reason);
+            } catch {
+                /* 保持原文 */
+            }
+            throw new Error(reason || "桥没返回媒体字节");
+        }
+        const blob = await response.blob();
+        if (!blob.size) throw new Error("拿到 0 字节");
+        return blob;
+    } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") {
+            throw new Error(kind === "video" ? "下载超时（5 分钟）" : "下载超时（2 分钟）");
+        }
+        throw error;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 export const IMPORT_SCOPE_LABEL: Record<ImportScope, string> = {
     canvas: "画布图片",
     character: "角色素材",
