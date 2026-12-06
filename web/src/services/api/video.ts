@@ -732,7 +732,13 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
     }
     // 映流 scenora.ink：必须先 quote 再 generations，轮询 /videos/{id}，成片走鉴权 /content。
     // 落到 OpenAI /videos 会 404；缺报价字段会 400。
-    if (isScenoraVideoHost(requestConfig.baseUrl || "") && isScenoraCatalogVideoModel(selectedModel)) {
+    // 🔴 2026-12-06：原来是 `host && 静态白名单`，而目录是 `GET /v1/models` 实时给的
+    // （seedance-2.0-720p / seedance-2.5-* / wan3-* / magi-* 几十款），静态表只登记了两三个 ——
+    // 白名单外的模型全落到通用 OpenAI 形状去 POST `/v1/videos`，上游就回那句
+    // 「Use POST /v1/videos/generations with the standard API request format」。
+    // 现在按 host 全量分流（映流没有图/音/文接口，站上模型只有视频）；分辨率 / 秒数 / 画幅
+    // 在提交前用 `/v1/models` 校正。只有「模型级脚本」存在时才让位给脚本（那是显式覆盖）。
+    if (isScenoraVideoHost(requestConfig.baseUrl || "") && !script) {
         assertVideoConfig(requestConfig, requestConfig.model);
         return createScenoraVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
@@ -3540,8 +3546,12 @@ export type ScenoraCatalogVideoSpec = {
     maxImages: number;
     maxVideos: number;
     maxAudios: number;
-    /** 提交 / 报价用的后台 model 编码。 */
+    /** 提交 / 报价用的后台 model 编码（必须与 `GET /v1/models` 的 id 精确一致）。 */
     submitModel: string;
+    /** 实时目录给出的候选分辨率；静态表 / 名字推导没有时为 `[resolution]`。 */
+    resolutions?: string[];
+    /** 实时目录给出的可选秒数（已按选定分辨率取好）；空 = 用 durationMin..durationMax 连续区间。 */
+    durations?: number[];
 };
 
 const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
@@ -3598,46 +3608,351 @@ export function isScenoraVideoHost(baseUrl: string) {
     return hostname === "scenora.ink" || hostname.endsWith(".scenora.ink");
 }
 
+/** 常用画幅集合（平台文档 R6 口径）。 */
+const SCENORA_WIDE_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"];
+const SCENORA_ADAPTIVE_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1", "adaptive"];
+/** 参考素材上限兜底（文档没给实时值时的默认）。 */
+const SCENORA_REF_LIMITS = { maxImages: 10, maxVideos: 5, maxAudios: 5 };
+
+function scenoraResolutionFromName(name: string) {
+    if (/(^|[^0-9])2k($|[^0-9])/.test(name)) return "2k";
+    const matched = name.match(/(1080p|720p|480p)/);
+    return matched ? matched[1] : "720p";
+}
+
+/**
+ * 按模型名推导规格。目录是 `GET /v1/models` 实时给的，静态表只登记了少数几个，
+ * 因此任何未登记的 Scenora 模型都得能跑 —— 推导值只用于「面板给什么档位 / 网络断了怎么兜底」，
+ * 真正提交前会再用实时目录校正（见 `resolveScenoraSubmitSpec`）。
+ */
+function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVideoSpec {
+    const resolution = scenoraResolutionFromName(name);
+    const isSeedance25 = /seedance[-_ ]?2\.5/.test(name);
+    const isSeedance20 = !isSeedance25 && /seedance[-_ ]?2\.0/.test(name);
+    const isMagi = /magi/.test(name);
+    // Seedance 2.0 分档 SKU 只有 9:16（文档 R9:16）；2.5-a 系列是可 adaptive 的 R5a；其余按 R6。
+    const ratios = isSeedance20
+        ? ["9:16"]
+        : isSeedance25 && /(^|[-_ ])a($|[-_ ])/.test(name)
+          ? SCENORA_ADAPTIVE_RATIOS
+          : SCENORA_WIDE_RATIOS;
+    let durationMin = 2;
+    let durationMax = 30;
+    let durationFallback = 5;
+    if (isSeedance20) {
+        durationMin = 4;
+        durationMax = 15;
+    } else if (isSeedance25) {
+        durationMin = 4;
+        durationMax = resolution === "1080p" ? 6 : resolution === "720p" ? 15 : 30;
+    } else if (isMagi) {
+        durationMin = 4;
+        durationFallback = 12;
+    }
+    return {
+        durationMin,
+        durationMax,
+        durationFallback: Math.max(durationMin, Math.min(durationMax, durationFallback)),
+        ratios,
+        resolution,
+        ...SCENORA_REF_LIMITS,
+        submitModel: raw,
+        resolutions: [resolution],
+    };
+}
+
+/** 取模型规格：静态表优先，没命中按名字推导（永不返回 null）。导出给面板 / 探针用。 */
+export function scenoraVideoSpec(model: string): ScenoraCatalogVideoSpec {
+    const raw = modelOptionName(model).trim();
+    const name = raw.toLowerCase();
+    const known = SCENORA_CATALOG_VIDEO_SPECS[name];
+    if (known) return { ...known, resolutions: known.resolutions?.length ? known.resolutions : [known.resolution] };
+    return scenoraSpecFromModelName(raw, name);
+}
+
+/** 静态表是否登记过该模型（兼容旧调用点；路由已改为按 host 分流）。 */
 export function scenoraCatalogVideoSpec(model: string): ScenoraCatalogVideoSpec | null {
     const name = modelOptionName(model).trim().toLowerCase();
     return SCENORA_CATALOG_VIDEO_SPECS[name] || null;
 }
 
 export function isScenoraCatalogVideoModel(model: string) {
-    return Boolean(scenoraCatalogVideoSpec(model));
+    // 🔴 2026-12-06 修法：目录是 `GET /v1/models` 实时给的（seedance / magi / wan3 几十款），
+    // 静态白名单只登记了两三个。旧写法把 `seedance-2.0-720p` 判成「非目录模型」，
+    // 于是落到通用 OpenAI 形状去 POST `/v1/videos`，上游回
+    // 「Use POST /v1/videos/generations with the standard API request format」。
+    // 现在只要模型名非空就认，具体能力在提交前用实时目录校正。
+    return Boolean(modelOptionName(model).trim());
+}
+
+/** 秒数吸附：有实时档位表就取最近档，否则夹在 min..max。 */
+function scenoraSnapDuration(spec: ScenoraCatalogVideoSpec, seconds: string | number) {
+    const raw = Number(seconds);
+    const value = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : Math.round(spec.durationFallback);
+    const options = spec.durations?.length ? spec.durations : [];
+    if (options.length) {
+        let best = options[0];
+        for (const option of options) {
+            const distance = Math.abs(option - value);
+            if (distance < Math.abs(best - value) || (distance === Math.abs(best - value) && option < best)) best = option;
+        }
+        return best;
+    }
+    return Math.max(spec.durationMin, Math.min(spec.durationMax, value));
+}
+
+function scenoraSnapRatio(spec: ScenoraCatalogVideoSpec, size: string) {
+    const ratios = spec.ratios?.length ? spec.ratios : SCENORA_WIDE_RATIOS;
+    const raw = (size || "").trim();
+    if ((!raw || raw === "auto" || raw === "adaptive") && ratios.includes("adaptive")) return "adaptive";
+    if (ratios.includes(raw)) return raw;
+    const ratio = normalizeVideoRatio(raw);
+    if (ratios.includes(ratio)) return ratio;
+    return ratios.find((item) => item !== "adaptive") || ratios[0];
+}
+
+/** 选定分辨率：用户偏好（画质档）命中就用它，否则用规格里的默认档。 */
+function scenoraPickResolution(spec: ScenoraCatalogVideoSpec, preferred: string) {
+    const list = spec.resolutions?.length ? spec.resolutions : [spec.resolution];
+    const want = String(preferred || "").trim().toLowerCase();
+    if (want && list.some((item) => item.toLowerCase() === want)) return list.find((item) => item.toLowerCase() === want) as string;
+    if (list.includes(spec.resolution)) return spec.resolution;
+    return list[0];
 }
 
 export function scenoraCatalogDurationValue(model: string, seconds: string) {
-    const spec = scenoraCatalogVideoSpec(model);
-    if (!spec) return Math.floor(Number(seconds) || 5);
-    const raw = Math.floor(Number(seconds) || spec.durationFallback);
-    return Math.max(spec.durationMin, Math.min(spec.durationMax, raw));
+    return scenoraSnapDuration(scenoraVideoSpec(model), seconds);
 }
 
 export function scenoraCatalogRatioValue(model: string, size: string) {
-    const spec = scenoraCatalogVideoSpec(model);
-    if (!spec?.ratios.length) return "16:9";
-    const raw = (size || "").trim();
-    if ((!raw || raw === "auto" || raw === "adaptive") && spec.ratios.includes("adaptive")) return "adaptive";
-    if (spec.ratios.includes(raw)) return raw;
-    const ratio = normalizeVideoRatio(raw);
-    if (spec.ratios.includes(ratio)) return ratio;
-    return spec.ratios.find((item) => item !== "adaptive") || spec.ratios[0];
+    return scenoraSnapRatio(scenoraVideoSpec(model), size);
 }
 
 export function scenoraCatalogResolutionValue(model: string) {
-    return scenoraCatalogVideoSpec(model)?.resolution || "720p";
+    return scenoraVideoSpec(model).resolution;
 }
 
 export function scenoraCatalogSecondOptions(model: string) {
-    const spec = scenoraCatalogVideoSpec(model);
-    if (!spec) return [5, 10, 15];
+    const spec = scenoraVideoSpec(model);
+    if (spec.durations?.length) return [...new Set(spec.durations)].sort((a, b) => a - b);
     const presets = [2, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30];
     return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
 }
 
 export function scenoraCatalogSecondsMax(model: string) {
-    return scenoraCatalogVideoSpec(model)?.durationMax || 30;
+    const spec = scenoraVideoSpec(model);
+    if (spec.durations?.length) return Math.max(...spec.durations);
+    return spec.durationMax || 30;
+}
+
+// ── 实时目录（GET /v1/models）────────────────────────────────────────────────
+// 真实返回（2026-12-06 实测 `https://scenora.ink/v1/models`）：
+//   { object:"list", split_by_resolution:true, data:[ {
+//       id:"wan3-b-720p", base_model:"wan3-b", resolution:"720p", price_units:2000,
+//       capabilities:{ duration:{min,max,default}, duration_by_resolution:{ "720p":{min,max,default} },
+//                     resolutions:["720p"], ratios:[...], max_images, max_videos, max_audios,
+//                     reference_limits:{ image:{max_count}, video:{max_count}, audio:{max_count} } },
+//       pricing_by_resolution:{ "720p":{base_units} }, availability:{ enabled } } ] }
+// 目录是**公开的**（不带 Key 也能读），所以拿它校正规格不额外消耗额度。
+export type ScenoraLiveSpec = {
+    id: string;
+    /** 目录里的基座名（`wan3-b-720p` → `wan3-b`），给「只填基座名」的配置匹配用。 */
+    baseModel: string;
+    resolutions: string[];
+    durationsByResolution: Record<string, number[]>;
+    /** 目录声明的默认秒数（`duration_by_resolution[res].default`）。 */
+    defaultsByResolution: Record<string, number>;
+    ratios: string[];
+    maxImages: number;
+    maxVideos: number;
+    maxAudios: number;
+    /** 目录 `availability.enabled === false` 表示当前不开放提交。 */
+    enabled: boolean;
+};
+
+const SCENORA_LIVE_CATALOG_TTL_MS = 5 * 60 * 1000;
+const scenoraLiveCatalogCache = new Map<string, { at: number; specs: Map<string, ScenoraLiveSpec> }>();
+/** 分档后缀：只把「基座名 + 分档」拼成目录 id，避免把 `wan3` 瞎配到 `wan3-b-720p`。 */
+const SCENORA_RESOLUTION_SUFFIXES = ["480p", "720p", "1080p", "2k"];
+
+function scenoraReadNumberList(value: unknown): number[] {
+    if (Array.isArray(value)) {
+        return value.map((item) => Math.round(Number(item))).filter((item) => Number.isFinite(item) && item > 0);
+    }
+    const root = readObject(value);
+    if (!root) return [];
+    if (Array.isArray(root.values)) return scenoraReadNumberList(root.values);
+    const min = Math.round(Number(root.min ?? root.minimum));
+    const max = Math.round(Number(root.max ?? root.maximum));
+    if (!Number.isFinite(min) || !Number.isFinite(max) || max < min || max - min > 120) return [];
+    const step = Math.max(1, Math.round(Number(root.step ?? root.interval) || 1));
+    const list: number[] = [];
+    for (let value = min; value <= max; value += step) list.push(value);
+    return list;
+}
+
+function scenoraReadLimit(root: Record<string, unknown>, ...keys: string[]) {
+    for (const key of keys) {
+        const value = Math.round(Number(root[key]));
+        if (Number.isFinite(value) && value > 0) return value;
+    }
+    return 0;
+}
+
+/** 解析 `GET /v1/models` 的目录体（容错：数组 / `data` / `models` 都认）。导出给探针用。 */
+export function scenoraParseLiveCatalog(payload: unknown): Map<string, ScenoraLiveSpec> {
+    const root = readObject(payload);
+    const rows = (Array.isArray(payload) ? payload : root?.data || root?.models || root?.data_list) as unknown;
+    const specs = new Map<string, ScenoraLiveSpec>();
+    if (!Array.isArray(rows)) return specs;
+    for (const row of rows) {
+        const item = readObject(row);
+        if (!item) continue;
+        const id = String(item.id || item.model || item.name || "").trim();
+        if (!id) continue;
+        const capabilities = readObject(item.capabilities) || {};
+        const durationTable = readObject(capabilities.duration_by_resolution ?? capabilities.durationByResolution) || {};
+        const durationsByResolution: Record<string, number[]> = {};
+        const defaultsByResolution: Record<string, number> = {};
+        for (const [resolution, value] of Object.entries(durationTable)) {
+            const key = resolution.toLowerCase();
+            const list = scenoraReadNumberList(value);
+            if (list.length) durationsByResolution[key] = list;
+            const statedDefault = Math.round(Number(readObject(value)?.default));
+            if (Number.isFinite(statedDefault) && statedDefault > 0) defaultsByResolution[key] = statedDefault;
+        }
+        const flatDuration = readObject(capabilities.duration);
+        const flatDurations = scenoraReadNumberList(capabilities.duration);
+        const flatDefault = Math.round(Number(flatDuration?.default));
+        const pricingTable = readObject(item.pricing_by_resolution ?? item.pricingByResolution) || {};
+        const declaredResolutions = Array.isArray(capabilities.resolutions) ? capabilities.resolutions.map((value) => String(value || "").toLowerCase()).filter(Boolean) : [];
+        const resolutions = [
+            ...new Set([
+                ...Object.keys(durationsByResolution),
+                ...Object.keys(pricingTable).map((key) => key.toLowerCase()),
+                ...declaredResolutions,
+            ]),
+        ];
+        if (!resolutions.length) resolutions.push(scenoraResolutionFromName(id.toLowerCase()));
+        // `capabilities.duration` 是「各分辨率共用」的兜底表：补到没单独声明档位的分辨率上。
+        if (flatDurations.length) {
+            for (const resolution of resolutions) {
+                if (!durationsByResolution[resolution]) durationsByResolution[resolution] = flatDurations;
+                if (!defaultsByResolution[resolution] && Number.isFinite(flatDefault) && flatDefault > 0) defaultsByResolution[resolution] = flatDefault;
+            }
+        }
+        const ratios = Array.isArray(capabilities.ratios) ? capabilities.ratios.map((value) => String(value || "").trim()).filter(Boolean) : [];
+        const limits = readObject(capabilities.reference_limits ?? capabilities.referenceLimits) || {};
+        const imageLimits = readObject(limits.image) || {};
+        const videoLimits = readObject(limits.video) || {};
+        const audioLimits = readObject(limits.audio) || {};
+        const availability = readObject(item.availability ?? item.generation) || {};
+        specs.set(id.toLowerCase(), {
+            id,
+            baseModel: String(item.base_model || item.baseModel || "").trim(),
+            resolutions,
+            durationsByResolution,
+            defaultsByResolution,
+            ratios,
+            maxImages:
+                scenoraReadLimit(capabilities, "max_images", "maxImages") ||
+                scenoraReadLimit(imageLimits, "max_count", "maxCount") ||
+                scenoraReadLimit(limits, "images", "max_images", "maxImages"),
+            maxVideos:
+                scenoraReadLimit(capabilities, "max_videos", "maxVideos") ||
+                scenoraReadLimit(videoLimits, "max_count", "maxCount") ||
+                scenoraReadLimit(limits, "videos", "max_videos", "maxVideos"),
+            maxAudios:
+                scenoraReadLimit(capabilities, "max_audios", "maxAudios") ||
+                scenoraReadLimit(audioLimits, "max_count", "maxCount") ||
+                scenoraReadLimit(limits, "audios", "max_audios", "maxAudios"),
+            enabled: availability.enabled !== false,
+        });
+    }
+    return specs;
+}
+
+/**
+ * 在目录里找配置的模型：
+ *   ① id 精确匹配（大小写无关）；
+ *   ② 只填基座名 → 同名 `base_model`，同一基座多档时优先用户画质档；
+ *   ③ 只填基座名 → `基座名-720p` / `-1080p` / `-480p` / `-2k` 这种目录分档 id。
+ * 都没有就返回 null（调用方退回名字推导规格，报价那一步会让上游给出明确错误）。
+ */
+export function scenoraMatchLiveSpec(specs: Map<string, ScenoraLiveSpec>, model: string, preferredResolution = ""): ScenoraLiveSpec | null {
+    const name = modelOptionName(model).trim().toLowerCase();
+    if (!name) return null;
+    const exact = specs.get(name);
+    if (exact) return exact;
+    const want = preferredResolution.trim().toLowerCase();
+    const pick = (list: ScenoraLiveSpec[]) =>
+        (want ? list.find((item) => item.resolutions.some((resolution) => resolution === want) || item.id.toLowerCase().endsWith(`-${want}`)) : undefined) || list[0] || null;
+    const byBase = [...specs.values()].filter((item) => item.baseModel.toLowerCase() === name);
+    if (byBase.length) return pick(byBase);
+    const bySuffix = SCENORA_RESOLUTION_SUFFIXES.map((suffix) => specs.get(`${name}-${suffix}`)).filter((item): item is ScenoraLiveSpec => Boolean(item));
+    return bySuffix.length ? pick(bySuffix) : null;
+}
+
+/**
+ * 拉一次实时目录（带 5 分钟缓存）。
+ * 返回 `{ spec, ids }`：`spec` 是匹配到的模型能力（没匹配到为 null），`ids` 是当前开放的全部模型 id ——
+ * 前者用于校正规格，后者在「模型已下线」时报错里直接告诉用户能选什么。
+ */
+async function fetchScenoraLiveSpec(
+    config: AiConfig,
+    model: string,
+    options?: RequestOptions,
+): Promise<{ spec: ScenoraLiveSpec | null; ids: string[] }> {
+    const name = modelOptionName(model).trim().toLowerCase();
+    if (!name) return { spec: null, ids: [] };
+    const cacheKey = `${videoHostname(config.baseUrl)}|${String(config.apiKey || "").slice(-8)}`;
+    const idsOf = (specs: Map<string, ScenoraLiveSpec>) => [...specs.values()].map((item) => item.id);
+    const cached = scenoraLiveCatalogCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < SCENORA_LIVE_CATALOG_TTL_MS) {
+        return { spec: scenoraMatchLiveSpec(cached.specs, name, config.vquality || ""), ids: idsOf(cached.specs) };
+    }
+    try {
+        const response = await axios.get<unknown>(aiApiUrl(config, "/models"), {
+            headers: aiHeaders(config),
+            signal: options?.signal,
+            timeout: 8_000,
+        });
+        const specs = scenoraParseLiveCatalog(response.data);
+        if (!specs.size) return { spec: null, ids: [] };
+        scenoraLiveCatalogCache.set(cacheKey, { at: Date.now(), specs });
+        return { spec: scenoraMatchLiveSpec(specs, name, config.vquality || ""), ids: idsOf(specs) };
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        console.warn("[scenora] 实时模型目录读取失败，退回名字推导规格", error);
+        return { spec: null, ids: [] };
+    }
+}
+
+/** 把实时能力合并进基础规格（实时值优先，缺失字段保留推导值）。导出给探针用。 */
+export function applyScenoraLiveSpec(base: ScenoraCatalogVideoSpec, live: ScenoraLiveSpec, preferredResolution: string): ScenoraCatalogVideoSpec {
+    const resolutions = live.resolutions.length ? live.resolutions : base.resolutions || [base.resolution];
+    const merged: ScenoraCatalogVideoSpec = {
+        ...base,
+        submitModel: live.id || base.submitModel,
+        resolutions,
+        resolution: scenoraPickResolution({ ...base, resolutions }, preferredResolution),
+        ratios: live.ratios.length ? live.ratios : base.ratios,
+        maxImages: live.maxImages || base.maxImages,
+        maxVideos: live.maxVideos || base.maxVideos,
+        maxAudios: live.maxAudios || base.maxAudios,
+    };
+    const key = merged.resolution.toLowerCase();
+    const durations = live.durationsByResolution[key] || [];
+    if (durations.length) {
+        merged.durations = [...new Set(durations)].sort((a, b) => a - b);
+        merged.durationMin = merged.durations[0];
+        merged.durationMax = merged.durations[merged.durations.length - 1];
+    }
+    const statedDefault = live.defaultsByResolution[key];
+    if (Number.isFinite(statedDefault) && statedDefault > 0) {
+        merged.durationFallback = Math.max(merged.durationMin, Math.min(merged.durationMax, statedDefault));
+    }
+    return merged;
 }
 
 function newScenoraOrderId() {
@@ -3751,6 +4066,20 @@ function scenoraTaskId(payload: unknown) {
     return String(root.id || root.task_id || "").trim();
 }
 
+/** 409「价格或规则已更新」：本次未被受理，允许重新报价后换新单号重提一次。 */
+function scenoraIsPriceChanged(error: unknown) {
+    const response = readObject((error as { response?: unknown } | null)?.response);
+    if (!response) return false;
+    if (Number(response.status) !== 409) return false;
+    let text = "";
+    try {
+        text = JSON.stringify(response.data ?? "");
+    } catch {
+        text = "";
+    }
+    return /价格|定价|规则|pricing|price/i.test(text);
+}
+
 async function createScenoraVideoTask(
     config: AiConfig,
     model: string,
@@ -3759,15 +4088,19 @@ async function createScenoraVideoTask(
     options?: RequestOptions,
 ): Promise<VideoGenerationTask> {
     const modelName = modelOptionName(model).trim();
-    const spec = scenoraCatalogVideoSpec(modelName);
     assertVideoConfig(config, modelName);
-    if (!spec) throw new Error(apiText("videoTaskCreateFailed"));
     if (!prompt.trim()) throw new Error(apiText("videoTaskCreateFailed"));
 
+    // 目录是 `GET /v1/models` 实时给的（seedance / magi / wan3 几十款）：先取一次校正
+    // 分辨率 / 秒数档 / 画幅 / 参考上限；取不到就用名字推导的兜底规格。
+    const baseSpec = scenoraVideoSpec(modelName);
+    const lookup = await fetchScenoraLiveSpec(config, modelName, options).catch(() => ({ spec: null as ScenoraLiveSpec | null, ids: [] as string[] }));
+    const spec = lookup.spec ? applyScenoraLiveSpec(baseSpec, lookup.spec, config.vquality || "") : baseSpec;
+
     const submitModel = spec.submitModel;
-    const duration = scenoraCatalogDurationValue(modelName, config.videoSeconds || "");
-    const resolution = scenoraCatalogResolutionValue(modelName);
-    const ratio = scenoraCatalogRatioValue(modelName, config.size || "");
+    const resolution = spec.resolution;
+    const duration = scenoraSnapDuration(spec, config.videoSeconds || "");
+    const ratio = scenoraSnapRatio(spec, config.size || "");
     const imageRefs = await resolveScenoraImageRefs(config, references, spec.maxImages, options);
     const videoRefs =
         spec.maxVideos > 0
@@ -3777,58 +4110,75 @@ async function createScenoraVideoTask(
         spec.maxAudios > 0
             ? await resolveScenoraMediaAssetIds(config, options?.referenceAudios || [], "audio", spec.maxAudios, options)
             : { urls: [] as string[], assetIds: [] as string[] };
-
-    const quoteBody = { model: submitModel, duration, resolution, ratio };
-    let quote: { price_units?: number; pricing_revision?: string };
-    try {
-        quote = (
-            await axios.post<{ price_units?: number; pricing_revision?: string }>(aiApiUrl(config, "/videos/quote"), quoteBody, {
-                headers: aiHeaders(config, "application/json"),
-                signal: options?.signal,
-            })
-        ).data;
-    } catch (error) {
-        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
-    }
-    const priceUnits = Number(quote?.price_units);
-    const pricingRevision = String(quote?.pricing_revision || "").trim();
-    if (!Number.isFinite(priceUnits) || !pricingRevision) {
-        throw new Error(apiText("videoTaskCreateFailed"));
-    }
-
-    const orderId = newScenoraOrderId().slice(0, 100);
     const assetIds = [...imageRefs.assetIds, ...videoRefs.assetIds, ...audioRefs.assetIds];
-    const createBody: Record<string, unknown> = {
-        model: submitModel,
-        prompt: prompt.trim().slice(0, 10000),
-        duration,
-        resolution,
-        ratio,
-        expected_price_units: priceUnits,
-        expected_pricing_revision: pricingRevision,
-        client_reference: orderId,
-    };
-    if (imageRefs.urls.length) createBody.reference_images = imageRefs.urls;
-    if (videoRefs.urls.length) createBody.reference_videos = videoRefs.urls;
-    if (audioRefs.urls.length) createBody.reference_audios = audioRefs.urls;
-    if (assetIds.length) createBody.reference_asset_ids = assetIds;
 
-    try {
-        const response = await axios.post<unknown>(aiApiUrl(config, "/videos/generations"), createBody, {
-            headers: {
-                ...aiHeaders(config, "application/json"),
-                "Idempotency-Key": orderId,
-            },
-            signal: options?.signal,
-            // 首次受理可能是 202。
-            validateStatus: (status) => (status >= 200 && status < 300) || status === 202,
-        });
-        const id = scenoraTaskId(response.data);
-        if (!id) throw new Error(apiText("noVideoTaskId"));
-        return { id, provider: "scenora", model };
-    } catch (error) {
-        throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+    const requestQuote = async () => {
+        try {
+            const response = await axios.post<{ price_units?: number; pricing_revision?: string }>(
+                aiApiUrl(config, "/videos/quote"),
+                { model: submitModel, duration, resolution, ratio },
+                { headers: aiHeaders(config, "application/json"), signal: options?.signal },
+            );
+            return response.data;
+        } catch (error) {
+            const message = readAxiosError(error, apiText("videoTaskCreateFailed"));
+            // 模型不在实时目录（被下线 / 改了 id）时，直接把当前开放 id 写进报错，省得用户对着
+            // 「模型不存在」瞎试。
+            const hint =
+                lookup.spec || !lookup.ids.length
+                    ? ""
+                    : `\n（当前开放的模型：${lookup.ids.slice(0, 6).join(" / ")}${lookup.ids.length > 6 ? " 等" : ""}；请把渠道里的模型 id 改成其中之一）`;
+            throw new Error(`${message}${hint}`);
+        }
+    };
+
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        const quote = await requestQuote();
+        const priceUnits = Number(quote?.price_units);
+        const pricingRevision = String(quote?.pricing_revision || "").trim();
+        if (!Number.isFinite(priceUnits) || !pricingRevision) throw new Error(apiText("videoTaskCreateFailed"));
+
+        // Idempotency-Key 与 client_reference 必须一致（文档硬要求），且 ≤100 字符。
+        const orderId = newScenoraOrderId().slice(0, 100);
+        const createBody: Record<string, unknown> = {
+            model: submitModel,
+            prompt: prompt.trim().slice(0, 10000),
+            duration,
+            resolution,
+            ratio,
+            expected_price_units: priceUnits,
+            expected_pricing_revision: pricingRevision,
+            client_reference: orderId,
+        };
+        if (imageRefs.urls.length) createBody.reference_images = imageRefs.urls;
+        if (videoRefs.urls.length) createBody.reference_videos = videoRefs.urls;
+        if (audioRefs.urls.length) createBody.reference_audios = audioRefs.urls;
+        if (assetIds.length) createBody.reference_asset_ids = assetIds;
+
+        try {
+            const response = await axios.post<unknown>(aiApiUrl(config, "/videos/generations"), createBody, {
+                headers: {
+                    ...aiHeaders(config, "application/json"),
+                    "Idempotency-Key": orderId,
+                },
+                signal: options?.signal,
+                // 首次受理是 202，原单重试是 200。
+                validateStatus: (status) => (status >= 200 && status < 300) || status === 202,
+            });
+            const id = scenoraTaskId(response.data);
+            if (!id) throw new Error(apiText("noVideoTaskId"));
+            return { id, provider: "scenora", model };
+        } catch (error) {
+            lastError = error;
+            if (attempt === 0 && !options?.signal?.aborted && scenoraIsPriceChanged(error)) {
+                console.warn("[scenora] 价格或规则已更新，重新报价后换新单号重提一次");
+                continue;
+            }
+            throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+        }
     }
+    throw new Error(readAxiosError(lastError, apiText("videoTaskCreateFailed")));
 }
 
 async function pollScenoraVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {

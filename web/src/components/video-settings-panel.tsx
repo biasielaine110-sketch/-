@@ -335,9 +335,18 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
     /** 通联目录视频：与 H3 同契约，但模型白名单独立（全分辨率 / 九尾狐 / Muse / 火影 等）。 */
     const apipathCatalog =
         !h3Comfy && !jusuanhubH3 && !apipathH3 && isApipathVideoHost(requestConfig.baseUrl) && isApipathCatalogVideoModel(model);
-    /** 映流目录视频：独立 quote/generations 契约，必须先认出来。 */
+    /**
+     * 映流目录视频（scenora.ink）：独立 quote → generations 契约，必须先认出来。
+     * 🔴 目录是 `GET /v1/models` 实时给的（seedance / magi / wan3 几十款），不能再靠静态白名单；
+     * 这里只按 host 认，配置了模型级脚本时让位给脚本（与 video.ts 路由同一口径）。
+     */
     const scenoraCatalog =
-        !h3Comfy && !jusuanhubH3 && !apipathH3 && !apipathCatalog && isScenoraVideoHost(requestConfig.baseUrl) && isScenoraCatalogVideoModel(model);
+        !h3Comfy &&
+        !jusuanhubH3 &&
+        !apipathH3 &&
+        !apipathCatalog &&
+        isScenoraVideoHost(requestConfig.baseUrl) &&
+        !resolveModelScript(config, model);
     /** aicost.me Seedance2.5：时长 / 画幅 / 分辨率按型号白名单，别落到通用 4–15。 */
     const aicostSeedance25 =
         !h3Comfy &&
