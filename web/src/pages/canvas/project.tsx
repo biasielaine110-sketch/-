@@ -196,7 +196,7 @@ import { startCanvasWorkbuddyBridge } from "@/lib/canvas/canvas-workbuddy-bridge
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { CanvasMochianiPanel } from "@/components/canvas/canvas-mochiani-panel";
-import { CanvasMochianiNodeContent } from "@/components/canvas/canvas-mochiani-node-content";
+import { CanvasMochianiNodeContent, prewarmMochianiBridge } from "@/components/canvas/canvas-mochiani-node-content";
 import { CanvasReverseVideoNodeContent, type ReverseVideoLinkedText } from "@/components/canvas/canvas-reverse-video-node-content";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
@@ -654,6 +654,12 @@ export default function CanvasPage() {
 
     useEffect(() => {
         setMounted(true);
+        /**
+         * 画布页一打开就预热到 MochiAni 桥的连接。
+         * Tailscale Funnel 的 TLS 握手实测 ~1.9s（直连也一样，跟本机代理无关），热连接一次往返只要 ~0.5s ——
+         * 提前握手能把这两秒藏进页面加载，用户点开 MochiAni 节点时不用再等。
+         */
+        prewarmMochianiBridge();
     }, []);
 
     if (!mounted) return <CanvasRefreshShell />;

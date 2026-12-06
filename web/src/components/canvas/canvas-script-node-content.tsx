@@ -3175,11 +3175,18 @@ export function CanvasScriptNodeContent({
             type="button"
             className="inline-flex h-6 items-center gap-1 rounded-full border px-2 transition"
             style={{
-                borderColor: tableDisplayMode === "full" ? theme.node.stroke : theme.toolbar.activeText,
-                // 选中态实心：`activeBg` 是浅米色，一排描边胶囊里会被读成「禁用」。
-                background: tableDisplayMode === "full" ? "transparent" : theme.toolbar.activeText,
-                color: tableDisplayMode === "full" ? theme.node.text : theme.node.panel,
-                opacity: tableDisplayMode === "full" ? 0.75 : 1,
+                /**
+                 * 🔴 固定绿色（不跟主题走）。
+                 *
+                 * 用户 2026-12-06：「切换显示模式的按钮给一个绿色，不然经常变位置找不到」。
+                 * 这排胶囊会随状态增减（收起时只剩少数几颗、展开后一长排），按钮宽度也跟着换文案变，
+                 * 光靠描边灰底永远要靠「读字」才认得出。绿色是这一排里唯一的彩色，位置一变也能一眼扫到。
+                 */
+                borderColor: "#16a34a",
+                // 可操作（收起 / 简洁版）= 实心绿；完整版 = 绿描边 + 绿字，仍显眼但不抢戏。
+                background: tableDisplayMode === "full" ? "rgba(22,163,74,0.12)" : "#16a34a",
+                color: tableDisplayMode === "full" ? "#16a34a" : "#ffffff",
+                fontWeight: 600,
             }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}

@@ -427,6 +427,36 @@ async function resolveBridgeOrigin(origin: string, token: string) {
     return ok ? LOCAL_BRIDGE_ORIGIN : origin;
 }
 
+/** 令牌拼进 query（GET 用「简单请求」才不触发 preflight，见 `bridgeFetch`）。 */
+function appendQueryToken(raw: string, token: string) {
+    if (!token) return raw;
+    return `${raw}${raw.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+}
+
+/**
+ * 预热到桥的连接。
+ *
+ * 公网 Tailscale Funnel 的 TLS 握手实测 ~1.9s（与本机代理无关、直连也一样），而不像普通站点那样几百毫秒。
+ * 热连接一次往返只要 ~0.5s —— 所以真正的「慢」是每次新建连接的那两秒。
+ * 画布页一打开就先握一次手（无令牌的 `/health`），等用户点开 MochiAni 节点时连接已经是热的。
+ */
+const warmedBridgeOrigins = new Set<string>();
+export function prewarmMochianiBridge(base?: string) {
+    try {
+        const { origin } = parseBridgeAddress(base || readBridgeBase());
+        if (!origin || warmedBridgeOrigins.has(origin)) return;
+        warmedBridgeOrigins.add(origin);
+        void fetch(`${origin}/health`, { mode: "cors", cache: "no-store" }).catch(() => undefined);
+    } catch {
+        // 地址解析不出来就算了，等节点自己报错
+    }
+}
+
+/** `/api/bootstrap` 的子块是 `unknown`，统一在这里收窄（直接 as 会被 `models?: ModelOption[]` 挡住）。 */
+function asBridgeBody(value: unknown): BridgeBody | null {
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as BridgeBody) : null;
+}
+
 async function bridgeFetch(base: string, path: string, init?: RequestInit): Promise<BridgeBody> {
     const { origin, token } = parseBridgeAddress(base);
     const target = await resolveBridgeOrigin(origin, token);
@@ -441,16 +471,29 @@ async function bridgeFetch(base: string, path: string, init?: RequestInit): Prom
     };
     const CONNECT = "__mochianiBridgeConnect__";
     const BODY = "__mochianiBridgeBody__";
+    /**
+     * 🔴 GET / HEAD 走「简单请求」：不设 Content-Type、令牌放 query。
+     *
+     * 只要带了自定义头（`x-mochiani-token`）或 `Content-Type: application/json`，浏览器就必须先发一次
+     * CORS preflight（OPTIONS）。公网每条新连接 TLS 握手 ~1.9s、热连接一次往返 ~0.5s，
+     * 于是每个 GET 都白搭一次往返 —— 首屏连打 4 个接口就多出 2 秒。令牌放 query 后 preflight 直接消失，
+     * 桥本来就支持 `?token=`（`readRequestToken`）。带 body 的 POST 仍然用头 + JSON（反正躲不掉 preflight）。
+     */
+    const method = (init?.method || "GET").toUpperCase();
+    const bodyless = method === "GET" || method === "HEAD";
+    const requestUrl = bodyless && token ? appendQueryToken(`${target}${path}`, token) : `${target}${path}`;
     const attempt = async () => {
         let response: Response;
         try {
-            response = await fetch(`${target}${path}`, {
+            response = await fetch(requestUrl, {
                 ...init,
-                headers: {
-                    "Content-Type": "application/json",
-                    ...(token ? { "x-mochiani-token": token } : {}),
-                    ...(init?.headers || {}),
-                },
+                headers: bodyless
+                    ? { ...(init?.headers || {}) }
+                    : {
+                          "Content-Type": "application/json",
+                          ...(token ? { "x-mochiani-token": token } : {}),
+                          ...(init?.headers || {}),
+                      },
             });
         } catch {
             throw new Error(CONNECT);
@@ -1076,9 +1119,9 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const checkHealth = useCallback(async () => {
+    const checkHealth = useCallback(async (prefetched?: BridgeBody | null) => {
         try {
-            const data = await bridgeFetch(bridgeBase, "/health");
+            const data = prefetched || (await bridgeFetch(bridgeBase, "/health"));
             const needsToken = Boolean(data.authRequired) && !parseBridgeAddress(bridgeBase).token;
             if (needsToken) {
                 setHealthOk(false);
@@ -1095,17 +1138,18 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
         }
     }, [bridgeBase]);
 
-    const refreshContext = useCallback(async () => {
+    const refreshContext = useCallback(async (prefetched?: BridgeBody | null, prefetchedAccount?: BridgeBody | null) => {
         setLoadingContext(true);
         try {
-            const data = await bridgeFetch(bridgeBase, "/api/context");
+            const data = prefetched || (await bridgeFetch(bridgeBase, "/api/context"));
             if (data.ok && data.target) {
                 targetPageRef.current = String(data.target.pageId || "");
                 targetKindRef.current = data.target.kind === "carton" ? "carton" : "canvas";
                 setTarget(data.target);
                 setWork(data.work || null);
                 setContextError("");
-                const acc = await bridgeFetch(bridgeBase, "/api/account").catch(() => null);
+                // 聚合接口已经把账户一起带回来了，别再单独打一次（公网每个往返 ~0.5s）。
+                const acc = prefetchedAccount !== undefined ? prefetchedAccount : await bridgeFetch(bridgeBase, "/api/account").catch(() => null);
                 setPoints(acc?.ok ? acc.points || null : null);
                 setAccountUser(acc?.ok ? acc.user || "" : "");
             } else {
@@ -1301,12 +1345,15 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
     );
 
     const loadModels = useCallback(
-        async (preferred?: { modelKey?: string; channelId?: string; params?: Record<string, string>; videoCategory?: number | null }) => {
+        async (
+            preferred?: { modelKey?: string; channelId?: string; params?: Record<string, string>; videoCategory?: number | null },
+            prefetched?: BridgeBody | null,
+        ) => {
             setModelsLoading(true);
             try {
                 // 带上锁定过的 pageId：桥不传就会自己挑活动页，双开页面时容易串到另一个页面。
                 const pinnedPage = targetPageRef.current;
-                const data = await bridgeFetch(bridgeBase, `/api/models${pinnedPage ? `?pageId=${encodeURIComponent(pinnedPage)}` : ""}`);
+                const data = prefetched || (await bridgeFetch(bridgeBase, `/api/models${pinnedPage ? `?pageId=${encodeURIComponent(pinnedPage)}` : ""}`));
                 if (!data.ok) {
                     setModels([]);
                     setModelsError(data.error || "读不到模型目录");
@@ -1525,11 +1572,31 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
             return;
         }
         void (async () => {
-            const healthy = await checkHealth();
+            /**
+             * 首屏一把拿全：`/api/bootstrap` 一次往返带回 context + account + models。
+             *
+             * 以前是 health → context → account → models → 任务 串着打，公网每个往返 ~0.5s，
+             * 冷连接 TLS 握手还要 ~1.9s —— 「点开节点」先转四五秒。现在只剩一个往返，
+             * 任务那发并行打（互不阻塞），桥如果还是老版本没有这个接口就自动退回串行链。
+             */
+            const savedRun = node.metadata?.mochianiRun;
+            const savedJobId = typeof savedRun?.id === "string" ? savedRun.id : "";
+            const query = new URLSearchParams();
+            if (targetPageRef.current) query.set("pageId", targetPageRef.current);
+            if (savedJobId) query.set("jobId", savedJobId);
+            void restoreSavedRun();
+            const boot = await bridgeFetch(bridgeBase, `/api/bootstrap${query.toString() ? `?${query}` : ""}`).catch(() => null);
+            if (!boot?.context) {
+                const healthy = await checkHealth();
+                if (!healthy) return;
+                await refreshContext();
+                await loadModels(node.metadata?.mochianiConfig);
+                return;
+            }
+            const healthy = await checkHealth(asBridgeBody(boot.health));
             if (!healthy) return;
-            await refreshContext();
-            await loadModels(node.metadata?.mochianiConfig);
-            await restoreSavedRun();
+            await refreshContext(asBridgeBody(boot.context), asBridgeBody(boot.account));
+            await loadModels(node.metadata?.mochianiConfig, asBridgeBody(boot.models));
         })();
         // 只在节点挂载时跑一次；bridgeBase 变了走下面的重连按钮
         // eslint-disable-next-line react-hooks/exhaustive-deps

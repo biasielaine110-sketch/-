@@ -55,6 +55,8 @@ const MCP_URL = process.env.MOCHIANI_MCP_URL || "http://127.0.0.1:17321";
 const NODE_EXE = process.env.MOCHIANI_NODE_EXE || process.execPath;
 
 const POLL_MS = Number(process.env.MOCHIANI_POLL_MS || 15000);
+/** 桥版本号：`/health` 与 `/api/bootstrap` 都读它，别再各写一遍字面量。 */
+const BRIDGE_VERSION = "1.6.14";
 const JOB_TIMEOUT_MS = Number(process.env.MOCHIANI_JOB_TIMEOUT_MS || 60 * 60 * 1000);
 const PLAN_TTL_MS = 30 * 60 * 1000;
 
@@ -3293,6 +3295,42 @@ function readRequestToken(req, url) {
     return String(url.searchParams.get("token") || "").trim();
 }
 
+/**
+ * 读当前页面上下文，返回 `{status, body}` 而不是直接写响应 —— `/api/context` 与
+ * `/api/bootstrap` 共用（聚合接口里它还要决定后续 account/models 用哪个 pageId）。
+ */
+async function buildContextResult(pageIdRaw) {
+    try {
+        const ctx = await readTargetContext(pageIdRaw || "");
+        const body = { ok: true, kind: ctx.kind, pages: ctx.pages, target: describePage(ctx.page) };
+        if (ctx.kind === "canvas") {
+            const read = await canvasRead(ctx.pageId, ctx.origin);
+            body.work = { workId: read?.workId || "", nodeCount: read?.totalNodes ?? 0, revision: read?.revision || "" };
+        } else {
+            const summary = await callTool("mochiani_get_work_summary", { pageId: ctx.pageId, origin: ctx.origin });
+            const identity = readWorkIdentity(summary);
+            body.work = {
+                projectId: identity.projectId,
+                projectName: identity.projectName,
+                workId: identity.workId,
+                workName: identity.workName,
+            };
+        }
+        return { status: 200, body };
+    } catch (error) {
+        let pages = [];
+        try {
+            pages = (await listPages()).map(describePage);
+        } catch {
+            pages = [];
+        }
+        return {
+            status: 409,
+            body: { ok: false, code: error.code || "CONTEXT_FAILED", error: error.message, detail: error.payload ?? null, pages },
+        };
+    }
+}
+
 async function handle(req, res) {
     // 让 send() 知道能不能 gzip（见 send() 里那段：/api/models 227 KB 走公网会拖到 20 秒以上）。
     res.mochianiAcceptsGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""));
@@ -3322,7 +3360,7 @@ async function handle(req, res) {
         send(res, 200, {
             ok: true,
             service: "mochiani-canvas-bridge",
-            version: "1.6.13",
+            version: BRIDGE_VERSION,
             mcp: { ...mcpState, root: MCP_ROOT, url: MCP_URL },
             pollMs: POLL_MS,
             jobs: jobs.size,
@@ -3343,32 +3381,52 @@ async function handle(req, res) {
     }
 
     if (req.method === "GET" && pathname === "/api/context") {
-        try {
-            const ctx = await readTargetContext(url.searchParams.get("pageId") || "");
-            const body = { ok: true, kind: ctx.kind, pages: ctx.pages, target: describePage(ctx.page) };
-            if (ctx.kind === "canvas") {
-                const read = await canvasRead(ctx.pageId, ctx.origin);
-                body.work = { workId: read?.workId || "", nodeCount: read?.totalNodes ?? 0, revision: read?.revision || "" };
-            } else {
-                const summary = await callTool("mochiani_get_work_summary", { pageId: ctx.pageId, origin: ctx.origin });
-                const identity = readWorkIdentity(summary);
-                body.work = {
-                    projectId: identity.projectId,
-                    projectName: identity.projectName,
-                    workId: identity.workId,
-                    workName: identity.workName,
-                };
-            }
-            send(res, 200, body);
-        } catch (error) {
-            let pages = [];
-            try {
-                pages = (await listPages()).map(describePage);
-            } catch {
-                pages = [];
-            }
-            send(res, 409, { ok: false, code: error.code || "CONTEXT_FAILED", error: error.message, detail: error.payload ?? null, pages });
-        }
+        const result = await buildContextResult(url.searchParams.get("pageId") || "");
+        send(res, result.status, result.body);
+        return;
+    }
+
+    /**
+     * 一次把「首屏要的东西」全拿回来（context + account + models，可选 job）。
+     *
+     * 起因：节点一挂载要打 4 个接口（health → context → account → models → jobs），
+     * 公网 Tailscale Funnel 每个冷连接 TLS 握手 ~1.9s、热连接每次往返 ~0.5s，
+     * 串起来就是四五秒的「点开节点先转圈」。合并成 1 次往返后只剩一个 RTT，
+     * 内部仍按依赖顺序走：先定页面（context），再并行取 account / models / job。
+     */
+    if (req.method === "GET" && pathname === "/api/bootstrap") {
+        const startedAt = Date.now();
+        const context = await buildContextResult(url.searchParams.get("pageId") || "");
+        const pageId = context.body?.target?.pageId || "";
+        const nodeId = url.searchParams.get("nodeId") || "";
+        const jobId = url.searchParams.get("jobId") || "";
+        const settle = (promise, code) => promise
+            .then((body) => body)
+            .catch((error) => ({ ok: false, code: error?.code || code, error: error?.message || String(error) }));
+        const [account, models, job] = await Promise.all([
+            settle(handleAccount({ pageId }), "ACCOUNT_FAILED"),
+            settle(handleModels({ pageId, nodeId }), "MODELS_FAILED"),
+            jobId
+                ? Promise.resolve(jobs.get(jobId) ? { ok: true, job: publicJob(jobs.get(jobId)) } : { ok: false, code: "NO_JOB", error: "没有这个任务" })
+                : Promise.resolve(null),
+        ]);
+        send(res, 200, {
+            ok: true,
+            health: {
+                ok: true,
+                service: "mochiani-canvas-bridge",
+                version: BRIDGE_VERSION,
+                mcp: { ...mcpState, root: MCP_ROOT, url: MCP_URL },
+                pollMs: POLL_MS,
+                jobs: jobs.size,
+                authRequired: Boolean(TOKEN),
+            },
+            context,
+            account,
+            models,
+            ...(job ? { job } : {}),
+            ms: Date.now() - startedAt,
+        });
         return;
     }
 
