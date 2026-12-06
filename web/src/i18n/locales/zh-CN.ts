@@ -1380,7 +1380,7 @@ export default {
             organizeVideoPrompts15sHint: "一键请助手把内容整理成每段约15秒的视频提示词",
             confirmGenerateVideo: "确认并生视频",
             confirmGenerateVideoHint: "一键确认方案并开始生视频",
-            confirmGenerateVideoMessage: "将视频提示词写入视频节点内。",
+            confirmGenerateVideoMessage: "确认，并铺出视频节点及填入相关视频提示词内容。",
             createVideoMerge: "创建视频合并",
             createVideoMergeHint: "创建视频合并节点，并把相关镜头视频接入时间线",
             createVideoMergeMessage: "创建视频合并节点，并将这几个镜头输入到该视频合并节点内。",
