@@ -346,17 +346,30 @@ function buildAbShotSoundscape(shots: Array<{ row?: StoryScriptRow; videoPrompt:
     return "环境音与人声、必要音效；无额外配乐。";
 }
 
-/** 资产锁定短句：只声明「这是谁的参考图 + 锁什么」，不复制原图提示词（避免二次描述）。 */
+/**
+ * 资产锁定短句：只声明「这是谁的参考图 + 锁什么」，不复制原图提示词（避免二次描述）。
+ *
+ * 人物用**资产名**起头（「小黄人物参考」），不要写「设计师」这种身份前缀 ——
+ * 用户 2026-12-06：「不要带着这个设计师这三个字」。场景 / 站位 / 道具不带名字，
+ * 因为 `<Subject N>（名字）＝` 里已经有名字了，再写一遍是重复。
+ */
 function defaultAbShotAssetDescription(
-    _name: string,
+    name: string,
     kind: AbShotSubjectLine["kind"],
     role: ScriptAssetRole | null,
 ): string {
-    if (kind === "character") return "设计师人物参考，锁定面容、发型、服装、体型。";
-    if (kind === "scene") return "设计师场景参考，锁定场景布局、空间结构、光影氛围。";
-    if (role === "blocking") return "设计师站位参考，锁定机位、构图与人物相对位置。";
-    if (role === "prop") return "设计师道具参考，锁定外形、材质与配色。";
-    return "设计师参考图，锁定主体外形与配色。";
+    if (kind === "character") {
+        const label = name.trim();
+        if (!label) return "人物参考，锁定面容、发型、服装、体型。";
+        // 名字本身已带「人物 / 角色」（如「李曼人物」）→ 不再叠一层，否则「李曼人物人物参考」。
+        return /(人物|角色)$/.test(label)
+            ? `${label}参考，锁定面容、发型、服装、体型。`
+            : `${label}人物参考，锁定面容、发型、服装、体型。`;
+    }
+    if (kind === "scene") return "场景参考，锁定场景布局、空间结构、光影氛围。";
+    if (role === "blocking") return "站位参考，锁定机位、构图与人物相对位置。";
+    if (role === "prop") return "道具参考，锁定外形、材质与配色。";
+    return "参考图，锁定主体外形与配色。";
 }
 
 /** 方案04 八段标签块 → 连贯散文（去掉 `- **标签：**`）。 */
