@@ -610,8 +610,8 @@ export function CanvasScriptNodeContent({
      * 表格右上角那颗「资产精简 / 资产全量」按钮改的就是它；生成分镜表、铺链路、单镜铺视频三处都读同一个键。
      */
     const assetMountMode = resolveScriptAssetMountMode(node.metadata?.scriptAssetMountMode);
-    /** 铺视频链路前是否按方案04排版写入（缺省开；显式 `false` 才关）。 */
-    const scheme04FormatPrompt = node.metadata?.scriptScheme04FormatPrompt !== false;
+    /** 铺视频链路前是否按方案04排版写入（**缺省关**，2026-12-07 用户要求默认关闭；显式 `true` 才开）。 */
+    const scheme04FormatPrompt = node.metadata?.scriptScheme04FormatPrompt === true;
     /** 铺视频链路是否按 AB 镜六段式写入（**缺省开**，用户 2026-12-06 要求默认 AB 镜；显式 `false` 才关，开时优先于方案04）。 */
     const abShotFormatPrompt = node.metadata?.scriptAbShotFormatPrompt !== false;
     /** 铺视频链路是否写入人物站位描述（缺省开；显式 `false` 才关）。 */

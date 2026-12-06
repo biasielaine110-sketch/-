@@ -12985,8 +12985,8 @@ function AtelierCanvasPage() {
              * `strict`（缺省）= 只挂这一镜文字里真的写到的 + 每类限量；`auto` = 老口径（信息不足时全连）。
              */
             const assetMountStrict = resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict";
-            /** 勾选「转格式04提示词」：直接按方案04排版写入（缺省开；显式 `false` 才关）。 */
-            const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt !== false;
+            /** 勾选「转格式04提示词」：直接按方案04排版写入（**缺省关**，2026-12-07 用户要求默认关闭；显式 `true` 才开）。 */
+            const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt === true;
             /** 勾选「AB镜格式」：按六段式写入（**缺省开**，用户 2026-12-06 要求默认 AB 镜；显式 `false` 才关，优先于方案04）。 */
             const abShotFormatPrompt = source.metadata?.scriptAbShotFormatPrompt !== false;
             /** 勾选「人物站位」：提示词写入人物站位描述（缺省开；显式 `false` 才关）。 */
