@@ -1387,6 +1387,36 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
 
     useEffect(() => () => stopPolling(), [stopPolling]);
 
+    /**
+     * 断线自愈：健康检查原来**只在挂载时跑一次**，桥没起（或刚重启）时节点就一直红着，
+     * 必须手动点「重新读取」——用户看到的就是「改完之后完全连不上了」。
+     * 这里只做「失败后 5s → 10s → 20s → 30s 退避补一次，成功即停」，
+     * 成功那一下顺手把页面上下文 / 模型目录补上，不用再点按钮。
+     */
+    useEffect(() => {
+        if (healthOk) return;
+        let cancelled = false;
+        let timer = 0;
+        let delay = 5000;
+        const attempt = async () => {
+            if (cancelled) return;
+            const healthy = await checkHealth();
+            if (cancelled) return;
+            if (healthy) {
+                await refreshContext();
+                await loadModels(node.metadata?.mochianiConfig);
+                return;
+            }
+            delay = Math.min(delay * 2, 30_000);
+            timer = window.setTimeout(() => void attempt(), delay);
+        };
+        timer = window.setTimeout(() => void attempt(), 5000);
+        return () => {
+            cancelled = true;
+            if (timer) window.clearTimeout(timer);
+        };
+    }, [healthOk, checkHealth, refreshContext, loadModels, node.metadata?.mochianiConfig]);
+
     const activeJobId = job?.id || "";
     const jobStage = job?.stage || "";
     const shouldPoll = Boolean(activeJobId) && ["planning", "submitting", "generating"].includes(jobStage);
