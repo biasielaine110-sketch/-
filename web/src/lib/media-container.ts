@@ -488,6 +488,26 @@ export function isBrowserPlayableVideo(info: VideoContainerInfo): boolean {
 }
 
 /**
+ * 「只是编码解不开，字节本身是好的」—— 这种**不该拒收**，该收下再转码。
+ *
+ * 🔴 与传输问题严格区分（`isRetryableVideoProblem` 那边管传输）：
+ *  - 真（编码问题）：视频编码是 HEVC / ProRes / MPEG-4 Part2 / MJPEG / Dolby Vision，
+ *    或音轨是 AC-3 / DTS / ALAC —— 字节完整，转成 H.264 + AAC 就能用。
+ *  - 假（传输问题）：0 字节 / HTML 错误页 / JSON 报错体 / 截断 / 缺 moov / 未知容器 ——
+ *    这种情况下字节本身就是废的，收进来只会得到一个「看着有、播不了」的假节点。
+ */
+export function isCodecUnplayableVideo(info: VideoContainerInfo): boolean {
+    if (info.kind !== "mp4" && info.kind !== "webm") return false;
+    if (info.kind === "mp4" && (!info.hasMoov || info.truncated)) return false;
+    if (videoCodecProblem(info.codec)) return true;
+    if (info.kind === "mp4" && info.codec === "h264" && typeof info.h264Profile === "number" && !PLAYABLE_H264_PROFILES.has(info.h264Profile)) {
+        // 10bit / 4:2:2 这类 H.264 变体：Chrome 同样解不开，但字节是完整的 → 可以转码救回来。
+        return true;
+    }
+    return Boolean(audioCodecProblem(info.audioCodec));
+}
+
+/**
  * 「再取一次成片」有没有意义。
  *
  * 只有**传输层**问题值得重取：截断 / 缺 moov / HTML 错误页 / JSON 报错体 / 0 字节。

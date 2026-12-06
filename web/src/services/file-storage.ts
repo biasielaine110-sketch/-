@@ -2,14 +2,30 @@ import localforage from "localforage";
 import { nanoid } from "nanoid";
 
 import { forceProxyMediaUrl, proxyMediaUrl } from "@/lib/api-proxy";
-import { describeVideoContainer, readVideoContainer, videoMimeForContainer, type VideoContainerInfo } from "@/lib/media-container";
+import { describeVideoContainer, isCodecUnplayableVideo, readVideoContainer, videoMimeForContainer, type VideoContainerInfo } from "@/lib/media-container";
 import { fetchMediaBlobByRange } from "@/lib/media-range-fetch";
 import { decodeDurableBlob, deleteOpfsBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
 import { deleteDurableMediaBlob, getDurableMediaBlob, listDurableMediaKeys, putDurableMediaBlob, registerLegacyMediaStore } from "@/services/durable-idb";
 import { createTrackedObjectURL, isDeadBlobUrl, revokeTrackedObjectURL } from "@/lib/object-url";
 import { deleteLocalMediaBlob, isLocalMediaLibraryReady, readLocalMediaBlob, writeLocalMediaBlob } from "@/services/local-media-library";
 
-export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
+export type UploadedFile = {
+    url: string;
+    storageKey: string;
+    bytes: number;
+    mimeType: string;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+    /**
+     * 字节存下了、但浏览器播不了（HEVC / ProRes / MPEG-4 Part2…）。
+     *
+     * 🔴 这是「保留素材」而不是「拒绝导入」：以前这里直接 `throw`，节点建不出来，
+     *    用户拖着一条自己拍的 iPhone 视频进来，结果是「什么都没发生」，素材和文件名一起没了。
+     *    现在返回这个标记，由节点 UI 挂「转码成 H.264」入口（2026-12-06 用户选择）。
+     */
+    transcodeNeeded?: { codec: string; reason: string; bytes: number };
+};
 
 /** 仅作旧数据回读；新写入走独立库 infinite-canvas-media-v2。 */
 const store = localforage.createInstance({
@@ -121,10 +137,26 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file"): Pr
      * 现在：容器不是浏览器能开的 → 当场抛错说明白；是 WebM 就按 WebM 存，别再冒充 MP4。
      */
     let videoContainer: VideoContainerInfo | null = null;
+    let transcodeNeeded: { codec: string; reason: string; bytes: number } | undefined;
     if (prefix === "video") {
         videoContainer = await readVideoContainer(raw);
         const problem = describeVideoContainer(videoContainer);
-        if (problem) throw new Error(`视频保存失败：${problem}`);
+        if (problem) {
+            /**
+             * 🔴 两类问题分开处理（2026-12-06 用户反馈「HEVC 视频拖进来直接失败」）：
+             *
+             *  - **编码问题**（HEVC / ProRes / MPEG-4 Part2 / MJPEG / Dolby Vision）：字节是好的，
+             *    只是 Chrome 解不开。**照常入库**，标记 `transcodeNeeded`，让节点给一个转码入口 ——
+             *    直接拒收等于把用户亲手拍的素材当场丢掉，连文件名都不留。
+             *  - **传输问题**（0 字节 / HTML 错误页 / JSON 报错 / 截断 / 缺 moov）：存进去就是个
+             *    假 mp4（画布看着好了、点播放才炸），仍然拒绝，并给可操作的说明。
+             */
+            if (isCodecUnplayableVideo(videoContainer)) {
+                transcodeNeeded = { codec: videoContainer.codec, reason: problem, bytes: raw.size };
+            } else {
+                throw new Error(`视频保存失败：${problem}`);
+            }
+        }
     }
     // ComfyUI /view often lands as application/octet-stream; without a video/* type, Chrome
     // may refuse to decode the blob URL even when the bytes are a valid mp4.
@@ -151,7 +183,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file"): Pr
         isVideo ? readVideoMeta(url) : isAudio ? readAudioMeta(url) : Promise.resolve({}),
         persistMediaBlob(storageKey, blob, { deferLocalMirror: isVideo && blob.size > 1_500_000 }),
     ]);
-    return { url, storageKey, bytes: blob.size, mimeType: blob.type || desiredType, ...meta };
+    return { url, storageKey, bytes: blob.size, mimeType: blob.type || desiredType, ...meta, ...(transcodeNeeded ? { transcodeNeeded } : {}) };
 }
 
 export async function resolveMediaUrl(storageKey?: string, fallback = "") {

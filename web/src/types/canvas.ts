@@ -301,6 +301,26 @@ export type CanvasNodeMetadata = {
     mediaRestoring?: boolean;
     status?: CanvasNodeStatus;
     errorDetails?: string;
+    /**
+     * 「这条视频浏览器解不开，但字节已经存进库里了」—— HEVC / ProRes / MPEG-4 Part2 这类。
+     *
+     * 🔴 为什么不是直接拒绝入库：以前 `uploadMediaFile()` 一遇到不可播编码就抛错，节点根本建不出来，
+     *    用户拖着一条辛苦拍/导的素材扔进画布，得到的是「什么都没发生」—— 素材当场就丢了，
+     *    连文件名都没留下。现在照常存字节、照常建节点，只在这里记一笔「待转码」，
+     *    节点上给一个转码入口（2026-12-06 用户选择「保留节点 + 手动转码按钮」）。
+     *
+     * 有值 = 需要转码；转码成功后由转码流程整段清空。
+     */
+    transcodeNeeded?: {
+        /** 实际认出来的编码（`hevc` / `prores` / `mpeg4` / `mjpeg` / `dolby-vision`）。 */
+        codec: string;
+        /** 给用户看的一句「为什么播不了」。 */
+        reason: string;
+        /** 原始文件名（导出转码产物、回填标题都用它）。 */
+        fileName?: string;
+        /** 原始字节大小，转码前后对比用。 */
+        bytes?: number;
+    };
     fontSize?: number;
     generationMode?: CanvasGenerationMode;
     generationType?: CanvasImageGenerationType;

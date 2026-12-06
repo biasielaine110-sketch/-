@@ -55,7 +55,20 @@ export function canvasNodeImageFromUpload(id: string, image: UploadedImage, extr
 }
 
 export function videoMetadata(video: UploadedFile): CanvasNodeMetadata {
-    return { content: video.url, storageKey: video.storageKey, status: "success", naturalWidth: video.width, naturalHeight: video.height, bytes: video.bytes, mimeType: video.mimeType || "video/mp4", durationMs: video.durationMs };
+    return {
+        content: video.url,
+        storageKey: video.storageKey,
+        status: "success",
+        naturalWidth: video.width,
+        naturalHeight: video.height,
+        bytes: video.bytes,
+        mimeType: video.mimeType || "video/mp4",
+        durationMs: video.durationMs,
+        // 字节收下了但浏览器解不开（HEVC / ProRes…）：节点照建，UI 上给「转码成 H.264」入口。
+        ...(video.transcodeNeeded
+            ? { transcodeNeeded: { codec: video.transcodeNeeded.codec, reason: video.transcodeNeeded.reason, bytes: video.transcodeNeeded.bytes } }
+            : {}),
+    };
 }
 
 export function audioMetadata(audio: UploadedFile): CanvasNodeMetadata {
