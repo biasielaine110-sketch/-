@@ -190,6 +190,27 @@ async function callTool(name, args, options = {}) {
     }
 }
 
+/**
+ * 拿**未经解析的原始 content 块**（text + image + …）。
+ *
+ * 为什么要单独开这个：`invoke()` 只把 text 块拼成字符串、再试 JSON，**image 块直接丢**。
+ * 而 MochiAni 的 `get_asset_images` / `get_storyboard_images` 正是「直接返回给视觉模型看」的
+ * —— 图就以 `{type:"image", mimeType, data(base64)}` 块回来。要走 `/api/asset-image` 把图落到
+ * 我们画布，必须保留这些块。
+ */
+async function callToolContent(name, args, options = {}) {
+    const instance = await ensureClient();
+    const res = await instance.callTool({ name, arguments: args || {} });
+    mcpState.toolCalls += 1;
+    mcpState.lastCheckAt = Date.now();
+    if (res?.isError) {
+        const text = contentText(res);
+        const parsed = tryJson(text);
+        throw new BridgeError(parsed?.message || text || `${name} 调用失败`, parsed?.code || "MCP_TOOL_ERROR", parsed ?? { raw: text });
+    }
+    return res;
+}
+
 // ------------------------------------------------------------- value probing
 
 function walk(root, visit, limit = 20000) {
@@ -1618,9 +1639,207 @@ function collectCartonAssets(root) {
     return out;
 }
 
+/**
+ * 列出 MochiAni **无限画布**上可以拉回我们画布的节点。
+ *
+ * 节点媒体的真实形状是 `node.media = { url, previewUrl, type, name }`（见 `firstMediaUrl`），
+ * 只收能得到地址的节点 —— 空壳节点（纯文本/分组）不列，免得用户勾了一堆没反应。
+ *
+ * `scope` 恒为 `canvas`：这是前端 `ImportScope` 的口径（按「来源」分，不按「图/视频」分），
+ * `kind` 才是 image / video。两者以前混用，前端按 scope 过滤会一条都筛不出来。
+ */
+async function listCanvasAssets(ctx) {
+    const read = await canvasRead(ctx.pageId, ctx.origin);
+    const nodes = Array.isArray(read?.nodes) ? read.nodes : [];
+    const items = [];
+    for (const node of nodes) {
+        const url = firstMediaUrl(node);
+        if (!url) continue;
+        const kindOfNode = String(node?.kind || node?.type || "").toLowerCase();
+        /**
+         * 判图还是视频：`media.type` 是 MochiAni 自己标的（`image` / `video` / `audio`），
+         * 比看扩展名准 —— 临时 CDN 地址常是 `.webp` 却装着视频缩略图。
+         */
+        const mediaType = String(node?.media?.type || "").toLowerCase();
+        // 音频不是这次要回传的东西（视频节点才能用），跳过免得混进图里
+        if (mediaType === "audio") continue;
+        const kind =
+            mediaType === "video" || /video/.test(kindOfNode) || /\.(mp4|mov|webm|mkv|m4v)(\?|#|$)/i.test(url) ? "video" : "image";
+        items.push({
+            id: String(node.id || ""),
+            name:
+                String(node.title || node?.media?.name || node.name || node.label || "").trim() ||
+                (kind === "video" ? "视频节点" : "图片节点"),
+            kind,
+            scope: "canvas",
+            url,
+            width: Number(node.width) || undefined,
+            height: Number(node.height) || undefined,
+        });
+    }
+    return items;
+}
+
+/**
+ * 从画布节点对象里找第一个像媒体地址的字段。
+ *
+ * 🔴 `mochiani_canvas_read` 的真实形状是 `node.media = { url, previewUrl, type, name }`，
+ *    **不在顶层**。以前只查 `url/src/...` 这几个顶层键，于是每个节点都判成「没有媒体」，
+ *    `/api/assets` 恒回 0 条（2026-12-06 实测：画布明明 5 个节点，清单是空的）。
+ *    这里把 `media` 显式排在最前，并优先要 `url` 而不是 `previewUrl`（后者是缩略图）。
+ */
+function firstMediaUrl(node) {
+    if (!node || typeof node !== "object") return "";
+    const ok = (value) => typeof value === "string" && /^(https?:\/\/|data:)/i.test(value.trim());
+    const media = node.media;
+    if (media && typeof media === "object") {
+        for (const key of ["url", "videoUrl", "imageUrl", "previewUrl"]) {
+            if (ok(media[key])) return media[key].trim();
+        }
+    }
+    const keys = ["url", "src", "mediaUrl", "imageUrl", "videoUrl", "content"];
+    for (const key of keys) {
+        if (ok(node[key])) return node[key].trim();
+    }
+    // 缩略图只在「实在没有原图」时兜底，免得把 200px 的预览当资产搬回去
+    if (ok(node.thumbnail) && !node.thumbnailDeleted) return node.thumbnail.trim();
+    for (const nested of [node.metadata, node.data]) {
+        if (nested && typeof nested === "object") {
+            const inner = firstMediaUrl(nested);
+            if (inner) return inner;
+        }
+    }
+    return "";
+}
+
+/**
+ * 列出 MochiAni **漫剧编辑器**里可以拉回的素材图 / 分镜图 / 分镜视频。
+ *
+ * 素材图：`get_asset_matching_context` 里的素材对象（有 id+name），再逐一
+ * `get_asset_images` 拿真实图地址 —— 但那工具一次最多 6 张，所以这里**只列素材清单**，
+ * 真实字节由前端按需点「取回」时再走 `/api/asset-image` + `get_asset_images` 拿。
+ *
+ * 分镜图 / 分镜视频：`get_work_summary` 的 `storyboards` 里带 shot 清单；取回时
+ * 图走 `get_storyboard_images`（image 块），视频走 `get_shot_media_versions`（URL）。
+ *
+ * ⚠️ 这一发要页面在前台（`active:true`），后台会 EDITOR_TIMEOUT，属于预期。
+ */
+async function listCartonAssets(ctx) {
+    const items = [];
+    const seen = new Set();
+    const push = (item) => {
+        if (!item?.id || !item?.name) return;
+        const key = `${item.scope}:${item.id}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        items.push(item);
+    };
+
+    // ① 素材库（角色 / 场景 / 道具）
+    const context = await callTool("mochiani_get_asset_matching_context", { pageId: ctx.pageId, origin: ctx.origin }).catch(() => null);
+    for (const asset of collectCartonAssets(context)) {
+        push({
+            id: asset.id,
+            name: asset.name,
+            kind: asset.kind || "character",
+            scope: asset.kind || "character",
+            url: "", // 素材图地址要在取回时按 assetId 现读（`get_asset_images` 一次最多 6 张）
+            needsFetch: true,
+            assetType: asset.kind || "character",
+        });
+    }
+
+    // ② 分镜（分镜图 / 分镜视频各算一条，名字带镜号便于认）
+    try {
+        const summary = await callTool("mochiani_get_work_summary", { pageId: ctx.pageId, origin: ctx.origin });
+        for (const shot of collectStoryboardShots(summary)) {
+            const label = shot.title || shot.label || "";
+            const no = shot.no ? `镜 ${shot.no}` : "";
+            const baseName = [no, label].filter(Boolean).join(" · ") || shot.id;
+            if (shot.hasImage) {
+                push({ id: shot.id, name: `${baseName}（分镜图）`, kind: "image", scope: "shot-image", url: "", needsFetch: true, frame: "first" });
+            }
+            if (shot.videoUrl) {
+                push({ id: shot.id, name: `${baseName}（分镜视频）`, kind: "video", scope: "shot-video", url: shot.videoUrl });
+            } else if (shot.hasVideo) {
+                push({ id: shot.id, name: `${baseName}（分镜视频）`, kind: "video", scope: "shot-video", url: "", needsFetch: true });
+            }
+        }
+    } catch (error) {
+        // 分镜读不到不要连累素材清单一起空 —— 用户至少还能取素材图。
+        console.warn("[bridge] 读分镜清单失败：", error?.message || error);
+    }
+
+    return items;
+}
+
+/**
+ * 从 `get_work_summary` 里捞出分镜列表。
+ *
+ * 只做**结构化**识别，不猜：找 `storyboards` / `shots` / `shotList` 这类数组，
+ * 每项至少要有 id 才认。字段名各家不一（`shotId` / `id`、`title` / `name` /
+ * `shotTitle`、`index` / `no` / `order`），都用候选键收。
+ */
+function collectStoryboardShots(summary) {
+    const out = [];
+    const seen = new Set();
+    const pickId = (node) => {
+        for (const key of ["shotId", "shot_id", "id", "uuid"]) {
+            const value = node?.[key];
+            if ((typeof value === "string" || typeof value === "number") && String(value).trim()) return String(value).trim();
+        }
+        return "";
+    };
+    const pickName = (node) => {
+        for (const key of ["shotTitle", "title", "name", "label", "description"]) {
+            const value = node?.[key];
+            if (typeof value === "string" && value.trim()) return value.trim().slice(0, 40);
+        }
+        return "";
+    };
+    const pickNo = (node) => {
+        for (const key of ["shotNo", "shot_no", "no", "index", "order", "seq"]) {
+            const value = node?.[key];
+            if (typeof value === "number") return String(value + 1);
+            if (typeof value === "string" && value.trim()) return value.trim();
+        }
+        return "";
+    };
+    const hasTruthy = (node, keys) => keys.some((key) => node?.[key] === true || (typeof node?.[key] === "string" && node[key].trim()) || (typeof node?.[key] === "number" && node[key] > 0));
+
+    const visit = (value, depth) => {
+        if (!value || depth > 6) return;
+        if (Array.isArray(value)) {
+            for (const entry of value) {
+                if (!entry || typeof entry !== "object") continue;
+                const id = pickId(entry);
+                // 分镜项一定带「图片/视频/时长/台词」这类编辑态字段；纯 id 数组不算
+                const looksShot = ["shotId", "shotTitle", "shotNo", "imageUrl", "videoUrl", "mediaUrl", "firstFrame", "lastFrame", "duration", "dialogue", "order"].some((key) => key in entry);
+                if (id && looksShot && !seen.has(id)) {
+                    seen.add(id);
+                    out.push({
+                        id,
+                        title: pickName(entry),
+                        no: pickNo(entry),
+                        hasImage: hasTruthy(entry, ["imageUrl", "image_url", "firstFrame", "first_frame", "frame", "storyboardImage", "hasImage", "image"]),
+                        hasVideo: hasTruthy(entry, ["videoUrl", "video_url", "mediaUrl", "media_url", "hasVideo", "video"]),
+                        videoUrl: findVideoUrl(entry),
+                    });
+                }
+                visit(entry, depth + 1);
+            }
+            return;
+        }
+        if (typeof value === "object") {
+            for (const child of Object.values(value)) visit(child, depth + 1);
+        }
+    };
+    visit(summary, 0);
+    return out;
+}
+
 /** 精确 → 去空格 → 包含（取最长的那个），都命中不了返回 null。 */
-function matchCartonAsset(name, assets) {
-    const target = String(name || "").trim();
+function matchCartonAsset(name, assets) {    const target = String(name || "").trim();
     if (!target) return null;
     const exact = assets.find((item) => item.name === target);
     if (exact) return exact;
@@ -3224,6 +3443,144 @@ async function handle(req, res) {
         pruneJobs();
         const list = [...jobs.values()].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).map(publicJob);
         send(res, 200, { ok: true, jobs: list });
+        return;
+    }
+
+    // 列出「MochiAni 那边已有、可以拉回我们画布」的媒体（只读，不生成不花钱）。
+    // 画布口径列 canvas 节点；漫剧口径列素材图 / 分镜图 / 分镜视频。
+    // 前端拿到 items 后按需逐条走 `/api/asset-media` 取字节，不在这一发里塞图片数据。
+    if (req.method === "GET" && pathname === "/api/assets") {
+        try {
+            const ctx = await readTargetContext(url.searchParams.get("pageId") || "");
+            const scope = String(url.searchParams.get("scope") || "all"); // all | canvas | character | scene | prop | shot-image | shot-video
+            const items = ctx.kind === "canvas"
+                ? await listCanvasAssets(ctx)
+                : await listCartonAssets(ctx);
+            const filtered = scope === "all" ? items : items.filter((item) => item.scope === scope || item.kind === scope);
+            send(res, 200, { ok: true, kind: ctx.kind, scope, items: filtered });
+        } catch (error) {
+            send(res, 200, { ok: false, code: error.code || "ASSETS_FAILED", error: describeCanvasError(error), detail: error.payload ?? null });
+        }
+        return;
+    }
+
+    // 取单个资产的字节（桥代下，绕开 CDN 鉴权 / 跨域）。前端拿 blob 后自己 `uploadMediaFile`。
+    //
+    // 入参二选一：
+    //   · `url=`       —— 已知媒体地址（画布节点、分镜视频已解析出的地址）
+    //   · `shotId=`    —— 只给分镜 id，桥现去 `get_shot_media_versions` 解析出视频地址再下
+    // 另带 `kind=image|video`。
+    if (req.method === "GET" && pathname === "/api/asset-media") {
+        let target = String(url.searchParams.get("url") || "").trim();
+        const shotId = String(url.searchParams.get("shotId") || "").trim();
+        const kind = String(url.searchParams.get("kind") || "image");
+        const fail = (status, message) => {
+            cors(res);
+            res.statusCode = status;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(JSON.stringify({ ok: false, error: message }));
+        };
+        // 只给了 shotId：先解析出真实视频地址
+        if (!target && shotId) {
+            try {
+                const ctx = await readTargetContext(url.searchParams.get("pageId") || "");
+                if (ctx.kind !== "carton") return fail(400, "分镜只在漫剧编辑器下有效");
+                const summary = await callTool("mochiani_get_work_summary", { pageId: ctx.pageId, origin: ctx.origin });
+                const identity = readWorkIdentity(summary);
+                if (!identity.workId) return fail(200, "读不到作品 ID，先把漫剧编辑器页面切到前台");
+                const versions = await callTool("mochiani_get_shot_media_versions", {
+                    pageId: ctx.pageId,
+                    origin: ctx.origin,
+                    projectId: identity.projectId,
+                    projectName: identity.projectName,
+                    workId: identity.workId,
+                    workName: identity.workName,
+                    shotIds: [shotId],
+                }).catch(() => null);
+                target = versions ? findVideoUrl(versions) : "";
+                if (!target) return fail(200, "这个分镜还没有可下载的视频（可能还在生成，或只出了图）");
+            } catch (error) {
+                return fail(200, `解析分镜视频失败：${describeCanvasError(error)}`);
+            }
+        }
+        if (!target) return fail(400, "缺 url 或 shotId");
+        // 内联数据（MochiAni 的 get_asset_images 可能直接回 data URL）——原样吐回字节。
+        if (target.startsWith("data:")) {
+            const decoded = decodeDataUrl(target, kind);
+            if (!decoded) return fail(400, "data URL 解不开");
+            cors(res);
+            res.statusCode = 200;
+            res.setHeader("Content-Type", decoded.mime);
+            res.setHeader("Content-Length", decoded.buffer.length);
+            res.setHeader("Cache-Control", "no-store");
+            res.end(decoded.buffer);
+            return;
+        }
+        try {
+            const upstream = await fetch(target, { redirect: "follow", signal: AbortSignal.timeout(180000) });
+            if (!upstream.ok) return fail(200, `上游返回 HTTP ${upstream.status}`);
+            const buffer = Buffer.from(await upstream.arrayBuffer());
+            if (!buffer.length) return fail(200, "上游返回 0 字节");
+            cors(res);
+            res.statusCode = 200;
+            res.setHeader("Content-Type", upstream.headers.get("content-type") || (kind === "video" ? "video/mp4" : "image/png"));
+            res.setHeader("Content-Length", buffer.length);
+            res.setHeader("Cache-Control", "no-store");
+            res.end(buffer);
+        } catch (error) {
+            return fail(200, `取资产字节失败：${error.message}`);
+        }
+        return;
+    }
+
+    // 按素材 / 分镜 ID 现取真实图片字节（carton 口径）。
+    //
+    // `get_asset_images` / `get_storyboard_images` 是「读给视觉模型看」的工具：图以
+    // `{type:"image", mimeType, data:base64}` 块回来（不是 URL）。这里把第一个 image 块
+    // 直接吐成二进制流，前端拿 blob 交给 `uploadMediaFile` 落成我们画布的节点。
+    // 入参：kind=asset|shot，id=<assetId|shotId>，frame=first|last（仅 shot 用）。
+    if (req.method === "GET" && pathname === "/api/asset-image") {
+        const fail = (status, message) => {
+            cors(res);
+            res.statusCode = status;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(JSON.stringify({ ok: false, error: message }));
+        };
+        const targetKind = String(url.searchParams.get("kind") || "asset");
+        const id = String(url.searchParams.get("id") || "").trim();
+        const frame = String(url.searchParams.get("frame") || "");
+        if (!id) return fail(400, "缺 id");
+        try {
+            const ctx = await readTargetContext(url.searchParams.get("pageId") || "");
+            if (ctx.kind === "canvas") return fail(400, "无限画布的图请走 /api/asset-media（节点自带 URL）");
+            const args = { pageId: ctx.pageId, origin: ctx.origin };
+            let name = "mochiani_get_asset_images";
+            if (targetKind === "shot") {
+                name = "mochiani_get_storyboard_images";
+                args.shotIds = [id];
+                if (frame) args.frame = frame;
+            } else {
+                args.assets = [{ assetType: String(url.searchParams.get("assetType") || "character"), assetId: id }];
+            }
+            const res2 = await callToolContent(name, args);
+            const blocks = Array.isArray(res2?.content) ? res2.content : [];
+            const image = blocks.find((block) => block?.type === "image" && block.data);
+            if (!image) {
+                const text = contentText(res2);
+                return fail(200, `没取到图片（${text.slice(0, 120) || "空回执"}）`);
+            }
+            const buffer = Buffer.from(String(image.data), "base64");
+            cors(res);
+            res.statusCode = 200;
+            res.setHeader("Content-Type", image.mimeType || "image/png");
+            res.setHeader("Content-Length", buffer.length);
+            res.setHeader("Cache-Control", "no-store");
+            res.end(buffer);
+        } catch (error) {
+            return fail(200, `取图片失败：${describeCanvasError(error)}`);
+        }
         return;
     }
 

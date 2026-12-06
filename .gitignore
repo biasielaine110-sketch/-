@@ -31,3 +31,5 @@ miora-output/
 image-api/config.local.js
 # Mochiani 桥的远程访问令牌（本机私有，绝不入库）
 tools/mochiani-bridge/*.env
+# Mochiani 桥守护的运行期状态（日志已被 *.log 覆盖；自测脚本除外）
+tools/mochiani-bridge/.guard/*.json

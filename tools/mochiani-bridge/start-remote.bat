@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal
 title Mochiani Canvas Bridge (remote / 常开)
 cd /d "%~dp0"
@@ -33,8 +34,8 @@ if not defined NODE_EXE (
 )
 
 echo [mochiani-bridge] 远程模式：监听 127.0.0.1:%MOCHIANI_BRIDGE_PORT%，所有 /api/* 都要令牌
-echo [mochiani-bridge] 别的电脑在画布节点里填这一行：
-echo     https://wb2api.tailb5bc86.ts.net:8443/?token=%MOCHIANI_BRIDGE_TOKEN%
+echo [mochiani-bridge] 别的设备在画布节点里填这一行（注意：没有 :8443，路径带 /mochiani）：
+echo     https://wb2api.tailb5bc86.ts.net/mochiani/?token=%MOCHIANI_BRIDGE_TOKEN%
 echo.
 echo [mochiani-bridge] 这个窗口要一直开着；浏览器里也要一直开着登录状态的 MochiAni 画布。
 echo.
