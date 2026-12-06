@@ -3555,6 +3555,32 @@ export type ScenoraCatalogVideoSpec = {
 };
 
 const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
+    // wan3-B（720p 高清 · 2–30 秒一口价 · 10图/5视/5音）—— 2026-12-07 按 `GET /v1/models` 实测口径登记：
+    //   ratios 只有 4 种标准画幅，目录原文「不支持 1:1、21:9 与 adaptive」。
+    //   🔴 旧代码没登记它 → 面板 `scenoraCatalogVideoSpec()` 返回 null → 画幅整组被隐藏（用户报「画幅 16:9/9:16/4:3/3:4 添加」）。
+    "wan3-b-720p": {
+        durationMin: 2,
+        durationMax: 30,
+        durationFallback: 15,
+        ratios: ["16:9", "9:16", "4:3", "3:4"],
+        resolution: "720p",
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+        submitModel: "wan3-b-720p",
+    },
+    // 只填基座名时落到 720p 分档 SKU。
+    "wan3-b": {
+        durationMin: 2,
+        durationMax: 30,
+        durationFallback: 15,
+        ratios: ["16:9", "9:16", "4:3", "3:4"],
+        resolution: "720p",
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+        submitModel: "wan3-b-720p",
+    },
     "wan3-a-720p": {
         durationMin: 2,
         durationMax: 30,
@@ -3630,12 +3656,16 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
     const isSeedance25 = /seedance[-_ ]?2\.5/.test(name);
     const isSeedance20 = !isSeedance25 && /seedance[-_ ]?2\.0/.test(name);
     const isMagi = /magi/.test(name);
+    // wan3-B 全系：目录原文「16:9 / 9:16 / 4:3 / 3:4 共 4 种标准画幅（不支持 1:1、21:9 与 adaptive）」。
+    const isWan3B = /wan3[-_ ]?b/.test(name);
     // Seedance 2.0 分档 SKU 只有 9:16（文档 R9:16）；2.5-a 系列是可 adaptive 的 R5a；其余按 R6。
-    const ratios = isSeedance20
-        ? ["9:16"]
-        : isSeedance25 && /(^|[-_ ])a($|[-_ ])/.test(name)
-          ? SCENORA_ADAPTIVE_RATIOS
-          : SCENORA_WIDE_RATIOS;
+    const ratios = isWan3B
+        ? ["16:9", "9:16", "4:3", "3:4"]
+        : isSeedance20
+          ? ["9:16"]
+          : isSeedance25 && /(^|[-_ ])a($|[-_ ])/.test(name)
+            ? SCENORA_ADAPTIVE_RATIOS
+            : SCENORA_WIDE_RATIOS;
     let durationMin = 2;
     let durationMax = 30;
     let durationFallback = 5;
@@ -3648,6 +3678,9 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
     } else if (isMagi) {
         durationMin = 4;
         durationFallback = 12;
+    } else if (isWan3B) {
+        // 2–30 秒任意整数秒，目录 default = 15。
+        durationFallback = 15;
     }
     return {
         durationMin,

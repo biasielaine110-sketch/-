@@ -80,7 +80,7 @@ import {
     scenoraCatalogResolutionValue,
     scenoraCatalogSecondOptions,
     scenoraCatalogSecondsMax,
-    scenoraCatalogVideoSpec,
+    scenoraVideoSpec,
 } from "@/services/api/video";
 import { WORK_FISHER_H3_COMFYUI_RESOLUTIONS, isSeedanceVideoHost, isWorkFisherH3ComfyuiModel, isWorkFisherVideoHost, normalizeWorkFisherH3ComfyuiRatio, normalizeWorkFisherResolution } from "@/services/api/video";
 import { JUSUANHUB_VIDEO_RESOLUTION_OPTIONS, isJusuanhubMediaBaseUrl, normalizeJusuanhubVideoQuality } from "@/services/api/jusuanhub-media";
@@ -501,7 +501,12 @@ export function sizeChoicesForFlags(flags: VideoSettingFlags, model = ""): Video
         });
     }
     if (flags.scenoraCatalog) {
-        const ratios = scenoraCatalogVideoSpec(model)?.ratios || [];
+        // 🔴 用 `scenoraVideoSpec()`（静态表命中 → 名字推导兜底，永不返回 null），
+        // 不要用 `scenoraCatalogVideoSpec()?.ratios || []` —— 后者只认静态表，
+        // 目录里新上、静态表没登记的模型（wan3-b-720p / seedance-2.5-flash-a-720p）
+        // 会拿到空数组 → 画幅整组被隐藏（2026-12-07 用户报 wan3-b-720p 没有画幅档）。
+        // 真正提交前 `createScenoraVideoTask()` 还会用 `GET /v1/models` 实时校正一次。
+        const ratios = scenoraVideoSpec(model).ratios || [];
         return ratios.map((value) => {
             const meta = APIPATH_CATALOG_SIZE_META[value] || { labelKey: "landscape", width: 1280, height: 720 };
             return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
