@@ -56,7 +56,7 @@ const NODE_EXE = process.env.MOCHIANI_NODE_EXE || process.execPath;
 
 const POLL_MS = Number(process.env.MOCHIANI_POLL_MS || 15000);
 /** 桥版本号：`/health` 与 `/api/bootstrap` 都读它，别再各写一遍字面量。 */
-const BRIDGE_VERSION = "1.6.14";
+const BRIDGE_VERSION = "1.6.15";
 const JOB_TIMEOUT_MS = Number(process.env.MOCHIANI_JOB_TIMEOUT_MS || 60 * 60 * 1000);
 const PLAN_TTL_MS = 30 * 60 * 1000;
 
@@ -3421,7 +3421,17 @@ async function handle(req, res) {
                 jobs: jobs.size,
                 authRequired: Boolean(TOKEN),
             },
-            context,
+            /**
+             * 🔴 这里必须发 `context.body`，**不能**发 `buildContextResult()` 的整个返回。
+             *
+             * 那个返回是 `{status, body}`（给 `/api/context` 的 `send(res, status, body)` 用的）。
+             * 直接塞进来就多了一层壳：前端 `refreshContext()` 读 `data.ok` 拿到的是 `undefined`，
+             * 于是每次都走 "读不到当前页面" 分支 —— 而用户点「刷新」走的是单层 `/api/context`，
+             * 又一切正常。表现就是「MochiAni 节点第一次打开报黄色错、刷新一下才读到页面」。
+             * HTTP 状态另开 `contextStatus` 字段留给排查用。
+             */
+            context: context.body,
+            contextStatus: context.status,
             account,
             models,
             ...(job ? { job } : {}),

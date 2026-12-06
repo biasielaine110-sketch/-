@@ -457,6 +457,25 @@ function asBridgeBody(value: unknown): BridgeBody | null {
     return value && typeof value === "object" && !Array.isArray(value) ? (value as BridgeBody) : null;
 }
 
+/**
+ * 页面上下文可能被包了一层 `{status, body}`。
+ *
+ * 🔴 桥 ≤1.6.14 的 `/api/bootstrap` 直接把 `buildContextResult()` 的 `{status, body}` 整个塞进来，
+ * 前端当上下文读时 `data.ok` 是 `undefined` → 每次都被判成「读不到当前页面」；
+ * 而用户点「刷新」走的是单层 `/api/context`，一切正常 —— 这就是「MochiAni 节点
+ * 第一次打开报黄色错、刷新一下才读到页面」的真因。桥 1.6.15 已改成发 `body`，
+ * 这里同时兼容旧桥：只看有没有 `ok`，别再搞版本协商。
+ */
+function unwrapContextBody(value: unknown): BridgeBody | null {
+    const outer = asBridgeBody(value);
+    if (!outer) return null;
+    if (outer.ok === undefined) {
+        const inner = asBridgeBody(outer.body);
+        if (inner) return inner;
+    }
+    return outer;
+}
+
 async function bridgeFetch(base: string, path: string, init?: RequestInit): Promise<BridgeBody> {
     const { origin, token } = parseBridgeAddress(base);
     const target = await resolveBridgeOrigin(origin, token);
@@ -1141,7 +1160,8 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
     const refreshContext = useCallback(async (prefetched?: BridgeBody | null, prefetchedAccount?: BridgeBody | null) => {
         setLoadingContext(true);
         try {
-            const data = prefetched || (await bridgeFetch(bridgeBase, "/api/context"));
+            // `prefetched` 要么来自 `/api/bootstrap`（旧桥是 `{status,body}` 两层），要么是空 —— 统一在这里剥壳。
+            const data = unwrapContextBody(prefetched) || (await bridgeFetch(bridgeBase, "/api/context"));
             if (data.ok && data.target) {
                 targetPageRef.current = String(data.target.pageId || "");
                 targetKindRef.current = data.target.kind === "carton" ? "carton" : "canvas";
@@ -1569,6 +1589,11 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
             setHealthError(cached.healthError);
             // 任务状态故意不缓存：进行中的要接着轮询、跑完的要把成片捞回来，必须重新 GET 一次（面板不闪）。
             void restoreSavedRun();
+            /**
+             * 缓存里就是「没有页面」时补问一次：快照只活一个页面生命周期，
+             * 但用户看到的那条黄色警告会原样贴回来 —— 不该让人为了消除它去点「刷新」。
+             */
+            if (!cached.target && cached.healthOk) void refreshContext();
             return;
         }
         void (async () => {
@@ -1586,16 +1611,29 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
             if (savedJobId) query.set("jobId", savedJobId);
             void restoreSavedRun();
             const boot = await bridgeFetch(bridgeBase, `/api/bootstrap${query.toString() ? `?${query}` : ""}`).catch(() => null);
+            /**
+             * 上下文没拿到就补一次（隔 1.2s）。
+             *
+             * MochiAni 那边的 MCP 刚重连（切标签页 / 桥刚起来）时，第一次 `list_open_pages` 可能还是空的，
+             * 一秒后再问就有了 —— 以前只能让用户自己去点「刷新」，看着像节点坏了。
+             */
+            const ensureContext = async (prefetchedContext?: unknown, prefetchedAccount?: BridgeBody | null) => {
+                await refreshContext(unwrapContextBody(prefetchedContext), prefetchedAccount);
+                if (targetPageRef.current) return;
+                await new Promise((resolve) => window.setTimeout(resolve, 1200));
+                if (targetPageRef.current) return;
+                await refreshContext();
+            };
             if (!boot?.context) {
                 const healthy = await checkHealth();
                 if (!healthy) return;
-                await refreshContext();
+                await ensureContext();
                 await loadModels(node.metadata?.mochianiConfig);
                 return;
             }
             const healthy = await checkHealth(asBridgeBody(boot.health));
             if (!healthy) return;
-            await refreshContext(asBridgeBody(boot.context), asBridgeBody(boot.account));
+            await ensureContext(boot.context, asBridgeBody(boot.account));
             await loadModels(node.metadata?.mochianiConfig, asBridgeBody(boot.models));
         })();
         // 只在节点挂载时跑一次；bridgeBase 变了走下面的重连按钮
