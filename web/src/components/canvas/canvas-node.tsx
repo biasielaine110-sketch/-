@@ -1046,15 +1046,18 @@ function LoadingContent({
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-xs font-semibold tracking-wide" title={restoring ? t("canvas.mediaRecover.restoringHint") : undefined}>
+            <span
+                className="max-w-full whitespace-nowrap text-xs font-semibold tracking-wide"
+                title={restoring ? t("canvas.mediaRecover.restoringHint") : undefined}
+            >
                 {restoring ? t("canvas.mediaRecover.restoring") : queueLabel || t("canvas.node.generating")}
                 {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
             </span>
-            <div className="flex flex-wrap items-center justify-center gap-2">
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
                 {showRefetch ? (
                     <button
                         type="button"
-                        className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        className="pointer-events-auto inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                         onClick={(event) => {
                             event.stopPropagation();
@@ -1071,7 +1074,7 @@ function LoadingContent({
                 {onCancel && !restoring ? (
                     <button
                         type="button"
-                        className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        className="pointer-events-auto inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                         onClick={(event) => {
                             event.stopPropagation();
@@ -2780,9 +2783,15 @@ function ImageContent({
                     />
                 )}
             </div>
-            {(isGenerating || restoring) && (isVideo || queueLabel) ? (
+            {/*
+              🔴 无画面时不挂顶部状态胶囊（2026-12-07 用户截图「视频节点生成时显示有点乱」）：
+              那时 `ImageSlotStatus` 自己就在同一块区域画「生成中 57 秒」+ 转圈 + 取回/取消，
+              再叠一颗绝对定位的胶囊 → 同一行字出现两遍、胶囊压在转圈上。
+              有画面（重试 / 续跑）才需要这颗胶囊，因为那时槽位不渲染。
+            */}
+            {(isGenerating || restoring) && (isVideo || queueLabel) && canMountMedia ? (
                 <div
-                    className="pointer-events-none absolute left-1/2 top-2.5 z-40 -translate-x-1/2 rounded-full border px-3 py-1 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
+                    className="pointer-events-none absolute left-1/2 top-2.5 z-40 max-w-[calc(100%-12px)] -translate-x-1/2 truncate whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
                     style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                     title={restoring ? t("canvas.mediaRecover.restoringHint") : undefined}
                 >
@@ -2791,15 +2800,16 @@ function ImageContent({
                 </div>
             ) : null}
             {/*
-              底部浮层：仅在「已有画面仍在生成/重试」时显示取消，避免与 ImageSlotStatus 内取消重复。
-              「重新取回」在无画面转圈时也要能点，故 refetch 仍可单独出现。
+              底部浮层只服务「已有画面」的场景：取消 / 重新取回。
+              无画面时这两颗按钮已经在 `ImageSlotStatus` 里了，这里再画一遍就是叠三层
+              （截图里的「重新取回成片 / 取消 / 取回成片」互相压字）。
             */}
-            {(canCancel && canMountMedia) || canRefetchVideo ? (
+            {canMountMedia && (canCancel || canRefetchVideo) ? (
                 <div className="absolute bottom-2.5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2">
                     {canRefetchVideo ? (
                         <button
                             type="button"
-                            className="flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                            className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
                             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                             onClick={(event) => {
                                 event.stopPropagation();
@@ -2816,7 +2826,7 @@ function ImageContent({
                     {canCancel && canMountMedia ? (
                         <button
                             type="button"
-                            className="flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                            className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
                             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                             onClick={(event) => {
                                 event.stopPropagation();
@@ -3071,23 +3081,26 @@ function ImageSlotStatus({
           ? t("canvas.mediaRecover.restoring")
           : queueLabel || t("canvas.node.generating");
     return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-4 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
             {failed ? (
-                <span className="text-xs leading-5">{message}</span>
+                <span className="max-w-full text-xs leading-5">{message}</span>
             ) : (
                 <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
             )}
             {!failed ? (
-                <span className="text-xs font-semibold tracking-wide" title={restoring ? t("canvas.mediaRecover.restoringHint") : undefined}>
+                <span
+                    className="max-w-full whitespace-nowrap text-xs font-semibold tracking-wide"
+                    title={restoring ? t("canvas.mediaRecover.restoringHint") : undefined}
+                >
                     {message}
                     {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
                 </span>
             ) : null}
-            <div className="flex flex-wrap items-center justify-center gap-2">
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
                 {showRefetch ? (
                     <button
                         type="button"
-                        className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        className="pointer-events-auto inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                         onClick={(event) => {
                             event.stopPropagation();
@@ -3104,7 +3117,7 @@ function ImageSlotStatus({
                 {isLoading && onCancel && !restoring ? (
                     <button
                         type="button"
-                        className="pointer-events-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        className="pointer-events-auto inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                         onClick={(event) => {
                             event.stopPropagation();
