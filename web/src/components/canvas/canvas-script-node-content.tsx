@@ -612,8 +612,8 @@ export function CanvasScriptNodeContent({
     const assetMountMode = resolveScriptAssetMountMode(node.metadata?.scriptAssetMountMode);
     /** 铺视频链路前是否按方案04排版写入（缺省开；显式 `false` 才关）。 */
     const scheme04FormatPrompt = node.metadata?.scriptScheme04FormatPrompt !== false;
-    /** 铺视频链路是否按 AB 镜六段式写入（缺省关；显式 `true` 才开，优先于方案04）。 */
-    const abShotFormatPrompt = node.metadata?.scriptAbShotFormatPrompt === true;
+    /** 铺视频链路是否按 AB 镜六段式写入（**缺省开**，用户 2026-12-06 要求默认 AB 镜；显式 `false` 才关，开时优先于方案04）。 */
+    const abShotFormatPrompt = node.metadata?.scriptAbShotFormatPrompt !== false;
     /** 铺视频链路是否写入人物站位描述（缺省开；显式 `false` 才关）。 */
     const includeBlockingPrompt = node.metadata?.scriptIncludeBlockingPrompt !== false;
     /** 铺视频链路是否移除「- **人物站位与构图：**」行（缺省开 = 移除）。 */

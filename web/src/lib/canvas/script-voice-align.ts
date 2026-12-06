@@ -67,6 +67,21 @@ const VOICE_SPEAKER_STOPWORDS = new Set(["无", "空", "无台词", "没台词",
 const VOICE_TITLE_SUFFIX = /(的)?(音色|配音|声音|语音|声线)$/;
 
 /**
+ * 音频**文件名**后缀（`.mp3` / `.wav` / `.m4a`…）。
+ *
+ * 🔴 必须剥：拖进画布的音频节点标题就是文件名（`buildAssetItems` 里 `title: file.name`），
+ * 于是标题是 `张曼的音色.mp3` —— 不剥后缀时「去掉的音色」那一步对不上（字符串结尾是 `.mp3`），
+ * 逐字相等失败、`张曼` 又只有 2 个字走不了模糊匹配，结果是**连了音频却永远挂不到任何一镜**
+ * （用户 2026-12-06：「给脚本生成器输入音频节点，没有到对应的角色音频身上」）。
+ */
+const AUDIO_FILE_EXTENSION = /\.(mp3|wav|wave|m4a|aac|flac|ogg|oga|opus|wma|aiff|aif|amr|silk|caf|m4b|mp4|webm)$/i;
+
+/** 剥掉音频文件名后缀（`张曼的音色.mp3` → `张曼的音色`）；不是文件名的标题原样返回。 */
+export function stripScriptVoiceFileExtension(value: unknown): string {
+    return String(typeof value === "string" ? value : "").replace(AUDIO_FILE_EXTENSION, "").trim();
+}
+
+/**
  * 从一镜的台词文本里抽出**说话人**。
  *
  * 认得的形态（模型给的表就是这么几种，`momanContentParts` 造的也是第一种）：
@@ -102,9 +117,9 @@ export function parseScriptDialogueSpeakers(text: unknown): string[] {
     return out;
 }
 
-/** 音色标题归一：去掉「的音色 / 的配音 / 声音…」这类后缀，剩下的就是角色名。 */
+/** 音色标题归一：先剥文件名后缀（`.mp3`），再去掉「的音色 / 的配音 / 声音…」后缀，剩下的就是角色名。 */
 export function scriptVoiceBaseName(value: unknown): string {
-    const name = scriptNameLockName(value);
+    const name = scriptNameLockName(stripScriptVoiceFileExtension(value));
     if (!name) return "";
     const stripped = name.replace(VOICE_TITLE_SUFFIX, "").trim();
     return stripped || name;

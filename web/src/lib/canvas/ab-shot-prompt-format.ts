@@ -14,6 +14,7 @@ import {
     type StoryScriptRow,
 } from "@/constant/story-script";
 import { labelResourceNodeIds } from "@/lib/canvas/canvas-resource-references";
+import { stripScriptVoiceFileExtension } from "@/lib/canvas/script-voice-align";
 import { parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
 import type { CanvasNodeData } from "@/types/canvas";
 
@@ -28,6 +29,8 @@ export type AbShotPipelineShot = {
 
 export type AbShotAssetNameOf = (assetNodeId: string) => string | undefined;
 export type AbShotAssetRoleOf = (assetNodeId: string) => ScriptAssetRole | null;
+/** 角色音色描述查表（`张曼` → 「性别女，年龄四十上下，音色温和…」），与其余渲染器共用一份。 */
+export type AbShotVoiceOf = (name: string) => string | undefined;
 
 type AbShotSubjectLine = {
     pictureIndex: number;
@@ -35,6 +38,12 @@ type AbShotSubjectLine = {
     role: ScriptAssetRole | null;
     description: string;
     kind: "character" | "scene" | "other";
+};
+
+type AbShotAudioLine = {
+    audioIndex: number;
+    name: string;
+    description: string;
 };
 
 /** AB 镜时间码：`0.00` / `05.00` / `11.00`（两位小数；个位秒补 0，与用户模版同口径）。 */
@@ -59,7 +68,7 @@ export function buildAbShotPipelineVideoPrompt(
     allNodes: CanvasNodeData[],
     assetNameOf: AbShotAssetNameOf,
     assetRoleOf: AbShotAssetRoleOf,
-    options?: { omitBlockingComposition?: boolean },
+    options?: { omitBlockingComposition?: boolean; voiceOf?: AbShotVoiceOf },
 ): string {
     const omitBlockingComposition = Boolean(options?.omitBlockingComposition);
     const kept = shots
@@ -81,13 +90,20 @@ export function buildAbShotPipelineVideoPrompt(
 
     const subjects = collectAbShotSubjects(orderedAssetNodeIds, allNodes, assetNameOf, assetRoleOf);
     const characterCount = subjects.filter((item) => item.kind === "character").length;
+    /**
+     * 音频锁定（用户 2026-12-06）：AB 镜以前只认 `<Picture N>`，连到脚本节点的音频被整个丢掉 ——
+     * 铺出来的视频节点虽然挂着音轨，提示词里一句都没锁（模型只能瞎猜谁的声音、念哪句）。
+     * 现在把音频也按连线顺序编号（`参考音频 N`，与输入框 chip 标签原文一致），
+     * 在 subject_definitions 里声明成 `<Audio N>`（H3 / Seedance 认这个写法）。
+     */
+    const audios = collectAbShotAudios(orderedAssetNodeIds, allNodes, assetNameOf, options?.voiceOf);
 
-    const subjectBlock = buildAbShotSubjectDefinitions(subjects);
+    const subjectBlock = [buildAbShotSubjectDefinitions(subjects), buildAbShotAudioLock(audios)].filter(Boolean).join("\n");
     const opening = buildAbShotOpeningStatic(kept[0], characterCount);
     const summary = buildAbShotSummary(kept);
     const retention = buildAbShotRetentionAnalysis(kept);
     const detailed = buildAbShotDetailedDescription(kept, { omitBlockingComposition });
-    const bans = buildAbShotCompliance(characterCount);
+    const bans = buildAbShotCompliance(characterCount, audios.length);
     const soundscape = buildAbShotSoundscape(kept);
 
     return [
@@ -146,6 +162,75 @@ function collectAbShotSubjects(
         out.push({ pictureIndex, name, role, description, kind });
     }
     return out;
+}
+
+/**
+ * 收集音频参考（`kind === "audio"`）：编号取 chip 标签原文里的数字（`参考音频 3` → 3），
+ * 保证提示词里的 `<参考音频 N>` 与输入框里那张 chip 对得上。
+ *
+ * 名字为空直接跳过 —— 一条没名字的音轨写进提示词只会让模型亂猜。
+ */
+function collectAbShotAudios(
+    orderedAssetNodeIds: ReadonlyArray<string | undefined | null>,
+    allNodes: CanvasNodeData[],
+    assetNameOf: AbShotAssetNameOf,
+    voiceOf?: AbShotVoiceOf,
+): AbShotAudioLine[] {
+    const seen = new Set<string>();
+    const uniqueIds = orderedAssetNodeIds.filter((id): id is string => {
+        if (typeof id !== "string" || !id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+    });
+    const refs = labelResourceNodeIds(uniqueIds, allNodes).filter((reference) => reference.kind === "audio");
+    const nodeById = new Map(allNodes.map((node) => [node.id, node]));
+    const out: AbShotAudioLine[] = [];
+    for (const reference of refs) {
+        const audioIndex = parseAudioReferenceIndex(reference.label);
+        if (audioIndex == null) continue;
+        const node = nodeById.get(reference.nodeId);
+        const name = String(assetNameOf(reference.nodeId) || node?.title || "").trim();
+        if (!name) continue;
+        out.push({ audioIndex, name, description: defaultAbShotAudioDescription(name, voiceOf) });
+    }
+    return out;
+}
+
+/** 标签尾部的编号（`参考音频 1` / `Reference audio 2`）。 */
+function parseAudioReferenceIndex(label: string): number | null {
+    const match = String(label || "").match(/(\d+)\s*$/);
+    if (!match) return null;
+    const index = Number(match[1]);
+    return Number.isFinite(index) && index > 0 ? index : null;
+}
+
+/**
+ * 音频锁定短句：`张曼的音色参考，锁定音色、语气与语速，口型与台词同步。`
+ *
+ * 与图片锁定同口径：只说「这段音轨是谁的音色 + 锁什么」，不描述音色本身
+ * （音色长在音频里，再抄一遍反而是二次描述）。表里「角色音色描述」格有值时才补 `声音设定：…`。
+ *
+ * 「台词只念 `<d>` 标记里的原文」不写在这里 —— 那是全片一条的规矩，统一由
+ * `buildAbShotCompliance()` 的【强制声明】说一次；每轨都重复一遍会把锁定块撑成流水账。
+ */
+function defaultAbShotAudioDescription(name: string, voiceOf?: AbShotVoiceOf): string {
+    // 音频节点标题就是文件名（`张曼的音色.mp3`）：先剥后缀，否则会拼出「张曼的音色.mp3 的音色参考」。
+    const raw = stripScriptVoiceFileExtension(name);
+    const base = raw.replace(/(的)?(音色|配音|声音|语音|声线)(参考)?$/u, "").trim() || raw;
+    const label = /参考$/.test(raw) ? raw : /音色$/.test(raw) ? `${raw}参考` : `${base}的音色参考`;
+    const voice = String(voiceOf?.(raw) || voiceOf?.(base) || "")
+        .replace(/[。.；;]+$/, "")
+        .trim();
+    const voicePart = voice ? `，声音设定：${voice}` : "";
+    return `${label}，锁定音色、语气与语速${voicePart}，口型与台词同步。`;
+}
+
+/** `<Audio N>（名字）＝<参考音频 N>：…` 一轨一行。 */
+function buildAbShotAudioLock(audios: AbShotAudioLine[]): string {
+    if (!audios.length) return "";
+    return audios
+        .map((item) => `<Audio ${item.audioIndex}>（${item.name}）＝<参考音频 ${item.audioIndex}>：${item.description}`)
+        .join("\n");
 }
 
 function buildAbShotSubjectDefinitions(subjects: AbShotSubjectLine[]): string {
@@ -319,19 +404,32 @@ function stripAbShotDialogueWrappers(value: string): string {
         .trim();
 }
 
-function buildAbShotCompliance(characterCount: number): string {
+function buildAbShotCompliance(characterCount: number, audioCount = 0): string {
     const cast =
         characterCount > 0
             ? characterCount === 1
                 ? "仅一个人物，禁止出现额外人物或重复身影。"
                 : `仅${characterCount}个人物，禁止出现额外人物或重复身影。`
             : "禁止出现未定义的额外人物或重复身影。";
+    /**
+     * 音频锁定（用户 2026-12-06）：挂了参考音频就必须声明「人声来自它、只念标记里的台词」。
+     * 不写这句时参考音轨里的人声会被模型顺着念下去（H3 / Seedance 上反复出现过），
+     * 也就等于没锁。
+     */
+    // 只有一轨时不能写成 `<Audio 1>…<Audio 1>`，那是「有两条」的视觉信号。
+    const audioRange = audioCount === 1 ? "<Audio 1>" : `<Audio 1>…<Audio ${audioCount}>`;
+    const voiceLine = audioCount
+        ? `人声音色必须与 ${audioRange} 参考音频一致，台词只念 <d> 标记内的原文，不得复述参考音频里的其他内容。`
+        : "";
     return [
         "【禁止项】",
         "文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/帽子/僧帽/斗笠/头巾",
         "【强制声明】",
         `无背景音乐，仅保留环境音与人声与音效；画面禁字幕、文字、水印、Logo；禁止可读文字（指画面字幕文字，不含人声台词）；${cast}人物说的话必须放在 <d>[Chinese] … </d> 里，口型与台词同步。`,
-    ].join("\n");
+        voiceLine,
+    ]
+        .filter(Boolean)
+        .join("\n");
 }
 
 function buildAbShotSoundscape(shots: Array<{ row?: StoryScriptRow; videoPrompt: string }>): string {

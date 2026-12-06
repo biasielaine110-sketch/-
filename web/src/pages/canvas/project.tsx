@@ -12987,8 +12987,8 @@ function AtelierCanvasPage() {
             const assetMountStrict = resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict";
             /** 勾选「转格式04提示词」：直接按方案04排版写入（缺省开；显式 `false` 才关）。 */
             const scheme04FormatPrompt = source.metadata?.scriptScheme04FormatPrompt !== false;
-            /** 勾选「AB镜格式」：按六段式写入（缺省关；显式 `true` 才开，优先于方案04）。 */
-            const abShotFormatPrompt = source.metadata?.scriptAbShotFormatPrompt === true;
+            /** 勾选「AB镜格式」：按六段式写入（**缺省开**，用户 2026-12-06 要求默认 AB 镜；显式 `false` 才关，优先于方案04）。 */
+            const abShotFormatPrompt = source.metadata?.scriptAbShotFormatPrompt !== false;
             /** 勾选「人物站位」：提示词写入人物站位描述（缺省开；显式 `false` 才关）。 */
             const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
             /** 勾选「移除人物站位与构图」：去掉 `- **人物站位与构图：**` 行（缺省开 = 移除）。 */
@@ -13424,7 +13424,7 @@ function AtelierCanvasPage() {
                           nodesRef.current,
                           assetNameOf,
                           assetRoleOf,
-                          { omitBlockingComposition },
+                          { omitBlockingComposition, voiceOf },
                       )
                     : scheme04FormatPrompt
                       ? buildScheme04PipelineVideoPrompt(sceneLockedShots, { omitBlockingComposition })

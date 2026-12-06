@@ -792,7 +792,8 @@ export function buildVideoReversePrompt({ videoUrl, mode, requirement, targetSec
  * 反推节点 / 脚本节点共用的提示词开关（生效值，不是「有没有写过」）。
  *
  * - `scheme04FormatPrompt`：**默认开**（显式 `false` 才关）；
- * - `abShotFormatPrompt`：**默认关**（显式 `true` 才开；开时铺链路优先于方案04）；
+ * - `abShotFormatPrompt`：**默认开**（显式 `false` 才关；2026-12-06 用户要求「脚本生成器和反推视频节点
+ *   默认选 AB 镜格式」—— AB 镜开着时铺链路优先于方案04）；
  * - `includeBlockingPrompt`：**默认开**（显式 `false` 才关）；
  * - `omitBlockingCompositionPrompt`：**默认开 = 移除**「人物站位与构图」标签行（显式 `false` 才保留）。
  */
@@ -804,7 +805,7 @@ export function readReverseVideoPromptFlags(metadata: CanvasNodeMetadata | undef
 } {
     return {
         scheme04FormatPrompt: metadata?.scriptScheme04FormatPrompt !== false,
-        abShotFormatPrompt: metadata?.scriptAbShotFormatPrompt === true,
+        abShotFormatPrompt: metadata?.scriptAbShotFormatPrompt !== false,
         includeBlockingPrompt: metadata?.scriptIncludeBlockingPrompt !== false,
         omitBlockingCompositionPrompt: metadata?.scriptOmitBlockingCompositionPrompt !== false,
     };
