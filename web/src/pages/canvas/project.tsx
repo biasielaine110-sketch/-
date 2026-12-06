@@ -7987,19 +7987,106 @@ function AtelierCanvasPage() {
         [effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.textModel],
     );
 
+    /**
+     * 对话排队（按顺序执行）。
+     *
+     * 上一轮还在跑（`status === loading`）时用户又发一条 —— 以前是**直接丢掉**（`return ""`），
+     * 用户看到自己发出去的消息消失、或以为模型不理人。现在挂进队列：
+     * 先把这条消息以「排队中」的样子放进气泡，等当前这轮 `finally` 收尾后自动取一条接着跑。
+     */
+    const chatSendQueueRef = useRef(new Map<string, { text: string; options: ChatSendOptions; messageId: string }[]>());
+    const chatQueueBusyRef = useRef(new Set<string>());
+    const drainChatSendQueueRef = useRef<(nodeId: string) => void>(() => undefined);
+    const sendChatMessageRef = useRef<
+        ((nodeId: string, text: string, options?: ChatSendOptions, internal?: { queuedMessageId?: string }) => Promise<string>) | null
+    >(null);
+
+    /**
+     * 取队首接着跑。
+     *
+     * ⚠️ 不能「节点在跑就直接 return」：`nodesRef` 是在 effect 里跟着 `nodes` 同步的，
+     * `finally` 里刚 `setNodes(status: success)` 时 ref 还停在 `loading`，直接返回 =
+     * 队列永远卡住（用户看到「排队中」一直不跑）。
+     * 所以这里带重试：还在 loading 就过 250ms 再看，最多 60 次（≈15s），
+     * 真卡死也只放弃这一轮，不会无限空转。
+     */
+    const drainChatSendQueue = useCallback((nodeId: string, attempt = 0) => {
+        if (chatQueueBusyRef.current.has(nodeId)) return;
+        const node = nodesRef.current.find((item) => item.id === nodeId);
+        if (!node) {
+            // 节点被删了：这条队列作废。
+            chatSendQueueRef.current.delete(nodeId);
+            return;
+        }
+        if (node.metadata?.status === NODE_STATUS_LOADING) {
+            if (attempt >= 60) return;
+            window.setTimeout(() => drainChatSendQueueRef.current(nodeId), 250);
+            return;
+        }
+        const queue = chatSendQueueRef.current.get(nodeId);
+        if (!queue?.length) {
+            chatSendQueueRef.current.delete(nodeId);
+            return;
+        }
+        const next = queue.shift();
+        if (!queue.length) chatSendQueueRef.current.delete(nodeId);
+        if (!next) return;
+        chatQueueBusyRef.current.add(nodeId);
+        void Promise.resolve(sendChatMessageRef.current?.(nodeId, next.text, next.options, { queuedMessageId: next.messageId }))
+            .catch(() => "")
+            .finally(() => {
+                chatQueueBusyRef.current.delete(nodeId);
+                // 这一条可能压根没跑起来（配置没就绪 / 节点中途被删），继续排下一条。
+                window.setTimeout(() => drainChatSendQueueRef.current(nodeId), 0);
+            });
+    }, []);
+    drainChatSendQueueRef.current = drainChatSendQueue;
+
     const sendChatMessage = useCallback(
         /**
          * 返回值 = 这次对话的**回复正文**（拿不到就是空串）。
          * 「反推视频」这类编排要拿它去建文本节点，所以不能只靠 `metadata.messages` 回读 ——
          * 状态更新是异步的，`await` 回来时 `nodesRef` 未必已经有那条 assistant 消息。
          */
-        async (nodeId: string, text: string, options: ChatSendOptions = { text: true, image: false }): Promise<string> => {
+        async (
+            nodeId: string,
+            text: string,
+            options: ChatSendOptions = { text: true, image: false },
+            internal?: { queuedMessageId?: string },
+        ): Promise<string> => {
             const { text: runText, image: runImage, linkedMedia = [] } = options;
             if (!runText && !runImage) return "";
 
             const sourceNode = nodesRef.current.find((item) => item.id === nodeId);
             if (!sourceNode || sourceNode.type !== CanvasNodeType.Chat) return "";
-            if (sourceNode.metadata?.status === NODE_STATUS_LOADING) return "";
+            if (sourceNode.metadata?.status === NODE_STATUS_LOADING) {
+                /**
+                 * 这一轮还在跑 → **排队**，不丢。
+                 * 入队时就把这条消息挂进气泡（带 `queued`），用户能看见「已收下、等着执行」；
+                 * 真正轮到它时 `queuedMessageId` 会把它复用成当前这轮的用户消息。
+                 */
+                const queuedText = text.trim();
+                if (!internal?.queuedMessageId && queuedText) {
+                    const messageId = nanoid();
+                    const queue = chatSendQueueRef.current.get(nodeId) || [];
+                    queue.push({ text: queuedText, options, messageId });
+                    chatSendQueueRef.current.set(nodeId, queue);
+                    setNodes((prev) =>
+                        prev.map((node) =>
+                            node.id === nodeId
+                                ? {
+                                      ...node,
+                                      metadata: {
+                                          ...node.metadata,
+                                          messages: [...(node.metadata?.messages || []), { id: messageId, role: "user" as const, text: queuedText, queued: true }],
+                                      },
+                                  }
+                                : node,
+                        ),
+                    );
+                }
+                return "";
+            }
 
             const linkedContext = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, ""));
             const linkedText = linkedContext.prompt.trim() || (sourceNode.metadata?.content || "").trim();
@@ -8011,11 +8098,18 @@ function AtelierCanvasPage() {
             const userText = typedText || linkedText || (hasLinkedMedia ? t("canvas.chat.defaultMediaPrompt") : "");
             if (!userText) return "";
 
-            const userMessage: CanvasAssistantMessage = { id: nanoid(), role: "user", text: userText };
+            const queuedMessageId = internal?.queuedMessageId;
             const assistantId = nanoid();
             const assistantMessage: CanvasAssistantMessage = { id: assistantId, role: "assistant", text: "" };
             const previousMessages = sourceNode.metadata?.messages || [];
-            const nextMessages = [...previousMessages, userMessage, assistantMessage];
+            /** 排队那条消息入队时就挂进气泡了：这里复用并把标记清掉，别再加一条重复的用户消息。 */
+            const reuseQueued = Boolean(queuedMessageId) && previousMessages.some((message) => message.id === queuedMessageId);
+            /** 复用的那条不再进 history —— 否则本轮正文会以「历史 + 当前」出现两遍。 */
+            const historySource = reuseQueued ? previousMessages.filter((message) => message.id !== queuedMessageId) : previousMessages;
+            const userMessage: CanvasAssistantMessage = { id: nanoid(), role: "user", text: userText };
+            const nextMessages = reuseQueued
+                ? [...previousMessages.map((message) => (message.id === queuedMessageId ? { ...message, text: userText, queued: false } : message)), assistantMessage]
+                : [...previousMessages, userMessage, assistantMessage];
 
             const rollbackMessages = () => {
                 setNodes((prev) =>
@@ -8094,7 +8188,7 @@ function AtelierCanvasPage() {
             };
 
             const runTextTask = async () => {
-                const historyMessages: AiTextMessage[] = previousMessages.filter((message) => message.role === "user" || message.role === "assistant").map((message) => ({ role: message.role as "user" | "assistant", content: message.text }));
+                const historyMessages: AiTextMessage[] = historySource.filter((message) => message.role === "user" || message.role === "assistant").map((message) => ({ role: message.role as "user" | "assistant", content: message.text }));
 
                 const mentionRefs = buildNodeMentionReferences(sourceNode, nodesRef.current, connectionsRef.current).filter((reference) => reference.active);
                 // 最长别名优先：`@图片10` 只命中图片10，不会误带图片1。
@@ -8819,10 +8913,13 @@ function AtelierCanvasPage() {
             } finally {
                 finishGenerationRequest(nodeId, controller);
                 setRunningNodeId((current) => (current === nodeId ? null : current));
+                // 收尾后接着跑队列里的下一条（用户在这轮跑的时候又发的）。
+                drainChatSendQueue(nodeId);
             }
         },
-        [effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, startGenerationRequest, t],
+        [drainChatSendQueue, effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, startGenerationRequest, t],
     );
+    sendChatMessageRef.current = sendChatMessage;
 
     /**
      * 「15秒-小说转剧本分镜」共用执行体：建带技能的对话 → 改写 → 可选写回指定文本节点 / 新建文本节点。

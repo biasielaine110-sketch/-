@@ -977,6 +977,8 @@ export type CanvasAssistantMessage = {
     detail?: unknown;
     references?: CanvasAssistantReference[];
     images?: CanvasAssistantImage[];
+    /** 排队中：上一轮还在跑，这条先挂进气泡，等它收尾后自动执行（`queued` 会被清掉）。 */
+    queued?: boolean;
 };
 
 export type CanvasAssistantSession = {

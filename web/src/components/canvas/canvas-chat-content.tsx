@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, ListEnd, MessageSquareText, Minus, Pencil, Plus, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -552,13 +552,15 @@ export function CanvasChatContent({
 
     const submit = () => {
         const text = draft.trim() || contextText;
-        if ((!text && !linkedMedia.length) || loading || !textEnabled) return;
+        if ((!text && !linkedMedia.length) || !textEnabled) return;
         updateDraft("");
         clearChatDraft(node.id);
+        // 正在跑的时候也不丢掉：交给画布按顺序排队（见 project.tsx 的 chatSendQueueRef）。
         onSend(node.id, text, { ...sendOptions, linkedMedia });
     };
 
-    const canQuickReply = !loading && textEnabled;
+    /** 跑着的时候快捷回复照样可点 —— 会排进队列，等这一轮结束再执行。 */
+    const canQuickReply = textEnabled;
     const quickReplies = useMemo(
         () =>
             [
@@ -1663,6 +1665,19 @@ export function CanvasChatContent({
                             placeholder={placeholder}
                         />
                     </div>
+                    {loading && (draft.trim() || contextText || linkedMedia.length) ? (
+                        <button
+                            type="button"
+                            disabled={!textEnabled}
+                            className="inline-flex h-9 shrink-0 items-center justify-center rounded-full border px-3 transition disabled:opacity-35"
+                            style={{ background: theme.toolbar.panel, color: theme.node.text, borderColor: theme.node.stroke }}
+                            onClick={submit}
+                            aria-label={t("canvas.chat.queueSend")}
+                            title={t("canvas.chat.queueSendHint")}
+                        >
+                            <ListEnd className="size-4" />
+                        </button>
+                    ) : null}
                     <button
                         type="button"
                         disabled={loading ? !onStop : !canSend}
@@ -1918,7 +1933,17 @@ function ChatBubble({
                 onDoubleClick={openPreview}
             >
                 <div className="mb-1 flex items-center justify-between gap-2">
-                    <div className="font-semibold uppercase opacity-50" style={metaStyle}>{isUser ? t("canvas.chat.you") : isError ? t("common.error") : t("canvas.chat.assistant")}</div>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                        <div className="font-semibold uppercase opacity-50" style={metaStyle}>{isUser ? t("canvas.chat.you") : isError ? t("common.error") : t("canvas.chat.assistant")}</div>
+                        {message.queued ? (
+                            <span
+                                className="shrink-0 rounded-full border px-1.5 py-0.5 opacity-70"
+                                style={{ fontSize: "18px", lineHeight: "22px", borderColor: theme.node.stroke, background: `${theme.node.fill}cc` }}
+                            >
+                                {t("canvas.chat.queuedBadge")}
+                            </span>
+                        ) : null}
+                    </div>
                     {canDelete ? (
                         <button
                             type="button"
