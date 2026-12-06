@@ -2,6 +2,7 @@ import axios from "axios";
 
 import i18n from "@/i18n";
 import { proxyMediaUrl } from "@/lib/api-proxy";
+import { uploadSiteTempMedia } from "@/lib/site-temp-media";
 
 function isPublicHttpUrl(value: string) {
     return /^https?:\/\//i.test((value || "").trim());
@@ -101,11 +102,38 @@ async function uploadNullPointerImage(blob: Blob, filename: string, signal?: Abo
     return readPlainPublicUrl(await axios.post<string>(proxyMediaUrl("https://0x0.st"), form, { signal, responseType: "text" }), "temporary image host rejected the upload");
 }
 
+/**
+ * 🔴 本站托管 `/api/temp-media` 必须是**第一候选**，外部免费图床只能是兜底。
+ *
+ * 2026-12-06 实测（线上 `infinite-atelier.pages.dev`）：`POST /api/temp-media`
+ * 回 `200 {storage:"kv"}`，回读字节完全一致；而五个免费图床**全挂**：
+ * `x0.at` 522、`litterbox.catbox.moe` 412、`catbox.moe` 412、
+ * `freeimage.host` 400、`uguu.se` 530 —— 它们都在封 Cloudflare 边缘 IP，
+ * 经 `/api/proxy`（跑在边缘）打过去必然吃 4xx/5xx，一个都成不了。
+ *
+ * 旧顺序把 uguu/x0 放最前（`legacyFirst`），于是「本站好好的、五个图床全试一遍再失败」，
+ * 用户侧就是「参考图传不上去 / 每个图床都在报错」。现在改成站点优先。
+ *
+ * `storage === "cache"` 视为失败：Cache API 只在本边缘可读，跨机房/上游拉取会 404，
+ * 与 `rehostVideoToSiteTemp` 口径一致（那里也是 `storage === "cache"` 直接当失败）。
+ */
+async function uploadSiteHostedImage(blob: Blob, filename: string, signal?: AbortSignal) {
+    const hosted = await uploadSiteTempMedia(blob, filename, signal);
+    const url = String(hosted.url || "").trim();
+    if (!isPublicHttpUrl(url) || hosted.storage === "cache") {
+        throw new Error("site temp media is not globally readable");
+    }
+    return url;
+}
+
 export type TemporaryPublicImageOptions = {
     signal?: AbortSignal;
     /**
      * `cdn-first`：优先 freeimage/iili 等 CDN（给通联 GPU 拉参考图用）。
      * `default`：保留旧顺序，兼容其它渠道既有探测结果。
+     *
+     * 2026-12-06 起两种顺序都以本站 `/api/temp-media` 打头（见 `uploadSiteHostedImage`），
+     * 这里的区别只决定「本站失手之后先试谁」。
      */
     prefer?: "default" | "cdn-first";
 };
@@ -118,9 +146,10 @@ export async function uploadTemporaryPublicImage(blob: Blob, filename = "referen
             : { signal: signalOrOptions as AbortSignal | undefined };
     const signal = options.signal;
     const name = filename || publicImageFilename(blob);
-    // cdn-first：通联机房经常拉不到 uguu/catbox/x0（用户侧却能经代理上传成功），
-    // 先走 freeimage→iili.io，再落回其它图床。
+    // 两种顺序都以**本站托管**打头（2026-12-06 实测唯一还活着的候选，见 uploadSiteHostedImage）；
+    // 差别只在「本站失手后先试谁」：cdn-first 面向通联机房拉图，默认顺序沿袭旧口径。
     const cdnFirst = [
+        () => uploadSiteHostedImage(blob, name, signal),
         () => uploadFreeimageHostImage(blob, name, signal),
         () => uploadLitterboxImage(blob, name, signal),
         () => uploadCatboxImage(blob, name, signal),
@@ -130,6 +159,7 @@ export async function uploadTemporaryPublicImage(blob: Blob, filename = "referen
         () => uploadX0AtImage(blob, name, signal),
     ];
     const legacyFirst = [
+        () => uploadSiteHostedImage(blob, name, signal),
         () => uploadUguuImage(blob, name, signal),
         () => uploadX0AtImage(blob, name, signal),
         () => uploadLitterboxImage(blob, name, signal),
