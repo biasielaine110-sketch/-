@@ -428,14 +428,34 @@ async function resolveBridgeOrigin(origin: string, token: string) {
 async function bridgeFetch(base: string, path: string, init?: RequestInit): Promise<BridgeBody> {
     const { origin, token } = parseBridgeAddress(base);
     const target = await resolveBridgeOrigin(origin, token);
-    const response = await fetch(`${target}${path}`, {
-        ...init,
-        headers: {
-            "Content-Type": "application/json",
-            ...(token ? { "x-mochiani-token": token } : {}),
-            ...(init?.headers || {}),
-        },
-    });
+    let response: Response;
+    try {
+        response = await fetch(`${target}${path}`, {
+            ...init,
+            headers: {
+                "Content-Type": "application/json",
+                ...(token ? { "x-mochiani-token": token } : {}),
+                ...(init?.headers || {}),
+            },
+        });
+    } catch {
+        /**
+         * 桥没起时浏览器只会给一句 `Failed to fetch`（公网那边是 Tailscale Funnel 回的 502，
+         * 502 响应不带 CORS 头，前端连状态码都拿不到，控制台还会刷一堆 CORS preflight 报错）。
+         * 这两句错误看着像「配置写错了」，其实九成是**本机桥进程没在跑**，必须说清楚怎么救。
+         */
+        const local = /127\.0\.0\.1|localhost|\[::1\]/i.test(target);
+        throw new Error(
+            local
+                ? "本机桥没在运行：双击 tools\\mochiani-bridge\\start-guard.bat 启动守护（窗口最小化，别关）"
+                : "连不上本机桥：多半是桥进程没跑，Tailscale Funnel 回 502（浏览器只会报 Failed to fetch / CORS）。在电脑上双击 tools\\mochiani-bridge\\start-guard.bat，看到「桥在线」再重试",
+        );
+    }
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+        throw new Error(
+            `本机桥没在运行（公网入口回 HTTP ${response.status}）：双击 tools\\mochiani-bridge\\start-guard.bat 启动守护后再试`,
+        );
+    }
     const text = await response.text();
     let data: Record<string, unknown> | null = null;
     try {
