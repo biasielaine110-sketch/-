@@ -4157,11 +4157,19 @@ async function createScenoraVideoTask(
         if (assetIds.length) createBody.reference_asset_ids = assetIds;
 
         try {
-            const response = await axios.post<unknown>(aiApiUrl(config, "/videos/generations"), createBody, {
-                headers: {
-                    ...aiHeaders(config, "application/json"),
-                    "Idempotency-Key": orderId,
-                },
+            const postUrl = aiApiUrl(config, "/videos/generations");
+            /**
+             * 🔴 浏览器直连时 `Idempotency-Key` 是**非简单请求头**，会触发 preflight；
+             * 映流预检只放行 `Authorization, Content-Type, Accept`（2026-12-06 实测），
+             * 带上它整条请求会被浏览器按 CORS 拦掉 —— 一个字节都发不出去。
+             * 文档允许「Idempotency-Key 与 client_reference 至少提供一个」，所以直连时只发 body 里的
+             * `client_reference`（同值，幂等语义不丢）；走本站 `/api/proxy` 时头能穿过去（代理全量转发
+             * 请求头），这时才额外带上头。
+             */
+            const postHeaders: Record<string, string> = aiHeaders(config, "application/json");
+            if (isProxiedApiUrl(postUrl)) postHeaders["Idempotency-Key"] = orderId;
+            const response = await axios.post<unknown>(postUrl, createBody, {
+                headers: postHeaders,
                 signal: options?.signal,
                 // 首次受理是 202，原单重试是 200。
                 validateStatus: (status) => (status >= 200 && status < 300) || status === 202,
