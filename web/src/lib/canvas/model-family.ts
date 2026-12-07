@@ -94,12 +94,18 @@ export type ModelFamilyAliasRule = {
 /**
  * 版本号子串：「前面不是数字/点、后面不是数字」才算。
  *
- * 用正则而不是 token，因为 `seedance2.5` / `wan3.0` 这种连写切词后点号已经没了。
- * 卡前后数字是为了不把 `1.2.5` 这种三段版本吞成 `2.5`。
+ * 🔴 2026-12-07 第二次放宽（用户：「只要名字里带 2.5 就归 seedance 2.5」）：
+ * 2 与 5 之间的分隔符允许 `.` / `-` / `_` 三种（以前只认 `.`），
+ * 否则 `seedance-2-5` / `seedance_2_5` 这些写法掉不进规则族。
+ *
+ * 🔴 但**不允许完全没有分隔符**（`seedance25` / `u30` / `v20` 一律不认）：
+ * 试过放开成可选，结果 `minimax_h3_zm_u30` 里的 `u30` 被当成 `3.0` 抢进 wan 3.0 族，
+ * 用户的「u30-专用」手工分族也被它顶掉。真实模型名都写 `2.5`，没必要为连写冒这个险。
+ * 前面仍然排除数字**和点**：`foo-1.2.5` 三段版本里的 `2.5` 不算。
  */
-const VERSION_25 = /(?:^|[^0-9.])2\.5(?![0-9])/;
-const VERSION_30 = /(?:^|[^0-9.])3\.0(?![0-9])/;
-const VERSION_20 = /(?:^|[^0-9.])2\.0(?![0-9])/;
+const VERSION_25 = /(?:^|[^0-9.])2[.\-_]5(?![0-9])/;
+const VERSION_30 = /(?:^|[^0-9.])3[.\-_]0(?![0-9])/;
+const VERSION_20 = /(?:^|[^0-9.])2[.\-_]0(?![0-9])/;
 
 /**
  * 笼统归并规则表（用户 2026-12-07 口径）。
@@ -127,7 +133,11 @@ export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
     { tokens: ["h3"], familyKey: "minimaxh3", label: "minimax h3" },
 
     // ---------------------------------- 视频 ----------------------------------
-    { capabilities: ["video"], patterns: [/超分/], familyKey: "upscale", label: "超分" },
+    // 🔴 超分两种写法都要认：中文「火山-超分-720p」、英文「video-upscale」。
+    // 只写「超分」时 `video-upscale`（hfsyapi 那个）会单独成一族，用户看着就是「超分没归组」。
+    // 不加 capabilities 限制：超分是跨能力的（视频超分、图片放大都可能挂），
+    // 加了反而在某个能力下不生效 —— 用户口径是「带超分的都是超分」。
+    { patterns: [/超分/, /upscal/i], familyKey: "upscale", label: "超分" },
     { capabilities: ["video"], patterns: [VERSION_25], familyKey: "seedance25", label: "seedance 2.5" },
     { capabilities: ["video"], patterns: [VERSION_30], familyKey: "wan30", label: "wan 3.0" },
     { capabilities: ["video"], patterns: [VERSION_20], familyKey: "seedance20fast", label: "seedance 2.0 fast" },
@@ -241,17 +251,27 @@ export function groupModelFamilies(
             if (capability && model.capability !== capability) continue;
             const manualFamily = String(model.family || "").trim();
             /**
-             * 手工 `family` 优先，但**先让它过一遍笼统规则**。
+             * 🔴 名字优先 + 手工 family 两种含义（2026-12-07 第二次修正）。
              *
-             * 为什么不能直接拿手工值当族键：用户填 `wan-3.0-月牙` 的意图是「跟月牙同族」，
-             * 而月牙本身现在归 `wan30` 规则族 —— 只按手工值归一化会得到 `wan30月牙`，反而被拆出去。
+             * 用户口径：「只要名字里带我说的内容，就都分到那个组里」。
+             * 以前是「手工 family 一律优先」，结果用户填过 family 的模型**绕过**了名字规则 ——
+             * 表现正是「名字明明带 2.5，却不在 seedance 2.5 组里」。
              *
-             * 想真正隔离出独立族时，手工填一个**不含规则 token** 的名字即可（规则不命中就走归一化键）。
+             * 但手工 family 还有另一个用法：把一堆变体（`minimax_h3_adl_int8` 之类）单独拉出来隔离，
+             * 那个能力不能丢。所以按「填的是不是规则里的名字」区分两种意图：
+             *   · 填了**规则内**的名字（`wan-3.0-月牙`）→ 只是提示，仍以模型名说了算；
+             *   · 填了**规则外**的名字（`u30专用`）→ 用户在强制分族，直接拿它当归一化键（隔离）。
              */
-            const alias = manualFamily
-                ? matchModelFamilyAlias(manualFamily, model.capability)
-                : matchModelFamilyAlias(model.name, model.capability);
-            const familyKey = alias ? alias.familyKey : modelFamilyKey(model.name, manualFamily);
+            const manualAlias = manualFamily ? matchModelFamilyAlias(manualFamily, model.capability) : null;
+            const forcedIsolation = Boolean(manualFamily) && !manualAlias;
+            const alias = forcedIsolation
+                ? null
+                : matchModelFamilyAlias(model.name, model.capability) || manualAlias;
+            const familyKey = alias
+                ? alias.familyKey
+                : forcedIsolation
+                  ? modelFamilyKey(manualFamily)
+                  : modelFamilyKey(model.name, manualFamily);
             if (!familyKey) continue;
             // 🔴 capability 必须进 key：`gpt-4o` 在「文本」和「图像」下是两个不同的可选模型，
             // 合成一族会让用户选到另一条能力的线路。

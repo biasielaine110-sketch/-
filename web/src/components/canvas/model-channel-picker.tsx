@@ -421,8 +421,10 @@ function ModelChannelPickerPortal({
                                         >
                                             <HealthDot status={health.status} message={health.message} />
                                             <span className="min-w-0 flex-1">
-                                                <span className="block truncate text-[13px] leading-5">{route.channelName}</span>
-                                                <span className="block truncate text-[10px] leading-4 opacity-55">{route.label}</span>
+                                                {/* 🔴 模型名大、渠道名小（2026-12-07 用户：以前是反的，
+                                                    渠道名 13px 抢了主视线，看不出自己选的是哪个模型）。 */}
+                                                <span className="block truncate text-[13px] leading-5">{route.label}</span>
+                                                <span className="block truncate text-[10px] leading-4 opacity-55">{route.channelName}</span>
                                             </span>
                                             <span className="shrink-0 text-right">
                                                 {price ? <span className="block whitespace-nowrap text-[11px] leading-4">{price}</span> : null}
