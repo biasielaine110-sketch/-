@@ -5,6 +5,7 @@ import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
+import { ModelChannelPicker } from "./model-channel-picker";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { defaultConfig, resolveModelForCapability, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
@@ -534,7 +535,9 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                     </Tooltip>
                     {mode === "image" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[200px]" />
+                            {/* 生图 / 视频节点改用「先选模型、再选渠道」两级选择器：
+                                同一模型挂在多条渠道上时不再显示成好几行。写回值仍是 `channelId::modelName`。 */}
+                            <ModelChannelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[200px]" />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
@@ -562,7 +565,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                 本地渠道的 ModelPicker 在那儿选了也不生效）。风格 / 镜头照旧保留。 */}
                             {hideModelRow ? null : (
                                 <>
-                                    <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[160px]" />
+                                    <ModelChannelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[160px]" />
                                     <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                                 </>
                             )}

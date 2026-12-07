@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { HealthDot } from "@/components/model-picker";
 import { useOrderDrag } from "@/hooks/use-order-drag";
-import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, parseApiKeys, resolveChannelModelApiFormat, type ApiCallFormat, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
 import { runningHubOrigin } from "@/lib/runninghub-workflow";
 import { getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
 import { ChannelModelApiEditor, type ChannelModelApiPatch } from "./channel-model-api-editor";
@@ -20,12 +20,20 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     const [selectOpen, setSelectOpen] = useState(false);
     const [scriptTarget, setScriptTarget] = useState<ScriptTarget | null>(null);
     const [apiTargetName, setApiTargetName] = useState("");
+    // 价格金额是「可清空」的受控输入：直接绑 `model.price.amount` 会出问题 ——
+    // 用户打到 `0.` 时 `normalizeModelPrice` 判定 amount<=0 把整条价格删掉，输入框立刻被清空、光标跳走。
+    // 所以原文单独留在本地 state，只把解析成功的值写回模型。
+    const [priceText, setPriceText] = useState<Record<string, string>>({});
     const [, bumpHealth] = useState(0);
     const apiFormatOptions: Array<{ label: string; value: ApiCallFormat }> = [
         { label: "OpenAI", value: "openai" },
         { label: "Gemini", value: "gemini" },
     ];
     const capabilityOptions: Array<{ label: string; value: ModelCapability }> = ["image", "video", "text", "audio"].map((value) => ({ label: t(`config.channelEditor.capabilities.${value}`), value: value as ModelCapability }));
+    const priceUnitOptions: Array<{ label: string; value: ModelPriceUnit }> = (["per_call", "per_second", "per_image", "per_1k_tokens"] as ModelPriceUnit[]).map((value) => ({
+        label: t(`config.channelEditor.priceUnits.${value}`),
+        value,
+    }));
 
     useEffect(() => {
         if (open && channel) {
@@ -33,6 +41,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             // shows every stored key instead of only the primary.
             const keys = [channel.apiKey, ...(channel.apiKeys || [])].map((key) => key.trim()).filter(Boolean);
             setDraft({ ...channel, apiKey: keys.join("\n") });
+            setPriceText({});
         }
     }, [open, channel]);
 
@@ -109,6 +118,27 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             }),
         );
     const removeModel = (name: string) => setModels(draft.models.filter((model) => model.name !== name));
+    // 模型族：留空 = 按模型名自动归并；填了就让同族不同叫法的两个渠道合并成一行。
+    const setFamily = (name: string, family: string) =>
+        setModels(draft.models.map((model) => (model.name === name ? { ...model, family: family.trim() || undefined } : model)));
+    // 价格是纯展示字段：`normalizeModelPrice` 会把 amount <= 0 / 非数字整条丢掉，所以清空输入 = 删掉价格。
+    const setPrice = (name: string, patch: Partial<ChannelModelPrice>) =>
+        setModels(
+            draft.models.map((model) => {
+                if (model.name !== name) return model;
+                const base: Partial<ChannelModelPrice> = model.price || { unit: "per_call" };
+                const merged = normalizeModelPrice({ ...base, ...patch });
+                const entry: ChannelModel = { ...model };
+                if (merged) entry.price = merged;
+                else delete entry.price;
+                return entry;
+            }),
+        );
+    const setPriceAmount = (name: string, raw: string) => {
+        setPriceText((current) => ({ ...current, [name]: raw }));
+        const amount = Number(raw);
+        setPrice(name, { amount: raw.trim() && Number.isFinite(amount) ? amount : 0 });
+    };
     const enabledCount = draft.models.filter((model) => isChannelModelEnabled(model)).length;
 
     // 排序走指针事件（`useOrderDrag`），不再用 HTML5 drag：
@@ -228,6 +258,47 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                     prefix={<span className="text-[11px] text-stone-400">{t("config.channelEditor.canvasName")}</span>}
                                     onChange={(event) => setCanvasName(model.name, event.target.value)}
                                 />
+                                {/* 模型族 + 价格：「先选模型、再选渠道」用的两个手填字段。
+                                    模型族留空就按模型名归并；价格只在选择器里展示，不参与计费。 */}
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    <Input
+                                        size="small"
+                                        className="max-w-[11rem]"
+                                        placeholder={model.name}
+                                        value={model.family || ""}
+                                        title={t("config.channelEditor.familyHint")}
+                                        aria-label={t("config.channelEditor.family")}
+                                        prefix={<span className="text-[11px] text-stone-400">{t("config.channelEditor.family")}</span>}
+                                        onChange={(event) => setFamily(model.name, event.target.value)}
+                                    />
+                                    <Input
+                                        size="small"
+                                        className="w-[5.5rem]"
+                                        inputMode="decimal"
+                                        placeholder={t("config.channelEditor.priceAmount")}
+                                        title={t("config.channelEditor.priceHint")}
+                                        aria-label={t("config.channelEditor.priceAmount")}
+                                        value={priceText[model.name] ?? (model.price ? String(model.price.amount) : "")}
+                                        onChange={(event) => setPriceAmount(model.name, event.target.value)}
+                                    />
+                                    <Select
+                                        size="small"
+                                        className="w-[6.5rem]"
+                                        value={model.price?.unit || "per_call"}
+                                        options={priceUnitOptions}
+                                        title={t("config.channelEditor.priceUnit")}
+                                        onChange={(unit) => setPrice(model.name, { unit: unit as ModelPriceUnit })}
+                                    />
+                                    <Input
+                                        size="small"
+                                        className="w-[4.5rem]"
+                                        placeholder="¥"
+                                        title={t("config.channelEditor.priceCurrency")}
+                                        aria-label={t("config.channelEditor.priceCurrency")}
+                                        value={model.price?.currency || ""}
+                                        onChange={(event) => setPrice(model.name, { currency: event.target.value })}
+                                    />
+                                </div>
                             </div>
                             <div className="flex shrink-0 flex-wrap items-center gap-2">
                                 <Switch

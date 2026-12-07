@@ -18,10 +18,34 @@ export type ApiTransport = "direct" | "proxy";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ReasoningEffort = "auto" | "low" | "medium" | "high" | "xhigh";
 
+/** 计价单位：按次 / 按秒 / 按张 / 按千 token。 */
+export type ModelPriceUnit = "per_call" | "per_second" | "per_image" | "per_1k_tokens";
+
+/**
+ * 手工填的模型单价（用户 2026-12-07 要求）。
+ *
+ * 来源就是「渠道编辑器里手填一次」——不要试图从各门户 `/api/models` 自动同步：
+ * 每个渠道的 `price_rule` 字段都不一样（apipath / 灰苗 / hfsy / aicost / 聚算各一套），
+ * 而且自动同步会覆盖用户手动改过的值。只在 `amount > 0` 时持久化。
+ */
+export type ChannelModelPrice = {
+    amount: number;
+    unit: ModelPriceUnit;
+    /** 默认人民币；个别渠道按「点」计价时可以写 `"灵点"` 这种自定义单位名。 */
+    currency?: string;
+};
+
 export type ChannelModel = {
     name: string;
     /** Name shown on the canvas. Empty means the external model name. Never sent as the API model. */
     canvasName?: string;
+    /**
+     * 手工归并键：把「不同渠道里的同一个模型、但叫法不同」并成一行。
+     *
+     * 默认归并走 `modelFamilyKey(name)`（只吃大小写与分隔符差异，不会把 wan-3 和 wan-3.0 合掉）。
+     * 只有遇到真别名（如某渠道叫 `wan_3.0_v2`）时才需要填这个字段覆盖。
+     */
+    family?: string;
     capability: ModelCapability;
     /** Per-model protocol; falls back to the channel default when omitted. */
     apiFormat?: ApiCallFormat;
@@ -40,6 +64,8 @@ export type ChannelModel = {
     apiKeys?: string[];
     apiTransport?: ApiTransport;
     script?: string;
+    /** 手工填的单价；只有 `amount > 0` 才持久化（见 `normalizeModelPrice`）。 */
+    price?: ChannelModelPrice;
     /** When false the model stays in the channel but is hidden from pickers. Defaults to true. */
     enabled?: boolean;
 };
@@ -669,6 +695,22 @@ export function useEffectiveConfig() {
 }
 
 /** Normalize a mixed list of raw model names or model objects into deduped ChannelModel entries. */
+/**
+ * 单价的持久化口径：`amount` 必须是正数，单位必须合法，否则整条丢掉。
+ *
+ * 🔴 单独抽出来是因为 `normalizeChannelModels` 是**白名单复制** —— 新字段不在这里显式带一次，
+ * 渠道编辑器一保存就会被静默抹掉（价格没了还查不出原因）。
+ */
+export function normalizeModelPrice(price: Partial<ChannelModelPrice> | null | undefined): ChannelModelPrice | undefined {
+    if (!price) return undefined;
+    const amount = Number(price.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return undefined;
+    const unit: ModelPriceUnit =
+        price.unit === "per_second" || price.unit === "per_image" || price.unit === "per_1k_tokens" ? price.unit : "per_call";
+    const currency = String(price.currency || "").trim() || undefined;
+    return currency ? { amount, unit, currency } : { amount, unit };
+}
+
 export function normalizeChannelModels(models: Array<string | ChannelModel> | undefined): ChannelModel[] {
     const seen = new Set<string>();
     const result: ChannelModel[] = [];
@@ -679,6 +721,8 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const capability = typeof item === "string" ? guessCapability(name) : item.capability || guessCapability(name);
         const script = typeof item === "string" ? undefined : item.script?.trim() || undefined;
         const canvasName = typeof item === "string" ? undefined : item.canvasName?.trim() || undefined;
+        const family = typeof item === "string" ? undefined : item.family?.trim() || undefined;
+        const price = typeof item === "string" ? undefined : normalizeModelPrice(item.price);
         const apiFormat = typeof item === "string" || item.apiFormat == null ? undefined : normalizeApiFormat(item.apiFormat);
         const enabled = typeof item === "string" || item.enabled == null ? undefined : Boolean(item.enabled);
         // Per-model independent API: only persisted when actually set, so models without an
@@ -688,6 +732,8 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const modelTransport = typeof item === "string" || (item.apiTransport !== "direct" && item.apiTransport !== "proxy") ? undefined : item.apiTransport;
         const entry: ChannelModel = { name, capability, script };
         if (canvasName && canvasName !== name) entry.canvasName = canvasName;
+        if (family) entry.family = family;
+        if (price) entry.price = price;
         if (apiFormat) entry.apiFormat = apiFormat;
         if (enabled === false) entry.enabled = false;
         if (modelBaseUrl) entry.baseUrl = normalizeProviderBaseUrl(modelBaseUrl);
