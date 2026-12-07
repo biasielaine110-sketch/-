@@ -2578,10 +2578,31 @@ const AICOST_SPEC_SEEDANCE25_AA_720P: AicostSeedance25Spec = {
     maxAudios: 10,
 };
 
+/**
+ * `qq` 档（2026-12-07 用户要求适配 `seedance2.5-qq-720p`）。
+ *
+ * 文档（api-docs §3）只给到「720p 专属模型：分辨率固定 720p、时长按模型配置」这一层，
+ * 逐个卖家后缀（af / mm / aa / qq…）的参数要按模型广场；同族三个档实测都是 5–30s 起 720p
+ * 固定、30 图 / 10 视频 / 10 音频，这里沿用同口径显式登记 —— 好处是**有独立条目**：
+ * 哪天广场给出 qq 的专属区间（比如 4s 起、或只收 4 种画幅），只改这一处即可，
+ * 不会再像 `aa` 那样被兜底值（下限 4 秒）坑成 400。
+ */
+const AICOST_SPEC_SEEDANCE25_QQ_720P: AicostSeedance25Spec = {
+    durationMin: 5,
+    durationMax: 30,
+    durationFallback: 5,
+    ratios: [...AICOST_SEEDANCE25_RATIOS],
+    resolutions: ["720p"],
+    maxImages: 30,
+    maxVideos: 10,
+    maxAudios: 10,
+};
+
 const AICOST_SEEDANCE25_SPECS: Record<string, AicostSeedance25Spec> = {
     "seedance2.5-af-720p": AICOST_SPEC_SEEDANCE25_AF_720P,
     "seedance2.5-mm-720p": AICOST_SPEC_SEEDANCE25_MM_720P,
     "seedance2.5-aa-720p": AICOST_SPEC_SEEDANCE25_AA_720P,
+    "seedance2.5-qq-720p": AICOST_SPEC_SEEDANCE25_QQ_720P,
 };
 
 /**
@@ -2601,11 +2622,21 @@ const AICOST_SPEC_SEEDANCE25_DEFAULT: AicostSeedance25Spec = {
     maxAudios: 10,
 };
 
-/** 取 aicost Seedance2.5 白名单；非 2.5 返回 null。 */
+/**
+ * 取 aicost Seedance2.5 白名单；非 2.5 返回 null。
+ *
+ * 🔴 型号名判定必须**宽松**：以前是 `/^seedance2\.5/`，只认「seedance2.5」这种连写。
+ *    模型广场里实际会出现 `seedance 2.5-qq-720p`（空格）、`seedance2_5-…`、`seedance-2.5-…`
+ *    这些写法，一律判不出 2.5 → 落到非目录支路（4–15 秒 + OpenAI 式请求体）→ 上游直接 400。
+ *    现在按「seedance + 分隔符 + 2.5」认，分隔符允许空格 / 短横 / 下划线 / 点。
+ */
+const AICOST_SEEDANCE25_NAME = /^seedance[\s._-]*2[._]5/i;
+
 export function aicostSeedance25VideoSpec(model: string): AicostSeedance25Spec | null {
     const name = modelOptionName(model).trim();
     if (AICOST_SEEDANCE25_SPECS[name]) return AICOST_SEEDANCE25_SPECS[name];
-    if (!/^seedance2\.5/i.test(name)) return null;
+    if (!AICOST_SEEDANCE25_NAME.test(name)) return null;
+    // 同族卖家后缀（af / mm / aa / qq / …）未登记时：分辨率跟模型名后缀，其余用保守兜底。
     const resolution = resolutionFromModelName(name) || "720p";
     return { ...AICOST_SPEC_SEEDANCE25_DEFAULT, resolutions: [resolution] };
 }
@@ -3679,6 +3710,75 @@ export type ScenoraCatalogVideoSpec = {
 };
 
 const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
+    /**
+     * seedance-2.5 的 720p 分档 SKU（2026-12-07 用户要求适配 `seedance-2.5-720p`）。
+     *
+     * 口径取 developers 页 `seedance-2.5` 那一行 + 它的兼容分档 SKU：
+     *   · 时长 `720p 4–30 秒`，且 `4–30s 任意整数秒`
+     *   · 画幅 `16:9 / 9:16 / 4:3 / 3:4 / 1:1 / 21:9 / adaptive`（7 种）
+     *   · 参考素材 `最多 10 张图 + 1 段视频 + 1 段音频（合计 ≤ 10 个；参考音视频不缩短生成时长）`
+     *
+     * 🔴 必须显式登记，不能靠名字推导：`scenoraSpecFromModelName` 给的是 `4–15`（那是
+     *    `duration_by_resolution` 举例里的 720p 值）且画幅少了 `adaptive` —— 一半时长选不到，
+     *    adaptive 画幅还会被悄悄换成 16:9。线上真实上限仍以 `GET /v1/models` 的
+     *    `duration_by_resolution` 为准（提交前 `resolveScenoraSubmitSpec` 会再校正一次）。
+     */
+    "seedance-2.5-720p": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 5,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"],
+        resolution: "720p",
+        maxImages: 10,
+        maxVideos: 1,
+        maxAudios: 1,
+        submitModel: "seedance-2.5-720p",
+    },
+    // 只填基座名时用目录里的规范 ID（分档 SKU 是它的兼容别名）。
+    "seedance-2.5": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 5,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"],
+        resolution: "720p",
+        maxImages: 10,
+        maxVideos: 1,
+        maxAudios: 1,
+        submitModel: "seedance-2.5",
+    },
+    /**
+     * wan3-prime（`wan-3.0-video-prime` 的高清分档 SKU，2026-12-07 用户要求适配）。
+     *
+     * developers 页原文：`720p 2–30 秒`、`2–30s 任意整数秒`（传参考视频时 2–15 秒整数）、
+     * 画幅 `16:9 / 9:16 / 4:3 / 3:4 / 1:1 / adaptive`、
+     * 参考素材 `最多 10 张图 + 1 段视频（1–15s）+ 1 段音频（1–15s）（合计 ≤ 10 个）`。
+     *
+     * 🔴 名字推导只认得 `wan3-b`（`/wan3[-_ ]?b/`），`wan3-prime` 命中不了 → 会落到通用 6 画幅
+     *    （多给一个实际不支持的 `21:9`）＋兜底秒数；而 `wan3-pro` 更是完全没覆盖。
+     *    这里把 prime 显式登记，名字推导那条 `wan3-b` 判定也放宽到「wan3 后不是 pro / prime」交给静态表。
+     */
+    "wan3-prime-720p": {
+        durationMin: 2,
+        durationMax: 30,
+        durationFallback: 15,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "adaptive"],
+        resolution: "720p",
+        maxImages: 10,
+        maxVideos: 1,
+        maxAudios: 1,
+        submitModel: "wan3-prime-720p",
+    },
+    "wan3-prime": {
+        durationMin: 2,
+        durationMax: 30,
+        durationFallback: 15,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "adaptive"],
+        resolution: "720p",
+        maxImages: 10,
+        maxVideos: 1,
+        maxAudios: 1,
+        submitModel: "wan3-prime-720p",
+    },
     // wan3-B（720p 高清 · 2–30 秒一口价 · 10图/5视/5音）—— 2026-12-07 按 `GET /v1/models` 实测口径登记：
     //   ratios 只有 4 种标准画幅，目录原文「不支持 1:1、21:9 与 adaptive」。
     //   🔴 旧代码没登记它 → 面板 `scenoraCatalogVideoSpec()` 返回 null → 画幅整组被隐藏（用户报「画幅 16:9/9:16/4:3/3:4 添加」）。
@@ -3782,14 +3882,21 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
     const isMagi = /magi/.test(name);
     // wan3-B 全系：目录原文「16:9 / 9:16 / 4:3 / 3:4 共 4 种标准画幅（不支持 1:1、21:9 与 adaptive）」。
     const isWan3B = /wan3[-_ ]?b/.test(name);
+    /**
+     * wan3-prime / wan3-pro（2026-12-07）：`16:9 / 9:16 / 4:3 / 3:4 / 1:1 / adaptive`，2–30 秒任意整数。
+     * 🔴 以前没这条判定 → 落到通用 6 画幅（多给一个实际不支持的 `21:9`），选到就 400。
+     */
+    const isWan3PrimePro = /wan3[-_. ]*(prime|pro)/.test(name);
     // Seedance 2.0 分档 SKU 只有 9:16（文档 R9:16）；2.5-a 系列是可 adaptive 的 R5a；其余按 R6。
     const ratios = isWan3B
         ? ["16:9", "9:16", "4:3", "3:4"]
         : isSeedance20
           ? ["9:16"]
-          : isSeedance25 && /(^|[-_ ])a($|[-_ ])/.test(name)
+          : isWan3PrimePro
             ? SCENORA_ADAPTIVE_RATIOS
-            : SCENORA_WIDE_RATIOS;
+            : isSeedance25 && /(^|[-_ ])a($|[-_ ])/.test(name)
+              ? SCENORA_ADAPTIVE_RATIOS
+              : SCENORA_WIDE_RATIOS;
     let durationMin = 2;
     let durationMax = 30;
     let durationFallback = 5;
@@ -3802,7 +3909,7 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
     } else if (isMagi) {
         durationMin = 4;
         durationFallback = 12;
-    } else if (isWan3B) {
+    } else if (isWan3B || isWan3PrimePro) {
         // 2–30 秒任意整数秒，目录 default = 15。
         durationFallback = 15;
     }
