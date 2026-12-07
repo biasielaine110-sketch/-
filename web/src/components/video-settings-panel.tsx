@@ -543,15 +543,23 @@ const APIPATH_CATALOG_SIZE_META: Record<string, { labelKey: string; width: numbe
     auto: { labelKey: "auto", width: 0, height: 0 },
 };
 
-export function sizeChoicesForFlags(flags: VideoSettingFlags, model = ""): VideoSizeChoice[] {
+export function sizeChoicesForFlags(flags: VideoSettingFlags, model = "", resolution = ""): VideoSizeChoice[] {
     if (flags.fisherComfyH3) return fisherComfySizeOptions;
     // 通联 apipath H3：摆出白名单外的档位只会被参数校验 400（素材被静默丢弃还照常扣费）。
     if (flags.apipathH3) return /武庚纪/i.test(model) ? apipathH3SizeOptionsFull : [apipathH3SizeOptionsFull[0]];
     // 通联目录视频：蓝精灵不发 ratio → 空数组（面板隐藏画幅组）。
     if (flags.apipathCatalog) {
-        const ratios = apipathCatalogVideoSpec(model)?.ratios;
+        const spec = apipathCatalogVideoSpec(model);
+        const ratios = spec?.ratios;
         if (!ratios?.length) return [];
-        return ratios.map((value) => {
+        // 全分辨率这类「auto 仅限某分辨率」的模型：非 720p 时不摆 auto，
+        // 否则用户点了 auto 实际会被收敛成 16:9，看着像没生效。
+        const autoOnlyOn = spec?.autoRatioResolutions;
+        const current = String(resolution || "").trim().toLowerCase();
+        const list = autoOnlyOn?.length && current && !autoOnlyOn.includes(current)
+            ? ratios.filter((value) => !["auto", "adaptive"].includes(value))
+            : ratios;
+        return list.map((value) => {
             const meta = APIPATH_CATALOG_SIZE_META[value] || { labelKey: "landscape", width: 1280, height: 720 };
             return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
         });
@@ -615,7 +623,8 @@ export function videoResolutionChoicesFor(config: AiConfig): Array<{ value: stri
 
 /** 给外部（批量设置）用：某个视频配置下可选的画面比例。 */
 export function videoSizeChoicesFor(config: AiConfig): VideoSizeChoice[] {
-    return sizeChoicesForFlags(resolveVideoSettingFlags(config), config.model || config.videoModel || "");
+    const model = config.model || config.videoModel || "";
+    return sizeChoicesForFlags(resolveVideoSettingFlags(config), model, apipathCatalogResolutionValue(model, config.vquality || ""));
 }
 
 /**
@@ -625,11 +634,11 @@ export function videoSizeChoicesFor(config: AiConfig): VideoSizeChoice[] {
  * 否则面板里能点 15s、批量里只有 6/10/12，用户会以为两家规则不一样。
  * Muse 系（固定 10s）不在这里处理 —— 由 `videoSecondsChoicesFor` 返回空数组表示「不可改」。
  */
-export function secondsChoicesForFlags(flags: VideoSettingFlags, model = ""): number[] {
+export function secondsChoicesForFlags(flags: VideoSettingFlags, model = "", resolution = ""): number[] {
     if (flags.h3Comfy) return autodlH3DurationOptions(model);
     // 通联 apipath H3：武庚纪 5–28 全区间（给常用六档），15S 只认 [4,6,8,12,15]，30S 固定 30。
     if (flags.apipathH3) return apipathH3SecondOptions(model);
-    if (flags.apipathCatalog) return apipathCatalogSecondOptions(model);
+    if (flags.apipathCatalog) return apipathCatalogSecondOptions(model, resolution);
     if (flags.scenoraCatalog) return scenoraCatalogSecondOptions(model);
     if (flags.huimiaoCatalog) return huimiaoSecondOptions(model);
     if (flags.hfsyCatalog) return hfsyVideoSpec(model).durationPills;
@@ -643,13 +652,13 @@ export function secondsChoicesForFlags(flags: VideoSettingFlags, model = ""): nu
 }
 
 /** 某一族自定义时长输入框的上限（面板 `NumberInput` 的 max 用这份，别在两处各写一串三元）。 */
-export function secondsMaxForFlags(flags: VideoSettingFlags, model = ""): number {
+export function secondsMaxForFlags(flags: VideoSettingFlags, model = "", resolution = ""): number {
     if (flags.fisherRh || flags.fisherLightRh) return 12;
     if (flags.singularityLightRh) return 30;
     if (flags.wenxiRh) return 15;
     // 通联 apipath H3：武庚纪 28；15S / 30S 用白名单末档。
     if (flags.apipathH3) return apipathH3SecondsMax(model);
-    if (flags.apipathCatalog) return apipathCatalogSecondsMax(model);
+    if (flags.apipathCatalog) return apipathCatalogSecondsMax(model, resolution);
     if (flags.scenoraCatalog) return scenoraCatalogSecondsMax(model);
     if (flags.huimiaoCatalog) return huimiaoSecondsMax(model);
     if (flags.hfsyCatalog) return hfsyVideoSpec(model).durationMax;
@@ -669,7 +678,7 @@ export function secondsMaxForFlags(flags: VideoSettingFlags, model = ""): number
 export function videoSecondsChoicesFor(config: AiConfig): number[] {
     const model = config.model || config.videoModel || "";
     if (isZhenzhenMuseVideoModel(model) || isApimartMuseVideoModel(model)) return [];
-    return secondsChoicesForFlags(resolveVideoSettingFlags(config), model);
+    return secondsChoicesForFlags(resolveVideoSettingFlags(config), model, apipathCatalogResolutionValue(model, config.vquality || ""));
 }
 
 /**
@@ -684,7 +693,7 @@ export function videoSecondsMaxFor(config: AiConfig): number {
     if (isZhenzhenMuseVideoModel(model) || isApimartMuseVideoModel(model)) return 0;
     const flags = resolveVideoSettingFlags(config);
     if (flags.h3Comfy) return autodlH3DurationMax(model);
-    return secondsMaxForFlags(flags, model);
+    return secondsMaxForFlags(flags, model, apipathCatalogResolutionValue(model, config.vquality || ""));
 }
 
 export const videoSecondOptions = secondOptions.map((value) => String(value));
@@ -731,6 +740,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const rhInstanceType = normalizeRunningHubInstanceType(config.videoRhInstanceType);
     /** Seedance.nz muse / APIMart muse-video-ext：固定 10s / 720p / 有声，时长与清晰度都不可调（传别的值 API 直接拒）。 */
     const museVideo = isZhenzhenMuseVideoModel(model) || isApimartMuseVideoModel(model);
+    /**
+     * 通联目录视频的「当前分辨率」：时长与画幅都得按它收敛 ——
+     * `wan-3.0-月牙` 720p 只收 4–10s（超了直接被拒且不扣费）；`Seedance 2.5-全分辨率` 的 auto 仅限 720p。
+     * 先算它，后面的秒数胶囊 / 画幅候选 / 摘要才能同源。
+     */
+    const apipathResolution = apipathCatalog ? apipathCatalogResolutionValue(model, config.vquality || "") : "";
     const qualityChoices = useMemo(() => resolutionChoicesForFlags(flags, model), [flags, model]);
     const fisherModeChoices: Array<{ value: FisherPipelineMode; labelKey: string }> = [
         { value: "video", labelKey: "video" },
@@ -738,7 +753,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         { value: "scene", labelKey: "scene" },
         { value: "multiview", labelKey: "multiview" },
     ];
-    const aspectChoices = useMemo(() => sizeChoicesForFlags(flags, model), [flags, model]);
+    const aspectChoices = useMemo(() => sizeChoicesForFlags(flags, model, apipathResolution), [flags, model, apipathResolution]);
     const showSeedControls = useMemo(
         () => nativeComfy && !h3Comfy && supportsVideoSeedControls(config, nativeFamily),
         [config, nativeComfy, h3Comfy, nativeFamily],
@@ -802,7 +817,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
           : hfsyCatalog
             ? String(snapHfsyDuration(hfsyVideoSpec(model), config.videoSeconds || ""))
             : apipathCatalog
-              ? String(apipathCatalogDurationValue(model, config.videoSeconds || "5"))
+              ? String(apipathCatalogDurationValue(model, config.videoSeconds || "5", apipathResolution))
               : aicostSeedance25
                 ? String(aicostSeedance25DurationValue(model, config.videoSeconds || "5"))
                 : xingqiaoCatalog
@@ -822,7 +837,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
             : hfsyCatalog
               ? snapHfsyRatio(hfsyVideoSpec(model), config.size) || normalizeVideoSizeValue(config.size)
               : apipathCatalog
-                ? apipathCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
+                ? apipathCatalogRatioValue(model, config.size, apipathResolution) || normalizeVideoSizeValue(config.size)
                 : aicostSeedance25
                   ? aicostSeedance25RatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
                   : xingqiaoCatalog
@@ -845,7 +860,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
             : hfsyCatalog
               ? hfsyVideoSpec(model).resolution || normalizeVideoResolutionValue(config.vquality)
               : apipathCatalog
-              ? apipathCatalogResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
+              ? apipathResolution || normalizeVideoResolutionValue(config.vquality)
               : aicostSeedance25
                 ? aicostSeedance25ResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
                 : xingqiaoCatalog
@@ -1113,7 +1128,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </div>
                     ) : (
                     <div className="grid grid-cols-3 gap-2.5">
-                        {secondsChoicesForFlags(flags, model).map((value) => (
+                        {secondsChoicesForFlags(flags, model, apipathResolution).map((value) => (
                             <OptionPill key={value} selected={seconds === String(value)} theme={theme} onClick={() => onConfigChange("videoSeconds", String(value))}>
                                 {value}s
                             </OptionPill>
@@ -1121,7 +1136,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <NumberInput
                             value={seconds}
                             min={1}
-                            max={secondsMaxForFlags(flags, model)}
+                            max={secondsMaxForFlags(flags, model, apipathResolution)}
                             theme={theme}
                             onChange={(value) =>
                                 onConfigChange(
@@ -1133,7 +1148,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                           : hfsyCatalog
                                             ? String(snapHfsyDuration(hfsyVideoSpec(model), value))
                                             : apipathCatalog
-                                            ? String(apipathCatalogDurationValue(model, value))
+                                            ? String(apipathCatalogDurationValue(model, value, apipathResolution))
                                             : aicostSeedance25
                                               ? String(aicostSeedance25DurationValue(model, value))
                                               : xingqiaoCatalog
@@ -1274,11 +1289,13 @@ export function videoSettingsSummary(config: AiConfig) {
     // 通联目录视频：同样按实际提交值（蓝精灵无画幅、冲锋号无分辨率）。
     if (isApipathVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isApipathCatalogVideoModel(model)) {
         const parts: string[] = [];
+        // 🔴 摘要必须和提交体同序同源：先定分辨率，再按它收敛画幅与时长
+        // （月牙 720p 只到 10s；全分辨率 auto 只在 720p）。
         const resolution = apipathCatalogResolutionValue(model, config.vquality);
         if (resolution) parts.push(resolution);
-        const ratio = apipathCatalogRatioValue(model, config.size);
+        const ratio = apipathCatalogRatioValue(model, config.size, resolution);
         if (ratio) parts.push(videoSizeLabel(ratio));
-        parts.push(`${apipathCatalogDurationValue(model, config.videoSeconds)}s`);
+        parts.push(`${apipathCatalogDurationValue(model, config.videoSeconds, resolution)}s`);
         return parts.join(" · ");
     }
     // aicost.me Seedance2.5：按型号白名单写摘要（AF/MM 固定 720p、时长夹到 4–30 / 5–30）。

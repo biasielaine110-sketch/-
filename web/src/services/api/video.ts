@@ -5042,8 +5042,19 @@ export type ApipathCatalogVideoSpec = {
     durationMin: number;
     durationMax: number;
     durationFallback: number;
+    /**
+     * 时长**按分辨率分级**白名单（门户 `runtime_rule.video.duration_options_by_resolution`）。
+     * `wan-3.0-月牙`：480p 收 4–20s，720p 只收 4–10s，超了直接被拒且不扣费。
+     * 命中分辨率时优先于 `durationMin/durationMax`，面板胶囊与自定义上限都跟着它走。
+     */
+    durationByResolution?: Record<string, number[]>;
     /** null = 不发 ratio（如 Magi-2-蓝精灵 / Muse 参数表未收 ratio）。 */
     ratios: string[] | null;
+    /**
+     * 「自适应画幅」只在列出的分辨率下可用（`Seedance 2.5-全分辨率`：`auto` 仅限 720p，
+     * 480p/1080p/4k 提交 auto 会被参数校验拒掉）。缺省 = 全分辨率都给。
+     */
+    autoRatioResolutions?: string[];
     /** null = 不发 resolution；单元素 = 写死；多元素 = 白名单。 */
     resolutions: string[] | null;
     maxImages: number;
@@ -5052,23 +5063,84 @@ export type ApipathCatalogVideoSpec = {
     maxAudios: number;
     /**
      * 提交体里的后台 model 编码。缺省 = 目录键本身。
-     * 例如显示名 `Muse-Video-720-60S` 对应后台编码 `Muse-Video-720-10S`。
+     * 例如显示名 `Muse-Video-720-60S` 对应后台编码 `Muse-Video-720-10S`，
+     * 显示名 `Seedance2.5-flash-雪花` 对应后台编码 `Seedance-2.5-满参720-雪花`。
      */
     submitModel?: string;
 };
 
-/** Seedance 2.5-全分辨率（§138）：4–30s · 480/720/1080/4k · auto 画幅 · 多模态参考。 */
+/** Seedance 2.5-全分辨率（§138）：4–30s · 480/720/1080/4k · auto 画幅仅限 720p · 多模态参考。 */
 const APIPATH_SPEC_SEEDANCE25_FULL: ApipathCatalogVideoSpec = {
     durationOptions: null,
     durationMin: 4,
     durationMax: 30,
     durationFallback: 5,
     ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "auto"],
+    // 🔴 门户原文：`auto 自适应仅限 720p；固定画幅支持所有分辨率。`
+    autoRatioResolutions: ["720p"],
     resolutions: ["480p", "720p", "1080p", "4k"],
     maxImages: 30,
     minImages: 0,
     maxVideos: 10,
     maxAudios: 10,
+};
+
+/**
+ * wan-3-山海经（门户 id 905）：2–30s 整数 · 480/720/1080p · 六档画幅（收 `adaptive` 不收 `auto`）
+ * · 最多 10 图 / 5 音频，**无参考视频**。
+ */
+const APIPATH_SPEC_WAN3_SHANHAIJING: ApipathCatalogVideoSpec = {
+    durationOptions: null,
+    durationMin: 2,
+    durationMax: 30,
+    durationFallback: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "adaptive"],
+    resolutions: ["480p", "720p", "1080p"],
+    maxImages: 10,
+    minImages: 0,
+    maxVideos: 0,
+    maxAudios: 5,
+};
+
+/**
+ * Seedance2.5-flash-雪花（门户 id 881）：显示名与后台编码不同 ——
+ * 显示名 `Seedance2.5-flash-雪花`，提交必须发 `Seedance-2.5-满参720-雪花`。
+ * 固定 720p · 5–30s 整数（门户 default 30，这里按画布默认 5 兜底）· 七档画幅 · 图 10 / 视频 5 / 音频 5，合计 ≤20。
+ */
+const APIPATH_SPEC_SEEDANCE25_SNOW: ApipathCatalogVideoSpec = {
+    durationOptions: null,
+    durationMin: 5,
+    durationMax: 30,
+    durationFallback: 5,
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "auto"],
+    resolutions: ["720p"],
+    maxImages: 10,
+    minImages: 0,
+    maxVideos: 5,
+    maxAudios: 5,
+    submitModel: "Seedance-2.5-满参720-雪花",
+};
+
+/**
+ * wan-3.0-月牙（门户 id 905 同族）：480p/720p 两档，**时长按画质分级** ——
+ * 480p 收 4–20s（17 档）、720p 只收 4–10s（7 档）；720p 提交超过 10s 直接被拒且本次不扣费。
+ * 五档画幅 · 最多 10 图 / 5 音频，**无参考视频**。
+ */
+const APIPATH_SPEC_WAN3_YUEYA: ApipathCatalogVideoSpec = {
+    durationOptions: null,
+    durationMin: 4,
+    durationMax: 20,
+    durationFallback: 5,
+    durationByResolution: {
+        "480p": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+        "720p": [4, 5, 6, 7, 8, 9, 10],
+    },
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4"],
+    resolutions: ["480p", "720p"],
+    maxImages: 10,
+    minImages: 0,
+    maxVideos: 0,
+    maxAudios: 5,
 };
 
 /**
@@ -5121,8 +5193,15 @@ const APIPATH_SPEC_MUSE_720_60S: ApipathCatalogVideoSpec = {
 };
 
 const APIPATH_CATALOG_VIDEO_SPECS: Record<string, ApipathCatalogVideoSpec> = {
-    // ── 当前启用（通联_全部模型_API对接文档.md）────────────────────────────
+    // ── online.apipath.top 门户当前上架（2026-12-07 按 /api/models 对过规格）──────
     "Seedance 2.5-全分辨率": APIPATH_SPEC_SEEDANCE25_FULL,
+    "wan-3-山海经": APIPATH_SPEC_WAN3_SHANHAIJING,
+    "Seedance2.5-flash-雪花": APIPATH_SPEC_SEEDANCE25_SNOW,
+    // 后台编码本身也要登记：/v1/models 同步下来可能是后台编码而不是显示名。
+    "Seedance-2.5-满参720-雪花": { ...APIPATH_SPEC_SEEDANCE25_SNOW, submitModel: "Seedance-2.5-满参720-雪花" },
+    "wan-3.0-月牙": APIPATH_SPEC_WAN3_YUEYA,
+
+    // ── 当前启用（通联_全部模型_API对接文档.md）────────────────────────────
     "Seedance2.0-fast-火影": APIPATH_SPEC_SEEDANCE20_FAST_NARUTO,
     "Magi-2-九尾狐": APIPATH_SPEC_MAGI2_KYUBI,
     "Muse-Video-720-60S": APIPATH_SPEC_MUSE_720_60S,
@@ -5180,11 +5259,28 @@ export function apipathCatalogVideoSpec(model: string): ApipathCatalogVideoSpec 
     return APIPATH_CATALOG_VIDEO_SPECS[name] || null;
 }
 
+/** 该分辨率下允许的时长白名单（月牙这类「按时长分级」的模型专用）；没分级返回 null。 */
+function apipathCatalogDurationOptionsFor(spec: ApipathCatalogVideoSpec, resolution: string): number[] | null {
+    if (!spec.durationByResolution) return null;
+    const key = String(resolution || "").trim().toLowerCase();
+    const direct = spec.durationByResolution[key];
+    if (direct?.length) return direct;
+    // 没给分辨率的扫描（如老配置 vquality 为空）：取最宽松的一档，避免误把 20s 砍成 10s。
+    const lists = Object.values(spec.durationByResolution).filter((list) => list?.length);
+    if (!lists.length) return null;
+    return lists.reduce((best, list) => (list.length > best.length ? list : best));
+}
+
 /** 画布秒数 → 模型白名单。 */
-export function apipathCatalogDurationValue(model: string, seconds: string) {
+export function apipathCatalogDurationValue(model: string, seconds: string, resolution = "") {
     const spec = apipathCatalogVideoSpec(model);
     if (!spec) return Math.floor(Number(seconds) || 5);
     const raw = Math.floor(Number(seconds) || spec.durationFallback);
+    // 🔴 分级时长优先：月牙 720p 只能到 10s，超了这一档提交会被直接拒且不扣费。
+    const graded = apipathCatalogDurationOptionsFor(spec, resolution);
+    if (graded?.length) {
+        return graded.reduce((best, item) => (Math.abs(item - raw) < Math.abs(best - raw) ? item : best));
+    }
     if (spec.durationOptions) {
         return spec.durationOptions.reduce((best, item) => (Math.abs(item - raw) < Math.abs(best - raw) ? item : best));
     }
@@ -5192,14 +5288,21 @@ export function apipathCatalogDurationValue(model: string, seconds: string) {
 }
 
 /** 画布 size → 模型 ratio；蓝精灵 / Muse 返回空串（提交时不发）。 */
-export function apipathCatalogRatioValue(model: string, size: string) {
+export function apipathCatalogRatioValue(model: string, size: string, resolution = "") {
     const spec = apipathCatalogVideoSpec(model);
     if (!spec?.ratios?.length) return "";
     const raw = (size || "").trim();
     const softAuto = !raw || raw === "auto" || raw === "adaptive";
-    // 全分辨率等收 `auto`；冲锋号等收 `adaptive` —— 两边都要认，提交值跟白名单走。
-    if (softAuto && spec.ratios.includes("auto")) return "auto";
-    if (softAuto && spec.ratios.includes("adaptive")) return "adaptive";
+    // 全分辨率等收 `auto`；冲锋号 / 山海经等收 `adaptive` —— 两边都要认，提交值跟白名单走。
+    const autoValue = softAuto ? (spec.ratios.includes("auto") ? "auto" : spec.ratios.includes("adaptive") ? "adaptive" : "") : "";
+    if (autoValue) {
+        // 🔴 `auto` 只在这些分辨率下可用（全分辨率仅限 720p）；别的档位必须回退固定画幅，
+        // 否则 480p + auto 会被参数校验拒掉，用户还白等一轮。
+        const allowed = spec.autoRatioResolutions;
+        const hit = !allowed?.length || (resolution && allowed.includes(String(resolution).trim().toLowerCase()));
+        if (hit) return autoValue;
+        return spec.ratios.find((item) => !["auto", "adaptive"].includes(item)) || spec.ratios[0];
+    }
     if (spec.ratios.includes(raw)) return raw;
     const ratio = normalizeVideoRatio(raw);
     if (spec.ratios.includes(ratio)) return ratio;
@@ -5233,18 +5336,27 @@ export function apipathCatalogResolutionValue(model: string, quality: string) {
     return spec.resolutions.includes("720p") ? "720p" : spec.resolutions[0];
 }
 
-/** 面板时长档位：固定档照抄；连续区间给常用子集。 */
-export function apipathCatalogSecondOptions(model: string) {
+/** 面板时长档位：固定档照抄；分级档按分辨率走；连续区间给常用子集。 */
+export function apipathCatalogSecondOptions(model: string, resolution = "") {
     const spec = apipathCatalogVideoSpec(model);
     if (!spec) return [5, 10, 15];
     if (spec.durationOptions) return [...spec.durationOptions];
+    const graded = apipathCatalogDurationOptionsFor(spec, resolution);
+    if (graded?.length) {
+        // 4–10 这种窄区间全铺出来；4–20 只给常用档，免得三列网格铺五行。
+        const presets = [2, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30];
+        const picked = presets.filter((value) => graded.includes(value));
+        return picked.length >= 4 ? picked : graded;
+    }
     const presets = [2, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30];
     return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
 }
 
-export function apipathCatalogSecondsMax(model: string) {
+export function apipathCatalogSecondsMax(model: string, resolution = "") {
     const spec = apipathCatalogVideoSpec(model);
     if (!spec) return 15;
+    const graded = apipathCatalogDurationOptionsFor(spec, resolution);
+    if (graded?.length) return graded[graded.length - 1];
     return spec.durationMax;
 }
 
@@ -5260,9 +5372,11 @@ export function buildApipathCatalogVideoPayload(
     const name = modelOptionName(model).trim();
     const spec = apipathCatalogVideoSpec(name);
     if (!spec) throw new Error(apiText("videoTaskCreateFailed"));
-    const duration = apipathCatalogDurationValue(name, config.videoSeconds || "");
-    const ratio = apipathCatalogRatioValue(name, config.size || "");
+    // 🔴 顺序不能换：resolution 先定，duration / ratio 都要按它收敛
+    // （月牙 720p 只到 10s；全分辨率 auto 只在 720p 可用）。
     const resolution = apipathCatalogResolutionValue(name, config.vquality || "");
+    const duration = apipathCatalogDurationValue(name, config.videoSeconds || "", resolution);
+    const ratio = apipathCatalogRatioValue(name, config.size || "", resolution);
     const payload: Record<string, unknown> = {
         // Muse 等：显示名与后台编码不同，提交必须用 submitModel。
         model: (spec.submitModel || name).trim(),
