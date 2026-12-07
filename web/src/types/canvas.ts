@@ -705,7 +705,7 @@ export type CanvasNodeMetadata = {
      */
     videoTask?: {
         id: string;
-        provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao";
+        provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao" | "hfsy";
         model: string;
         apiKey?: string;
         createdAt?: number;

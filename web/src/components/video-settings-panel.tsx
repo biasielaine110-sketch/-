@@ -93,6 +93,7 @@ import {
     huimiaoVideoSpec,
     isHuimiaovipVideoHost,
 } from "@/services/api/huimiaovip-media";
+import { hfsyVideoSpec, isHfsyapiHost, isHfsyUpscaleModel, isHfsyVideoCreateModel, snapHfsyDuration, snapHfsyRatio } from "@/services/api/hfsyapi-media";
 import { isApimartMuseVideoModel } from "@/services/api/video";
 import {
     COMFY_H3_STABLE_SEED,
@@ -307,6 +308,8 @@ export type VideoSettingFlags = {
     scenoraCatalog: boolean;
     /** 灰苗 www.huimiaovip.com（hm-wan3.0-deal-480-n / hm-video-wan3-pro-deal-d 等 28 款）。 */
     huimiaoCatalog: boolean;
+    /** hfsyapi（www.hfsyapi.cn）`sd-*` 族：/v1/video/create，4–30s、5 种画幅、分辨率由型号锁死。 */
+    hfsyCatalog: boolean;
     /** aicost.me Seedance2.5（seedance2.5-af-720p / seedance2.5-mm-720p）：JSON /v1/videos + 多模态参考。 */
     aicostSeedance25: boolean;
     /** 星桥目录视频（KL-magi-2-1080p-2 / seedance2.0-fast-oy-720p / seedance2.5-ip-720p）。 */
@@ -366,6 +369,21 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !scenoraCatalog &&
         isHuimiaovipVideoHost(requestConfig.baseUrl || "") &&
         !resolveModelScript(config, model);
+    /**
+     * hfsyapi（www.hfsyapi.cn）`sd-*` 族：走自建 `/v1/video/create`，
+     * 时长 4–30 整数、画幅 5 选 1、分辨率由型号名锁死。`video-upscale` 走超分面板，这里排除。
+     */
+    const hfsyCatalog =
+        !h3Comfy &&
+        !jusuanhubH3 &&
+        !apipathH3 &&
+        !apipathCatalog &&
+        !scenoraCatalog &&
+        !huimiaoCatalog &&
+        isHfsyapiHost(requestConfig.baseUrl || "") &&
+        isHfsyVideoCreateModel(model) &&
+        !isHfsyUpscaleModel(model) &&
+        !resolveModelScript(config, model);
     /** aicost.me Seedance2.5：时长 / 画幅 / 分辨率按型号白名单，别落到通用 4–15。 */
     const aicostSeedance25 =
         !h3Comfy &&
@@ -374,6 +392,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !apipathCatalog &&
         !scenoraCatalog &&
         !huimiaoCatalog &&
+        !hfsyCatalog &&
         isAicostJsonVideoHost(requestConfig.baseUrl) &&
         isAicostSeedance25VideoModel(model);
     /** 星桥目录：KL-magi / seedance2.0-oy / seedance2.5-ip，时长与参考上限按型号白名单。 */
@@ -384,6 +403,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !apipathCatalog &&
         !scenoraCatalog &&
         !huimiaoCatalog &&
+        !hfsyCatalog &&
         !aicostSeedance25 &&
         isXingqiaoVideoHost(requestConfig.baseUrl || "") &&
         isXingqiaoCatalogVideoModel(model);
@@ -395,6 +415,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !apipathCatalog &&
         !scenoraCatalog &&
         !huimiaoCatalog &&
+        !hfsyCatalog &&
         !aicostSeedance25 &&
         !xingqiaoCatalog &&
         isManxueVideoHost(requestConfig.baseUrl || "") &&
@@ -406,6 +427,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !apipathCatalog &&
         !scenoraCatalog &&
         !huimiaoCatalog &&
+        !hfsyCatalog &&
         !aicostSeedance25 &&
         !xingqiaoCatalog &&
         !manxueCatalog &&
@@ -430,7 +452,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
     const wenxiLoraRh = !h3Comfy && isMinimaxH3WenxiLowWorkflowId(model);
     const nativeComfy = shouldUseNativeComfyUi(requestConfig.baseUrl, model, resolveModelScript(config, model));
     const nativeFamily: NativeVideoFamily = nativeComfy && !h3Comfy ? detectNativeVideoFamily(config) : "other";
-    return { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, huimiaoCatalog, aicostSeedance25, xingqiaoCatalog, manxueCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily };
+    return { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, huimiaoCatalog, hfsyCatalog, aicostSeedance25, xingqiaoCatalog, manxueCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily };
 }
 
 /** 某一族的可选清晰度档位（AutoDL H3 单列，它的值是 workflow 自己的枚举）。 */
@@ -460,6 +482,11 @@ export function resolutionChoicesForFlags(flags: VideoSettingFlags, model = ""):
         const resolutions = huimiaoVideoSpec(model).resolutions;
         const list = resolutions.length ? resolutions : [huimiaoVideoSpec(model).resolution];
         return list.map((value) => ({ value, label: /^4k$/i.test(value) ? "4K" : /^2k$/i.test(value) ? "2K" : value }));
+    }
+    // hfsyapi `sd-*`：型号名带档位就锁死（sd-2.5-flash-720-fixed → 720p），面板别让用户误以为能换。
+    if (flags.hfsyCatalog) {
+        const spec = hfsyVideoSpec(model);
+        return spec.resolutions.map((value) => ({ value, label: /^4k$/i.test(value) ? "4K" : /^2k$/i.test(value) ? "2K" : value }));
     }
     // aicost Seedance2.5：AF/MM 固定 720p，面板只露会提交的那一档。
     if (flags.aicostSeedance25) {
@@ -556,6 +583,13 @@ export function sizeChoicesForFlags(flags: VideoSettingFlags, model = ""): Video
             return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
         });
     }
+    // hfsyapi `sd-*`：文档给 5 个比值（16:9 / 9:16 / 4:3 / 3:4 / 1:1）。
+    if (flags.hfsyCatalog) {
+        return (hfsyVideoSpec(model).ratios || []).map((value) => {
+            const meta = APIPATH_CATALOG_SIZE_META[value] || { labelKey: "landscape", width: 1280, height: 720 };
+            return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
+        });
+    }
     if (flags.xingqiaoCatalog) {
         const ratios = xingqiaoCatalogVideoSpec(model)?.ratios || [];
         return ratios.map((value) => {
@@ -598,6 +632,7 @@ export function secondsChoicesForFlags(flags: VideoSettingFlags, model = ""): nu
     if (flags.apipathCatalog) return apipathCatalogSecondOptions(model);
     if (flags.scenoraCatalog) return scenoraCatalogSecondOptions(model);
     if (flags.huimiaoCatalog) return huimiaoSecondOptions(model);
+    if (flags.hfsyCatalog) return hfsyVideoSpec(model).durationPills;
     if (flags.aicostSeedance25) return aicostSeedance25SecondOptions(model);
     if (flags.xingqiaoCatalog) return xingqiaoCatalogSecondOptions(model);
     if (flags.manxueCatalog) return manxueCatalogSecondOptions(model);
@@ -617,6 +652,7 @@ export function secondsMaxForFlags(flags: VideoSettingFlags, model = ""): number
     if (flags.apipathCatalog) return apipathCatalogSecondsMax(model);
     if (flags.scenoraCatalog) return scenoraCatalogSecondsMax(model);
     if (flags.huimiaoCatalog) return huimiaoSecondsMax(model);
+    if (flags.hfsyCatalog) return hfsyVideoSpec(model).durationMax;
     if (flags.aicostSeedance25) return aicostSeedance25SecondsMax(model);
     if (flags.xingqiaoCatalog) return xingqiaoCatalogSecondsMax(model);
     if (flags.manxueCatalog) return manxueCatalogSecondsMax(model);
@@ -686,8 +722,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const model = config.model || config.videoModel || "";
     // 族判定统一走 `resolveVideoSettingFlags`（与右键批量设置共用，见文件上半部分）。
     const flags = useMemo(() => resolveVideoSettingFlags(config), [config]);
-    const { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, huimiaoCatalog, aicostSeedance25, xingqiaoCatalog, manxueCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily } = flags;
-    const catalogStylePanel = apipathCatalog || scenoraCatalog || huimiaoCatalog || aicostSeedance25 || xingqiaoCatalog || manxueCatalog;
+    const { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, huimiaoCatalog, hfsyCatalog, aicostSeedance25, xingqiaoCatalog, manxueCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily } = flags;
+    const catalogStylePanel = apipathCatalog || scenoraCatalog || huimiaoCatalog || hfsyCatalog || aicostSeedance25 || xingqiaoCatalog || manxueCatalog;
     const fisherMode = normalizeFisherPipelineMode(config.videoFisherMode);
     const fisherLoraStrength = normalizeFisherLoraStrength(config.videoFisherLoraStrength);
     /** 「提交视觉风格字段」：只有显式 `on` 才算打开（默认 off = 整行不发，见 `H3_SCAFFOLD_STYLE_LABELS`）。 */
@@ -763,15 +799,17 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         ? String(scenoraCatalogDurationValue(model, config.videoSeconds || ""))
         : huimiaoCatalog
           ? String(huimiaoDurationValue(model, config.videoSeconds || ""))
-          : apipathCatalog
-            ? String(apipathCatalogDurationValue(model, config.videoSeconds || "5"))
-            : aicostSeedance25
-              ? String(aicostSeedance25DurationValue(model, config.videoSeconds || "5"))
-              : xingqiaoCatalog
-                ? String(xingqiaoCatalogDurationValue(model, config.videoSeconds || "5"))
-                : manxueCatalog
-                  ? String(manxueCatalogDurationValue(model, config.videoSeconds || "30"))
-                  : config.videoSeconds || "6";
+          : hfsyCatalog
+            ? String(snapHfsyDuration(hfsyVideoSpec(model), config.videoSeconds || ""))
+            : apipathCatalog
+              ? String(apipathCatalogDurationValue(model, config.videoSeconds || "5"))
+              : aicostSeedance25
+                ? String(aicostSeedance25DurationValue(model, config.videoSeconds || "5"))
+                : xingqiaoCatalog
+                  ? String(xingqiaoCatalogDurationValue(model, config.videoSeconds || "5"))
+                  : manxueCatalog
+                    ? String(manxueCatalogDurationValue(model, config.videoSeconds || "30"))
+                    : config.videoSeconds || "6";
     // H3 ComfyUI 系只收横/竖：`auto` 与 1:1 之类也在提交时被收敛，面板就按收敛后的值显示，
     // 免得出现「一个 pill 都不亮、实际却按 16:9 出片」。
     // 通联 apipath H3 同理：老配置里的 9:16 / 1:1 在 15S / 30S 上会被收成 16:9，按收敛值显示。
@@ -781,17 +819,19 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
           ? scenoraCatalogRatioValue(model, config.size)
           : huimiaoCatalog
             ? huimiaoRatioValue(model, config.size)
-            : apipathCatalog
-              ? apipathCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
-              : aicostSeedance25
-                ? aicostSeedance25RatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
-                : xingqiaoCatalog
-                  ? xingqiaoCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
-                  : manxueCatalog
-                    ? manxueCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
-                    : fisherComfyH3
-                      ? normalizeWorkFisherH3ComfyuiRatio(config.size)
-                      : normalizeVideoSizeValue(config.size);
+            : hfsyCatalog
+              ? snapHfsyRatio(hfsyVideoSpec(model), config.size) || normalizeVideoSizeValue(config.size)
+              : apipathCatalog
+                ? apipathCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
+                : aicostSeedance25
+                  ? aicostSeedance25RatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
+                  : xingqiaoCatalog
+                    ? xingqiaoCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
+                    : manxueCatalog
+                      ? manxueCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
+                      : fisherComfyH3
+                        ? normalizeWorkFisherH3ComfyuiRatio(config.size)
+                        : normalizeVideoSizeValue(config.size);
     const dimensions = readSizeDimensions(size);
     // 聚算 Hub 只有 544p / 768p：老配置里的 480/720/1080/2k 都要收敛，否则两个 pill 都不亮。
     // H3 ComfyUI 系同理：老配置里的 720/1080 要收敛到七档白名单，否则一个 pill 都不亮、提交还会 400。
@@ -802,7 +842,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
           ? scenoraCatalogResolutionValue(model)
           : huimiaoCatalog
             ? huimiaoResolutionValue(model, config.vquality)
-            : apipathCatalog
+            : hfsyCatalog
+              ? hfsyVideoSpec(model).resolution || normalizeVideoResolutionValue(config.vquality)
+              : apipathCatalog
               ? apipathCatalogResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
               : aicostSeedance25
                 ? aicostSeedance25ResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
@@ -1088,7 +1130,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                         ? String(scenoraCatalogDurationValue(model, value))
                                         : huimiaoCatalog
                                           ? String(huimiaoDurationValue(model, value))
-                                          : apipathCatalog
+                                          : hfsyCatalog
+                                            ? String(snapHfsyDuration(hfsyVideoSpec(model), value))
+                                            : apipathCatalog
                                             ? String(apipathCatalogDurationValue(model, value))
                                             : aicostSeedance25
                                               ? String(aicostSeedance25DurationValue(model, value))
@@ -1220,6 +1264,12 @@ export function videoSettingsSummary(config: AiConfig) {
     // 灰苗 huimiao：按模型目录实际提交值（分辨率由型号定，画幅/时长按白名单收敛）。
     if (isHuimiaovipVideoHost(resolveModelRequestConfig(config, model).baseUrl || "")) {
         return `${huimiaoResolutionValue(model, config.vquality)} · ${videoSizeLabel(huimiaoRatioValue(model, config.size))} · ${huimiaoDurationValue(model, config.videoSeconds)}s`;
+    }
+    // hfsyapi `sd-*`：分辨率由型号锁死（sd-2.5-flash-720-fixed → 720p），画幅/时长按白名单收敛。
+    if (isHfsyapiHost(resolveModelRequestConfig(config, model).baseUrl || "") && isHfsyVideoCreateModel(model) && !isHfsyUpscaleModel(model)) {
+        const spec = hfsyVideoSpec(model);
+        const resolution = spec.resolution || normalizeVideoResolutionValue(config.vquality);
+        return `${resolution} · ${videoSizeLabel(snapHfsyRatio(spec, config.size))} · ${snapHfsyDuration(spec, config.videoSeconds)}s`;
     }
     // 通联目录视频：同样按实际提交值（蓝精灵无画幅、冲锋号无分辨率）。
     if (isApipathVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isApipathCatalogVideoModel(model)) {

@@ -64,6 +64,20 @@ import {
     snapHuimiaoRatio,
     type HuimiaoLiveModel,
 } from "./huimiaovip-media";
+import {
+    buildHfsyUpscaleBody,
+    buildHfsyVideoCreateBody,
+    explainHfsyError,
+    hfsyVideoSpec,
+    isHfsyapiHost,
+    isHfsyUpscaleModel,
+    isHfsyVideoCreateModel,
+    readHfsySubmitError,
+    readHfsyTaskId,
+    readHfsyTaskState,
+    snapHfsyDuration,
+    snapHfsyRatio,
+} from "./hfsyapi-media";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -96,7 +110,7 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoGenerationTask = {
     id: string;
-    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao";
+    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao" | "hfsy";
     model: string;
     /**
      * 聚算 Hub 专用：本次任务随机选中的 Key。
@@ -743,6 +757,14 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createHuimiaovipVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
+    // hfsyapi（`www.hfsyapi.cn`）：自建 `/v1/video/create` + `/v1/video/query/{id}`。
+    // 🔴 2026-12-07 实测：`POST /v1/videos` 对 `sd-*` 一律 **501 API not implemented**
+    // （老代码就是死在这里），只有 `/v1/video/create` 认。`video-upscale` 也走同一端点，
+    // 但它不吃 prompt，所以留给 `requestVideoUpscale` 单独处理，这里排除。
+    if (isHfsyapiHost(requestConfig.baseUrl || "") && isHfsyVideoCreateModel(selectedModel) && !isHfsyUpscaleModel(selectedModel) && !script) {
+        assertVideoConfig(requestConfig, requestConfig.model);
+        return createHfsyVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     // 通联平台（*.apipath.top）的 MiniMax-H3 系列：平台异步视频任务契约（POST /v1/video/generations
     // 提交回 { task_no }，轮询 GET /v1/tasks/{task_no}）。`MiniMax-H3-…` 名字会被
     // isRelayMiniMaxH3Video 命中套上 CometAPI 形状（WxH size / metadata.content），字段全不对，
@@ -870,6 +892,9 @@ async function pollVideoGenerationTaskInner(config: AiConfig, task: VideoGenerat
     if (task.provider === "scenora") return pollScenoraVideoTask(requestConfig, task, options);
     // 灰苗 huimiao：查 `/videos/generations/{id}`，完成态读 `download_url`，取片同样要 Bearer。
     if (task.provider === "huimiao") return pollHuimiaovipVideoTask(requestConfig, task, options);
+    // hfsy：查 `/video/query/{id}`（`fail_reason` 在 data 同级），完成态读 `data.video_url`
+    // （`data.detail.url` 是同一份副本，**没有 `result_url`** —— 2026-12-07 实测）。
+    if (task.provider === "hfsy") return pollHfsyVideoTask(requestConfig, task, options);
     // muse 走自己的查询端点（`/video/generations/{id}`，结果在 `data.result_url`）。
     if (isZhenzhenMuseVideoModel(task.model)) return pollMuseVideoTask(requestConfig, task, options);
     // Seedance H3 ComfyUI 系与 muse 同一套查询端点 / 结果字段（`data.status` → `data.result_url`）。
@@ -1653,6 +1678,38 @@ export async function requestVideoUpscale(config: AiConfig, options: VideoUpscal
     }
     // video-upscale 要求路径带 .mp4 等后缀；过期 TOS / 无扩展名直链一律重传成 source.mp4。
     const videoUrl = await resolveUpscaleSourceVideoUrl(requestConfig, options.videoUrl, { signal: options.signal });
+
+    // 🔴 hfsyapi 的 `video-upscale` **不在 `/v1/videos` 上**（实测 501 API not implemented），
+    // 只认自建 `/v1/video/create` + `/v1/video/query/{id}`；且它不吃 prompt / seconds，
+    // 多发一个字段就回「视频超分不支持参数 xxx」。源视频还要过 4–60s / 24–60fps 的素材预检。
+    if (isHfsyapiHost(requestConfig.baseUrl || "") && isHfsyUpscaleModel(modelName)) {
+        const body = buildHfsyUpscaleBody({ model: modelName, videoUrl, resolution: String(options.resolution || "1080p") });
+        let hfsyTaskId = "";
+        try {
+            const response = await axios.post<unknown>(forceProxyApiUrl(buildApiUrl(requestConfig.baseUrl, "/video/create")), body, {
+                headers: aiHeaders(requestConfig, "application/json"),
+                signal: options.signal,
+                timeout: 120_000,
+            });
+            const submitError = readHfsySubmitError(response.data);
+            if (submitError) throw new Error(explainHfsyError(submitError));
+            hfsyTaskId = readHfsyTaskId(response.data);
+            if (!hfsyTaskId) throw new Error(apiText("noVideoTaskId"));
+        } catch (error) {
+            if (axios.isCancel(error) || options.signal?.aborted) throw error;
+            if (error instanceof Error && !axios.isAxiosError(error) && error.message) throw error;
+            throw new Error(explainHfsyError(readAxiosError(error, apiText("videoTaskCreateFailed"))));
+        }
+        for (let attempt = 0; attempt < 180; attempt += 1) {
+            if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+            const state = await pollHfsyVideoTask(requestConfig, { id: hfsyTaskId, provider: "hfsy", model: modelName }, { signal: options.signal });
+            if (state.status === "completed") return state.result;
+            if (state.status === "failed") throw new Error(state.error);
+            await delay(3000, options.signal);
+        }
+        throw new Error(apiText("videoTimeout", { provider: "" }));
+    }
+
     const payload = buildVideoUpscaleRequestBody({
         model: modelName,
         videoUrl,
@@ -4541,6 +4598,96 @@ async function pollHuimiaovipVideoTask(config: AiConfig, task: VideoGenerationTa
     throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
 }
 
+// ── hfsyapi（www.hfsyapi.cn）：自建 `/v1/video/create` + `/v1/video/query/{id}`（2026-12-07）──
+//
+// 契约见 `hfsyapi-media.ts` 顶部。这里只放收发。
+// 🔴 提交失败也是 **HTTP 200 + `{message, success:false}`** —— 必须查 `success`，
+//    否则失败会被当成「拿到任务但没有 id」，用户永远看不到上游那句中文原因。
+// 🔴 查询的 `fail_reason` 在 **顶层**（`data` 同级），超分素材预检失败就靠它说话。
+
+async function createHfsyVideoTask(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+): Promise<VideoGenerationTask> {
+    const modelName = modelOptionName(model).trim();
+    assertVideoConfig(config, modelName);
+    const promptText = String(prompt || "").trim();
+    if (!promptText) throw new Error(apiText("videoTaskCreateFailed"));
+
+    const spec = hfsyVideoSpec(modelName);
+    const duration = snapHfsyDuration(spec, config.videoSeconds);
+    const ratio = snapHfsyRatio(spec, config.size || "");
+    const imageUrls = await resolveHuimiaoHttpsImages(config, references, spec.maxImages, options);
+    const audioUrls = await resolveHuimiaoHttpsMedia(options?.referenceAudios || [], "audio", spec.maxAudios, options);
+    const videoUrls = await resolveHuimiaoHttpsMedia(options?.referenceVideos || [], "video", spec.maxVideos, options);
+
+    const body = buildHfsyVideoCreateBody({
+        model: modelName,
+        prompt: promptText,
+        ratio,
+        duration,
+        imageUrls,
+        audioUrls,
+        videoUrls,
+    });
+    // 文档要求 prompt 里用 `@image1` / `@video1` / `@audio1` 引用上传的素材；没写就等于没用上参考图。
+    const referencesPromptButNoTag =
+        (imageUrls.length > 0 || videoUrls.length > 0 || audioUrls.length > 0) && !/@(image|video|audio)\s*\d+/i.test(promptText);
+    console.info("[hfsy] create video body", {
+        model: body.model,
+        orientation: body.orientation,
+        ratio: body.ratio,
+        duration: body.duration,
+        images: imageUrls.length,
+        videos: videoUrls.length,
+        audios: audioUrls.length,
+        promptPreview: promptText.slice(0, 200),
+        referencesPromptButNoTag,
+    });
+
+    try {
+        const response = await axios.post<unknown>(forceProxyApiUrl(buildApiUrl(config.baseUrl, "/video/create")), body, {
+            headers: aiHeaders(config, "application/json"),
+            signal: options?.signal,
+            timeout: 120_000,
+        });
+        const submitError = readHfsySubmitError(response.data);
+        if (submitError) throw new Error(explainHfsyError(submitError));
+        const id = readHfsyTaskId(response.data);
+        if (!id) throw new Error(apiText("noVideoTaskId"));
+        return { id, provider: "hfsy", model };
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        if (error instanceof Error && error.message && !axios.isAxiosError(error)) throw error;
+        throw new Error(explainHfsyError(readAxiosError(error, apiText("videoTaskCreateFailed"))));
+    }
+}
+
+async function pollHfsyVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
+    const queryUrl = forceProxyApiUrl(buildApiUrl(config.baseUrl, `/video/query/${encodeURIComponent(task.id)}`));
+    let rawResponse: unknown;
+    try {
+        rawResponse = (
+            await axios.get<unknown>(queryUrl, {
+                headers: aiHeaders(config),
+                signal: options?.signal,
+                timeout: VIDEO_POLL_TIMEOUT_REMOTE_MS,
+            })
+        ).data;
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+    }
+
+    const state = readHfsyTaskState(rawResponse);
+    if (state.status === "failed") return { status: "failed", error: explainHfsyError(state.error || apiText("videoGenerationFailed")) };
+    if (state.status !== "completed" || !state.url) return { status: "pending" };
+    return { status: "completed", result: await videoResultFromUrl(state.url, options, config) };
+}
+
 // ── 通联平台（*.apipath.top）MiniMax-H3 系列：平台异步视频任务契约（2026-11-23）────────
 //
 // /app/api-docs + /docs/tonglian-api-video.md：这一族全是 async-video-task ——
@@ -5699,6 +5846,9 @@ export function videoResultUrl(payload: VideoResponse) {
         payload.video_url,
         payload.result_url,
         payload.url,
+        // aicost / new-api 超分（火山画质增强）完成态给的是这两个字段。
+        (payload as VideoResponse & { content_url?: string }).content_url,
+        (payload as VideoResponse & { download_url?: string }).download_url,
         payload.content?.video_url,
         payload.content?.url,
         payload.metadata?.url,
