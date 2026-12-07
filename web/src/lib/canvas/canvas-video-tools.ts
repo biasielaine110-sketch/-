@@ -15,6 +15,7 @@ import { awaitLoopbackReachability, canUseLocalNetworkDirectly } from "@/lib/loc
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { getMediaBlob } from "@/services/file-storage";
 import { isHfsyUpscaleModel, isHfsyapiHost } from "@/services/api/hfsyapi-media";
+import { isJusuanhubMediaBaseUrl, isJusuanhubUpscaleModel, JUSUANHUB_UPSCALE_RESOLUTIONS } from "@/services/api/jusuanhub-media";
 
 export const VIDEO_UPSCALE_RESOLUTIONS = [
     { value: "720p", label: "720p" },
@@ -23,7 +24,14 @@ export const VIDEO_UPSCALE_RESOLUTIONS = [
     { value: "4k", label: "4K" },
 ] as const;
 
-export type VideoUpscaleResolution = (typeof VIDEO_UPSCALE_RESOLUTIONS)[number]["value"];
+/**
+ * 超分档位：通用四档 + 聚算 Hub SeedVR 的两档（`480p` / `1440p`）。
+ *
+ * 🔴 聚算的 `resolutionTier` 是**独立枚举**（480p/720p/1080p/1440p），既没有 `2k` 也没有 `4k`，
+ *    直接拿通用档发过去就是 400；反过来通用渠道也不认 `480p` / `1440p`。
+ *    所以类型放宽成并集，面板用 `upscaleResolutionOptionsFor()` 按渠道裁剪，两边永不见面。
+ */
+export type VideoUpscaleResolution = (typeof VIDEO_UPSCALE_RESOLUTIONS)[number]["value"] | "480p" | "1440p";
 
 /**
  * 某个超分模型**实际**能选的档位。
@@ -32,9 +40,15 @@ export type VideoUpscaleResolution = (typeof VIDEO_UPSCALE_RESOLUTIONS)[number][
  *   「视频超分分辨率仅支持 720p、1080p、4k」，`success:false`）——所以面板不能再给它 2K 档，
  *   否则用户点下去必然失败，还以为是源视频的问题。
  *
+ * 🔴 聚算 Hub `seedvr2-7b` 只认 480p / 720p / 1080p / 1440p（`GET /api/models/seedvr2-7b` 的
+ *   `resolutionTier` enum）——**不能给它 2K / 4K**，4K 想都不要想（上游最高 1440p）。
+ *
  * 其它渠道（火山 MediaKit / zhenzhen-upscaler 等）保留 2K，等真机实测有反例再收。
  */
 export function upscaleResolutionOptionsFor(model: string, baseUrl = ""): Array<{ value: VideoUpscaleResolution; label: string }> {
+    if (isJusuanhubMediaBaseUrl(baseUrl) && isJusuanhubUpscaleModel(model)) {
+        return JUSUANHUB_UPSCALE_RESOLUTIONS.map((item) => ({ value: item.value as VideoUpscaleResolution, label: item.label }));
+    }
     const list = isHfsyUpscaleModel(model) && isHfsyapiHost(baseUrl) ? VIDEO_UPSCALE_RESOLUTIONS.filter((item) => item.value !== "2k") : VIDEO_UPSCALE_RESOLUTIONS;
     return list.map((item) => ({ value: item.value as VideoUpscaleResolution, label: item.label }));
 }
@@ -60,10 +74,13 @@ export const VIDEO_SCALE_SHORTCUT_PERCENT = 60;
  * 「这个视频模型能不能拿来超分」——只用来**预选**下拉框，不限制可选范围。
  *
  * 认：hfsyapi / 88API 的 `video-upscale`、Seedance `zhenzhen-upscaler`、
- * new-api 火山 MediaKit `volc-enhance-video-*`，以及渠道中文别名（「火山-超分-720p」）。
+ * new-api 火山 MediaKit `volc-enhance-video-*`、聚算 Hub `seedvr2-7b`，
+ * 以及渠道中文别名（「火山-超分-720p」）。
  */
 export function isVideoUpscalerModel(model: string) {
-    return /video[-_]?upscale|upscaler|zhenzhen-upscaler|volc[-_]?enhance|enhance[-_]?video|超分|视频增强|画质增强/i.test(model.trim());
+    return /video[-_]?upscale|upscaler|zhenzhen-upscaler|volc[-_]?enhance|enhance[-_]?video|超分|视频增强|画质增强|(^|[^a-z])seedvr/i.test(
+        model.trim(),
+    );
 }
 
 /**

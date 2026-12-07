@@ -45,7 +45,7 @@ import { assertBrowserPlayableVideo, isRetryableVideoProblem, readVideoContainer
 import { notifyMediaNotPersisted } from "@/lib/canvas/media-persist-notice";
 import { cropVideoBottomBand, normalizeSubtitleCropMode } from "@/lib/video-subtitle-crop";
 import { runModelPlugin } from "./model-plugin";
-import { buildJusuanhubVideoRequestBody, describeJusuanhubUpstreamError, inspectJusuanhubMp4, isJusuanhubMediaBaseUrl, looksLikeTextPayload, orderJusuanhubApiKeys, readJusuanhubJobId, readJusuanhubJobState, resolveJusuanhubRetryDelayMs } from "./jusuanhub-media";
+import { buildJusuanhubUpscaleRequestBody, buildJusuanhubVideoRequestBody, describeJusuanhubUpstreamError, inspectJusuanhubMp4, isJusuanhubMediaBaseUrl, isJusuanhubUpscaleModel, looksLikeTextPayload, orderJusuanhubApiKeys, readJusuanhubJobId, readJusuanhubJobState, resolveJusuanhubRetryDelayMs } from "./jusuanhub-media";
 import { appendJusuanhubKeyFailoverSummary, runWithJusuanhubKeyFailover, runWithJusuanhubRetry } from "./jusuanhub-retry";
 import {
     applyHuimiaoLiveModel,
@@ -282,6 +282,16 @@ function jusuanhubKeyCandidates(config: AiConfig): string[] {
 
 async function createJusuanhubVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: RequestOptions): Promise<VideoGenerationTask> {
     const modelName = modelOptionName(model).trim() || "minimax-h3";
+    /**
+     * 🔴 `seedvr2-7b`（视频超分）不能被当文生视频提交。
+     *
+     * 它的契约**明确不接受 prompt**（`media_spec_unsupported_prompt`），只要一段源视频 +
+     * 目标短边。走到这里说明用户在视频节点上直接点了「生成」而不是走「视频工具 → 超分」，
+     * 与其发一个必 400 的请求，不如把该走哪条路说清楚。
+     */
+    if (isJusuanhubUpscaleModel(modelName)) {
+        throw new Error("seedvr2-7b 是视频超分模型：请在视频节点用「视频工具 → 超分」并指定一条 mp4 源视频，不能当文生视频用（它不接受提示词）。");
+    }
     const imageUrls = await collectJusuanhubVideoReferenceUrls(references, 9, options?.signal);
     const body = buildJusuanhubVideoRequestBody({
         model: modelName,
@@ -1565,7 +1575,21 @@ export type VideoUpscaleOptions = {
     videoUrl: string;
     resolution?: string;
     signal?: AbortSignal;
+    /** 已经读到的源片字节（画布节点本地副本）。有它就不必再按 URL 反取一次。 */
+    blob?: Blob;
 };
+
+/**
+ * 这条超分请求是不是走**聚算 Hub 的 SeedVR**（契约与所有 `/v1/videos` 超分都不同）。
+ *
+ * 画布侧拿它决定「源片要不要先在 provider 上托管一次」：聚算门户不提供素材上传，
+ * 白撞一次 `/v1/files/upload` 只会拖慢甚至挂住，源片统一交给 `requestVideoUpscale`
+ * 内部挂本站 `/api/temp-media`。
+ */
+export function isJusuanhubUpscaleTarget(config: AiConfig, model: string): boolean {
+    const resolved = resolveModelRequestConfig(config, model);
+    return isJusuanhubMediaBaseUrl(resolved.baseUrl || "") && isJusuanhubUpscaleModel(model);
+}
 
 /**
  * 火山 MediaKit「画质增强 / 视频超分」档位模型。
@@ -1615,7 +1639,7 @@ function hasUpscaleSourceVideoExtension(url: string) {
 export async function resolveUpscaleSourceVideoUrl(
     config: AiConfig,
     videoUrl: string,
-    options?: RequestOptions & { blob?: Blob },
+    options?: RequestOptions & { blob?: Blob; hosting?: "provider" | "site" },
 ): Promise<string> {
     const source = String(videoUrl || "").trim();
     if (isPublicHttpUrl(source) && hasUpscaleSourceVideoExtension(source)) return source;
@@ -1636,6 +1660,14 @@ export async function resolveUpscaleSourceVideoUrl(
     }
     if (!blob?.size) throw new Error(apiText("videoTaskCreateFailed"));
     const typed = blob.type.startsWith("video/") ? blob : new Blob([blob], { type: "video/mp4" });
+    /**
+     * 聚算 Hub 这类**门户不提供素材上传**（`POST /v1/assets/input` → `Asset upload is not available`）
+     * 的渠道：别去 `provider` 上白撞一次 404，直接把字节挂到本站 `/api/temp-media`。
+     * 它只吃公网 HTTPS（`input_video_url`，平台临时下载、不落素材库）。
+     */
+    if (options?.hosting === "site") {
+        return uploadTemporaryPublicImage(typed, "source.mp4", options?.signal);
+    }
     try {
         return await uploadProviderMediaFile(config, typed, "source.mp4", options);
     } catch (error) {
@@ -1685,8 +1717,68 @@ export async function requestVideoUpscale(config: AiConfig, options: VideoUpscal
     const requestConfig = resolveModelRequestConfig(config, config.model || config.videoModel);
     const modelName = modelOptionName(requestConfig.model || "video-upscale") || "video-upscale";
     assertVideoConfig(requestConfig, modelName);
-    if (!options.videoUrl || !/^https?:\/\//i.test(options.videoUrl)) {
-        throw new Error(apiText("videoTaskCreateFailed"));
+    /**
+     * 🔴 聚算 Hub `seedvr2-7b`（视频超分）走**完全另一套契约**，必须在所有「按模型名猜形状」的分支之前：
+     *
+     *   POST /v1/media/generations { model, generationMode:"video_upscaling", resolutionTier, input_video_url }
+     *   GET  /v1/jobs/{jobId}      → outputs[].contentUrl（带同一个 Bearer 下载）
+     *
+     * 三条硬约束（`GET /api/models/seedvr2-7b` 的 contract 原文）：
+     *   ① **不接受 prompt**（`media_spec_unsupported_prompt`）/ seconds / aspectRatio / 参考图 / 首尾帧；
+     *   ② `resolutionTier` 只收 `480p / 720p / 1080p / 1440p`（不是 2k/4k，`normalizeUpscaleResolution` 的
+     *      `2k` 在这里直接 400 —— 所以档位换算必须交给 `resolveJusuanhubUpscaleResolution`）；
+     *   ③ 源视频只能给 `input_video_url`（公网 HTTPS）或 `input_video_asset_id`，同时给回
+     *      `ambiguous_input_source`。本门户不开放素材上传，所以走 URL，且由本站托管。
+     *
+     * 放在 URL 守卫**之前**：画布传进来的可能是 `blob:`（节点本地副本 + `blob` 字节），
+     * 守卫只认 http(s) 会把它挡在门外。
+     */
+    if (isJusuanhubMediaBaseUrl(requestConfig.baseUrl || "") && isJusuanhubUpscaleModel(modelName)) {
+        // 源视频：有后缀的公网直链直接用；否则读字节挂本站 `/api/temp-media`（`hosting: "site"`）。
+        const upscaleVideoUrl = await resolveUpscaleSourceVideoUrl(requestConfig, options.videoUrl, {
+            signal: options.signal,
+            blob: options.blob,
+            hosting: "site",
+        });
+        const body = buildJusuanhubUpscaleRequestBody({
+            model: modelName,
+            videoUrl: upscaleVideoUrl,
+            resolution: options.resolution,
+        });
+        const idempotencyKey = newJusuanhubVideoIdempotencyKey();
+        const keys = orderJusuanhubApiKeys(jusuanhubKeyCandidates(requestConfig));
+        // 429 是这一家的常态（账户队列满）：多 Key 逐个换，换不动再按退避长等（同文生视频口径）。
+        let submittedKey = keys[0] || requestConfig.apiKey;
+        let upscaleJobId = "";
+        try {
+            const response = await runWithJusuanhubKeyFailover(
+                keys,
+                (apiKey) => {
+                    submittedKey = apiKey;
+                    return axios.post<unknown>(aiApiUrl({ ...requestConfig, apiKey }, "/media/generations"), body, {
+                        headers: { ...aiHeaders({ ...requestConfig, apiKey }, "application/json"), "Idempotency-Key": idempotencyKey },
+                        signal: options.signal,
+                        timeout: JUSUANHUB_VIDEO_CREATE_TIMEOUT_MS,
+                    });
+                },
+                { signal: options.signal, jitter: true, singleKey: { maxAttempts: 6, deadlineMs: 90_000 }, finalRetry: { maxAttempts: 6, deadlineMs: 90_000 } },
+            );
+            upscaleJobId = readJusuanhubJobId(response.data);
+            if (!upscaleJobId) throw new Error(apiText("noVideoTaskId"));
+        } catch (error) {
+            if (axios.isCancel(error) || options.signal?.aborted) throw error;
+            throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
+        }
+        // job 是**账户级**的：轮询 / 取字节必须用提交成功的那把 Key，换一把就是 404。
+        const pollConfig = submittedKey && submittedKey !== requestConfig.apiKey ? { ...requestConfig, apiKey: submittedKey } : requestConfig;
+        for (let attempt = 0; attempt < 180; attempt += 1) {
+            if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+            const state = await pollJusuanhubVideoTask(pollConfig, { id: upscaleJobId, provider: "jusuanhub", model: modelName, apiKey: submittedKey }, { signal: options.signal });
+            if (state.status === "completed") return state.result;
+            if (state.status === "failed") throw new Error(state.error);
+            await delay(3000, options.signal);
+        }
+        throw new Error(apiText("videoTimeout", { provider: "" }));
     }
     // video-upscale 要求路径带 .mp4 等后缀；过期 TOS / 无扩展名直链一律重传成 source.mp4。
     const videoUrl = await resolveUpscaleSourceVideoUrl(requestConfig, options.videoUrl, { signal: options.signal });

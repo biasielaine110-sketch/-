@@ -500,6 +500,94 @@ export function buildJusuanhubVideoRequestBody(input: {
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════
+// 视频超分：seedvr2-7b（2026-12-07 接入）
+// ════════════════════════════════════════════════════════════════════════════════════════
+
+/**
+ * 这一家的 `seedvr2-7b`（门户显示名「视频超分」）**不是**文生视频，而是「把已有视频放大」。
+ *
+ * 契约来源：`GET /api/models/seedvr2-7b` 的 `contract`（公开可读，无需 Key）。
+ *   POST /v1/media/generations
+ *   {
+ *     model: "seedvr2-7b",
+ *     generationMode: "video_upscaling",          // 固定值，只有一个枚举
+ *     resolutionTier: "480p|720p|1080p|1440p",    // 必填；「目标短边」，保持源宽高比
+ *     input_video_url: "https://…/x.mp4",         // 必填（或 input_video_asset_id）
+ *   }
+ *
+ * 🔴 三条最容易踩的：
+ *   ① **不接受 `prompt`**（`media_spec_unsupported_prompt`：连 negative prompt / 图片 / 音频 /
+ *      首尾帧一起拒）。所以绝不能走 `buildJusuanhubVideoRequestBody`（它必发 prompt + seconds +
+ *      aspectRatio + generationMode），必 400。
+ *   ② **不接受 `seconds` / `aspectRatio`**：时长跟着源视频走（按 `effective_video_duration`
+ *      计费），画幅保持源比例。多发就是「未知字段」或参数冲突。
+ *   ③ 视频来源二选一：`input_video_asset_id`（要先调 `/v1/assets/input`）**或**
+ *      `input_video_url`（公网 HTTPS，平台临时下载，不落素材库）。同时给 → `ambiguous_input_source`。
+ *      画布用后者 —— 不需要碰那个上传接口（它在本门户历史上还不可用过）。
+ *
+ * `batch_size: 0` / `color_correction: "adain"` 是 required:false 且 **enum 只有一个值**的默认项，
+ * 这里**不发**（少一个字段少一种 400）；服务端会自己补默认。
+ */
+
+/** 目标短边档位（契约 enum，顺序 = 面板顺序）。注意不是 2k/4k —— 1440p 是最高档。 */
+export const JUSUANHUB_UPSCALE_RESOLUTIONS = [
+    { value: "480p", label: "480p" },
+    { value: "720p", label: "720p" },
+    { value: "1080p", label: "1080p" },
+    { value: "1440p", label: "1440p" },
+] as const;
+
+export type JusuanhubUpscaleResolution = (typeof JUSUANHUB_UPSCALE_RESOLUTIONS)[number]["value"];
+
+/** 去掉 `channelId::modelName` 前缀取裸模型名（本模块自足，不引 video.ts 的 modelOptionName）。 */
+function bareJusuanhubModelName(model: string): string {
+    const raw = String(model || "").trim();
+    const at = raw.lastIndexOf("::");
+    return (at >= 0 ? raw.slice(at + 2) : raw).trim();
+}
+
+/** 这一家的视频超分模型（`seedvr2-7b`，以及将来同族的 `seedvr*`）。 */
+export function isJusuanhubUpscaleModel(model: string): boolean {
+    return /^seedvr/i.test(bareJusuanhubModelName(model));
+}
+
+/**
+ * 画布 `resolution` → 上游 `resolutionTier`。只认这四档，**不能复用 `normalizeUpscaleResolution`**：
+ * 那个会把 1440 归一成 `2k`、把 4k 原样留着，两者都不是本门户的合法值（直接 400）。
+ * 4K/2160p 超出能力上限，收敛到 1440p（门户最高档）。
+ */
+export function resolveJusuanhubUpscaleResolution(value: string | undefined): JusuanhubUpscaleResolution {
+    const raw = String(value || "").trim().toLowerCase().replace(/\s+/g, "");
+    if (!raw) return "720p";
+    if (raw === "480" || raw === "480p") return "480p";
+    if (raw === "1080" || raw === "1080p") return "1080p";
+    if (raw === "1440" || raw === "1440p" || raw === "2k") return "1440p";
+    if (raw === "2160" || raw === "2160p" || raw === "4k") return "1440p";
+    if (raw === "720" || raw === "720p") return "720p";
+    return "720p";
+}
+
+export type JusuanhubUpscaleRequestBody = {
+    model: string;
+    generationMode: "video_upscaling";
+    resolutionTier: JusuanhubUpscaleResolution;
+    input_video_url: string;
+};
+
+export function buildJusuanhubUpscaleRequestBody(input: {
+    model: string;
+    videoUrl: string;
+    resolution?: string;
+}): JusuanhubUpscaleRequestBody {
+    return {
+        model: bareJusuanhubModelName(input.model) || "seedvr2-7b",
+        generationMode: "video_upscaling",
+        resolutionTier: resolveJusuanhubUpscaleResolution(input.resolution),
+        input_video_url: String(input.videoUrl || "").trim(),
+    };
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════
 // 共用：job 提交响应 / 查询响应
 // ════════════════════════════════════════════════════════════════════════════════════════
 

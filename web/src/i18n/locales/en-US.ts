@@ -82,7 +82,7 @@ export default {
             h3ComfyTitle: "H3 ComfyUI video settings",
             h3ComfyHint: "Aligned with AutoDL ComfyUI: resolution must match the workflow enum (z0903 e.g. 1088p横(1920*1088)). Image+audio workflows send connected audio as ref_audio_0…; z0903 falls back to a blank audio placeholder when none is connected. Duration is an integer in seconds (1–{{max}}, default 5).",
             quality: "Quality",
-            upscalerQualityHint: "This is a video upscaler — it can't be used for text-to-video. Correct flow: select the video node → Video tools (V) → Upscale tab, where 720p / 1080p / 4K are available. The source must be 4–60s, 24–60 FPS and a directly reachable mp4/mov.",
+            upscalerQualityHint: "This is a video upscaler — it can't be used for text-to-video. Correct flow: select the video node → Video tools (V) → Upscale tab; the target tiers follow the chosen model (Volc / video-upscale: 720p / 1080p / 2K / 4K; Jusuanhub SeedVR2: 480p / 720p / 1080p / 1440p). The source must be a directly reachable mp4 (hfsyapi additionally needs 4–60s at 24–60 FPS).",
             size: "Size",
             seconds: "Seconds",
             resolution: "Resolution",
