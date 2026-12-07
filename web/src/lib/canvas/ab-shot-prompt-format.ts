@@ -13,6 +13,7 @@ import {
     type ScriptAssetRole,
     type StoryScriptRow,
 } from "@/constant/story-script";
+import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { labelResourceNodeIds } from "@/lib/canvas/canvas-resource-references";
 import { stripScriptVoiceFileExtension } from "@/lib/canvas/script-voice-align";
 import { parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
@@ -284,22 +285,21 @@ function buildAbShotSummary(shots: Array<{ row?: StoryScriptRow; videoPrompt: st
         })
         .filter(Boolean);
     if (!parts.length) return "按 detailed_description 时间轴完成这一段成片。";
-    return trimSentence(parts.join("；"));
+    return joinAbShotSentences(parts) || "按 detailed_description 时间轴完成这一段成片。";
 }
 
 function buildAbShotRetentionAnalysis(
     shots: Array<{ startSeconds: number; endSeconds: number; row?: StoryScriptRow; videoPrompt: string }>,
 ): string {
-    return shots
-        .map((shot) => {
-            const range = `${formatAbShotClock(shot.startSeconds)}–${formatAbShotClock(shot.endSeconds)}`;
-            const emotion = storyScriptCellText(shot.row?.emotion);
-            const key = storyScriptCellText(shot.row?.key_visual);
-            const action = storyScriptCellText(shot.row?.character_action);
-            const beat = emotion || key || action || firstLineOf(shot.videoPrompt) || "本段画面推进";
-            return `${range} ${trimSentence(beat).slice(0, 60)}`;
-        })
-        .join("；");
+    const lines = shots.map((shot) => {
+        const range = `${formatAbShotClock(shot.startSeconds)}–${formatAbShotClock(shot.endSeconds)}`;
+        const emotion = storyScriptCellText(shot.row?.emotion);
+        const key = storyScriptCellText(shot.row?.key_visual);
+        const action = storyScriptCellText(shot.row?.character_action);
+        const beat = emotion || key || action || firstLineOf(shot.videoPrompt) || "本段画面推进";
+        return `${range} ${trimSentence(beat).slice(0, 60)}`;
+    });
+    return joinAbShotSentences(lines);
 }
 
 function buildAbShotDetailedDescription(
@@ -512,4 +512,152 @@ function trimSentence(value: string): string {
         .replace(/^[。．.；;，,\s]+|[。．.；;，,\s]+$/g, "");
     if (!text) return "";
     return /[。！？!?]$/.test(text) ? text : `${text}。`;
+}
+
+/**
+ * 多句串成一段：先把每句尾部的句读剥掉，再用「；」连接，最后统一补一个句号。
+ *
+ * 🔴 别再写 `parts.join("；")` —— `trimSentence()` 已经给每句补过「。」，
+ * 直接 join 会拼出「…桌上的。；金铭抬头…」这种脏字符（2026-12-07 实测）。
+ */
+function joinAbShotSentences(parts: ReadonlyArray<string>): string {
+    const cleaned = parts
+        .map((part) =>
+            String(part || "")
+                .trim()
+                .replace(/[。．.；;，,\s]+$/g, ""),
+        )
+        .filter(Boolean);
+    return cleaned.length ? trimSentence(cleaned.join("；")) : "";
+}
+
+// ---------------------------------------------------------------------------
+// 右键「AB镜格式转换」：把**已有视频节点**的提示词改写成同一套六段式（2026-12-07）
+// ---------------------------------------------------------------------------
+
+/**
+ * 判断提示词是否**已经是** AB 镜六段式。
+ *
+ * 用它拦住「对已经转过的节点再点一次」——再转一遍只会把 subject_definitions 当正文塞进
+ * detailed_description，越转越乱。
+ */
+export function isAbShotFormattedPrompt(text: string): boolean {
+    return /^\s*subject_definitions\s*:/im.test(String(text || ""));
+}
+
+export type AbShotNodeConvertInput = {
+    /** 视频节点现有提示词全文（可能带旧【资产锁定】块 / 方案04 八段块 / 多镜合并抬头）。 */
+    text: string;
+    /** 节点自身秒数；不传按 10 秒算（多镜时平均分）。 */
+    durationSeconds?: number;
+    /** 该节点**连线顺序**的资产 id（图片 + 音频，与输入框 chip 编号同源）。 */
+    orderedAssetNodeIds: ReadonlyArray<string | undefined | null>;
+    allNodes: CanvasNodeData[];
+    assetNameOf: AbShotAssetNameOf;
+    assetRoleOf: AbShotAssetRoleOf;
+    voiceOf?: AbShotVoiceOf;
+    omitBlockingComposition?: boolean;
+};
+
+/**
+ * 把视频节点提示词确定性改写成 AB 镜六段式（与脚本生成器勾选「AB镜格式」完全同一套拼装）。
+ *
+ * 🔴 资产锁定**一定重新生成**：旧提示词里的【资产锁定】块整段丢掉，改由 `subject_definitions`
+ * 输出「`<Subject N>（名字）＝<Picture N>`：X人物参考，锁定面容、发型、服装、体型。」这种
+ * 不描述长相 / 穿搭的短句（用户 2026-12-06 / 2026-12-07 反复要求「不要二次描述」）。
+ * 旧尾巴【禁止项】【强制声明】也一并丢掉，由 AB 自己的合规段重写。
+ *
+ * 返回空串 = 无可转换内容（空提示词）或已经是 AB 镜（`isAbShotFormattedPrompt`）。
+ */
+export function buildAbShotPromptFromVideoNode(input: AbShotNodeConvertInput): string {
+    const source = String(input.text || "");
+    if (!source.trim()) return "";
+    if (isAbShotFormattedPrompt(source)) return "";
+
+    const body = extractAbShotBodyText(source);
+    if (!body) return "";
+
+    const shots = splitAbShotBodyShots(body, input.durationSeconds);
+    if (!shots.length) return "";
+
+    return buildAbShotPipelineVideoPrompt(shots, input.orderedAssetNodeIds, input.allNodes, input.assetNameOf, input.assetRoleOf, {
+        omitBlockingComposition: input.omitBlockingComposition,
+        voiceOf: input.voiceOf,
+    });
+}
+
+/** 剥掉旧提示词里「不属于 AB 镜正文」的壳：资产锁定块、合规尾巴、分隔线、合并抬头。 */
+function extractAbShotBodyText(text: string): string {
+    // 1) 旧【资产锁定】块整段摘掉（`splitChanganAssetLockBlock` 已能认出标题 + 条目行）。
+    const { rest } = splitChanganAssetLockBlock(String(text || ""));
+    let value = rest;
+    // 2) 砍尾巴：禁止项 / 强制声明 / 人物站位与构图 —— AB 镜会自己重写前两者，站位由镜头块承载。
+    const tail = value.search(/^\s*【\s*(?:禁止项|强制声明|人物站位与构图)\s*】/m);
+    if (tail >= 0) value = value.slice(0, tail);
+    // 3) 去掉纯分隔线与「多镜头连续片段（共 N 镜）」抬头、`资产绑定：` 单行。
+    const lines = value
+        .split("\n")
+        .filter((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return true;
+            if (/^-{3,}$/.test(trimmed) || /^-{5,}$/.test(trimmed)) return false;
+            if (/^多镜头连续片段/.test(trimmed)) return false;
+            if (/^资产绑定[：:]/.test(trimmed)) return false;
+            return true;
+        });
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * 正文 → 多个镜头。三种输入都吃得下：
+ * - 合并视频节点：`- **第2镜**` 抬头分段（站位行 `人物站位，` 后面的文字当 blocking）；
+ * - 方案04 单镜：整段就是一镜（自带 `[00.00–05.00]` 时间码时按它取时长）；
+ * - 任意自由正文：整段一镜。
+ */
+function splitAbShotBodyShots(body: string, durationSeconds?: number): AbShotPipelineShot[] {
+    const blocks = splitAbShotBlocks(body);
+    if (!blocks.length) return [];
+
+    const total = Math.max(1, Math.round(Number(durationSeconds) || 0) || 10);
+    const count = blocks.length;
+    // 均分总时长，余数甩给最后一镜 —— 保证各镜时间码加起来正好等于节点秒数。
+    const even = Math.max(1, Math.floor(total / count));
+    let cursor = 0;
+
+    return blocks.map((block, index) => {
+        const { prompt, blocking } = splitAbShotBlocking(block.text);
+        const range = block.text.match(/\[\s*(\d{1,3}(?:\.\d{1,2})?)\s*[–\-~至]\s*(\d{1,3}(?:\.\d{1,2})?)\s*\]/);
+        const fromRange = range ? Math.round(Number(range[2]) - Number(range[1])) : 0;
+        const duration = fromRange > 0 ? fromRange : index === count - 1 ? Math.max(1, total - even * (count - 1)) : even;
+        const start = fromRange > 0 ? Math.round(Number(range![1])) : cursor;
+        cursor = start + duration;
+        return { shotNo: block.no || index + 1, videoPrompt: prompt, blocking, startSeconds: start, durationSeconds: duration };
+    });
+}
+
+/** 按 `- **第N镜**` 抬头切块；没有抬头就整段一镜。 */
+function splitAbShotBlocks(body: string): Array<{ no?: number; text: string }> {
+    const lines = String(body || "").split("\n");
+    const blocks: Array<{ no?: number; text: string }> = [];
+    let current: { no?: number; lines: string[] } | null = null;
+    for (const line of lines) {
+        const head = line.trim().match(/^[-*•]?\s*\*\*\s*第\s*(\d+)\s*镜\s*\*\*\s*$/);
+        if (head) {
+            if (current) blocks.push({ no: current.no, text: current.lines.join("\n").trim() });
+            current = { no: Number(head[1]), lines: [] };
+            continue;
+        }
+        if (!current) current = { lines: [] };
+        current.lines.push(line);
+    }
+    if (current) blocks.push({ no: current.no, text: current.lines.join("\n").trim() });
+    return blocks.filter((block) => Boolean(block.text.trim()));
+}
+
+/** `人物站位，` 整行之后的内容当 blocking；行前的内容是镜头正文。 */
+function splitAbShotBlocking(text: string): { prompt: string; blocking: string } {
+    const source = String(text || "");
+    const match = source.match(/^([\s\S]*?)^\s*人物站位[，,]\s*$([\s\S]*)$/m);
+    if (!match) return { prompt: source.trim(), blocking: "" };
+    return { prompt: match[1].trim(), blocking: match[2].replace(/^-{3,}$/gm, "").trim() };
 }

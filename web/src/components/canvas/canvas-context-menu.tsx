@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Clapperboard, Combine, Download, FolderPlus, GripVertical, Group as GroupIcon, Image as ImageIcon, Info, Link2, Maximize2, Plus, Copy, Replace, Scissors, ScrollText, Settings2, SlidersHorizontal, Sparkles, Trash2, Unlink2, Video, WandSparkles } from "lucide-react";
+import { Clapperboard, Combine, Download, Film, FolderPlus, GripVertical, Group as GroupIcon, Image as ImageIcon, Info, Link2, Maximize2, Plus, Copy, Replace, Scissors, ScrollText, Settings2, SlidersHorizontal, Sparkles, Trash2, Unlink2, Video, WandSparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useOrderDrag } from "@/hooks/use-order-drag";
@@ -66,6 +66,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可批量转方案04格式的视频节点数。>=2 才出现。 */
     scheme04FormatCount = 0,
     onScheme04FormatSelected,
+    /** 选区里可「AB镜格式转换」的视频节点数（提示词非空且还不是 AB 镜）。>=1 就出现。 */
+    abShotFormatCount = 0,
+    onAbShotFormatSelected,
     /** 选区里可批量改图片参数的节点数（图片节点、且不在生成中）。>=2 才在菜单顶部出现。 */
     imageBatchCount = 0,
     onImageBatchSettings,
@@ -122,6 +125,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可批量转方案04格式的视频节点数（提示词非空）。>=2 才出现。 */
     scheme04FormatCount?: number;
     onScheme04FormatSelected?: () => void;
+    /** 选区里可「AB镜格式转换」的视频节点数（提示词非空且还不是 AB 镜）。>=1 就出现。 */
+    abShotFormatCount?: number;
+    onAbShotFormatSelected?: () => void;
     /** 选区里可批量改视频参数的节点数（视频节点、且不在生成中）。>=2 才在菜单顶部出现。 */
     videoBatchCount?: number;
     onVideoBatchSettings?: () => void;
@@ -167,6 +173,8 @@ export function CanvasNodeContextMenu({
     const showChanganFormat = menu.type === "node" && Boolean(node) && changanFormatCount > 0 && Boolean(onChanganFormatSelected);
     // 「转为方案04格式」：图片 / 视频 / 文本，选区有正文即可（>=1）。
     const showScheme04Format = menu.type === "node" && Boolean(node) && scheme04FormatCount > 0 && Boolean(onScheme04FormatSelected);
+    // 「AB镜格式转换」：只认视频节点（含 Mochiani），纯函数直出、不用模型，所以 >=1 就出现。
+    const showAbShotFormat = menu.type === "node" && Boolean(node) && abShotFormatCount > 0 && Boolean(onAbShotFormatSelected);
     // 批量改图片参数作用在选区里的**图片节点**上：>=2 才叫批量（1 个直接用节点自己的设置面板）。
     // 与视频批量同一条门槛：只认目标类型、跳过生成中的节点，数字由调用方算好传进来。
     const showImageBatch = menu.type === "node" && Boolean(node) && imageBatchCount > 1 && Boolean(onImageBatchSettings);
@@ -174,7 +182,7 @@ export function CanvasNodeContextMenu({
     const showVideoBatch = menu.type === "node" && Boolean(node) && videoBatchCount > 1 && Boolean(onVideoBatchSettings);
     // 「资产关联」只对脚本节点有意义（多集 / 多分场共用一套角色场景图）：>=2 个脚本节点才出现。
     const showScriptAssetShare = menu.type === "node" && Boolean(node) && (scriptAssetShareCount ?? 0) > 1 && Boolean(onScriptAssetShare);
-    const showSelectionActions = showBatchGenerate || showGroup || showH3Optimize || showChanganFormat || showScheme04Format || showImageBatch || showVideoBatch || showScriptAssetShare;
+    const showSelectionActions = showBatchGenerate || showGroup || showH3Optimize || showChanganFormat || showScheme04Format || showAbShotFormat || showImageBatch || showVideoBatch || showScriptAssetShare;
 
     const quickImageToolIds = useMemo(() => {
         const normalized = normalizeImageQuickToolIds(imageQuickTools?.ids || []);
@@ -471,6 +479,19 @@ export function CanvasNodeContextMenu({
                             onClick={() => {
                                 onBeforeAction?.();
                                 onScheme04FormatSelected?.();
+                                onClose();
+                            }}
+                        />
+                    ) : null}
+                    {/* AB镜格式转换（用户 2026-12-07）：与脚本生成器勾选「AB镜格式」同一套六段式，
+                        纯函数直出、不调模型；资产锁定只写「谁＋锁什么」，不再二次描述长相穿搭。 */}
+                    {showAbShotFormat ? (
+                        <MenuButton
+                            icon={<Film className="size-4" />}
+                            label={t("canvas.contextMenu.abShotFormat", { count: abShotFormatCount })}
+                            onClick={() => {
+                                onBeforeAction?.();
+                                onAbShotFormatSelected?.();
                                 onClose();
                             }}
                         />

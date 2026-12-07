@@ -2069,6 +2069,11 @@ export default {
             scheme04FormatModelEmpty: "未指定（用偏好默认文本模型）",
             scheme04FormatSource: "提示词：内置方案04 多镜连拍模板（@图片N 资产锁定行不参与转换）",
             scheme04FormatEmptyBody: "当前提示词只有资产锁定内容，没有可转换的正文",
+            abShotFormat: "AB镜格式转换",
+        },
+        abShotFormat: {
+            empty: "没有可转换的视频节点（提示词为空，或已经是 AB 镜格式）",
+            done: "已把 {{count}} 个视频节点的提示词转成 AB 镜六段式（资产锁定只写锁定内容，不再描述长相穿搭）",
         },
         h3Optimize: {
             title: "h3 提示词优化",

@@ -2062,6 +2062,11 @@ export default {
             scheme04FormatModelEmpty: "Unspecified (use preferred default text model)",
             scheme04FormatSource: "Prompt: built-in Scheme 04 multi-shot template (@图片N asset-lock lines are not converted)",
             scheme04FormatEmptyBody: "This prompt only contains asset-lock content — there is no body text to convert",
+            abShotFormat: "Convert to AB-shot format",
+        },
+        abShotFormat: {
+            empty: "No video node to convert (prompt is empty, or it already uses the AB-shot format)",
+            done: "Converted {{count}} video node prompt(s) to the AB-shot six-section format (asset locks only state what is locked, no repeated look/costume descriptions)",
         },
         h3Optimize: {
             title: "h3 prompt optimize",

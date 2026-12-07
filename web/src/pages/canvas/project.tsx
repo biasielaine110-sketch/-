@@ -210,11 +210,11 @@ import { buildNodeMentionReferences, collectMentionedReferences, resolveCanvasRe
 import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
 import { findChatCanvasLayoutSlot, resolveChatCanvasPlacement } from "@/lib/canvas/canvas-chat-layout";
 import { widenLegacyScriptNodes } from "@/lib/canvas/script-node-width";
-import { buildAbShotPipelineVideoPrompt } from "@/lib/canvas/ab-shot-prompt-format";
+import { buildAbShotPipelineVideoPrompt, buildAbShotPromptFromVideoNode, isAbShotFormattedPrompt } from "@/lib/canvas/ab-shot-prompt-format";
 import { transcodeVideoToH264 } from "@/lib/canvas/video-transcode";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
-import { collectH3OptimizeTargets, collectScheme04FormatTargets, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
+import { collectH3OptimizeTargets, collectScheme04FormatTargets, readNodePromptText, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
 import { REVERSE_VIDEO_DEFAULT_GEN_MODEL_CHANNEL_HINTS, REVERSE_VIDEO_DEFAULT_GEN_MODEL_NAMES, VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
@@ -9792,6 +9792,91 @@ function AtelierCanvasPage() {
         [handleH3OptimizeApply, h3OptimizeConfig, message, scheme04FormatSnapshot, t],
     );
 
+    /**
+     * 右键「AB镜格式转换」（用户 2026-12-07）：对**视频节点**（含 Mochiani）把现有提示词
+     * 确定性改写成脚本生成器那套 AB 镜六段式，不调模型。
+     *
+     * 与「转为方案04格式」的区别：04 要过 LLM，这里纯函数直出，所以不开弹窗、点完立刻生效。
+     * 已经是 AB 镜的节点不进列表（再转一遍会把 subject_definitions 当正文塞进正文里）。
+     */
+    const abShotFormatTargets = useMemo(() => {
+        if (!contextMenu || contextMenu.type !== "node") return [];
+        // 右键通常已经选中了光标节点；万一没选中也要把它算进去（与其它批量动作同口径）。
+        const wanted = new Set(selectedNodeIds);
+        wanted.add(contextMenu.nodeId);
+        const targets: Array<{ id: string; text: string; seconds: number }> = [];
+        for (const node of nodes) {
+            if (!wanted.has(node.id)) continue;
+            if (node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Mochiani) continue;
+            if (isNodeGenerating(node.id)) continue;
+            const text = readNodePromptText(node);
+            if (!text.trim() || isAbShotFormattedPrompt(text)) continue;
+            const seconds = Math.round(Number(node.metadata?.seconds) || 0) || 10;
+            targets.push({ id: node.id, text, seconds });
+        }
+        return targets;
+    }, [contextMenu, isNodeGenerating, nodes, selectedNodeIds]);
+
+    /**
+     * 资产名 / 资产角色：视频节点自己不带 `scriptAssetRoles`（那是脚本节点的），
+     * 所以在整张画布上找**任意脚本节点**里登记过这个资产 id 的记录；实在找不到就回落图片节点标题。
+     */
+    const abShotAssetLookup = useCallback(() => {
+        const all = nodesRef.current;
+        const scripts = all.filter((item) => item.type === CanvasNodeType.Script);
+        return {
+            nameOf: (assetId: string) => {
+                for (const script of scripts) {
+                    const name = scriptNodeLockName(script.metadata?.scriptNameLocks, assetId, (id) => all.find((item) => item.id === id)?.title);
+                    if (name) return name;
+                }
+                return all.find((item) => item.id === assetId)?.title;
+            },
+            roleOf: (assetId: string) => {
+                for (const script of scripts) {
+                    const role = resolveScriptAssetRole(script.metadata?.scriptAssetRoles?.[assetId]);
+                    if (role) return role;
+                }
+                return null;
+            },
+        };
+    }, []);
+
+    const applyAbShotFormat = useCallback(() => {
+        const targets = abShotFormatTargets;
+        if (!targets.length) {
+            message.warning(t("canvas.abShotFormat.empty"));
+            return;
+        }
+        const { nameOf, roleOf } = abShotAssetLookup();
+        let done = 0;
+        for (const target of targets) {
+            const node = nodesRef.current.find((item) => item.id === target.id);
+            if (!node) continue;
+            // 参考图 / 音频的编号必须与输入框 chip 同源：直接用连线到达顺序的那份引用列表。
+            const orderedIds = buildNodeMentionReferences(node, nodesRef.current, connectionsRef.current)
+                .filter((reference) => reference.active)
+                .map((reference) => reference.nodeId);
+            const text = buildAbShotPromptFromVideoNode({
+                text: target.text,
+                durationSeconds: target.seconds,
+                orderedAssetNodeIds: orderedIds,
+                allNodes: nodesRef.current,
+                assetNameOf: (assetId) => nameOf(assetId),
+                assetRoleOf: (assetId) => roleOf(assetId),
+            });
+            if (!text) continue;
+            // 双写 prompt + composerContent：只写 prompt 会被旧 composer 盖回去。
+            handleConfigNodeChange(target.id, { prompt: text, composerContent: text, promptSyncAt: Date.now() });
+            done += 1;
+        }
+        if (!done) {
+            message.warning(t("canvas.abShotFormat.empty"));
+            return;
+        }
+        message.success(t("canvas.abShotFormat.done", { count: done }));
+    }, [abShotAssetLookup, abShotFormatTargets, handleConfigNodeChange, message, t]);
+
     /** 右键菜单顶部「一键生成」作用的节点：选区里至少 2 个图片 / 视频节点才算数。 */
     const batchGenerateNodeIds = useMemo(() => {
         if (!contextMenu || contextMenu.type !== "node" || selectedNodeIds.size < 2) return [];
@@ -16297,6 +16382,8 @@ function AtelierCanvasPage() {
                         onChanganFormatSelected={openChanganFormat}
                         scheme04FormatCount={scheme04FormatTargets.length}
                         onScheme04FormatSelected={openScheme04Format}
+                        abShotFormatCount={abShotFormatTargets.length}
+                        onAbShotFormatSelected={applyAbShotFormat}
                         imageBatchCount={imageBatchTargets.ids.length}
                         onImageBatchSettings={openImageBatch}
                         videoBatchCount={videoBatchTargets.ids.length}
