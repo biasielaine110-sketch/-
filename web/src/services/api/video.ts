@@ -765,6 +765,14 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createHfsyVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
+    // 超分模型不是「文生视频」模型：选它点生成只会掉进通用端点，回一堆看不懂的参数错。
+    // 两条超分路由各自只认 `requestVideoUpscale`（要一条源视频），这里先把话说清楚。
+    if (!script && isHfsyVideoUpscaleModel(selectedModel) && isHfsyapiHost(requestConfig.baseUrl || "")) {
+        throw new Error("video-upscale 是视频超分模型：请在视频节点用「超分」功能并指定一条源视频（4–60 秒 / 24–60 FPS），不能当文生视频用。");
+    }
+    if (!script && isVolcEnhanceUpscaleModel(selectedModel) && isAicostJsonVideoHost(requestConfig.baseUrl || "")) {
+        throw new Error(`${modelOptionName(selectedModel)} 是视频超分模型：请在视频节点用「超分」功能并指定一条源视频，不能当文生视频用。`);
+    }
     // 通联平台（*.apipath.top）的 MiniMax-H3 系列：平台异步视频任务契约（POST /v1/video/generations
     // 提交回 { task_no }，轮询 GET /v1/tasks/{task_no}）。`MiniMax-H3-…` 名字会被
     // isRelayMiniMaxH3Video 命中套上 CometAPI 形状（WxH size / metadata.content），字段全不对，
