@@ -2627,6 +2627,14 @@ export type AicostSeedance25Spec = {
     maxImages: number;
     maxVideos: number;
     maxAudios: number;
+    /**
+     * 图 + 视频 + 音频**合计**上限（缺省 = 不限制）。
+     *
+     * 🔴 有些型号分项各给 9，但总量只收 9（星桥 `seedance2.5-480p-on`：
+     *    「最多 9 张参考图与 9 段参考音频，图片与音频合计最多 9 个文件」）。
+     *    只按分项截断就会凑出 9 图 + 3 音 = 12 个 → 上游 400，钱和时间都白花。
+     */
+    maxTotalRefs?: number;
 };
 
 const AICOST_SEEDANCE25_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "auto"] as const;
@@ -2781,9 +2789,14 @@ function resolutionFromModelName(model: string) {
 /**
  * JSON 多模态视频白名单：aicost Seedance2.5 与星桥目录模型共用同一请求体形状
  * （`seconds` 数字 + `aspect_ratio` + `resolution` + images/videos/audios）。
+ *
+ * 🔴 **星桥静态表优先**：`aicostSeedance25VideoSpec()` 对未登记的 `seedance2.5-*` 有**名字正则兜底**
+ * （返回「4–15 / 720p」的保守默认）。星桥 `seedance2.5-480p-on` 正好命中那条正则，
+ * 若先查 aicost，就会把已登记的真实规格（4–12 / 480p / 图音合计 9）覆盖成默认值 ——
+ * 面板显示对、提交体却按旧口径截断。谁有精确条目谁先答。
  */
 function multimodalJsonVideoSpec(model: string): AicostSeedance25Spec | null {
-    return aicostSeedance25VideoSpec(model) || xingqiaoCatalogVideoSpec(model);
+    return xingqiaoCatalogVideoSpec(model) || aicostSeedance25VideoSpec(model);
 }
 
 /**
@@ -2819,6 +2832,38 @@ export function buildJsonVideoRequestBody(
     if (images.length) body.images = images.slice(0, maxImages);
     if (videos.length && maxVideos > 0) body.videos = videos.slice(0, maxVideos);
     if (audios.length && maxAudios > 0) body.audios = audios.slice(0, maxAudios);
+    /**
+     * 「分项都够、合计超了」的兜底截断（`maxTotalRefs`，见类型注释）。
+     *
+     * 优先级：**音频 → 图 → 视频**。音频是用户专门锁进提示词的那条（音色/台词），
+     * 被静默丢掉就是「成片没人声」，比少两张参考图严重得多；视频多数型号本来就 0。
+     * 只在确实超限时才动手，未声明 `maxTotalRefs` 的型号完全不受影响。
+     */
+    const totalLimit = catalog?.maxTotalRefs || 0;
+    if (totalLimit > 0) {
+        let budget = totalLimit;
+        const take = (list: string[] | undefined) => {
+            if (!list?.length) return undefined;
+            const kept = list.slice(0, Math.max(0, budget));
+            budget -= kept.length;
+            return kept.length ? kept : undefined;
+        };
+        const keptAudios = take(body.audios);
+        const keptImages = take(body.images);
+        const keptVideos = take(body.videos);
+        if (keptAudios !== body.audios) {
+            if (keptAudios) body.audios = keptAudios;
+            else delete body.audios;
+        }
+        if (keptImages !== body.images) {
+            if (keptImages) body.images = keptImages;
+            else delete body.images;
+        }
+        if (keptVideos !== body.videos) {
+            if (keptVideos) body.videos = keptVideos;
+            else delete body.videos;
+        }
+    }
     return body;
 }
 
@@ -2830,11 +2875,17 @@ function clampCatalogDuration(spec: AicostSeedance25Spec, seconds: string) {
 function pickCatalogRatio(spec: AicostSeedance25Spec, size: string) {
     if (!spec.ratios?.length) return normalizeVideoRatio(size);
     const raw = (size || "").trim();
-    if ((!raw || raw === "auto" || raw === "adaptive") && spec.ratios.includes("auto")) return "auto";
+    /**
+     * 自动画幅的**字面值各站不同**：aicost / 通联收 `auto`，星桥 `seedance2.5-480p-on` 收 `adaptive`。
+     * 以前只认 `auto`，遇到只有 `adaptive` 的白名单就会把「自动」悄悄收敛成 16:9（看着像没生效）。
+     * 这里按白名单里实际存在的那个自动值回填，不硬编码某一个写法。
+     */
+    const autoKey = spec.ratios.find((item) => item === "auto" || item === "adaptive");
+    if ((!raw || raw === "auto" || raw === "adaptive") && autoKey) return autoKey;
     if (spec.ratios.includes(raw)) return raw;
     const ratio = normalizeVideoRatio(raw);
     if (spec.ratios.includes(ratio)) return ratio;
-    return spec.ratios.find((item) => item !== "auto") || spec.ratios[0];
+    return spec.ratios.find((item) => item !== "auto" && item !== "adaptive") || spec.ratios[0];
 }
 
 function pickCatalogResolution(spec: AicostSeedance25Spec, model: string, quality: string) {
@@ -3332,6 +3383,26 @@ const XINGQIAO_CATALOG_VIDEO_SPECS: Record<string, AicostSeedance25Spec> = {
         maxImages: 30,
         maxVideos: 10,
         maxAudios: 10,
+    },
+    /**
+     * `seedance2.5-480p-on`（2026-12-08 用户报「修复适配」，来源：`GET /api/pricing`
+     * 的 `description` 原文，非猜测）：
+     *   · 480P 音视频通道（默认带同步原生音效），**按条计费不乘时长**（`model_price: 0.9`）；
+     *   · **4–12 整数秒**（默认 5 秒）—— 不是同族的 4–30，写错会被上游参数校验挡住；
+     *   · 七档画幅：**adaptive** / 16:9 / 9:16 / 1:1 / 4:3 / 3:4 / 21:9（自动值这里叫 adaptive）；
+     *   · 文生 / 首帧图生 / 首尾帧 / 多素材参考；最多 9 图 + 9 音频，**图音合计 ≤9**，**不支持参考视频**；
+     *   · prompt 必填，≤25000 字符（≤30000 UTF-8 字节）。
+     */
+    "seedance2.5-480p-on": {
+        durationMin: 4,
+        durationMax: 12,
+        durationFallback: 5,
+        ratios: ["adaptive", ...XINGQIAO_CATALOG_RATIOS],
+        resolutions: ["480p"],
+        maxImages: 9,
+        maxVideos: 0,
+        maxAudios: 9,
+        maxTotalRefs: 9,
     },
 };
 
