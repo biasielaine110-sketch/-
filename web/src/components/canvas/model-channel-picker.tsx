@@ -66,7 +66,15 @@ type ModelChannelPickerProps = {
     placement?: ModelChannelPickerPlacement;
 };
 
-const PANEL_WIDTH = 468;
+/**
+ * 面板总宽（2026-12-07 用户：「模型选择的时候显示不全，稍微宽一些」）。
+ *
+ * 🔴 原来 468：左栏 46% 吃掉 215px，右栏扣掉健康点 + 价格 + 色板 + 勾选只剩约 100px，
+ *    `minimax-h3-comfyi-turbo` / `minimax_h3_zm_*` 这类长名字全被截成 `...`，看不出选的是哪条。
+ *    改 600（+132）并把左栏收到 40%，右栏能给模型名留到约 190px（≈27 个字符）。
+ *    小屏仍受下面 `Math.min(PANEL_WIDTH, window.innerWidth - 24)` 保护，不会撑出视口。
+ */
+const PANEL_WIDTH = 600;
 
 export function ModelChannelPicker({ config, value, onChange, capability, className, placeholder, onMissingConfig, placement = "topLeft" }: ModelChannelPickerProps) {
     const { t } = useTranslation();
@@ -418,8 +426,8 @@ function ModelChannelPickerPortal({
 
             {visible.length ? (
                 <div className="flex min-h-0 flex-1 gap-2">
-                    {/* 左栏：模型族（点=只看右边，拖=排序） */}
-                    <div className="thin-scrollbar w-[46%] shrink-0 overflow-y-auto pr-1">
+                    {/* 左栏：模型族（点=只看右边，拖=排序）。40% 是给右栏模型名让位（见 PANEL_WIDTH 注释）。 */}
+                    <div className="thin-scrollbar w-[40%] shrink-0 overflow-y-auto pr-1">
                         {visible.map((family) => {
                             const isActive = family.key === active?.key;
                             const current = family.routes.some((route) => route.value === currentValue);
