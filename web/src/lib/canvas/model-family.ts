@@ -20,7 +20,8 @@
  * （子串包含会把 `h3` 吃掉 `h300` 之类，整 token 才安全）。
  *
  * 🔴 真正遇到别名（某渠道叫 `wan_3.0_v2`）且 token 规则不合适时，仍用 `ChannelModel.family`
- * 手工覆盖 —— 手工值优先级最高，规则救不了的情况一律手工写。
+ * 手工覆盖 —— 但注意 2026-12-07 第三次修正后**规则优先级高于手工值**（见 `groupModelFamilies`）：
+ * 名字命中规则一定进规则族，手工值只在「名字和手工值都不命中规则」时才当隔离键。
  */
 import type { ChannelModel, ChannelModelPrice, ModelCapability, ModelChannel } from "@/stores/use-config-store";
 
@@ -148,20 +149,39 @@ export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
     // 用户口述写作「gmini」，实际模型名拼写是 `gemini`（Google 那家），按真实拼写匹配。
     { capabilities: ["image"], patterns: [/gemini/], familyKey: "gemini", label: "gemini" },
     { capabilities: ["image"], patterns: [/muse/], familyKey: "muse", label: "muse" },
-    // `mj` 单靠子串太危险（`amj`/`mju` 都会中），只认「整 token」或「名字以 mj 起头」。
+    // `mj` 单靠子串太危险（`amj`/`mju` 都会中），只认「整 token」或「名字以 mj 起头」；
+    // 但 `midjourney-imagine` 这种全拼写法里**根本没有 `mj` 这两个字母相邻**（m-i-d-j），
+    // 只写 mj 会让它单独成族 —— 所以全拼另给一条 pattern + token。
     {
         capabilities: ["image"],
-        tokens: ["mj"],
-        patterns: [/^mj(?![a-z])/, /(?:^|[^a-z0-9])mj(?:$|[^a-z0-9])/],
+        tokens: ["mj", "midjourney"],
+        patterns: [/^mj(?![a-z])/, /(?:^|[^a-z0-9])mj(?:$|[^a-z0-9])/, /midjourney/],
         familyKey: "midjourney",
         label: "midjourney",
     },
     { capabilities: ["image"], patterns: [/seedream/], familyKey: "seedream", label: "seedream" },
 ];
 
+/**
+ * 模型名/显示名的**匹配用**归一化：只处理会挡住规则命中的书写差异。
+ *
+ * 🔴 用户手填的中文显示名里经常是全角（`ｗａｎ３．０`、`图生－seedream２.５`），
+ * 正则里的 `[0-9]` / `\.` 一律不认这些，结果就是「看着明明带 3.0，却没进 wan 3.0 组」。
+ * 这里把全角数字、全角点、各种横线统一成 ASCII 再匹配（只用于匹配，不改展示名）。
+ */
+function normalizeForMatch(raw: string): string {
+    return String(raw || "")
+        .replace(/[\uFF10-\uFF19]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+        // 全角拉丁字母（`Ｓｅｅｄｒｅａｍ`）：输入法中文态下敲英文最容易全角
+        .replace(/[\uFF21-\uFF3A\uFF41-\uFF5A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+        .replace(/[\uFF0E\u3002\uFF61]/g, ".")
+        .replace(/[\uFF0D\u2010-\u2015\u2212\uFE63]/g, "-")
+        .replace(/\uFF3F/g, "_")
+        .toLowerCase();
+}
+
 function modelNameTokens(name: string): string[] {
-    return String(name || "")
-        .toLowerCase()
+    return normalizeForMatch(name)
         .split(/[^a-z0-9]+/)
         .filter(Boolean);
 }
@@ -183,7 +203,7 @@ function testPattern(pattern: RegExp, value: string): boolean {
 export function matchModelFamilyAlias(name: string, capability?: ModelCapability): ModelFamilyAliasRule | null {
     const raw = String(name || "").trim();
     if (!raw) return null;
-    const lower = raw.toLowerCase();
+    const lower = normalizeForMatch(raw);
     const tokens = modelNameTokens(raw);
     for (const rule of MODEL_FAMILY_ALIAS_RULES) {
         if (rule.capabilities && (!capability || !rule.capabilities.includes(capability))) continue;
@@ -233,7 +253,7 @@ export type GroupModelFamiliesOptions = {
  * 与 `selectableModelsByCapability()` 同口径（只收启用的渠道 + 启用的模型），
  * 返回的 `value` 也仍是 `channelId::modelName`，所以老画布/老节点不需要迁移。
  *
- * 族键优先级：手工 `family` > 笼统规则（`MODEL_FAMILY_ALIAS_RULES`）> 归一化模型名。
+ * 族键优先级：模型名 / 显示名命中规则 > 规则 > 手工 `family` 隔离 > 归一化模型名。
  */
 export function groupModelFamilies(
     channels: ModelChannel[],
@@ -251,22 +271,29 @@ export function groupModelFamilies(
             if (capability && model.capability !== capability) continue;
             const manualFamily = String(model.family || "").trim();
             /**
-             * 🔴 名字优先 + 手工 family 两种含义（2026-12-07 第二次修正）。
+             * 🔴 名字优先，手工 family 只在「谁都不命中规则」时才有隔离权（2026-12-07 第三次修正）。
              *
              * 用户口径：「只要名字里带我说的内容，就都分到那个组里」。
-             * 以前是「手工 family 一律优先」，结果用户填过 family 的模型**绕过**了名字规则 ——
-             * 表现正是「名字明明带 2.5，却不在 seedance 2.5 组里」。
              *
-             * 但手工 family 还有另一个用法：把一堆变体（`minimax_h3_adl_int8` 之类）单独拉出来隔离，
-             * 那个能力不能丢。所以按「填的是不是规则里的名字」区分两种意图：
-             *   · 填了**规则内**的名字（`wan-3.0-月牙`）→ 只是提示，仍以模型名说了算；
-             *   · 填了**规则外**的名字（`u30专用`）→ 用户在强制分族，直接拿它当归一化键（隔离）。
+             * 上一版把「填了规则外的手工 family」直接当成强制隔离（`forcedIsolation = 手工 family && !命中`），
+             * 于是这些模型**在名字匹配之前就被短路了** —— 实测线上分裂出的正是这一批：
+             * `1毛3一秒720的wan3.0` / `wan3.0-2块一条` / `wan3.0-3.5一条720`（视频），
+             * `图生-seedream-2.5pro` / `文生-seedream-2.5pro` / `midjourney-imagine`（生图）——
+             * 名字里明明带着 3.0 / seedream，只因为早年填过 `family: "图生"`、`family: "2块一条"` 之类
+             * 就被拆成了独立族。用户看到的就是「分类还是没统一」。
+             *
+             * 现在的顺序（从强到弱，命中即返回）：
+             *   ① 模型原始名 → ② 显示名 `canvasName`（左栏显示的就是它，用户判断靠它）
+             *   → ③ 手工 family。三者都不命中，才把手工 family 当作隔离键。
+             *
+             * 这样 `u30专用` 这类**纯粹的自定义隔离**仍然有效（`u30` 不带分隔符，规则不命中），
+             * 而任何「名字带关键词」的模型不可能再被手工 family 挡在规则族之外。
              */
+            const nameAlias = matchModelFamilyAlias(model.name, model.capability);
+            const displayAlias = nameAlias ? null : matchModelFamilyAlias(String(model.canvasName || ""), model.capability);
             const manualAlias = manualFamily ? matchModelFamilyAlias(manualFamily, model.capability) : null;
-            const forcedIsolation = Boolean(manualFamily) && !manualAlias;
-            const alias = forcedIsolation
-                ? null
-                : matchModelFamilyAlias(model.name, model.capability) || manualAlias;
+            const alias = nameAlias || displayAlias || manualAlias;
+            const forcedIsolation = !alias && Boolean(manualFamily);
             const familyKey = alias
                 ? alias.familyKey
                 : forcedIsolation
