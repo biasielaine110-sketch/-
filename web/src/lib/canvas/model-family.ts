@@ -7,13 +7,20 @@
  * 这里只做纯数据：把渠道表按「模型族」分组，每个族内保留全部可用线路 + 各自价格。
  * **不碰 UI、不碰 store 的运行时**（只 import 类型），所以探针可以直接喂假渠道跑。
  *
- * 🔴 归并键的设计原则：宁可少合，不可错合。
+ * 🔴 归并键的设计原则：**默认宁可少合，不可错合**。
  * 只吃掉「大小写 + 分隔符」这种纯书写差异（`wan-3.0-月牙` = `Wan 3.0 月牙`），
- * **绝不**做相似度匹配 —— 那会把 `seedance-2.0` 和 `seedance-2.5` 合成一族，
+ * 默认**绝不**做相似度匹配 —— 那会把 `seedance-2.0` 和 `seedance-2.5` 合成一族，
  * 用户选错模型还看不出来（价格差一位、时长差十秒）。
  *
- * 🔴 真正遇到别名（某渠道叫 `wan_3.0_v2`）时，用 `ChannelModel.family` 手工覆盖，
- * 不要往这里塞模糊规则。
+ * 🔴 但「同一个模型被各家起成不同后缀」这种情况（2026-12-07 用户反馈「分类太散」）必须收敛：
+ * `minimax_h3_adl_int8` / `minimax_h3_zm_u30` / `minimax_h3_zm_nono` / `minimax-h3-comfyi-turb`
+ * 在用户眼里就是**同一个 minimax h3**，拆成 5 行纯属噪音。
+ * 这类收敛只走 `MODEL_FAMILY_ALIAS_RULES` 里**显式写死的 token 规则**：
+ * 按分隔符切词后**整 token 命中**才算，不做相似度、不做子串包含
+ * （子串包含会把 `h3` 吃掉 `h300` 之类，整 token 才安全）。
+ *
+ * 🔴 真正遇到别名（某渠道叫 `wan_3.0_v2`）且 token 规则不合适时，仍用 `ChannelModel.family`
+ * 手工覆盖 —— 手工值优先级最高，规则救不了的情况一律手工写。
  */
 import type { ChannelModel, ChannelModelPrice, ModelCapability, ModelChannel } from "@/stores/use-config-store";
 
@@ -31,9 +38,9 @@ export type ModelFamilyRoute = {
 export type ModelFamily = {
     /** 族唯一键：`capability::familyKey`（同名模型在「图像」和「文本」下必须是两族）。 */
     key: string;
-    /** 族内归一化键（不含 capability），手工 `family` / 归一化模型名得来。 */
+    /** 族内归一化键（不含 capability），手工 `family` / 规则 / 归一化模型名得来。 */
     familyKey: string;
-    /** 左栏展示名：优先族内设过 `canvasName` 的那个，否则取出现次数最多的原名。 */
+    /** 左栏展示名：命中规则时用规则名，否则优先族内 `canvasName`，再退出现最多的原名。 */
     label: string;
     capability: ModelCapability;
     /** 至少一条；已按「渠道启用 + 模型启用」过滤。 */
@@ -54,6 +61,44 @@ export function modelFamilyKey(name: string, family?: string): string {
         .toLowerCase()
         // 全角括号与中文书名号也当分隔符；不删汉字本身（`月牙` 是模型名的一部分）。
         .replace(/[\s\-_.·•・（）()［］\[\]「」『』【】<>/\\|,:，:：]+/g, "");
+}
+
+// ---------------------------------------------------------------------------
+// 「笼统归并」规则表
+// ---------------------------------------------------------------------------
+
+export type ModelFamilyAliasRule = {
+    /** 命中的 token（按分隔符切词后**整词**比对，大小写不敏感）。 */
+    tokens: string[];
+    /** 命中的模型都归到这一族（归一化键）。 */
+    familyKey: string;
+    /** 左栏展示名（规则族不再用各渠道的 canvasName，否则同一族会显示成某个渠道的怪名字）。 */
+    label: string;
+};
+
+/**
+ * 只用**整 token**命中，所以 `h3` 不会误吞 `h300` / `h3d` 这类真·不同模型。
+ * 加新规则时务必确认这个 token 在「本仓所有渠道的模型名」里只对应一个模型。
+ */
+export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
+    { tokens: ["h3"], familyKey: "minimaxh3", label: "minimax h3" },
+];
+
+function modelNameTokens(name: string): string[] {
+    return String(name || "")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean);
+}
+
+/** 模型名命中哪条笼统规则；没命中返回 null（走归一化键）。 */
+export function matchModelFamilyAlias(name: string): ModelFamilyAliasRule | null {
+    const tokens = modelNameTokens(name);
+    if (!tokens.length) return null;
+    for (const rule of MODEL_FAMILY_ALIAS_RULES) {
+        if (rule.tokens.some((token) => tokens.includes(token))) return rule;
+    }
+    return null;
 }
 
 function isChannelOn(channel: Pick<ModelChannel, "enabled">) {
@@ -95,6 +140,8 @@ export type GroupModelFamiliesOptions = {
  *
  * 与 `selectableModelsByCapability()` 同口径（只收启用的渠道 + 启用的模型），
  * 返回的 `value` 也仍是 `channelId::modelName`，所以老画布/老节点不需要迁移。
+ *
+ * 族键优先级：手工 `family` > 笼统规则（`MODEL_FAMILY_ALIAS_RULES`）> 归一化模型名。
  */
 export function groupModelFamilies(
     channels: ModelChannel[],
@@ -102,7 +149,7 @@ export function groupModelFamilies(
     options: GroupModelFamiliesOptions = {},
 ): ModelFamily[] {
     const includeDisabled = Boolean(options.includeDisabled);
-    const buckets = new Map<string, { familyKey: string; capability: ModelCapability; models: ChannelModel[]; routes: ModelFamilyRoute[] }>();
+    const buckets = new Map<string, { familyKey: string; capability: ModelCapability; models: ChannelModel[]; routes: ModelFamilyRoute[]; aliasLabel: string }>();
 
     for (const channel of channels || []) {
         const channelOn = isChannelOn(channel);
@@ -110,16 +157,20 @@ export function groupModelFamilies(
             const modelOn = isModelOn(model);
             if (!includeDisabled && (!channelOn || !modelOn)) continue;
             if (capability && model.capability !== capability) continue;
-            const familyKey = modelFamilyKey(model.name, model.family);
+            const manualFamily = String(model.family || "").trim();
+            // 手工 family 优先：用户显式指定最重要，不再走笼统规则。
+            const alias = manualFamily ? null : matchModelFamilyAlias(model.name);
+            const familyKey = alias ? alias.familyKey : modelFamilyKey(model.name, manualFamily);
             if (!familyKey) continue;
             // 🔴 capability 必须进 key：`gpt-4o` 在「文本」和「图像」下是两个不同的可选模型，
             // 合成一族会让用户选到另一条能力的线路。
             const bucketKey = `${model.capability}\u0000${familyKey}`;
             let bucket = buckets.get(bucketKey);
             if (!bucket) {
-                bucket = { familyKey, capability: model.capability, models: [], routes: [] };
+                bucket = { familyKey, capability: model.capability, models: [], routes: [], aliasLabel: "" };
                 buckets.set(bucketKey, bucket);
             }
+            if (alias?.label && !bucket.aliasLabel) bucket.aliasLabel = alias.label;
             bucket.models.push(model);
             bucket.routes.push({
                 value: `${channel.id}::${model.name}`,
@@ -138,7 +189,8 @@ export function groupModelFamilies(
         families.push({
             key: bucketKey.replace("\u0000", "::"),
             familyKey: bucket.familyKey,
-            label: pickFamilyLabel(bucket.models, bucket.routes[0].modelName),
+            // 规则族用规则名（否则同一族会显示成某个渠道的 canvasName，看着像「只选到了那一条」）。
+            label: bucket.aliasLabel || pickFamilyLabel(bucket.models, bucket.routes[0].modelName),
             capability: bucket.capability,
             routes: bucket.routes,
         });
@@ -149,6 +201,77 @@ export function groupModelFamilies(
         if (b.routes.length !== a.routes.length) return b.routes.length - a.routes.length;
         return a.label.localeCompare(b.label, "zh-Hans-CN");
     });
+}
+
+// ---------------------------------------------------------------------------
+// 手动排序（拖拽）—— 顺序存 localStorage，按 capability 分开存
+// ---------------------------------------------------------------------------
+
+/** 族顺序存储键前缀；真正读的时候拼 `:${capability}`，避免「生图拖一下把视频顺序冲掉」。 */
+export const MODEL_FAMILY_ORDER_KEY = "canvas-model-family-order-v1";
+
+/**
+ * 按用户拖出来的顺序重排。
+ *
+ * 🔴 用户没拖过的族保持原有默认顺序（默认顺位 = 线路多者优先），
+ * 所以这里只对「在 order 里出现过」的族生效，其余整体垫底而不是被打乱。
+ * `Array#sort` 在现代引擎是稳定排序，垫底那批仍保留入参顺序。
+ */
+export function applyFamilyOrder(families: ModelFamily[], order: string[]): ModelFamily[] {
+    if (!order.length) return families;
+    const index = new Map<string, number>();
+    order.forEach((key, i) => index.set(key, i));
+    return [...families].sort((a, b) => (index.get(a.key) ?? Number.MAX_SAFE_INTEGER) - (index.get(b.key) ?? Number.MAX_SAFE_INTEGER));
+}
+
+/** 把 `fromKey` 挪到 `toKey` 的位置（其余顺延），用于拖拽落点。 */
+export function reorderFamilyKeys(keys: string[], fromKey: string, toKey: string): string[] {
+    const from = keys.indexOf(fromKey);
+    const to = keys.indexOf(toKey);
+    if (from < 0 || to < 0 || from === to) return keys;
+    const next = [...keys];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    return next;
+}
+
+/** 合并已存顺序与当前族列表：丢掉已不存在的，新族按默认顺序补在末尾。 */
+export function mergeFamilyOrder(stored: string[], current: string[]): string[] {
+    const allowed = new Set(current);
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const key of stored) {
+        if (!allowed.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        ordered.push(key);
+    }
+    for (const key of current) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ordered.push(key);
+    }
+    return ordered;
+}
+
+/** 读取某能力的族顺序；存储坏了就当没存过（不抛、不让选择器打不开）。 */
+export function readFamilyOrder(capability: ModelCapability): string[] {
+    try {
+        const raw = window.localStorage.getItem(`${MODEL_FAMILY_ORDER_KEY}:${capability}`);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw) as unknown;
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter((key): key is string => typeof key === "string");
+    } catch {
+        return [];
+    }
+}
+
+export function writeFamilyOrder(capability: ModelCapability, keys: string[]) {
+    try {
+        window.localStorage.setItem(`${MODEL_FAMILY_ORDER_KEY}:${capability}`, JSON.stringify(keys));
+    } catch {
+        // 隐私模式 / 配额满：顺序记不住就算了，不影响选模型
+    }
 }
 
 /** 当前值落在哪个族 / 哪条线路上；找不到返回 null（例如 `extraOptions` 的引擎哨兵）。 */

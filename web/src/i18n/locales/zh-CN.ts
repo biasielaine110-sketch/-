@@ -1996,6 +1996,8 @@ export default {
             current: "当前",
             locked: "额度用完",
             multiRoute: "多渠道",
+            dragHint: "拖动左侧可调整模型顺序",
+            pickRouteHint: "点右边具体线路才会选中",
             footerHint: "同一模型的多个渠道在这里切换；带价格的是你手填的参考价。",
         },
         promptPanel: {

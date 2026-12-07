@@ -1989,6 +1989,8 @@ export default {
             current: "Current",
             locked: "Quota used up",
             multiRoute: "Multi-route",
+            dragHint: "Drag the left column to reorder models",
+            pickRouteHint: "Click a route on the right to select it",
             footerHint: "Switch between providers of the same model here. Prices are the reference values you entered.",
         },
         promptPanel: {
