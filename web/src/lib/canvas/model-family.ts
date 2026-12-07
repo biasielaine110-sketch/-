@@ -354,8 +354,16 @@ export function groupModelFamilies(
  * 🔴 键按「族」而不是按模型名：同一个模型挂在 3 家渠道上只有一个族，标一次三条线路都变色，
  * 不会出现「标了 A 家、B 家还是原色」。
  * 🔴 只影响显示：不参与路由、不参与计费、不影响健康检查。
+ *
+ * ⚠️ 2026-12-07 二次修正（用户：「我不是要整组模型标色，我是要单独的分类或者单独的模型标色」）：
+ * 族级标色只解决「整组」，用户还要能**只标某一条具体线路**（同一模型不同渠道价不同，得分开认）。
+ * 于是拆成两张表：`ModelFamilyColors`（整个分类）+ `ModelRouteColors`（单条线路）。
+ * 显示优先级 = 线路色 > 族色（见 `resolveModelColor`）。
  */
 export type ModelFamilyColors = Record<string, string>;
+
+/** 单条线路标色表：key = `capability::channelId::modelName`（见 `modelRouteColorKey`）。 */
+export type ModelRouteColors = Record<string, string>;
 
 /**
  * 可选色板。
@@ -388,6 +396,40 @@ export function readFamilyColor(colors: ModelFamilyColors | undefined | null, ke
 }
 
 /**
+ * 单条线路的标色 key：`capability::channelId::modelName`。
+ *
+ * 🔴 为什么不直接用 `route.value`（`channelId::modelName`）：同一个渠道可以把同名模型同时挂在
+ * 生图和视频两个能力下（`gpt-4o` 就是这样），只按 `route.value` 存会导致「给视频那条标了色，
+ * 生图那条跟着变」。能力前缀必须带上。
+ */
+export function modelRouteColorKey(capability: string, routeValue: string): string {
+    const route = String(routeValue || "").trim();
+    if (!route) return "";
+    return `${String(capability || "").trim()}::${route}`;
+}
+
+/** 取某条具体线路的手动颜色；未设置或脏值返回空串。 */
+export function readRouteColor(colors: ModelRouteColors | undefined | null, capability: string, routeValue: string): string {
+    return readFamilyColor(colors as ModelFamilyColors | undefined | null, modelRouteColorKey(capability, routeValue));
+}
+
+/**
+ * 最终生效色：**线路色优先，其次族色**。
+ *
+ * 🔴 这是「单独模型标色」能不能压住「整组标色」的唯一收口，UI 各处显示都必须走它，
+ * 别各写一段 `routeColor || familyColor`（写漏一处就是「明明标了还是老颜色」）。
+ */
+export function resolveModelColor(
+    routeColors: ModelRouteColors | undefined | null,
+    familyColors: ModelFamilyColors | undefined | null,
+    capability: string,
+    routeValue: string,
+    familyKey: string,
+): string {
+    return readRouteColor(routeColors, capability, routeValue) || readFamilyColor(familyColors, familyKey);
+}
+
+/**
  * 清洗标色表（导入配置 / 手改 localStorage 都可能塞进脏键值）。
  * 只保留「键非空 + 值是 #rrggbb」，颜色统一小写便于比较。
  */
@@ -401,6 +443,11 @@ export function normalizeFamilyColors(input: unknown): ModelFamilyColors {
         result[trimmedKey] = String(value).trim().toLowerCase();
     }
     return result;
+}
+
+/** 线路标色表清洗（同口径，只是类型不同，方便调用处一眼看出是线路表）。 */
+export function normalizeRouteColors(input: unknown): ModelRouteColors {
+    return normalizeFamilyColors(input) as ModelRouteColors;
 }
 
 // ---------------------------------------------------------------------------

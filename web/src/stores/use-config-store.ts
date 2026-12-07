@@ -11,7 +11,7 @@ import { normalizeSunoVersionValue } from "@/lib/audio-generation";
 import { isNativeComfyUiBaseUrl, parseComfyApiWorkflow } from "@/lib/comfyui-native";
 import { isMioraQueueBaseUrl } from "@/lib/miora-queue";
 // model-family 对 store 只有 `import type`，运行时无环；标色清洗放在这里，导入配置也一起过一遍。
-import { normalizeFamilyColors } from "@/lib/canvas/model-family";
+import { normalizeFamilyColors, normalizeRouteColors } from "@/lib/canvas/model-family";
 
 export type { TextPromptEntry };
 
@@ -228,6 +228,15 @@ export type AiConfig = {
      */
     modelFamilyColors?: Record<string, string>;
     /**
+     * **单条线路标色**（用户 2026-12-07 二次修正：「我不是要整组模型标色，我是要单独的分类或者
+     * 单独的模型标色」）。
+     *
+     * key = `capability::channelId::modelName`（`modelRouteColorKey` 生成），value = `#rrggbb`。
+     * 🔴 显示优先级 **线路色 > 族色**（`resolveModelColor`）：同一个模型在不同渠道价差很大时，
+     * 用户常常只想标其中一家，族色必须能被线路色压住。
+     */
+    modelRouteColors?: Record<string, string>;
+    /**
      * **MochiAni 生视频的偏好**（用户 2026-11-10 第 03 条）。
      *
      * 铺链路建 MochiAni 节点时，模型 / 渠道 / 生成模式 / 画幅 / 参数就取这里的值 ——
@@ -299,6 +308,7 @@ export const defaultConfig: AiConfig = {
     textModel: "default::gpt-5.5",
     audioModel: "default::gpt-4o-mini-tts",
     modelFamilyColors: {},
+    modelRouteColors: {},
     audioVoice: "alloy",
     audioFormat: "mp3",
     audioSpeed: "1",
@@ -694,6 +704,8 @@ export const useConfigStore = create<ConfigStore>()(
                         // 模型族手动标色：key 是 `capability::familyKey`，脏值（非 #rrggbb）一律丢，
                         // 否则会把任意字符串塞进 style，既可能注入又可能低对比看不见。
                         modelFamilyColors: normalizeFamilyColors(config.modelFamilyColors),
+                        // 单条线路标色：key 是 `capability::channelId::modelName`，同一套清洗口径。
+                        modelRouteColors: normalizeRouteColors(config.modelRouteColors),
                         // 置顶列表：脏数据（非字符串 / 空串 / 重复）一律清掉，否则选择器里会出现
                         // 一个永远不显示的「幽灵置顶位」。
                         pinnedStyleTemplateIds: normalizePinnedStyleTemplateIds(config.pinnedStyleTemplateIds),

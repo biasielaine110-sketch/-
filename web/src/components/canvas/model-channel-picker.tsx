@@ -35,13 +35,17 @@ import {
     locateModelFamily,
     matchModelFamily,
     mergeFamilyOrder,
+    modelRouteColorKey,
     readFamilyColor,
     readFamilyOrder,
+    readRouteColor,
+    resolveModelColor,
     reorderFamilyKeys,
     writeFamilyOrder,
     type ModelFamily,
     type ModelFamilyColors,
     type ModelFamilyRoute,
+    type ModelRouteColors,
 } from "@/lib/canvas/model-family";
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
@@ -83,6 +87,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
      * 不能等父级因为别的原因重渲染（那种「点了没反应、关掉再开才变色」最容易挨骂）。
      */
     const familyColors = useConfigStore((state) => state.config.modelFamilyColors);
+    const routeColors = useConfigStore((state) => state.config.modelRouteColors);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const setFamilyColor = useCallback(
         (key: string, color: string) => {
@@ -94,6 +99,21 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
             updateConfig("modelFamilyColors", next);
         },
         [familyColors, updateConfig],
+    );
+    /**
+     * 单条线路标色（2026-12-07 二次修正：用户要「单独的分类**或者单独的模型**」标色，
+     * 不是只能整组标）。key 带 capability，避免同名模型在生图/视频互相染色。
+     */
+    const setRouteColor = useCallback(
+        (routeValue: string, color: string) => {
+            const key = modelRouteColorKey(capability, routeValue);
+            if (!key) return;
+            const next: ModelRouteColors = { ...(routeColors || {}) };
+            if (isFamilyColorValue(color)) next[key] = color.trim().toLowerCase();
+            else delete next[key];
+            updateConfig("modelRouteColors", next);
+        },
+        [capability, routeColors, updateConfig],
     );
 
     // 拖拽顺序按能力分开存；切到另一种能力（生图 ↔ 视频）要重新读，不能串。
@@ -167,8 +187,11 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
     const currentPrice = formatModelPrice(located?.route.price);
     const routeCount = located?.family.routes.length || 0;
     const triggerText = located ? located.family.label : placeholder || t("settingsPanels.model.select");
-    /** 标过色的族，按钮上的模型名也跟着变色 —— 不打开选择器也能一眼认出「这条是我标注过的」。 */
-    const triggerColor = located ? readFamilyColor(familyColors, located.family.key) : "";
+    /**
+     * 标过色的模型，按钮上的模型名也跟着变色 —— 不打开选择器也能一眼认出「这条是我标注过的」。
+     * 🔴 走 `resolveModelColor`：**单条线路色优先于族色**，否则给某一家渠道单独标的色会被族色盖掉。
+     */
+    const triggerColor = located ? resolveModelColor(routeColors, familyColors, capability, located.route.value, located.family.key) : "";
     // 多渠道时把当前渠道名带在按钮上：用户一眼能看出「我这条跑在哪家」。
     const triggerChannel = located && routeCount > 1 ? located.route.channelName : "";
 
@@ -197,6 +220,8 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                 onChoose={choose}
                 familyColors={familyColors}
                 onSetFamilyColor={setFamilyColor}
+                routeColors={routeColors}
+                onSetRouteColor={setRouteColor}
             />
         ) : null;
 
@@ -252,6 +277,8 @@ function ModelChannelPickerPortal({
     onChoose,
     familyColors,
     onSetFamilyColor,
+    routeColors,
+    onSetRouteColor,
 }: {
     panelRef: RefObject<HTMLDivElement | null>;
     buttonRect: DOMRect;
@@ -269,6 +296,8 @@ function ModelChannelPickerPortal({
     onChoose: (route: ModelFamilyRoute) => void;
     familyColors?: ModelFamilyColors;
     onSetFamilyColor: (key: string, color: string) => void;
+    routeColors?: ModelRouteColors;
+    onSetRouteColor: (routeValue: string, color: string) => void;
 }) {
     const { t } = useTranslation();
     const visible = families.filter((family) => matchModelFamily(family, query));
@@ -276,6 +305,8 @@ function ModelChannelPickerPortal({
     const [checking, setChecking] = useState(false);
     /** 当前展开了色板的族（同一时间只展开一个；点空白/再点图标收起）。 */
     const [colorOpenKey, setColorOpenKey] = useState("");
+    /** 当前展开了色板的单条线路（用 `route.value` 做键；与族色板互斥）。 */
+    const [routeColorOpenKey, setRouteColorOpenKey] = useState("");
 
     // 拖拽排序：整行可点（role=button 的 div，内含色板触发钮），只有左侧手柄能起拖；
     // 真正移动超过 4px 才算拖拽，否则「手柄上点一下」会被当成点击（那样用户点手柄反而切了族）。
@@ -366,6 +397,7 @@ function ModelChannelPickerPortal({
                 event.stopPropagation();
                 // 点面板任意别处（族行 / 右栏 / 空白）都收起色板；色板内部自己 stopPropagation，不会被这条误收。
                 setColorOpenKey("");
+                setRouteColorOpenKey("");
             }}
         >
             <div className="flex items-center gap-1.5">
@@ -440,8 +472,9 @@ function ModelChannelPickerPortal({
                                         </span>
                                     </span>
                                     {current ? <Check className="size-3.5 shrink-0 text-sky-500" /> : null}
-                                    {/* 🔴 模型族手动标色入口（2026-12-07 用户：想给标注过的模型上色好辨认）。
-                                        这里必须是独立可点区域：外层行是 role=button，色板按钮 stopPropagation 免切族。 */}
+                                    {/* 🔴 分类标色入口（2026-12-07 用户：想给标注过的模型上色好辨认）。
+                                        这里必须是独立可点区域：外层行是 role=button，色板按钮 stopPropagation 免切族。
+                                        ⚠️ 2026-12-07 二次修正：这是**整组**标色，单条线路的标色在右栏每行里。 */}
                                     <Tooltip title={t("canvas.modelPicker.setColor")}>
                                         <span
                                             role="button"
@@ -456,6 +489,7 @@ function ModelChannelPickerPortal({
                                             style={familyColor ? { color: familyColor } : undefined}
                                             onClick={(event) => {
                                                 event.stopPropagation();
+                                                setRouteColorOpenKey("");
                                                 setColorOpenKey(colorOpen ? "" : family.key);
                                             }}
                                         >
@@ -465,40 +499,17 @@ function ModelChannelPickerPortal({
                                     <ChevronRight className={cn("size-3.5 shrink-0 opacity-30", isActive && "opacity-70")} />
                                     </div>
                                     {colorOpen ? (
-                                        <div
-                                            className="mb-1 mt-0.5 flex flex-wrap items-center gap-1 rounded-lg bg-stone-500/10 px-1.5 py-1.5"
-                                            onClick={(event) => event.stopPropagation()}
-                                        >
-                                            {MODEL_FAMILY_COLOR_PALETTE.map((color) => (
-                                                <button
-                                                    key={color}
-                                                    type="button"
-                                                    aria-label={color}
-                                                    title={color}
-                                                    className={cn(
-                                                        "size-4 shrink-0 rounded-full border border-black/15 transition-transform hover:scale-110",
-                                                        familyColor === color && "ring-2 ring-sky-400 ring-offset-1",
-                                                    )}
-                                                    style={{ background: color }}
-                                                    onClick={(event) => {
-                                                        event.stopPropagation();
-                                                        onSetFamilyColor(family.key, color);
-                                                        setColorOpenKey("");
-                                                    }}
-                                                />
-                                            ))}
-                                            <button
-                                                type="button"
-                                                className="ml-auto shrink-0 rounded px-1 text-[10px] leading-4 opacity-60 hover:opacity-100"
-                                                onClick={(event) => {
-                                                    event.stopPropagation();
-                                                    onSetFamilyColor(family.key, "");
-                                                    setColorOpenKey("");
-                                                }}
-                                            >
-                                                {t("canvas.modelPicker.clearColor")}
-                                            </button>
-                                        </div>
+                                        <ColorSwatchRow
+                                            activeColor={familyColor}
+                                            onPick={(color) => {
+                                                onSetFamilyColor(family.key, color);
+                                                setColorOpenKey("");
+                                            }}
+                                            onClear={() => {
+                                                onSetFamilyColor(family.key, "");
+                                                setColorOpenKey("");
+                                            }}
+                                        />
                                     ) : null}
                                 </div>
                             );
@@ -516,32 +527,83 @@ function ModelChannelPickerPortal({
                                     const lock = getQuotaLock(config, route.value);
                                     const selected = route.value === currentValue;
                                     const price = formatModelPrice(route.price);
+                                    // 线路色 > 族色：给某一家渠道单独标的色必须压住整组色。
+                                    const routeColor = readRouteColor(routeColors, capability, route.value);
+                                    const rowColor = routeColor || readFamilyColor(familyColors, active.key);
+                                    const rowColorOpen = routeColorOpenKey === route.value;
                                     return (
-                                        <button
-                                            key={route.value}
-                                            type="button"
-                                            disabled={Boolean(lock)}
-                                            onClick={() => onChoose(route)}
-                                            className={cn(
-                                                "mb-0.5 flex w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-stone-500/10",
-                                                selected && "bg-sky-500/10 hover:bg-sky-500/10",
-                                                lock && "cursor-not-allowed opacity-45",
-                                            )}
-                                            title={`${route.channelName} · ${route.modelName}`}
-                                        >
-                                            <HealthDot status={health.status} message={health.message} />
-                                            <span className="min-w-0 flex-1">
-                                                {/* 🔴 模型名大、渠道名小（2026-12-07 用户：以前是反的，
-                                                    渠道名 13px 抢了主视线，看不出自己选的是哪个模型）。 */}
-                                                <span className="block truncate text-[13px] leading-5" style={{ color: readFamilyColor(familyColors, active.key) || undefined }}>{route.label}</span>
-                                                <span className="block truncate text-[10px] leading-4 opacity-55">{route.channelName}</span>
-                                            </span>
-                                            <span className="shrink-0 text-right">
-                                                {price ? <span className="block whitespace-nowrap text-[11px] leading-4">{price}</span> : null}
-                                                {lock ? <span className="block whitespace-nowrap text-[10px] leading-4 text-amber-600">{t("canvas.modelPicker.locked")}</span> : null}
-                                            </span>
-                                            {selected ? <Check className="size-3.5 shrink-0 text-sky-500" /> : null}
-                                        </button>
+                                        <div key={route.value} className="mb-0.5">
+                                            <div
+                                                role="button"
+                                                tabIndex={0}
+                                                aria-disabled={Boolean(lock)}
+                                                onClick={() => {
+                                                    if (lock) return;
+                                                    onChoose(route);
+                                                }}
+                                                onKeyDown={(event) => {
+                                                    if (event.key !== "Enter" && event.key !== " ") return;
+                                                    event.preventDefault();
+                                                    if (lock) return;
+                                                    onChoose(route);
+                                                }}
+                                                className={cn(
+                                                    "flex w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-stone-500/10",
+                                                    !lock && "cursor-pointer",
+                                                    selected && "bg-sky-500/10 hover:bg-sky-500/10",
+                                                    lock && "cursor-not-allowed opacity-45",
+                                                )}
+                                                title={`${route.channelName} · ${route.modelName}`}
+                                            >
+                                                <HealthDot status={health.status} message={health.message} />
+                                                <span className="min-w-0 flex-1">
+                                                    {/* 🔴 模型名大、渠道名小（2026-12-07 用户：以前是反的，
+                                                        渠道名 13px 抢了主视线，看不出自己选的是哪个模型）。 */}
+                                                    <span className="block truncate text-[13px] leading-5" style={{ color: rowColor || undefined }}>{route.label}</span>
+                                                    <span className="block truncate text-[10px] leading-4 opacity-55">{route.channelName}</span>
+                                                </span>
+                                                <span className="shrink-0 text-right">
+                                                    {price ? <span className="block whitespace-nowrap text-[11px] leading-4">{price}</span> : null}
+                                                    {lock ? <span className="block whitespace-nowrap text-[10px] leading-4 text-amber-600">{t("canvas.modelPicker.locked")}</span> : null}
+                                                </span>
+                                                {/* 🔴 单条线路标色入口：用户要的是「单独的模型」能单独标，不受整组色影响。 */}
+                                                <Tooltip title={t("canvas.modelPicker.setModelColor")}>
+                                                    <span
+                                                        role="button"
+                                                        tabIndex={-1}
+                                                        aria-label={t("canvas.modelPicker.setModelColor")}
+                                                        aria-expanded={rowColorOpen}
+                                                        className={cn(
+                                                            "flex size-5 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-stone-500/20",
+                                                            rowColorOpen && "bg-stone-500/20",
+                                                            routeColor ? "" : "text-stone-400",
+                                                        )}
+                                                        style={routeColor ? { color: routeColor } : undefined}
+                                                        onClick={(event) => {
+                                                            event.stopPropagation();
+                                                            setColorOpenKey("");
+                                                            setRouteColorOpenKey(rowColorOpen ? "" : route.value);
+                                                        }}
+                                                    >
+                                                        <Palette className="size-3.5" />
+                                                    </span>
+                                                </Tooltip>
+                                                {selected ? <Check className="size-3.5 shrink-0 text-sky-500" /> : null}
+                                            </div>
+                                            {rowColorOpen ? (
+                                                <ColorSwatchRow
+                                                    activeColor={routeColor}
+                                                    onPick={(color) => {
+                                                        onSetRouteColor(route.value, color);
+                                                        setRouteColorOpenKey("");
+                                                    }}
+                                                    onClear={() => {
+                                                        onSetRouteColor(route.value, "");
+                                                        setRouteColorOpenKey("");
+                                                    }}
+                                                />
+                                            ) : null}
+                                        </div>
                                     );
                                 })}
                             </>
@@ -555,5 +617,55 @@ function ModelChannelPickerPortal({
             <div className="truncate px-1 text-[10px] opacity-45">{t("canvas.modelPicker.footerHint")}</div>
         </div>,
         document.body,
+    );
+}
+
+
+/**
+ * 色板条：**分类标色和单条线路标色共用同一份 UI**。
+ *
+ * 🔴 别在调用处各写一份色板：两处色号/清色逻辑一旦漂移，就会出现「分类能清、线路清不掉」
+ * 这类只在个别路径复现的问题。所有点色/清色都从这里回调出去，由调用方决定写哪张表。
+ */
+function ColorSwatchRow({
+    activeColor,
+    onPick,
+    onClear,
+}: {
+    activeColor: string;
+    onPick: (color: string) => void;
+    onClear: () => void;
+}) {
+    const { t } = useTranslation();
+    return (
+        <div className="mb-1 mt-0.5 flex flex-wrap items-center gap-1 rounded-lg bg-stone-500/10 px-1.5 py-1.5" onClick={(event) => event.stopPropagation()}>
+            {MODEL_FAMILY_COLOR_PALETTE.map((color) => (
+                <button
+                    key={color}
+                    type="button"
+                    aria-label={color}
+                    title={color}
+                    className={cn(
+                        "size-4 shrink-0 rounded-full border border-black/15 transition-transform hover:scale-110",
+                        activeColor === color && "ring-2 ring-sky-400 ring-offset-1",
+                    )}
+                    style={{ background: color }}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        onPick(color);
+                    }}
+                />
+            ))}
+            <button
+                type="button"
+                className="ml-auto shrink-0 rounded px-1 text-[10px] leading-4 opacity-60 hover:opacity-100"
+                onClick={(event) => {
+                    event.stopPropagation();
+                    onClear();
+                }}
+            >
+                {t("canvas.modelPicker.clearColor")}
+            </button>
+        </div>
     );
 }
