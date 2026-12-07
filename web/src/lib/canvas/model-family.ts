@@ -69,7 +69,22 @@ export function modelFamilyKey(name: string, family?: string): string {
 
 export type ModelFamilyAliasRule = {
     /** 命中的 token（按分隔符切词后**整词**比对，大小写不敏感）。 */
-    tokens: string[];
+    tokens?: string[];
+    /**
+     * 命中任意一条正则（对**原始小写模型名**匹配）。
+     *
+     * 🔴 规则表里的正则一律**不要带 `g`**（`test()` 会带 `lastIndex` 状态，第二次就不命中了）。
+     * 版本号这类「`2.5` 连写、切词切不出来」的情况只能靠正则，token 匹配无解
+     * （`seedance2.5` 切词得到的是 `seedance` / `2` / `5`）。
+     */
+    patterns?: RegExp[];
+    /**
+     * 只在这些能力下生效；不写 = 全部能力。
+     *
+     * 🔴 必须按能力分开：`2.5` 在视频下指 seedance 2.5，在生图下可能是 seedream 的版本；
+     * `muse` 视频与生图两边都有但语义不同。不分能力会把生图模型并进视频族。
+     */
+    capabilities?: ModelCapability[];
     /** 命中的模型都归到这一族（归一化键）。 */
     familyKey: string;
     /** 左栏展示名（规则族不再用各渠道的 canvasName，否则同一族会显示成某个渠道的怪名字）。 */
@@ -77,11 +92,61 @@ export type ModelFamilyAliasRule = {
 };
 
 /**
- * 只用**整 token**命中，所以 `h3` 不会误吞 `h300` / `h3d` 这类真·不同模型。
- * 加新规则时务必确认这个 token 在「本仓所有渠道的模型名」里只对应一个模型。
+ * 版本号子串：「前面不是数字/点、后面不是数字」才算。
+ *
+ * 用正则而不是 token，因为 `seedance2.5` / `wan3.0` 这种连写切词后点号已经没了。
+ * 卡前后数字是为了不把 `1.2.5` 这种三段版本吞成 `2.5`。
+ */
+const VERSION_25 = /(?:^|[^0-9.])2\.5(?![0-9])/;
+const VERSION_30 = /(?:^|[^0-9.])3\.0(?![0-9])/;
+const VERSION_20 = /(?:^|[^0-9.])2\.0(?![0-9])/;
+
+/**
+ * 笼统归并规则表（用户 2026-12-07 口径）。
+ *
+ * 顺序 = 优先级：**先命中先返回**，所以更具体的规则要排在前面
+ * （`火山-超分-720p` 必须先被「超分」认走，别掉进版本号规则）。
+ *
+ * | 带什么 | 归到 |
+ * | --- | --- |
+ * | 视频 `2.5` | seedance 2.5 |
+ * | 视频 `3.0` | wan 3.0 |
+ * | 视频 `2.0` | seedance 2.0 fast |
+ * | 视频 `超分` | 超分 |
+ * | 视频 `muse` | muse |
+ * | 生图 `gpt` | gpt |
+ * | 生图 `gemini` | gemini |
+ * | 生图 `muse` | muse |
+ * | 生图 `mj` | midjourney |
+ * | 生图 `seedream` | seedream |
+ *
+ * 加新规则时务必确认这个 token 在「本仓所有渠道的模型名」里只对应一个模型 ——
+ * `h3` 用整 token 就是为了不吞 `h300` / `h3d`。
  */
 export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
     { tokens: ["h3"], familyKey: "minimaxh3", label: "minimax h3" },
+
+    // ---------------------------------- 视频 ----------------------------------
+    { capabilities: ["video"], patterns: [/超分/], familyKey: "upscale", label: "超分" },
+    { capabilities: ["video"], patterns: [VERSION_25], familyKey: "seedance25", label: "seedance 2.5" },
+    { capabilities: ["video"], patterns: [VERSION_30], familyKey: "wan30", label: "wan 3.0" },
+    { capabilities: ["video"], patterns: [VERSION_20], familyKey: "seedance20fast", label: "seedance 2.0 fast" },
+    { capabilities: ["video"], patterns: [/muse/], familyKey: "muse", label: "muse" },
+
+    // ---------------------------------- 生图 ----------------------------------
+    { capabilities: ["image"], patterns: [/gpt/], familyKey: "gpt", label: "gpt" },
+    // 用户口述写作「gmini」，实际模型名拼写是 `gemini`（Google 那家），按真实拼写匹配。
+    { capabilities: ["image"], patterns: [/gemini/], familyKey: "gemini", label: "gemini" },
+    { capabilities: ["image"], patterns: [/muse/], familyKey: "muse", label: "muse" },
+    // `mj` 单靠子串太危险（`amj`/`mju` 都会中），只认「整 token」或「名字以 mj 起头」。
+    {
+        capabilities: ["image"],
+        tokens: ["mj"],
+        patterns: [/^mj(?![a-z])/, /(?:^|[^a-z0-9])mj(?:$|[^a-z0-9])/],
+        familyKey: "midjourney",
+        label: "midjourney",
+    },
+    { capabilities: ["image"], patterns: [/seedream/], familyKey: "seedream", label: "seedream" },
 ];
 
 function modelNameTokens(name: string): string[] {
@@ -91,12 +156,29 @@ function modelNameTokens(name: string): string[] {
         .filter(Boolean);
 }
 
-/** 模型名命中哪条笼统规则；没命中返回 null（走归一化键）。 */
-export function matchModelFamilyAlias(name: string): ModelFamilyAliasRule | null {
-    const tokens = modelNameTokens(name);
-    if (!tokens.length) return null;
+/** `test()` 前先清 `lastIndex`：规则表若有人手滑加了 `g`，不清就会隔一次不命中。 */
+function testPattern(pattern: RegExp, value: string): boolean {
+    pattern.lastIndex = 0;
+    const hit = pattern.test(value);
+    pattern.lastIndex = 0;
+    return hit;
+}
+
+/**
+ * 模型名命中哪条笼统规则；没命中返回 null（走归一化键）。
+ *
+ * `capability` 必须传：带能力限定的规则在「调用方没说能力」时**不参与**，
+ * 宁可少合，也不要把视频的 `2.5` 规则套到生图模型上。
+ */
+export function matchModelFamilyAlias(name: string, capability?: ModelCapability): ModelFamilyAliasRule | null {
+    const raw = String(name || "").trim();
+    if (!raw) return null;
+    const lower = raw.toLowerCase();
+    const tokens = modelNameTokens(raw);
     for (const rule of MODEL_FAMILY_ALIAS_RULES) {
-        if (rule.tokens.some((token) => tokens.includes(token))) return rule;
+        if (rule.capabilities && (!capability || !rule.capabilities.includes(capability))) continue;
+        if (rule.patterns?.some((pattern) => testPattern(pattern, lower))) return rule;
+        if (rule.tokens?.length && tokens.some((token) => rule.tokens!.includes(token))) return rule;
     }
     return null;
 }
@@ -158,8 +240,17 @@ export function groupModelFamilies(
             if (!includeDisabled && (!channelOn || !modelOn)) continue;
             if (capability && model.capability !== capability) continue;
             const manualFamily = String(model.family || "").trim();
-            // 手工 family 优先：用户显式指定最重要，不再走笼统规则。
-            const alias = manualFamily ? null : matchModelFamilyAlias(model.name);
+            /**
+             * 手工 `family` 优先，但**先让它过一遍笼统规则**。
+             *
+             * 为什么不能直接拿手工值当族键：用户填 `wan-3.0-月牙` 的意图是「跟月牙同族」，
+             * 而月牙本身现在归 `wan30` 规则族 —— 只按手工值归一化会得到 `wan30月牙`，反而被拆出去。
+             *
+             * 想真正隔离出独立族时，手工填一个**不含规则 token** 的名字即可（规则不命中就走归一化键）。
+             */
+            const alias = manualFamily
+                ? matchModelFamilyAlias(manualFamily, model.capability)
+                : matchModelFamilyAlias(model.name, model.capability);
             const familyKey = alias ? alias.familyKey : modelFamilyKey(model.name, manualFamily);
             if (!familyKey) continue;
             // 🔴 capability 必须进 key：`gpt-4o` 在「文本」和「图像」下是两个不同的可选模型，
