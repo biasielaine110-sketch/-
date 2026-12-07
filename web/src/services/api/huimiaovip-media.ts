@@ -1,0 +1,504 @@
+/**
+ * 灰苗 Huimiao（`www.huimiaovip.com`）视频协议层 —— 2026-12-07 接入
+ * `hm-wan3.0-deal-480-n` / `hm-video-wan3-pro-deal-d`（以及同站其余 26 个视频模型）。
+ *
+ * 契约来源：站内文档 `https://www.huimiaovip.com/docs/api` 与公开 OpenAPI
+ * （`/openapi.json`，158KB）＋ 真 Key 实测，几条必须记住的：
+ *
+ *   提交  POST /v1/videos/generations   → 202 `{ id:"task_1408012053", status:"queued", usage:{credits} }`
+ *         · `Idempotency-Key` 头（或 body `idempotency_key`）**必须给**，长度 8–80，
+ *           字符集 `[A-Za-z0-9._:-]`；同键不同参数 → 409 `idempotency_key_reused`，不扣费
+ *         · JSON 严格解析：**未声明字段直接 400**（`unsupported_field`），别顺手塞 `seconds` 之类
+ *         · body 上限 1 MiB，禁 Base64 / Data URL
+ *         · 字段：model / prompt / ratio / duration / resolution /
+ *           image_urls[] / audio_urls[] / video_urls[]（公网 HTTPS）
+ *
+ *   查询  GET /v1/videos/generations/{task_id}
+ *         · 状态只有 queued / in_progress / completed / failed / unknown
+ *         · 完成态带 `download_url`
+ *
+ *   取片  GET /v1/videos/{task_id}/content        ← 🔴 **必须带同一个 Bearer**
+ *         实测：auth=true 200 video/mp4（2.4MB，ftyp），auth=false 401 invalid_api_key。
+ *         所以成片必须由前端取回二进制，`<video src>` 直接丢过去只会 401。
+ *
+ *   目录  GET /v1/models → 28 个模型，每个自带 resolution / min_duration / max_duration /
+ *         max_images / max_audios / max_videos / max_prompt_chars / supported_ratios /
+ *         capability_config.outputs[].ratios。**这是唯一权威的规格来源**（静态表只兜底）。
+ *
+ * 🔴 CORS 实测（2026-12-07）：`OPTIONS /v1/videos/generations` 回 204 但**没有任何
+ *    `Access-Control-*` 响应头**，光靠 CORS 回 401 也一样。浏览器直连一个字节都发不出去 ——
+ *    所有请求（提交 / 轮询 / 取片）必须走本站 `/api/proxy`。
+ *
+ * 这里只放**纯逻辑**（谓词 / 规格表 / 请求体 / 响应解析），不碰 axios —— 探针可以直接喂 JSON。
+ */
+
+/** `https://www.huimiaovip.com`、`huimiaovip.com`、带 `/v1` 的写法都算。 */
+export function isHuimiaovipVideoHost(baseUrl: string): boolean {
+    const raw = String(baseUrl || "").trim();
+    if (!raw) return false;
+    try {
+        const host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.toLowerCase();
+        return host === "huimiaovip.com" || host.endsWith(".huimiaovip.com");
+    } catch {
+        return /(^|\/\/|\.)huimiaovip\.com(\/|:|$)/i.test(raw);
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════
+// 模型规格
+// ════════════════════════════════════════════════════════════════════════════════════════
+
+export type HuimiaoVideoSpec = {
+    /** 真正提交给上游的 model id（`hm-…`）。渠道里可以填中文展示名，这里会换成 id。 */
+    submitModel: string;
+    resolution: string;
+    resolutions: string[];
+    durationMin: number;
+    durationMax: number;
+    /** 目录给了逐秒档位就用它（提交吸附的唯一依据）；否则按 min..max 夹住。 */
+    durations?: number[];
+    /** 面板上摆哪几颗秒数胶囊（只是展示用，不影响吸附；缺省按常用档过滤）。 */
+    durationPills?: number[];
+    durationFallback: number;
+    ratios: string[];
+    maxImages: number;
+    maxAudios: number;
+    maxVideos: number;
+    maxPromptChars: number;
+};
+
+/** 灰苗所有模型共用的五个画幅（28 个模型的 supported_ratios 并集就是这五个）。 */
+const HUIMIAO_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1"];
+
+/** `[min..max]` 的逐秒区间（灰苗 duration 是 `mode:"range" + step:1`，逐秒都收）。 */
+function durationRange(min: number, max: number): number[] {
+    const out: number[] = [];
+    for (let value = min; value <= max; value += 1) out.push(value);
+    return out;
+}
+
+/**
+ * 静态兜底表 —— 只登记**确定的**两款（2026-12-07 实测目录）＋它们的中文展示名。
+ * 其它模型一律先查 `GET /v1/models`；查不到再按名字推导（见 `huimiaoSpecFromModelName`）。
+ */
+const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
+    // 特价N：480p / 5–20s / 10 图 5 音频 **0 视频** / 提示词 5000 字 / 15 积分一条
+    "hm-wan3.0-deal-480-n": {
+        submitModel: "hm-wan3.0-deal-480-n",
+        resolution: "480p",
+        resolutions: ["480p"],
+        durationMin: 5,
+        durationMax: 20,
+        durations: durationRange(5, 20),
+        durationPills: [5, 6, 8, 10, 12, 15, 20],
+        durationFallback: 5,
+        ratios: HUIMIAO_RATIOS,
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 0,
+        maxPromptChars: 5000,
+    },
+    // 特价D：720p / 2–30s / 10 图 5 音频 5 视频 / 提示词 20000 字 / 35 积分一条
+    "hm-video-wan3-pro-deal-d": {
+        submitModel: "hm-video-wan3-pro-deal-d",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 2,
+        durationMax: 30,
+        durations: durationRange(2, 30),
+        durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: HUIMIAO_RATIOS,
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
+};
+
+/** 中文展示名 → id（用户在渠道里往往直接选「特价N-wan3.0-480p-支持真人-最多20s」）。 */
+const HUIMIAO_NAME_ALIASES: Record<string, string> = {
+    "特价n-wan3.0-480p-支持真人-最多20s": "hm-wan3.0-deal-480-n",
+    "特价d-wan3.0-pro-全参-720p-支持人脸-按条": "hm-video-wan3-pro-deal-d",
+};
+
+/** 把渠道里填的名字归一：中文展示名 → 官方 id；已带 `@造型` 之类变体后缀的先剥掉。 */
+export function huimiaoModelId(model: string): string {
+    const raw = String(model || "").trim();
+    const bare = raw.includes("@") ? raw.slice(0, raw.indexOf("@")) : raw;
+    const key = bare.toLowerCase();
+    return HUIMIAO_NAME_ALIASES[key] || bare;
+}
+
+/** 名字里带的清晰度档（480p / 720p / 1080p / 768p / 2k）。 */
+function resolutionFromName(name: string): string {
+    const text = name.toLowerCase();
+    if (/\b2k\b|[-_ ]2k[-_ ]|2k$/.test(text)) return "2k";
+    if (/1080/.test(text)) return "1080p";
+    if (/768/.test(text)) return "768p";
+    if (/720/.test(text)) return "720p";
+    if (/480/.test(text)) return "480p";
+    return "720p";
+}
+
+/** 名字推导（目录拿不到时的兜底；永不返回 null）。 */
+function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
+    const id = huimiaoModelId(model);
+    const name = id.toLowerCase();
+    const resolution = resolutionFromName(name);
+    // 「最多20s」「4-30」「15s」这三种写法都能读到上界。
+    const maxMatch = name.match(/(?:最多|max)[-_ ]*(\d{1,2})\s*s?/) || name.match(/[-_](\d{1,2})[-_ ]?s\b/);
+    const durationMax = maxMatch ? Math.max(2, Math.min(60, Number(maxMatch[1]) || 0)) : 15;
+    const minMatch = name.match(/[-_](\d{1,2})[-_](\d{1,2})[-_]/);
+    const durationMin = minMatch ? Math.max(1, Math.min(durationMax, Number(minMatch[1]) || 4)) : Math.min(4, durationMax);
+    // 名字里带「全参 / pro / full」的才吃视频参考，其余按「无视频参考」保守处理。
+    const maxVideos = /全参|pro|full|prime/.test(name) ? 5 : 0;
+    return {
+        submitModel: id,
+        resolution,
+        resolutions: [resolution],
+        durationMin,
+        durationMax,
+        durationFallback: Math.max(durationMin, Math.min(durationMax, 5)),
+        ratios: HUIMIAO_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos,
+        maxPromptChars: 20000,
+    };
+}
+
+/** 取模型规格：静态表 → 名字推导（永不返回 null）。导出给面板 / 探针用。 */
+export function huimiaoVideoSpec(model: string): HuimiaoVideoSpec {
+    const id = huimiaoModelId(model);
+    const known = HUIMIAO_CATALOG_VIDEO_SPECS[id.toLowerCase()];
+    if (known) return { ...known, resolutions: known.resolutions.length ? known.resolutions : [known.resolution] };
+    return huimiaoSpecFromModelName(id);
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════
+// 实时目录（GET /v1/models）
+// ════════════════════════════════════════════════════════════════════════════════════════
+
+export type HuimiaoLiveModel = {
+    id: string;
+    name: string;
+    resolution: string;
+    resolutions: string[];
+    durationMin: number;
+    durationMax: number;
+    durations: number[];
+    ratios: string[];
+    maxImages: number;
+    maxAudios: number;
+    maxVideos: number;
+    maxPromptChars: number;
+};
+
+function readRecord(value: unknown): Record<string, unknown> | null {
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function readNumber(value: unknown, fallback = 0): number {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : fallback;
+}
+
+function readStringList(value: unknown): string[] {
+    return Array.isArray(value) ? value.map((item) => String(item ?? "").trim()).filter(Boolean) : [];
+}
+
+/**
+ * 解析 `GET /v1/models`。真实返回里时长档位在 `pricing.rules[0].durations`，
+ * 画幅在 `capability_config.outputs[].ratios`（`supported_ratios` 是兼容并集，顺序不同但内容一致）。
+ */
+export function parseHuimiaoModelCatalog(payload: unknown): HuimiaoLiveModel[] {
+    const root = readRecord(payload);
+    const list = Array.isArray(root?.data) ? (root?.data as unknown[]) : Array.isArray(payload) ? (payload as unknown[]) : [];
+    const out: HuimiaoLiveModel[] = [];
+    for (const item of list) {
+        const model = readRecord(item);
+        if (!model) continue;
+        const id = String(model.id || "").trim();
+        if (!id) continue;
+        const capability = readRecord(model.capability_config);
+        const outputs = Array.isArray(capability?.outputs) ? (capability?.outputs as unknown[]) : [];
+        const outputRatios: string[] = [];
+        for (const output of outputs) {
+            for (const ratio of readStringList(readRecord(output)?.ratios)) if (!outputRatios.includes(ratio)) outputRatios.push(ratio);
+        }
+        const pricing = readRecord(model.pricing);
+        const rules = Array.isArray(pricing?.rules) ? (pricing?.rules as unknown[]) : [];
+        const durations: number[] = [];
+        for (const rule of rules) {
+            for (const value of Array.isArray(readRecord(rule)?.durations) ? (readRecord(rule)?.durations as unknown[]) : []) {
+                const seconds = Math.round(readNumber(value));
+                if (seconds > 0 && !durations.includes(seconds)) durations.push(seconds);
+            }
+        }
+        durations.sort((a, b) => a - b);
+        const resolution = String(model.resolution || "").trim() || resolutionFromName(id);
+        out.push({
+            id,
+            name: String(model.name || "").trim(),
+            resolution,
+            resolutions: readStringList(model.supported_resolutions).length ? readStringList(model.supported_resolutions) : [resolution],
+            durationMin: Math.max(1, Math.round(readNumber(model.min_duration, 4))),
+            durationMax: Math.max(1, Math.round(readNumber(model.max_duration, 15))),
+            durations,
+            ratios: outputRatios.length ? outputRatios : readStringList(model.supported_ratios).length ? readStringList(model.supported_ratios) : HUIMIAO_RATIOS,
+            maxImages: Math.max(0, Math.round(readNumber(model.max_images, 0))),
+            maxAudios: Math.max(0, Math.round(readNumber(model.max_audios, 0))),
+            maxVideos: Math.max(0, Math.round(readNumber(model.max_videos, 0))),
+            maxPromptChars: Math.max(1, Math.round(readNumber(model.max_prompt_chars, 5000))),
+        });
+    }
+    return out;
+}
+
+/**
+ * 把渠道里配的名字对到目录条目：**id 精确 → 展示名精确（忽略大小写）→ 唯一包含匹配**。
+ * 找不到返回 null（调用方回退静态表，别硬猜成第一个模型 —— 那会静默换模型扣错钱）。
+ */
+export function matchHuimiaoLiveModel(list: HuimiaoLiveModel[], model: string): HuimiaoLiveModel | null {
+    const id = huimiaoModelId(model).toLowerCase();
+    if (!id) return null;
+    const byId = list.find((item) => item.id.toLowerCase() === id);
+    if (byId) return byId;
+    const byName = list.find((item) => item.name.toLowerCase() === id);
+    if (byName) return byName;
+    const contains = list.filter((item) => item.id.toLowerCase().includes(id) || item.name.toLowerCase().includes(id) || id.includes(item.id.toLowerCase()));
+    return contains.length === 1 ? contains[0] : null;
+}
+
+/** 静态规格 + 实时目录 → 最终规格（实时值优先，但绝不让上限变成 0 而卡死）。 */
+export function applyHuimiaoLiveModel(base: HuimiaoVideoSpec, live: HuimiaoLiveModel | null): HuimiaoVideoSpec {
+    if (!live) return base;
+    const durationMin = live.durationMin > 0 ? live.durationMin : base.durationMin;
+    const durationMax = live.durationMax >= durationMin ? live.durationMax : base.durationMax;
+    return {
+        ...base,
+        submitModel: live.id,
+        resolution: live.resolution || base.resolution,
+        resolutions: live.resolutions.length ? live.resolutions : [live.resolution || base.resolution],
+        durationMin,
+        durationMax,
+        durations: live.durations.length ? live.durations : base.durations,
+        durationFallback: Math.max(durationMin, Math.min(durationMax, base.durationFallback || 5)),
+        ratios: live.ratios.length ? live.ratios : base.ratios,
+        maxImages: live.maxImages,
+        maxAudios: live.maxAudios,
+        maxVideos: live.maxVideos,
+        maxPromptChars: live.maxPromptChars,
+    };
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════
+// 档位吸附（面板 / 提交共用同一口径）
+// ════════════════════════════════════════════════════════════════════════════════════════
+
+const HUIMIAO_RATIO_ASPECT: Record<string, number> = {
+    "21:9": 21 / 9,
+    "16:9": 16 / 9,
+    "4:3": 4 / 3,
+    "1:1": 1,
+    "3:4": 3 / 4,
+    "9:16": 9 / 16,
+    "3:2": 3 / 2,
+    "2:3": 2 / 3,
+};
+
+/** 画布 size（`WxH` / 比例 / auto）→ 目录白名单里的最近档（并列取靠前的）。 */
+export function huimiaoRatioValue(model: string, size: string): string {
+    return snapHuimiaoRatio(huimiaoVideoSpec(model), size);
+}
+
+/** 上面那套吸附的「按规格」版本：提交时用实时目录校正过的 spec，面板用静态 spec。 */
+export function snapHuimiaoRatio(spec: HuimiaoVideoSpec, size: string): string {
+    const ratios = spec.ratios.length ? spec.ratios : HUIMIAO_RATIOS;
+    const raw = String(size || "").trim();
+    if (ratios.includes(raw)) return raw;
+    let ratio = raw;
+    const match = raw.match(/^(\d{2,5})\s*[x×]\s*(\d{2,5})$/i);
+    if (match) {
+        const width = Number(match[1]);
+        const height = Number(match[2]);
+        if (width > 0 && height > 0) {
+            const aspect = width / height;
+            ratio = Object.keys(HUIMIAO_RATIO_ASPECT).reduce((best, item) =>
+                Math.abs(Math.log(HUIMIAO_RATIO_ASPECT[item] / aspect)) < Math.abs(Math.log(HUIMIAO_RATIO_ASPECT[best] / aspect)) ? item : best,
+            );
+        }
+    }
+    if (ratios.includes(ratio)) return ratio;
+    const aspect = HUIMIAO_RATIO_ASPECT[ratio];
+    if (!aspect) return ratios[0];
+    return ratios.reduce((best, item) =>
+        Math.abs(Math.log(HUIMIAO_RATIO_ASPECT[item] / aspect)) < Math.abs(Math.log(HUIMIAO_RATIO_ASPECT[best] / aspect)) ? item : best,
+    );
+}
+
+/** 画布秒数 → 目录档位：有逐秒档位表就就近吸附，否则夹在 min..max。 */
+export function huimiaoDurationValue(model: string, seconds: string | number): number {
+    return snapHuimiaoDuration(huimiaoVideoSpec(model), seconds);
+}
+
+export function snapHuimiaoDuration(spec: HuimiaoVideoSpec, seconds: string | number): number {
+    const raw = Math.round(Number(seconds) || 0);
+    const value = raw > 0 ? raw : Math.round(spec.durationFallback);
+    if (spec.durations?.length) {
+        return spec.durations.reduce((best, item) => {
+            const distance = Math.abs(item - value);
+            const bestDistance = Math.abs(best - value);
+            return distance < bestDistance || (distance === bestDistance && item < best) ? item : best;
+        });
+    }
+    return Math.max(spec.durationMin, Math.min(spec.durationMax, value));
+}
+
+/** 画布的画质档（`480` / `720` / `1080` / `2k`）→ 目录写法（`480p` / `720p` / `1080p` / `2k`）。 */
+export function normalizeHuimiaoQuality(value: string): string {
+    const raw = String(value || "").trim().toLowerCase();
+    if (!raw) return "";
+    if (/^\d{3,4}$/.test(raw)) return `${raw}p`;
+    return raw;
+}
+
+/** 分辨率：用户画质档命中目录才用它，否则用目录默认档。 */
+export function huimiaoResolutionValue(model: string, preferred?: string): string {
+    const spec = huimiaoVideoSpec(model);
+    const list = spec.resolutions.length ? spec.resolutions : [spec.resolution];
+    const want = normalizeHuimiaoQuality(preferred || "");
+    if (want) {
+        const hit = list.find((item) => item.toLowerCase() === want);
+        if (hit) return hit;
+    }
+    return list.includes(spec.resolution) ? spec.resolution : list[0];
+}
+
+/** 面板秒数胶囊（只用于展示：吸附永远以 `durations` 为准）。 */
+export function huimiaoSecondOptions(model: string): number[] {
+    const spec = huimiaoVideoSpec(model);
+    if (spec.durationPills?.length) return [...new Set(spec.durationPills)].filter((value) => value >= spec.durationMin && value <= spec.durationMax).sort((a, b) => a - b);
+    if (spec.durations?.length) return [...new Set(spec.durations)].sort((a, b) => a - b);
+    const presets = [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30];
+    return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
+}
+
+export function huimiaoSecondsMax(model: string): number {
+    const spec = huimiaoVideoSpec(model);
+    return spec.durations?.length ? Math.max(...spec.durations) : spec.durationMax || 30;
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════
+// 请求体 / 响应解析
+// ════════════════════════════════════════════════════════════════════════════════════════
+
+export type HuimiaoVideoRequestBodyInput = {
+    model: string;
+    prompt: string;
+    ratio: string;
+    duration: number;
+    resolution: string;
+    imageUrls?: string[];
+    audioUrls?: string[];
+    videoUrls?: string[];
+    /** 省略 = 平台默认（支持人脸处理的模型自动开启）。 */
+    autoFaceProcessing?: boolean;
+};
+
+/**
+ * 组装严格请求体：**只放文档声明过的字段**（多一个都会被 `unsupported_field` 拒）。
+ * 空数组一律不发（平台按「字段存在」计数，空数组虽合法但没必要）。
+ */
+export function buildHuimiaoVideoRequestBody(input: HuimiaoVideoRequestBodyInput): Record<string, unknown> {
+    const spec = huimiaoVideoSpec(input.model);
+    const payload: Record<string, unknown> = {
+        model: spec.submitModel,
+        prompt: String(input.prompt || "").trim().slice(0, spec.maxPromptChars),
+        ratio: input.ratio,
+        duration: Math.max(1, Math.round(input.duration)),
+        resolution: input.resolution,
+    };
+    const imageUrls = (input.imageUrls || []).slice(0, spec.maxImages).filter(Boolean);
+    const audioUrls = spec.maxAudios > 0 ? (input.audioUrls || []).slice(0, spec.maxAudios).filter(Boolean) : [];
+    const videoUrls = spec.maxVideos > 0 ? (input.videoUrls || []).slice(0, spec.maxVideos).filter(Boolean) : [];
+    if (imageUrls.length) payload.image_urls = imageUrls;
+    if (audioUrls.length) payload.audio_urls = audioUrls;
+    if (videoUrls.length) payload.video_urls = videoUrls;
+    if (typeof input.autoFaceProcessing === "boolean") payload.auto_face_processing = input.autoFaceProcessing;
+    return payload;
+}
+
+/**
+ * 幂等键：字符集必须是 `[A-Za-z0-9._:-]`、长度 8–80。
+ *
+ * 同一个业务任务的重试要复用同一个键（上游「同键同参」直接返原任务、不二次扣费），
+ * 所以由调用方传进来；这里只负责清洗 / 补长，绝不掺随机。
+ */
+export function normalizeHuimiaoIdempotencyKey(seed: string): string {
+    const cleaned = String(seed || "").replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
+    return cleaned.length >= 8 ? cleaned : `hmvideo.${cleaned}${"0".repeat(Math.max(0, 8 - cleaned.length))}`.slice(0, 80);
+}
+
+/** 提交响应 → 任务 id（`id` 优先，退化到 `task_id` / `public_id`）。 */
+export function readHuimiaoTaskId(payload: unknown): string {
+    const root = readRecord(payload);
+    const direct = readRecord(root?.data) || root;
+    for (const key of ["id", "task_id", "taskId", "public_id"]) {
+        const value = String(direct?.[key] ?? "").trim();
+        if (value) return value;
+    }
+    return "";
+}
+
+/** failed 时的原因：`error` 可能是 `{code,message}` 也可能是字符串，还有 `failure_reason`。 */
+export function readHuimiaoTaskError(payload: unknown): string {
+    const root = readRecord(payload);
+    const error = root?.error;
+    const record = readRecord(error);
+    const message = String(record?.message || (typeof error === "string" ? error : "") || "").trim();
+    const code = String(record?.code || root?.error_code || "").trim();
+    if (message && code && !message.includes(code)) return `${message}（${code}）`;
+    if (message) return message;
+    const reason = String(root?.failure_reason || root?.message || "").trim();
+    return reason || code;
+}
+
+export type HuimiaoTaskState = { status: "pending" } | { status: "failed"; error: string } | { status: "completed"; downloadUrl: string };
+
+/**
+ * 查询响应 → 状态。
+ * `completed` 一定要带 `download_url`；没有直链时由调用方拼 `/videos/{id}/content`（同样要 Bearer）。
+ */
+export function readHuimiaoTaskState(payload: unknown): HuimiaoTaskState {
+    const root = readRecord(payload);
+    const direct = readRecord(root?.data) || root;
+    const status = String(direct?.status || "").trim().toLowerCase();
+    if (status === "failed" || status === "canceled" || status === "cancelled" || status === "error") {
+        return { status: "failed", error: readHuimiaoTaskError(direct) };
+    }
+    if (status !== "completed" && status !== "succeeded") return { status: "pending" };
+    const downloadUrl = String(direct?.download_url || direct?.url || direct?.video_url || "").trim();
+    return { status: "completed", downloadUrl };
+}
+
+/** 上游错误码 → 一句能照做的话（只翻灰苗自己会吐的那几个业务码）。 */
+export function explainHuimiaoErrorCode(code: string): string {
+    const key = String(code || "").trim().toLowerCase();
+    if (!key) return "";
+    if (key === "prompt_content_rejected") return "提示词被内容拦截挡下（`prompt_content_rejected`）：请求没建任务、也没冻结积分，改一下措辞再提交即可。";
+    if (key === "idempotency_key_reused") return "这个幂等键配了不同的参数（`idempotency_key_reused`）：上游拒绝复用同一个键提交不同内容，也没扣费 —— 重新生成一次会换新键。";
+    if (key === "insufficient_credits" || key === "insufficient_balance") return "账户积分不足（`insufficient_credits`）：任务没有创建，去门户充值后再提交。";
+    if (key === "source_fetch_failed") return "上游拉不到参考素材地址（`source_fetch_failed`）：参考图/音频必须是公网可访问的 HTTPS 直链，本机地址和外网图床经常拉不到。";
+    if (key === "unsupported_field") return "请求里带了平台不认的字段（`unsupported_field`）：灰苗是严格 JSON 解析，多一点字段都会拒。";
+    if (key === "rate_limited" || key === "too_many_requests") return "触发了账号的限流（`rate_limited`）：同一账户的活动任务数有上限，等上一条出片再提交。";
+    return "";
+}
+
+/** 从任意错误响应体里抠 `error.code`。 */
+export function readHuimiaoErrorCode(payload: unknown): string {
+    const root = readRecord(payload);
+    const error = readRecord(root?.error);
+    return String(error?.code || root?.error_code || root?.code || "").trim();
+}

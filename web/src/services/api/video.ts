@@ -46,6 +46,24 @@ import { cropVideoBottomBand, normalizeSubtitleCropMode } from "@/lib/video-subt
 import { runModelPlugin } from "./model-plugin";
 import { buildJusuanhubVideoRequestBody, describeJusuanhubUpstreamError, inspectJusuanhubMp4, isJusuanhubMediaBaseUrl, looksLikeTextPayload, orderJusuanhubApiKeys, readJusuanhubJobId, readJusuanhubJobState, resolveJusuanhubRetryDelayMs } from "./jusuanhub-media";
 import { appendJusuanhubKeyFailoverSummary, runWithJusuanhubKeyFailover, runWithJusuanhubRetry } from "./jusuanhub-retry";
+import {
+    applyHuimiaoLiveModel,
+    buildHuimiaoVideoRequestBody,
+    explainHuimiaoErrorCode,
+    huimiaoVideoSpec,
+    isHuimiaovipVideoHost,
+    matchHuimiaoLiveModel,
+    normalizeHuimiaoIdempotencyKey,
+    normalizeHuimiaoQuality,
+    parseHuimiaoModelCatalog,
+    readHuimiaoErrorCode,
+    readHuimiaoTaskError,
+    readHuimiaoTaskId,
+    readHuimiaoTaskState,
+    snapHuimiaoDuration,
+    snapHuimiaoRatio,
+    type HuimiaoLiveModel,
+} from "./huimiaovip-media";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 
@@ -78,7 +96,7 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoGenerationTask = {
     id: string;
-    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl";
+    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao";
     model: string;
     /**
      * 聚算 Hub 专用：本次任务随机选中的 Key。
@@ -716,6 +734,15 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createJusuanhubVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
+    // 灰苗 Huimiao（`www.huimiaovip.com`）：原生 `/v1/videos/generations` 契约 ——
+    // 严格 JSON（多一个字段就 400）、必须带 `Idempotency-Key`、成片 `/videos/{id}/content` 要 Bearer。
+    // 站上 28 个模型全是视频，所以按 **host 全量分流**（模型级脚本仍让位给脚本）；
+    // 分辨率 / 秒数 / 画幅 / 参考上限在提交前用 `GET /v1/models` 实时校正。
+    // 🔴 必须排在通用 OpenAI `/videos` 之前：它没有 CORS 头，落到通用 multipart 形状只会全灭。
+    if (isHuimiaovipVideoHost(requestConfig.baseUrl || "") && !script) {
+        assertVideoConfig(requestConfig, requestConfig.model);
+        return createHuimiaovipVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     // 通联平台（*.apipath.top）的 MiniMax-H3 系列：平台异步视频任务契约（POST /v1/video/generations
     // 提交回 { task_no }，轮询 GET /v1/tasks/{task_no}）。`MiniMax-H3-…` 名字会被
     // isRelayMiniMaxH3Video 命中套上 CometAPI 形状（WxH size / metadata.content），字段全不对，
@@ -841,6 +868,8 @@ async function pollVideoGenerationTaskInner(config: AiConfig, task: VideoGenerat
     if (task.provider === "apipath") return pollApipathVideoTask(requestConfig, task, options);
     // 映流 scenora：查 `/videos/{id}`（completed），再鉴权下载 `/videos/{id}/content`。
     if (task.provider === "scenora") return pollScenoraVideoTask(requestConfig, task, options);
+    // 灰苗 huimiao：查 `/videos/generations/{id}`，完成态读 `download_url`，取片同样要 Bearer。
+    if (task.provider === "huimiao") return pollHuimiaovipVideoTask(requestConfig, task, options);
     // muse 走自己的查询端点（`/video/generations/{id}`，结果在 `data.result_url`）。
     if (isZhenzhenMuseVideoModel(task.model)) return pollMuseVideoTask(requestConfig, task, options);
     // Seedance H3 ComfyUI 系与 muse 同一套查询端点 / 结果字段（`data.status` → `data.result_url`）。
@@ -4262,6 +4291,253 @@ async function pollScenoraVideoTask(config: AiConfig, task: VideoGenerationTask,
     }
     const detail = describeVideoPayload(rawResponse);
     console.warn("[scenora] 任务已完成但 /content 下载失败", lastError, rawResponse);
+    throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
+}
+
+// ── 灰苗 Huimiao（www.huimiaovip.com）：原生 /v1/videos/generations（2026-12-07）──────────
+//
+// 契约见 `huimiaovip-media.ts` 顶部的长注释。这里只放收发。
+//
+// 🔴 三个必须记住的实测结论：
+//   1. **没有 CORS 头**（OPTIONS 回 204 但无 `Access-Control-*`），所以提交 / 轮询 / 取片
+//      全部强制走本站 `/api/proxy`（`forceProxyApiUrl`），不看用户的传输设置 —— 直连就是零字节。
+//   2. `Idempotency-Key` 必填（长度 8–80，字符集 `[A-Za-z0-9._:-]`）。浏览器直连时它是非简单头，
+//      会触发预检；走代理时头能穿过去，所以统一在代理路径上带。
+//   3. 成片 `/v1/videos/{id}/content` **必须带同一个 Bearer**（无鉴权 401 invalid_api_key），
+//      而且 `www.huimiaovip.com` 与裸域 `huimiaovip.com` 都能下载。
+//
+// 参考素材只走「公网 HTTPS URL」这一条路（`image_urls` / `audio_urls` / `video_urls`）：
+// 它的 presign → PUT → complete 是转到第三方对象存储的直传，浏览器侧没有 CORS 保障，
+// 而本地图先落本站 `/api/temp-media`（公网可读）是已经验证过的老路。
+
+/** 灰苗取实时规格：`GET /v1/models`（公开目录，不消耗额度）。取不到就回退静态表。 */
+async function fetchHuimiaoLiveModel(config: AiConfig, model: string, options?: RequestOptions): Promise<HuimiaoLiveModel | null> {
+    const url = forceProxyApiUrl(buildApiUrl(config.baseUrl, "/models"));
+    const response = await axios.get<unknown>(url, {
+        headers: aiHeaders(config),
+        signal: options?.signal,
+        timeout: 20_000,
+    });
+    return matchHuimiaoLiveModel(parseHuimiaoModelCatalog(response.data), model);
+}
+
+/** 本地参考图 → 公网 HTTPS（画布托管的 `/api/temp-media`），供 `image_urls` 使用。 */
+async function resolveHuimiaoHttpsImages(
+    config: AiConfig,
+    references: ReferenceImage[],
+    maxCount: number,
+    options?: RequestOptions,
+): Promise<string[]> {
+    if (!references.length || maxCount <= 0) return [];
+    const urls: string[] = [];
+    for (const image of references.slice(0, maxCount)) {
+        const remote = [image.url, image.dataUrl, ...(image.fallbackUrls || [])]
+            .map((value) => String(value || "").trim())
+            .find((value) => isPublicHttpUrl(value) && /^https:/i.test(value) && !value.startsWith("data:") && !/^blob:/i.test(value) && !isExpiringSignedMediaUrl(value));
+        if (remote) {
+            urls.push(remote);
+            continue;
+        }
+        try {
+            let dataUrl = await imageToDataUrl({
+                ...image,
+                nodeId: image.id,
+                urls: image.fallbackUrls,
+                storageKeys: image.storageKeys,
+            });
+            if (!dataUrl?.startsWith("data:image/")) continue;
+            // 平台图片上限默认 8MiB，但模型层面更小；统一压到 650KB 以内最稳。
+            try {
+                dataUrl = await compressReferenceDataUrl(dataUrl, Math.max(1, references.length), { maxEdge: 1280, maxBytes: 650_000 });
+            } catch {
+                // 压不动就用原图
+            }
+            const blob = await (await fetch(dataUrl)).blob();
+            if (!blob.size) continue;
+            const hosted = await uploadSiteTempMedia(blob, publicImageFilename(blob), options?.signal);
+            const url = String(hosted.url || "").trim();
+            if (isPublicHttpUrl(url)) urls.push(url);
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn("[huimiao] 参考图换公网 HTTPS 失败，已跳过该条", error);
+        }
+    }
+    return [...new Set(urls)];
+}
+
+/**
+ * 参考音频 / 视频 → 公网 HTTPS。
+ *
+ * 灰苗对 `audio_urls` / `video_urls` **不读字节复核**（读字节只在单数字段 `audio_url` 上做），
+ * 所以本站托管的 HTTPS 直链可以直接用；`asset_keys` 那条路（presign 直传）浏览器侧没有 CORS 保障，不走。
+ */
+async function resolveHuimiaoHttpsMedia(
+    items: Array<{ url?: string; storageKey?: string; name?: string; type?: string }>,
+    kind: "audio" | "video",
+    maxCount: number,
+    options?: RequestOptions,
+): Promise<string[]> {
+    if (!items.length || maxCount <= 0) return [];
+    const urls: string[] = [];
+    for (const item of items.slice(0, maxCount)) {
+        const source = String(item.url || "").trim();
+        if (source && isPublicHttpUrl(source) && /^https:/i.test(source) && !/^blob:/i.test(source) && !source.startsWith("data:") && !isExpiringSignedMediaUrl(source)) {
+            urls.push(source);
+            continue;
+        }
+        try {
+            let blob: Blob | null = null;
+            const storageKey = String(item.storageKey || "").trim();
+            if (storageKey.includes(":")) {
+                try {
+                    const { getMediaBlob } = await import("@/services/file-storage");
+                    blob = (await getMediaBlob(storageKey)) || null;
+                } catch {
+                    blob = null;
+                }
+            }
+            if (!blob && source) {
+                if (/^data:/i.test(source) || /^blob:/i.test(source) || source.startsWith("/")) {
+                    blob = await (await fetch(source, { signal: options?.signal })).blob();
+                } else if (isPublicHttpUrl(source)) {
+                    const response = await axios.get<Blob>(proxyMediaUrl(source), { responseType: "blob", signal: options?.signal, timeout: 120_000 });
+                    blob = response.data;
+                }
+            }
+            if (!blob?.size) continue;
+            const mime = blob.type || item.type || (kind === "video" ? "video/mp4" : "audio/mpeg");
+            const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
+            const filename = String(item.name || "").trim() || (kind === "video" ? "reference.mp4" : "reference.mp3");
+            const hosted = await uploadSiteTempMedia(typed, filename, options?.signal);
+            const url = String(hosted.url || "").trim();
+            if (isPublicHttpUrl(url)) urls.push(url);
+        } catch (error) {
+            if (options?.signal?.aborted) throw error;
+            console.warn(`[huimiao] 参考${kind === "video" ? "视频" : "音频"}换公网 HTTPS 失败，已跳过该条`, error);
+        }
+    }
+    return [...new Set(urls)];
+}
+
+/** 上游错误 → 中文处置建议（只翻灰苗自己的业务码）。 */
+function describeHuimiaoFailure(error: unknown, fallback: string) {
+    const response = readObject((error as { response?: unknown } | null)?.response);
+    const code = readHuimiaoErrorCode(response?.data);
+    const message = readAxiosError(error, fallback);
+    const hint = explainHuimiaoErrorCode(code);
+    if (!hint) return message;
+    return message.includes(hint) ? message : `${message}\n\n${hint}`;
+}
+
+async function createHuimiaovipVideoTask(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+): Promise<VideoGenerationTask> {
+    const modelName = modelOptionName(model).trim();
+    assertVideoConfig(config, modelName);
+    const promptText = String(prompt || "").trim();
+    if (!promptText) throw new Error(apiText("videoTaskCreateFailed"));
+
+    // 目录是 `GET /v1/models` 实时给的：先校正分辨率 / 秒数档 / 画幅 / 三类参考上限。
+    const baseSpec = huimiaoVideoSpec(modelName);
+    const live = await fetchHuimiaoLiveModel(config, modelName, options).catch(() => null as HuimiaoLiveModel | null);
+    const spec = applyHuimiaoLiveModel(baseSpec, live);
+
+    const duration = snapHuimiaoDuration(spec, config.videoSeconds || spec.durationFallback);
+    const ratio = snapHuimiaoRatio(spec, config.size || "");
+    // 画布的画质档是 `480` / `720` / `1080`，目录里是 `480p` / `720p` / `1080p`：先归一再匹配。
+    const wantedResolution = normalizeHuimiaoQuality(config.vquality || "");
+    const resolutionValue = spec.resolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : spec.resolution;
+
+    const imageUrls = await resolveHuimiaoHttpsImages(config, references, spec.maxImages, options);
+    const audioUrls = await resolveHuimiaoHttpsMedia(options?.referenceAudios || [], "audio", spec.maxAudios, options);
+    const videoUrls = await resolveHuimiaoHttpsMedia(options?.referenceVideos || [], "video", spec.maxVideos, options);
+
+    const body = buildHuimiaoVideoRequestBody({
+        model: spec.submitModel,
+        prompt: promptText,
+        ratio,
+        duration,
+        resolution: resolutionValue,
+        imageUrls,
+        audioUrls,
+        videoUrls,
+    });
+    console.info("[huimiao] create video body", {
+        model: body.model,
+        ratio: body.ratio,
+        duration: body.duration,
+        resolution: body.resolution,
+        images: imageUrls.length,
+        audios: audioUrls.length,
+        videos: videoUrls.length,
+        promptPreview: promptText.slice(0, 200),
+    });
+
+    const idempotencyKey = normalizeHuimiaoIdempotencyKey(`hmvideo.${nanoid(16)}.${Date.now().toString(36)}`);
+    try {
+        const response = await axios.post<unknown>(forceProxyApiUrl(buildApiUrl(config.baseUrl, "/videos/generations")), body, {
+            headers: { ...aiHeaders(config, "application/json"), "Idempotency-Key": idempotencyKey },
+            signal: options?.signal,
+            timeout: 120_000,
+            // 首次受理 202；同键同参重试 200。
+            validateStatus: (status) => (status >= 200 && status < 300) || status === 202,
+        });
+        const id = readHuimiaoTaskId(response.data);
+        if (!id) throw new Error(apiText("noVideoTaskId"));
+        return { id, provider: "huimiao", model };
+    } catch (error) {
+        throw new Error(describeHuimiaoFailure(error, apiText("videoTaskCreateFailed")));
+    }
+}
+
+async function pollHuimiaovipVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
+    const queryUrl = forceProxyApiUrl(buildApiUrl(config.baseUrl, `/videos/generations/${encodeURIComponent(task.id)}`));
+    let rawResponse: unknown;
+    try {
+        rawResponse = (
+            await axios.get<unknown>(queryUrl, {
+                headers: aiHeaders(config),
+                signal: options?.signal,
+                timeout: VIDEO_POLL_TIMEOUT_REMOTE_MS,
+            })
+        ).data;
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+    }
+
+    const state = readHuimiaoTaskState(rawResponse);
+    if (state.status === "failed") return { status: "failed", error: state.error || readHuimiaoTaskError(rawResponse) || apiText("videoGenerationFailed") };
+    if (state.status !== "completed") return { status: "pending" };
+
+    // download_url 是绝对地址（`https://huimiaovip.com/v1/videos/{id}/content`），
+    // 但裸域一次 302/换域都可能让 `<video src>` 拿到 401 —— 统一走代理并带上 Bearer。
+    const fallbackPath = buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content`);
+    const targets = [...new Set([state.downloadUrl, fallbackPath, buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content?download=1`)].filter(Boolean))].map((target) =>
+        forceProxyApiUrl(target),
+    );
+    let lastError: unknown;
+    for (const target of targets) {
+        try {
+            const response = await axios.get<Blob>(target, {
+                headers: aiHeaders(config),
+                responseType: "blob",
+                signal: options?.signal,
+                timeout: 150_000,
+            });
+            await assertVideoBlob(response.data);
+            return { status: "completed", result: { blob: response.data } };
+        } catch (error) {
+            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+            lastError = error;
+        }
+    }
+    const detail = describeVideoPayload(rawResponse);
+    console.warn("[huimiao] 任务已完成但成片下载失败", lastError, rawResponse);
     throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
 }
 
