@@ -10,6 +10,8 @@ import { defaultTextPrompts, h3PromptOptimizerEntry, normalizeTextPrompts, type 
 import { normalizeSunoVersionValue } from "@/lib/audio-generation";
 import { isNativeComfyUiBaseUrl, parseComfyApiWorkflow } from "@/lib/comfyui-native";
 import { isMioraQueueBaseUrl } from "@/lib/miora-queue";
+// model-family 对 store 只有 `import type`，运行时无环；标色清洗放在这里，导入配置也一起过一遍。
+import { normalizeFamilyColors } from "@/lib/canvas/model-family";
 
 export type { TextPromptEntry };
 
@@ -217,6 +219,15 @@ export type AiConfig = {
      */
     pinnedStyleTemplateIds?: string[];
     /**
+     * **模型族标色**（用户 2026-12-07：「在生图和生视频节点选择模型时，能对某个模型的字体
+     * 手动给颜色，好分辨哪个是标注过的」）。
+     *
+     * key = `ModelFamily.key`（`capability::familyKey`），value = `#rrggbb`；只影响模型选择器里
+     * 的字色，**不参与路由 / 计费 / 健康检查**。放在 `AiConfig` 里是为了跟着导出配置一起走
+     * （与 `customStyleTemplates` / `pinnedStyleTemplateIds` 同一口径）。
+     */
+    modelFamilyColors?: Record<string, string>;
+    /**
      * **MochiAni 生视频的偏好**（用户 2026-11-10 第 03 条）。
      *
      * 铺链路建 MochiAni 节点时，模型 / 渠道 / 生成模式 / 画幅 / 参数就取这里的值 ——
@@ -287,6 +298,7 @@ export const defaultConfig: AiConfig = {
     videoModel: "default::grok-imagine-video",
     textModel: "default::gpt-5.5",
     audioModel: "default::gpt-4o-mini-tts",
+    modelFamilyColors: {},
     audioVoice: "alloy",
     audioFormat: "mp3",
     audioSpeed: "1",
@@ -679,6 +691,9 @@ export const useConfigStore = create<ConfigStore>()(
                             const normalized = normalizeStringIdList(config.imageContextMenuOrder);
                             return normalized.length ? normalized : readLegacyStringArray("canvas-image-context-menu-order-v1");
                         })(),
+                        // 模型族手动标色：key 是 `capability::familyKey`，脏值（非 #rrggbb）一律丢，
+                        // 否则会把任意字符串塞进 style，既可能注入又可能低对比看不见。
+                        modelFamilyColors: normalizeFamilyColors(config.modelFamilyColors),
                         // 置顶列表：脏数据（非字符串 / 空串 / 重复）一律清掉，否则选择器里会出现
                         // 一个永远不显示的「幽灵置顶位」。
                         pinnedStyleTemplateIds: normalizePinnedStyleTemplateIds(config.pinnedStyleTemplateIds),

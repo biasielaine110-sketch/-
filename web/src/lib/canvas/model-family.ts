@@ -342,6 +342,68 @@ export function groupModelFamilies(
 }
 
 // ---------------------------------------------------------------------------
+// 手动标色（用户 2026-12-07：「在生图和生视频节点选择模型时，能对某个模型的字体手动给颜色，
+// 好分辨哪个是标注过的」）
+// ---------------------------------------------------------------------------
+
+/**
+ * 模型族标色表：key = `ModelFamily.key`（`capability::familyKey`），value = `#rrggbb`。
+ *
+ * 🔴 存 `AiConfig` 而不是 localStorage：用户要跨设备看同一套标色，且「导出配置」得能带走
+ * （与 `customStyleTemplates` / `pinnedStyleTemplateIds` 同一口径）。
+ * 🔴 键按「族」而不是按模型名：同一个模型挂在 3 家渠道上只有一个族，标一次三条线路都变色，
+ * 不会出现「标了 A 家、B 家还是原色」。
+ * 🔴 只影响显示：不参与路由、不参与计费、不影响健康检查。
+ */
+export type ModelFamilyColors = Record<string, string>;
+
+/**
+ * 可选色板。
+ *
+ * 🔴 不给自由取色器：面板底色是浅色也被深色主题复用（`canvasThemes`），自由选很容易选到
+ * 与背景同色／低对比的色号，用户会以为「标了但没生效」。这批色号都是中间调，两种主题都能读。
+ */
+export const MODEL_FAMILY_COLOR_PALETTE: string[] = [
+    "#e11d48", // 红
+    "#f97316", // 橙
+    "#eab308", // 黄
+    "#22c55e", // 绿
+    "#06b6d4", // 青
+    "#3b82f6", // 蓝
+    "#8b5cf6", // 紫
+    "#ec4899", // 粉
+    "#78716c", // 灰
+];
+
+/** 是不是一个合法的 `#rrggbb`（三位缩写、rgb()、颜色名一律不收，避免样式注入与肉眼难辨）。 */
+export function isFamilyColorValue(value: unknown): boolean {
+    return /^#[0-9a-f]{6}$/i.test(String(value ?? "").trim());
+}
+
+/** 取某族的手动颜色；未设置或脏值返回空串（空串 = 用主题默认色，调用方直接 `|| undefined`）。 */
+export function readFamilyColor(colors: ModelFamilyColors | undefined | null, key: string): string {
+    if (!key) return "";
+    const raw = String(colors?.[key] ?? "").trim();
+    return isFamilyColorValue(raw) ? raw.toLowerCase() : "";
+}
+
+/**
+ * 清洗标色表（导入配置 / 手改 localStorage 都可能塞进脏键值）。
+ * 只保留「键非空 + 值是 #rrggbb」，颜色统一小写便于比较。
+ */
+export function normalizeFamilyColors(input: unknown): ModelFamilyColors {
+    if (!input || typeof input !== "object") return {};
+    const result: ModelFamilyColors = {};
+    for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+        const trimmedKey = String(key || "").trim();
+        if (!trimmedKey) continue;
+        if (!isFamilyColorValue(value)) continue;
+        result[trimmedKey] = String(value).trim().toLowerCase();
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
 // 手动排序（拖拽）—— 顺序存 localStorage，按 capability 分开存
 // ---------------------------------------------------------------------------
 

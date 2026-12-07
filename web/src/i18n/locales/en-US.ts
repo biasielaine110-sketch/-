@@ -1992,6 +1992,8 @@ export default {
             multiRoute: "Multi-route",
             dragHint: "Drag the left column to reorder models",
             pickRouteHint: "Click a route on the right to select it",
+            setColor: "Mark this model with a color",
+            clearColor: "Clear color",
             footerHint: "Switch between providers of the same model here. Prices are the reference values you entered.",
         },
         promptPanel: {
