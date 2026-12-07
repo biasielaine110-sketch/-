@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
@@ -58,6 +58,7 @@ import {
     xingqiaoCatalogVideoSpec,
     apipathCatalogDurationValue,
     apipathCatalogRatioValue,
+    apipathCatalogResolutionForSeconds,
     apipathCatalogResolutionValue,
     apipathCatalogSecondOptions,
     apipathCatalogSecondsMax,
@@ -75,6 +76,7 @@ import {
     isRelayMiniMaxH3Video,
     isScenoraCatalogVideoModel,
     isScenoraVideoHost,
+    prefetchHuimiaoLiveModels,
     scenoraCatalogDurationValue,
     scenoraCatalogRatioValue,
     scenoraCatalogResolutionValue,
@@ -747,7 +749,33 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
      * 先算它，后面的秒数胶囊 / 画幅候选 / 摘要才能同源。
      */
     const apipathResolution = apipathCatalog ? apipathCatalogResolutionValue(model, config.vquality || "") : "";
-    const qualityChoices = useMemo(() => resolutionChoicesForFlags(flags, model), [flags, model]);
+    /**
+     * 灰苗目录预取（2026-12-07）。
+     *
+     * 面板拿档位是同步的，而权威规格只有 `GET /v1/models` 给 —— 新上架模型
+     * （`hm-video-wan3.0-deal-mm` 这类）在静态表里没有条目，只能先按名字猜。
+     * 这里在面板挂载 / 换模型时拉一次目录（每个「渠道 + Key」只拉一次），
+     * 回填到 `huimiaovip-media` 的缓存后 bump 一跳，让下面的档位用真实值重算。
+     */
+    const [huimiaoCatalogTick, setHuimiaoCatalogTick] = useState(0);
+    const huimiaoPrefetchKeyRef = useRef("");
+    const huimiaoRequestConfig = huimiaoCatalog ? resolveModelRequestConfig(config, model) : null;
+    useEffect(() => {
+        if (!huimiaoRequestConfig) return;
+        const key = `${huimiaoRequestConfig.baseUrl}|${String(huimiaoRequestConfig.apiKey || "").slice(-8)}`;
+        if (!key.trim() || huimiaoPrefetchKeyRef.current === key) return;
+        huimiaoPrefetchKeyRef.current = key;
+        let alive = true;
+        void prefetchHuimiaoLiveModels(huimiaoRequestConfig)
+            .then((count) => {
+                if (alive && count > 0) setHuimiaoCatalogTick((tick) => tick + 1);
+            })
+            .catch(() => undefined);
+        return () => {
+            alive = false;
+        };
+    }, [huimiaoRequestConfig]);
+    const qualityChoices = useMemo(() => resolutionChoicesForFlags(flags, model), [flags, model, huimiaoCatalogTick]);
     /**
      * 超分模型（hfsy `video-upscale` / 火山超分 / zhenzhen-upscaler）被当普通视频模型选中时：
      * 这里的「清晰度」对它没有意义 —— 它的档位（含 4K）在「视频工具 → 超分」页签里。
@@ -1087,7 +1115,20 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     ) : (
                     <div className={`grid gap-2.5 ${qualityChoices.length >= 3 ? "grid-cols-4" : "grid-cols-3"}`}>
                         {qualityChoices.map((item) => (
-                            <OptionPill key={item.value} selected={resolution === item.value} theme={theme} onClick={() => onConfigChange("vquality", item.value)}>
+                            <OptionPill
+                                key={item.value}
+                                selected={resolution === item.value}
+                                theme={theme}
+                                onClick={() => {
+                                    onConfigChange("vquality", item.value);
+                                    // 通联分级时长：降到窄档（月牙 720p 最多 10s）时，把超出的秒数收回来，
+                                    // 不然摘要上写着「720p · 20s」，提交却被吸附成 10s。
+                                    if (apipathCatalog) {
+                                        const capped = apipathCatalogDurationValue(model, seconds, item.value);
+                                        if (String(capped) !== String(seconds)) onConfigChange("videoSeconds", String(capped));
+                                    }
+                                }}
+                            >
                                 {item.label}
                             </OptionPill>
                         ))}
@@ -1140,9 +1181,23 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             {t("settingsPanels.video.museSecondsHint", { model: modelOptionName(model) })}
                         </div>
                     ) : (
+                    <>
                     <div className="grid grid-cols-3 gap-2.5">
                         {secondsChoicesForFlags(flags, model, apipathResolution).map((value) => (
-                            <OptionPill key={value} selected={seconds === String(value)} theme={theme} onClick={() => onConfigChange("videoSeconds", String(value))}>
+                            <OptionPill
+                                key={value}
+                                selected={seconds === String(value)}
+                                theme={theme}
+                                onClick={() => {
+                                    // 🔴 通联分级时长（月牙 480p 4–20 / 720p 4–10）：选到当前档收不了的长度时，
+                                    //    画质档跟着走（选 20s → 落到 480p），而不是把用户的选择砍掉。
+                                    if (apipathCatalog) {
+                                        const followed = apipathCatalogResolutionForSeconds(model, value, apipathResolution);
+                                        if (followed && followed !== apipathResolution) onConfigChange("vquality", followed);
+                                    }
+                                    onConfigChange("videoSeconds", String(value));
+                                }}
+                            >
                                 {value}s
                             </OptionPill>
                         ))}
@@ -1151,7 +1206,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             min={1}
                             max={secondsMaxForFlags(flags, model, apipathResolution)}
                             theme={theme}
-                            onChange={(value) =>
+                            onChange={(value) => {
+                                const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, value, apipathResolution) : "";
+                                if (apipathTarget && apipathTarget !== apipathResolution) onConfigChange("vquality", apipathTarget);
                                 onConfigChange(
                                     "videoSeconds",
                                     scenoraCatalog
@@ -1161,24 +1218,30 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                           : hfsyCatalog
                                             ? String(snapHfsyDuration(hfsyVideoSpec(model), value))
                                             : apipathCatalog
-                                            ? String(apipathCatalogDurationValue(model, value, apipathResolution))
-                                            : aicostSeedance25
-                                              ? String(aicostSeedance25DurationValue(model, value))
-                                              : xingqiaoCatalog
-                                                ? String(xingqiaoCatalogDurationValue(model, value))
-                                                : manxueCatalog
-                                                  ? String(manxueCatalogDurationValue(model, value))
-                                                  : fisherRh || fisherLightRh
-                                                    ? String(Math.min(12, Math.max(2, Number(value) || 2)))
-                                                    : singularityLightRh
-                                                      ? String(Math.min(30, Math.max(2, Number(value) || 2)))
-                                                      : wenxiRh
-                                                        ? String(Math.min(15, Math.max(2, Number(value) || 2)))
-                                                        : value,
-                                )
-                            }
+                                              ? String(apipathCatalogDurationValue(model, value, apipathTarget || apipathResolution))
+                                              : aicostSeedance25
+                                                ? String(aicostSeedance25DurationValue(model, value))
+                                                : xingqiaoCatalog
+                                                  ? String(xingqiaoCatalogDurationValue(model, value))
+                                                  : manxueCatalog
+                                                    ? String(manxueCatalogDurationValue(model, value))
+                                                    : fisherRh || fisherLightRh
+                                                      ? String(Math.min(12, Math.max(2, Number(value) || 2)))
+                                                      : singularityLightRh
+                                                        ? String(Math.min(30, Math.max(2, Number(value) || 2)))
+                                                        : wenxiRh
+                                                          ? String(Math.min(15, Math.max(2, Number(value) || 2)))
+                                                          : value,
+                                );
+                            }}
                         />
                     </div>
+                    {apipathCatalog && apipathCatalogVideoSpec(model)?.durationByResolution ? (
+                        <div className="mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-4 opacity-65" style={{ borderColor: theme.node.stroke }}>
+                            {t("settingsPanels.video.apipathGradedDurationHint", { resolution: apipathResolution })}
+                        </div>
+                    ) : null}
+                    </>
                     )}
                 </SettingGroup>
                 {nativeComfy && !h3Comfy ? (

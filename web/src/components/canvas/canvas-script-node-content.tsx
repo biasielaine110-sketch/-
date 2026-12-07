@@ -5,7 +5,7 @@ import copy from "copy-to-clipboard";
 import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Ban, Clapperboard, Combine, Copy, CopyPlus, CornerDownRight, FileText, Film, GripVertical, Image as ImageIcon, Layers, Loader2, Lock, MapPinned, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { ModelPicker } from "@/components/model-picker";
+import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { CanvasImagePreviewModal } from "@/components/canvas/canvas-image-preview-modal";
 import { CanvasScriptAssetDialog, isAssetFile, type ScriptAssetCandidate, type ScriptAssetLinkSelection, type ScriptAssetPoolAsset, type ScriptRowAssetMode } from "@/components/canvas/canvas-script-asset-dialog";
@@ -1859,21 +1859,21 @@ export function CanvasScriptNodeContent({
      * 🔴 必须定义在 `header` **之前**：header 是 JSX 变量，定义那一刻就要取值，后置会 TDZ 崩溃。
      */
     const textModelPicker = (
-        <ModelPicker
+        <ModelChannelPicker
             config={{ ...globalConfig, model: textModel, reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort }}
             value={textModel}
             onChange={(model) => patchMetadata({ model })}
             capability="text"
             onMissingConfig={() => openConfigDialog(true)}
-            className="max-w-full"
-            fullWidth
+            className="w-full"
+            placement="bottomLeft"
             placeholder={t("canvas.chat.selectTextModel")}
         />
     );
 
     /** 生视频引擎（详见 header 里的原注释）：空值 = 跟随全局，`mochiani` = 每段建 MochiAni 窗口。 */
     const videoModelPicker = (
-        <ModelPicker
+        <ModelChannelPicker
             config={{ ...globalConfig, model: videoModelValue }}
             value={videoModelValue}
             onChange={(model) => {
@@ -1883,6 +1883,7 @@ export function CanvasScriptNodeContent({
             capability="video"
             onMissingConfig={() => openConfigDialog(true)}
             className="max-w-[158px]"
+            placement="bottomLeft"
             placeholder={t("canvas.scriptNode.videoModelFollow")}
             extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: t("canvas.scriptNode.videoEngineMochiani"), title: t("canvas.scriptNode.videoEngineMochianiHint") }]}
         />
@@ -3250,8 +3251,8 @@ export function CanvasScriptNodeContent({
 
             {/* 生成口径：风格模板 / 对话模型 / 生视频模型 —— 与标题栏那三个是同一份控件。
                 ① 整行**靠右**（用户 2026-11-14：「这三个也移动到最右边去」，与下面动作行同一侧）；
-                ② 模型**定宽 220px**：`textModelPicker` 自带 `fullWidth`，不定宽就会拉出一条横跨节点的
-                   空长条（用户同日：「模型的选择条也太长了把？这么不合理啊」）。
+                ② 模型**定宽 220px**：`textModelPicker` 内部是 `w-full`（2026-12-07 起与图片/视频节点同一套
+                   `ModelChannelPicker`），不定宽就会拉出一条横跨节点的空长条（用户：「模型的选择条也太长了把？这么不合理啊」）。
                 限宽只加在这个包裹层上 —— `textModelPicker` 是和标题栏共用的变量，别在变量里改。 */}
             <div className="flex flex-wrap items-center justify-end gap-1.5">
                 {videoRatioSelector}

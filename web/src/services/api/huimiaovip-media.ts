@@ -32,6 +32,19 @@
  * 这里只放**纯逻辑**（谓词 / 规格表 / 请求体 / 响应解析），不碰 axios —— 探针可以直接喂 JSON。
  */
 
+/**
+ * 模型 id 是不是灰苗的（`hm-…` 开头，或命中中文展示名别名）。
+ *
+ * 🔴 2026-12-07 用户报「scenora.ink 渠道下的 `hm-wan3.0-deal-480-n` 只能选 15 秒」：
+ *    这类 id 是灰苗的货，被聚合站转卖时**渠道 host 不是 huimiaovip**，于是面板落到了
+ *    Scenora 的名字推导（2–30 通用档、480p 默认），跟灰苗目录（5–20s）对不上。
+ *    规格判定只看 id，不看 host —— 判定谓词就放在这里，`video.ts` 复用它。
+ */
+export function isHuimiaoModelName(model: string): boolean {
+    const id = huimiaoModelId(model);
+    return /^hm[-_]/i.test(id) || Object.keys(HUIMIAO_NAME_ALIASES).includes(id.toLowerCase());
+}
+
 /** `https://www.huimiaovip.com`、`huimiaovip.com`、带 `/v1` 的写法都算。 */
 export function isHuimiaovipVideoHost(baseUrl: string): boolean {
     const raw = String(baseUrl || "").trim();
@@ -114,6 +127,29 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxVideos: 5,
         maxPromptChars: 20000,
     },
+    /**
+     * `hm-video-wan3.0-deal-mm`（2026-12-07 用户报「修复适配」）。
+     *
+     * 目录接口 `GET /v1/models` 要带用户自己的 Key，静态表拿不到它的权威条目，
+     * 所以这里先按同族「按条计费的 wan3.0 720p 特价」口径兜底：720p / 4–20s / 10 图 5 音 5 视。
+     * 🔴 **提交前 `fetchHuimiaoLiveModel()` 会用实时目录覆盖它**（`applyHuimiaoLiveModel`），
+     *    真实档位不会被这张表写死；面板也会在打开时预取一次目录并回填（见 `huimiaoVideoSpec` 的缓存分支）。
+     */
+    "hm-video-wan3.0-deal-mm": {
+        submitModel: "hm-video-wan3.0-deal-mm",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 20,
+        durations: durationRange(4, 20),
+        durationPills: [5, 6, 8, 10, 12, 15, 20],
+        durationFallback: 5,
+        ratios: HUIMIAO_RATIOS,
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
 };
 
 /** 中文展示名 → id（用户在渠道里往往直接选「特价N-wan3.0-480p-支持真人-最多20s」）。 */
@@ -122,10 +158,17 @@ const HUIMIAO_NAME_ALIASES: Record<string, string> = {
     "特价d-wan3.0-pro-全参-720p-支持人脸-按条": "hm-video-wan3-pro-deal-d",
 };
 
-/** 把渠道里填的名字归一：中文展示名 → 官方 id；已带 `@造型` 之类变体后缀的先剥掉。 */
+/**
+ * 把渠道里填的名字归一：`channelId::模型名` 先剥渠道前缀 → 中文展示名 → 官方 id，
+ * 已带 `@造型` 之类变体后缀的先剥掉。
+ *
+ * 🔴 面板传进来的值在画布上是 `ch_xxx::hm-video-wan3.0-deal-mm`，不剥前缀会
+ *    两张静态表都查不到、落进名字推导，用户看到的就是一套模糊规格（时长/分辨率全不对）。
+ */
 export function huimiaoModelId(model: string): string {
     const raw = String(model || "").trim();
-    const bare = raw.includes("@") ? raw.slice(0, raw.indexOf("@")) : raw;
+    const decoded = raw.includes("::") ? raw.slice(raw.lastIndexOf("::") + 2) : raw;
+    const bare = decoded.includes("@") ? decoded.slice(0, decoded.indexOf("@")) : decoded;
     const key = bare.toLowerCase();
     return HUIMIAO_NAME_ALIASES[key] || bare;
 }
@@ -168,12 +211,39 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
     };
 }
 
-/** 取模型规格：静态表 → 名字推导（永不返回 null）。导出给面板 / 探针用。 */
+/**
+ * 实时目录缓存（按模型 id 存）。
+ *
+ * 为什么需要它：面板拿档位是**同步**的，而权威规格只有 `GET /v1/models` 给。
+ * 打开视频设置面板时先按 Key 预取一次目录（`prefetchHuimiaoLiveModels`），把结果塞这里，
+ * 之后 `huimiaoVideoSpec()` 就能给出真实档位 —— 不然新上架的模型（如 `hm-video-wan3.0-deal-mm`）
+ * 只能吃名字推导的模糊规格，用户会看到「时长不对 / 分辨率不对」。
+ */
+const huimiaoLiveSpecCache = new Map<string, HuimiaoLiveModel>();
+
+export function rememberHuimiaoLiveModels(list: HuimiaoLiveModel[]): void {
+    for (const item of list) {
+        const id = String(item.id || "").trim().toLowerCase();
+        if (id) huimiaoLiveSpecCache.set(id, item);
+    }
+}
+
+export function huimiaoCachedLiveModel(model: string): HuimiaoLiveModel | null {
+    if (!huimiaoLiveSpecCache.size) return null;
+    return matchHuimiaoLiveModel([...huimiaoLiveSpecCache.values()], model);
+}
+
+export function clearHuimiaoLiveModels(): void {
+    huimiaoLiveSpecCache.clear();
+}
+
+/** 取模型规格：实时目录（若已预取）→ 静态表 → 名字推导（永不返回 null）。导出给面板 / 探针用。 */
 export function huimiaoVideoSpec(model: string): HuimiaoVideoSpec {
     const id = huimiaoModelId(model);
     const known = HUIMIAO_CATALOG_VIDEO_SPECS[id.toLowerCase()];
-    if (known) return { ...known, resolutions: known.resolutions.length ? known.resolutions : [known.resolution] };
-    return huimiaoSpecFromModelName(id);
+    const base = known ? { ...known, resolutions: known.resolutions.length ? known.resolutions : [known.resolution] } : huimiaoSpecFromModelName(id);
+    const live = huimiaoCachedLiveModel(id);
+    return live ? applyHuimiaoLiveModel(base, live) : base;
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════

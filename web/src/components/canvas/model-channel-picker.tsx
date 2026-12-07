@@ -64,6 +64,14 @@ type ModelChannelPickerProps = {
     placeholder?: string;
     onMissingConfig?: () => void;
     placement?: ModelChannelPickerPlacement;
+    /**
+     * 不属于任何渠道的「特殊引擎」选项（脚本生成器的 `MochiAni 生视频节点` 就是这种）。
+     *
+     * 🔴 2026-12-07 用户要求脚本生成器 / 视频工具也用这套两级选择器，
+     *    但这些选项不是 `channelId::model`，没法走「族 → 线路」；
+     *    统一放在左栏顶部的「特殊入口」区，点一下直接写回值。
+     */
+    extraOptions?: Array<{ value: string; label: string; title?: string }>;
 };
 
 /**
@@ -76,7 +84,7 @@ type ModelChannelPickerProps = {
  */
 const PANEL_WIDTH = 600;
 
-export function ModelChannelPicker({ config, value, onChange, capability, className, placeholder, onMissingConfig, placement = "topLeft" }: ModelChannelPickerProps) {
+export function ModelChannelPicker({ config, value, onChange, capability, className, placeholder, onMissingConfig, placement = "topLeft", extraOptions }: ModelChannelPickerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
@@ -194,14 +202,16 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
 
     const currentPrice = formatModelPrice(located?.route.price);
     const routeCount = located?.family.routes.length || 0;
-    const triggerText = located ? located.family.label : placeholder || t("settingsPanels.model.select");
+    /** 特殊引擎（MochiAni 等）：不参与族 / 线路，只作为一个直接可选的入口。 */
+    const extraOption = (extraOptions || []).find((option) => option.value === value);
+    const triggerText = extraOption?.label || (located ? located.family.label : placeholder || t("settingsPanels.model.select"));
     /**
      * 标过色的模型，按钮上的模型名也跟着变色 —— 不打开选择器也能一眼认出「这条是我标注过的」。
      * 🔴 走 `resolveModelColor`：**单条线路色优先于族色**，否则给某一家渠道单独标的色会被族色盖掉。
      */
-    const triggerColor = located ? resolveModelColor(routeColors, familyColors, capability, located.route.value, located.family.key) : "";
+    const triggerColor = extraOption ? "" : located ? resolveModelColor(routeColors, familyColors, capability, located.route.value, located.family.key) : "";
     // 多渠道时把当前渠道名带在按钮上：用户一眼能看出「我这条跑在哪家」。
-    const triggerChannel = located && routeCount > 1 ? located.route.channelName : "";
+    const triggerChannel = extraOption ? "" : located && routeCount > 1 ? located.route.channelName : "";
 
     // 🔴 只有右栏点具体线路才写回值；左栏永远只切族（见文件头注释）。
     const choose = (route: ModelFamilyRoute) => {
@@ -226,10 +236,15 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                 onActivate={setActiveKey}
                 onReorder={reorder}
                 onChoose={choose}
+                onChooseExtra={(next) => {
+                    onChange(next);
+                    setOpen(false);
+                }}
                 familyColors={familyColors}
                 onSetFamilyColor={setFamilyColor}
                 routeColors={routeColors}
                 onSetRouteColor={setRouteColor}
+                extraOptions={extraOptions}
             />
         ) : null;
 
@@ -283,10 +298,12 @@ function ModelChannelPickerPortal({
     onActivate,
     onReorder,
     onChoose,
+    onChooseExtra,
     familyColors,
     onSetFamilyColor,
     routeColors,
     onSetRouteColor,
+    extraOptions,
 }: {
     panelRef: RefObject<HTMLDivElement | null>;
     buttonRect: DOMRect;
@@ -302,14 +319,18 @@ function ModelChannelPickerPortal({
     onActivate: (key: string) => void;
     onReorder: (fromKey: string, toKey: string) => void;
     onChoose: (route: ModelFamilyRoute) => void;
+    onChooseExtra: (value: string) => void;
     familyColors?: ModelFamilyColors;
     onSetFamilyColor: (key: string, color: string) => void;
     routeColors?: ModelRouteColors;
     onSetRouteColor: (routeValue: string, color: string) => void;
+    extraOptions?: Array<{ value: string; label: string; title?: string }>;
 }) {
     const { t } = useTranslation();
     const visible = families.filter((family) => matchModelFamily(family, query));
     const active = visible.find((family) => family.key === activeKey) || visible[0] || null;
+    const queryText = String(query || "").trim().toLowerCase();
+    const visibleExtras = (extraOptions || []).filter((option) => !queryText || option.label.toLowerCase().includes(queryText));
     const [checking, setChecking] = useState(false);
     /** 当前展开了色板的族（同一时间只展开一个；点空白/再点图标收起）。 */
     const [colorOpenKey, setColorOpenKey] = useState("");
@@ -423,6 +444,30 @@ function ModelChannelPickerPortal({
                     </Button>
                 </Tooltip>
             </div>
+
+            {visibleExtras.length ? (
+                <div className="flex flex-wrap gap-1.5">
+                    {visibleExtras.map((option) => {
+                        const selected = option.value === currentValue;
+                        return (
+                            <button
+                                key={option.value}
+                                type="button"
+                                title={option.title}
+                                className={cn(
+                                    "inline-flex min-w-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] leading-5 transition-colors hover:bg-stone-500/10",
+                                    selected && "border-sky-400/70 bg-sky-500/10",
+                                )}
+                                style={{ borderColor: theme.node.stroke, color: theme.node.text }}
+                                onClick={() => onChooseExtra(option.value)}
+                            >
+                                <span className="truncate">{option.label}</span>
+                                {selected ? <Check className="size-3 shrink-0 text-sky-500" /> : null}
+                            </button>
+                        );
+                    })}
+                </div>
+            ) : null}
 
             {visible.length ? (
                 <div className="flex min-h-0 flex-1 gap-2">
@@ -618,7 +663,7 @@ function ModelChannelPickerPortal({
                         ) : null}
                     </div>
                 </div>
-            ) : (
+            ) : visibleExtras.length ? null : (
                 <div className="px-2 py-6 text-center text-[12px] opacity-60">{families.length ? t("canvas.modelPicker.noMatch") : t("canvas.modelPicker.noModels")}</div>
             )}
 

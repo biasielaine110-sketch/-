@@ -52,6 +52,7 @@ import {
     buildHuimiaoVideoRequestBody,
     explainHuimiaoErrorCode,
     huimiaoVideoSpec,
+    isHuimiaoModelName,
     isHuimiaovipVideoHost,
     matchHuimiaoLiveModel,
     normalizeHuimiaoIdempotencyKey,
@@ -61,6 +62,7 @@ import {
     readHuimiaoTaskError,
     readHuimiaoTaskId,
     readHuimiaoTaskState,
+    rememberHuimiaoLiveModels,
     snapHuimiaoDuration,
     snapHuimiaoRatio,
     type HuimiaoLiveModel,
@@ -4017,12 +4019,39 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
     };
 }
 
-/** 取模型规格：静态表优先，没命中按名字推导（永不返回 null）。导出给面板 / 探针用。 */
+/**
+ * 灰苗 id（`hm-…`）挂在**其它聚合渠道**（如 scenora.ink）下时的规格桥接。
+ *
+ * 🔴 2026-12-07 用户报「scenora.ink 渠道下的 `hm-wan3.0-deal-480-n` 只能选 15 秒，应该是 5–20 秒」：
+ *    这类模型是灰苗的货，被聚合站转卖，规格归灰苗目录（480p / 5–20s），
+ *    但 `scenoraSpecFromModelName` 只按名字猜（通用 2–30 / 6 画幅），面板给不到灰苗的档位。
+ *    这里直接把灰苗规格映射过来；Scenora 目录里查不到时这就是唯一正确来源。
+ */
+function scenoraSpecFromHuimiao(raw: string): ScenoraCatalogVideoSpec | null {
+    if (!isHuimiaoModelName(raw)) return null;
+    const spec = huimiaoVideoSpec(raw);
+    return {
+        durationMin: spec.durationMin,
+        durationMax: spec.durationMax,
+        durationFallback: spec.durationFallback,
+        ratios: spec.ratios.length ? spec.ratios : SCENORA_WIDE_RATIOS,
+        resolution: spec.resolution,
+        resolutions: spec.resolutions.length ? spec.resolutions : [spec.resolution],
+        maxImages: spec.maxImages,
+        maxVideos: spec.maxVideos,
+        maxAudios: spec.maxAudios,
+        submitModel: spec.submitModel || raw,
+    };
+}
+
+/** 取模型规格：灰苗 id 桥接 → 静态表 → 名字推导（永不返回 null）。导出给面板 / 探针用。 */
 export function scenoraVideoSpec(model: string): ScenoraCatalogVideoSpec {
     const raw = modelOptionName(model).trim();
     const name = raw.toLowerCase();
     const known = SCENORA_CATALOG_VIDEO_SPECS[name];
     if (known) return { ...known, resolutions: known.resolutions?.length ? known.resolutions : [known.resolution] };
+    const bridged = scenoraSpecFromHuimiao(raw);
+    if (bridged) return bridged;
     return scenoraSpecFromModelName(raw, name);
 }
 
@@ -4612,7 +4641,34 @@ async function fetchHuimiaoLiveModel(config: AiConfig, model: string, options?: 
         signal: options?.signal,
         timeout: 20_000,
     });
-    return matchHuimiaoLiveModel(parseHuimiaoModelCatalog(response.data), model);
+    const catalog = parseHuimiaoModelCatalog(response.data);
+    // 🔴 顺手回填到模块缓存：面板下一次同步取 `huimiaoVideoSpec()` 就能拿到真实档位。
+    rememberHuimiaoLiveModels(catalog);
+    return matchHuimiaoLiveModel(catalog, model);
+}
+
+/**
+ * 给面板用的一次性预取（失败静默）：拉 `GET /v1/models` 填进 `huimiaovip-media` 的缓存。
+ *
+ * 🔴 面板拿档位是同步的，而新上架模型（`hm-video-wan3.0-deal-mm` 这类）静态表里没有权威规格，
+ *    只能靠这一次预取补上；拉不到就继续用静态兜底，绝不阻塞界面。
+ */
+export async function prefetchHuimiaoLiveModels(config: AiConfig, options?: RequestOptions): Promise<number> {
+    try {
+        const url = forceProxyApiUrl(buildApiUrl(config.baseUrl, "/models"));
+        const response = await axios.get<unknown>(url, {
+            headers: aiHeaders(config),
+            signal: options?.signal,
+            timeout: 20_000,
+        });
+        const catalog = parseHuimiaoModelCatalog(response.data);
+        rememberHuimiaoLiveModels(catalog);
+        return catalog.length;
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) return 0;
+        console.warn("[huimiao] 预取模型目录失败，继续用静态规格", error);
+        return 0;
+    }
 }
 
 /** 本地参考图 → 公网 HTTPS（画布托管的 `/api/temp-media`），供 `image_urls` 使用。 */
@@ -5500,6 +5556,39 @@ function apipathCatalogDurationOptionsFor(spec: ApipathCatalogVideoSpec, resolut
     return lists.reduce((best, list) => (list.length > best.length ? list : best));
 }
 
+/** 分级模型的全档并集（面板要把「480p 才有的 20s」也摆出来，不然用户以为模型不支持）。 */
+function apipathCatalogAllDurations(spec: ApipathCatalogVideoSpec): number[] | null {
+    if (!spec.durationByResolution) return null;
+    const all = new Set<number>();
+    for (const list of Object.values(spec.durationByResolution)) {
+        for (const value of list || []) all.add(value);
+    }
+    return all.size ? [...all].sort((a, b) => a - b) : null;
+}
+
+/**
+ * 分级时长模型（`wan-3.0-月牙`：480p 4–20 / 720p 4–10）**选到这么长时该用哪档分辨率**。
+ *
+ * 🔴 2026-12-07 用户：「月牙时长为 5–20 秒，怎么现在只能选 10 秒」。
+ *    720p 确实只收到 10s（超了上游直接拒且不扣费），但 480p 能到 20s。
+ *    与其把时长砍死，不如**跟着时长换画质档**：选 20s 就落到能收 20s 的 480p，
+ *    用户要的「20 秒」能拿到，提交也不会 400。返回空串 = 不用改 / 没有分级表。
+ */
+export function apipathCatalogResolutionForSeconds(model: string, seconds: string | number, currentResolution = ""): string {
+    const spec = apipathCatalogVideoSpec(model);
+    if (!spec?.durationByResolution) return "";
+    const value = Math.round(Number(seconds) || 0);
+    if (value <= 0) return "";
+    const current = String(currentResolution || "").trim().toLowerCase();
+    const currentList = current ? spec.durationByResolution[current] : undefined;
+    if (currentList?.includes(value)) return current;
+    // 优先按模型声明的分辨率顺序找（宽档在前），同分再挑最接近当前档的。
+    const candidates = Object.keys(spec.durationByResolution).filter((key) => spec.durationByResolution?.[key]?.includes(value));
+    if (!candidates.length) return current;
+    if (current && candidates.includes(current)) return current;
+    return candidates.sort((a, b) => (spec.durationByResolution?.[b]?.length || 0) - (spec.durationByResolution?.[a]?.length || 0))[0];
+}
+
 /** 画布秒数 → 模型白名单。 */
 export function apipathCatalogDurationValue(model: string, seconds: string, resolution = "") {
     const spec = apipathCatalogVideoSpec(model);
@@ -5565,14 +5654,20 @@ export function apipathCatalogResolutionValue(model: string, quality: string) {
     return spec.resolutions.includes("720p") ? "720p" : spec.resolutions[0];
 }
 
-/** 面板时长档位：固定档照抄；分级档按分辨率走；连续区间给常用子集。 */
+/** 面板时长档位：固定档照抄；分级档给全档并集（选长秒数时画质档会自动跟过去）；连续区间给常用子集。 */
 export function apipathCatalogSecondOptions(model: string, resolution = "") {
     const spec = apipathCatalogVideoSpec(model);
     if (!spec) return [5, 10, 15];
     if (spec.durationOptions) return [...spec.durationOptions];
+    const all = apipathCatalogAllDurations(spec);
+    if (all?.length) {
+        // 🔴 用**并集**而不是当前分辨率那一档：月牙 720p 只到 10s，用分级档会让用户以为模型不支持 20s。
+        const presets = [2, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30];
+        const picked = presets.filter((value) => all.includes(value));
+        return picked.length >= 4 ? picked : all;
+    }
     const graded = apipathCatalogDurationOptionsFor(spec, resolution);
     if (graded?.length) {
-        // 4–10 这种窄区间全铺出来；4–20 只给常用档，免得三列网格铺五行。
         const presets = [2, 4, 5, 6, 8, 10, 12, 15, 16, 20, 24, 30];
         const picked = presets.filter((value) => graded.includes(value));
         return picked.length >= 4 ? picked : graded;
@@ -5584,6 +5679,8 @@ export function apipathCatalogSecondOptions(model: string, resolution = "") {
 export function apipathCatalogSecondsMax(model: string, resolution = "") {
     const spec = apipathCatalogVideoSpec(model);
     if (!spec) return 15;
+    const all = apipathCatalogAllDurations(spec);
+    if (all?.length) return all[all.length - 1];
     const graded = apipathCatalogDurationOptionsFor(spec, resolution);
     if (graded?.length) return graded[graded.length - 1];
     return spec.durationMax;
@@ -5603,7 +5700,14 @@ export function buildApipathCatalogVideoPayload(
     if (!spec) throw new Error(apiText("videoTaskCreateFailed"));
     // 🔴 顺序不能换：resolution 先定，duration / ratio 都要按它收敛
     // （月牙 720p 只到 10s；全分辨率 auto 只在 720p 可用）。
-    const resolution = apipathCatalogResolutionValue(name, config.vquality || "");
+    // 🔴 2026-12-07 起「时长优先」：分级模型选的秒数当前档收不了、但另一档收得了 → 跟着时长换分辨率，
+    //    免得用户选 20s 却被静默收成 10s（面板上也是同一套联动）。
+    let resolution = apipathCatalogResolutionValue(name, config.vquality || "");
+    const wantedSeconds = Math.floor(Number(config.videoSeconds) || 0);
+    if (wantedSeconds > 0) {
+        const followed = apipathCatalogResolutionForSeconds(name, wantedSeconds, resolution);
+        if (followed && followed !== resolution) resolution = followed;
+    }
     const duration = apipathCatalogDurationValue(name, config.videoSeconds || "", resolution);
     const ratio = apipathCatalogRatioValue(name, config.size || "", resolution);
     const payload: Record<string, unknown> = {

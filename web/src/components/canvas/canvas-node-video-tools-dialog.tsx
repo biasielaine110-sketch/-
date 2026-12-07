@@ -3,7 +3,7 @@ import { App, Button, InputNumber, Modal, Segmented, Slider, Tabs } from "antd";
 import { Clapperboard, Film, ImagePlus, Scaling, Scissors, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { ModelPicker } from "@/components/model-picker";
+import { ModelChannelPicker } from "./model-channel-picker";
 import {
     extractVideoFrameDataUrl,
     formatVideoClock,
@@ -250,7 +250,14 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
             title={null}
             open={open && Boolean(videoUrl)}
             onCancel={() => {
-                if (busy) cancelBusy();
+                /**
+                 * 🔴 后台执行（2026-12-07 用户：「视频超分要能后台执行，别点画布其他地方就取消」）。
+                 *
+                 * 超分是长任务（聚算 SeedVR2 常常好几分钟），关窗只是**隐藏界面**，
+                 * 绝不能再顺手 `abort()` —— 那就是「点一下画布就把任务掐死」的根因。
+                 * 终止只留给面板里的「取消」按钮（`cancelBusy`）。
+                 */
+                if (busy) message.info(t("canvas.videoTools.upscaleRunningInBackground"));
                 onClose();
             }}
             footer={null}
@@ -424,7 +431,16 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
                                         <div className="space-y-4 pt-1">
                                             <div className="space-y-2">
                                                 <div className="text-sm font-medium opacity-75">{t("canvas.videoTools.upscaleModel")}</div>
-                                                <ModelPicker config={config} value={upscaleModel} onChange={setUpscaleModel} capability="video" fullWidth onMissingConfig={onMissingConfig} />
+                                                {/* 与图片 / 视频节点同一套「先选模型族 → 再选线路」两级选择器（用户 2026-12-07 第 05 条）。 */}
+                                                <ModelChannelPicker
+                                                    config={config}
+                                                    value={upscaleModel}
+                                                    onChange={setUpscaleModel}
+                                                    capability="video"
+                                                    className="w-full"
+                                                    onMissingConfig={onMissingConfig}
+                                                    placeholder={t("canvas.videoTools.upscaleModel")}
+                                                />
                                             </div>
                                             <div className="space-y-2">
                                                 <div className="text-sm font-medium opacity-75">{t("canvas.videoTools.resolution")}</div>
