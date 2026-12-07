@@ -82,6 +82,7 @@ export default {
             h3ComfyTitle: "H3 ComfyUI 视频设置",
             h3ComfyHint: "对齐 AutoDL ComfyUI：resolution 须为工作流 options 原文（z0903 如 1088p横(1920*1088)）。音画工作流会提交连接的参考音频为 ref_audio_0…；未连接时 z0903 使用空白音频占位。duration 为整数秒（1–{{max}}，默认 5）。",
             quality: "清晰度",
+            upscalerQualityHint: "这是视频超分模型，不能当文生视频用。正确用法：选中这个视频节点 →「视频工具」(快捷键 V) →「超分」页签，那里可选 720p / 1080p / 4K；源片需 4–60 秒、24–60 FPS 且为可直链的 mp4/mov。",
             size: "尺寸",
             seconds: "秒数",
             resolution: "分辨率",

@@ -102,7 +102,10 @@ export function hfsyVideoSpec(model: string): HfsyVideoSpec {
     if (isHfsyUpscaleModel(name)) {
         return {
             resolution: "",
-            resolutions: ["720p", "1080p", "2k", "4k"],
+            // 🔴 2026-12-07 真 Key 实测：**只有 720p / 1080p / 4k**。
+            // 传 `2k` 直接回 `{"message":"视频超分分辨率仅支持 720p、1080p、4k","success":false}`
+            // —— 面板原来照着「通用超分」给了 2K 档，选了注定失败。
+            resolutions: ["720p", "1080p", "4k"],
             durationMin: 4,
             durationMax: 60,
             durationPills: [5, 10, 15, 30, 60],
@@ -251,7 +254,9 @@ export function buildHfsyVideoCreateBody(input: HfsyVideoCreateInput): Record<st
 export function buildHfsyUpscaleBody(input: { model: string; videoUrl: string; resolution: string }): Record<string, unknown> {
     const spec = hfsyVideoSpec(input.model);
     const wanted = normalizeHfsyResolution(input.resolution);
-    const resolution = spec.resolutions.includes(wanted) ? wanted : spec.resolutions[spec.resolutions.length - 1] || "1080p";
+    // 上游不支持的档位就近收敛：2K 往下降 1080p（别静默跳到更贵的 4K），其余走最高档。
+    const fallback = wanted === "2k" ? "1080p" : spec.resolutions[spec.resolutions.length - 1] || "1080p";
+    const resolution = spec.resolutions.includes(wanted) ? wanted : fallback;
     return { model: String(input.model || "video-upscale").trim(), video_url: String(input.videoUrl || "").trim(), resolution };
 }
 

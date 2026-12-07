@@ -12,13 +12,13 @@ import {
     scaleVideoBlob,
     trimVideoBlob,
     upscaleResolutionFromModelName,
+    upscaleResolutionOptionsFor,
     VIDEO_SCALE_PERCENTAGES,
-    VIDEO_UPSCALE_RESOLUTIONS,
     type VideoScalePercentage,
     type VideoUpscaleResolution,
 } from "@/lib/canvas/canvas-video-tools";
 import { proxyMediaUrl } from "@/lib/api-proxy";
-import { findPreferredModelOption, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
+import { findPreferredModelOption, resolveModelRequestConfig, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
 
 export type VideoToolsTab = "trim" | "frame" | "upscale" | "scale";
 
@@ -68,6 +68,11 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
     const videoModels = useMemo(() => selectableModelsByCapability(config, "video"), [config]);
     /** `火山-超分-720p` 这类档位模型名里写死了输出分辨率：锁住档位选择，别让用户白点。 */
     const lockedResolution = useMemo(() => upscaleResolutionFromModelName(upscaleModel), [upscaleModel]);
+    /** 档位候选按渠道收：hfsyapi 的 `video-upscale` 只认 720p / 1080p / 4k（2K 会被上游拒）。 */
+    const upscaleResolutionOptions = useMemo(
+        () => upscaleResolutionOptionsFor(upscaleModel, upscaleModel ? resolveModelRequestConfig(config, upscaleModel).baseUrl || "" : ""),
+        [config, upscaleModel],
+    );
     const preferredUpscaler = useMemo(() => {
         const fromPreferred = findPreferredModelOption(config.channels, "video", ["video-upscale", "zhenzhen-upscaler"]);
         if (fromPreferred) return fromPreferred;
@@ -92,6 +97,13 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
     useEffect(() => {
         if (lockedResolution) setResolution(lockedResolution);
     }, [lockedResolution]);
+
+    // 换了渠道 / 模型导致档位候选变了：当前档不在候选里就收回 1080p（绝不把上游不认的档提交上去）。
+    useEffect(() => {
+        if (lockedResolution) return;
+        if (upscaleResolutionOptions.some((item) => item.value === resolution)) return;
+        setResolution("1080p");
+    }, [lockedResolution, resolution, upscaleResolutionOptions]);
 
     useEffect(() => {
         if (!open || tab !== "frame") return;
@@ -419,7 +431,7 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
                                                 <Segmented
                                                     block
                                                     value={resolution}
-                                                    options={VIDEO_UPSCALE_RESOLUTIONS.map((item) => ({ label: item.label, value: item.value }))}
+                                                    options={upscaleResolutionOptions.map((item) => ({ label: item.label, value: item.value }))}
                                                     onChange={(value) => setResolution(value as VideoUpscaleResolution)}
                                                     disabled={busy || Boolean(lockedResolution)}
                                                 />

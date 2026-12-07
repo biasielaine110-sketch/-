@@ -94,6 +94,7 @@ import {
     isHuimiaovipVideoHost,
 } from "@/services/api/huimiaovip-media";
 import { hfsyVideoSpec, isHfsyapiHost, isHfsyUpscaleModel, isHfsyVideoCreateModel, snapHfsyDuration, snapHfsyRatio } from "@/services/api/hfsyapi-media";
+import { isVideoUpscalerModel } from "@/lib/canvas/canvas-video-tools";
 import { isApimartMuseVideoModel } from "@/services/api/video";
 import {
     COMFY_H3_STABLE_SEED,
@@ -747,6 +748,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
      */
     const apipathResolution = apipathCatalog ? apipathCatalogResolutionValue(model, config.vquality || "") : "";
     const qualityChoices = useMemo(() => resolutionChoicesForFlags(flags, model), [flags, model]);
+    /**
+     * 超分模型（hfsy `video-upscale` / 火山超分 / zhenzhen-upscaler）被当普通视频模型选中时：
+     * 这里的「清晰度」对它没有意义 —— 它的档位（含 4K）在「视频工具 → 超分」页签里。
+     * 面板改成只显示用法提示，不再露 720/480 这种注定被上游拒的档。
+     */
+    const upscalerModel = isVideoUpscalerModel(model);
     const fisherModeChoices: Array<{ value: FisherPipelineMode; labelKey: string }> = [
         { value: "video", labelKey: "video" },
         { value: "character", labelKey: "character" },
@@ -1073,6 +1080,11 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             {t("settingsPanels.video.jusuanhubQualityHint")}
                         </div>
                     ) : null}
+                    {upscalerModel ? (
+                        <div className="rounded-xl border px-3 py-2 text-[11px] leading-5 opacity-70" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+                            {t("settingsPanels.video.upscalerQualityHint")}
+                        </div>
+                    ) : (
                     <div className={`grid gap-2.5 ${qualityChoices.length >= 3 ? "grid-cols-4" : "grid-cols-3"}`}>
                         {qualityChoices.map((item) => (
                             <OptionPill key={item.value} selected={resolution === item.value} theme={theme} onClick={() => onConfigChange("vquality", item.value)}>
@@ -1082,6 +1094,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         {/* 通联 / 映流 / aicost Seedance2.5：分辨率是白名单枚举，不提供自由输入，避免写出上游不认的档。 */}
                         {catalogStylePanel ? null : <ResolutionInput value={resolution} theme={theme} onChange={(value) => onConfigChange("vquality", value)} />}
                     </div>
+                    )}
                 </SettingGroup>
                 ) : null}
                 {/* 通联蓝精灵不发 ratio → aspectChoices 空，整组隐藏。 */}

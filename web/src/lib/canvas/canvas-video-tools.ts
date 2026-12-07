@@ -14,6 +14,7 @@ import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-
 import { awaitLoopbackReachability, canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { getMediaBlob } from "@/services/file-storage";
+import { isHfsyUpscaleModel, isHfsyapiHost } from "@/services/api/hfsyapi-media";
 
 export const VIDEO_UPSCALE_RESOLUTIONS = [
     { value: "720p", label: "720p" },
@@ -23,6 +24,20 @@ export const VIDEO_UPSCALE_RESOLUTIONS = [
 ] as const;
 
 export type VideoUpscaleResolution = (typeof VIDEO_UPSCALE_RESOLUTIONS)[number]["value"];
+
+/**
+ * 某个超分模型**实际**能选的档位。
+ *
+ * 🔴 hfsyapi 的 `video-upscale` 只认 720p / 1080p / 4k（2026-12-07 真 Key：传 `2k` 直接回
+ *   「视频超分分辨率仅支持 720p、1080p、4k」，`success:false`）——所以面板不能再给它 2K 档，
+ *   否则用户点下去必然失败，还以为是源视频的问题。
+ *
+ * 其它渠道（火山 MediaKit / zhenzhen-upscaler 等）保留 2K，等真机实测有反例再收。
+ */
+export function upscaleResolutionOptionsFor(model: string, baseUrl = ""): Array<{ value: VideoUpscaleResolution; label: string }> {
+    const list = isHfsyUpscaleModel(model) && isHfsyapiHost(baseUrl) ? VIDEO_UPSCALE_RESOLUTIONS.filter((item) => item.value !== "2k") : VIDEO_UPSCALE_RESOLUTIONS;
+    return list.map((item) => ({ value: item.value as VideoUpscaleResolution, label: item.label }));
+}
 
 /**
  * 缩放档位：**按原尺寸的百分比**降（不提供放大，放大走「超分」页签）。
