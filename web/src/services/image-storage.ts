@@ -626,22 +626,47 @@ export async function removeIndexedDbImages(keys: Iterable<string>) {
  * 本地文件夹仍只后台镜像，绝不 requestPermission。
  */
 async function persistImageBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    // 新库必写；旧 image_files 再写一份纯 Blob（恢复「以前那套」双保险）。
-    await putDurableMediaBlob(storageKey, blob);
+    /**
+     * 与 `file-storage.persistMediaBlob` 同一口径（见那里的长注释）：主库、OPFS、本地文件夹各自兜底，
+     * 主库抛 QuotaExceededError 时不能把 OPFS / 文件夹这两条镜像路一起掐死。三处全灭才抛错。
+     */
+    let durableOk = false;
+    let durableError: unknown = null;
+    try {
+        // 新库必写；旧 image_files 再写一份纯 Blob（恢复「以前那套」双保险）。
+        await putDurableMediaBlob(storageKey, blob);
+        durableOk = true;
+    } catch (error) {
+        durableError = error;
+        console.warn("[image-storage] 主库（IndexedDB）写入失败，改走 OPFS / 本地文件夹兜底", error, storageKey);
+    }
     try {
         await store.setItem(storageKey, blob);
     } catch (error) {
         console.warn("[image-storage] legacy image_files mirror failed", error);
     }
     const opfsOk = await writeOpfsBlob(storageKey, blob);
-    if (!opfsOk) console.warn("[image-storage] OPFS mirror failed; durable IDB kept", storageKey);
-    void (async () => {
-        try {
-            if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
-        } catch {
-            // 后台镜像失败不影响刷新。
+    if (!opfsOk) console.warn("[image-storage] OPFS mirror failed", storageKey, durableOk ? "durable IDB kept" : "durable IDB also failed");
+    if (durableOk || opfsOk) {
+        void (async () => {
+            try {
+                if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
+            } catch {
+                // 后台镜像失败不影响刷新。
+            }
+        })();
+        return;
+    }
+    try {
+        if (await isLocalMediaLibraryReady()) {
+            await writeLocalMediaBlob(storageKey, blob);
+            console.warn("[image-storage] 主库与 OPFS 都写失败，已改存本地媒体文件夹", storageKey);
+            return;
         }
-    })();
+    } catch (error) {
+        console.warn("[image-storage] 本地媒体文件夹兜底也失败", error, storageKey);
+    }
+    throw durableError instanceof Error ? durableError : new Error("图片写入本地库失败（IndexedDB / OPFS / 本地文件夹均不可用）");
 }
 
 /** 上一会话残留 / 已 revoke 的 blob 不能当回落；本页登记过的活 blob 可以。 */

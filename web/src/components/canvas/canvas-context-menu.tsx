@@ -173,8 +173,14 @@ export function CanvasNodeContextMenu({
     const showChanganFormat = menu.type === "node" && Boolean(node) && changanFormatCount > 0 && Boolean(onChanganFormatSelected);
     // 「转为方案04格式」：图片 / 视频 / 文本，选区有正文即可（>=1）。
     const showScheme04Format = menu.type === "node" && Boolean(node) && scheme04FormatCount > 0 && Boolean(onScheme04FormatSelected);
-    // 「AB镜格式转换」：只认视频节点（含 Mochiani），纯函数直出、不用模型，所以 >=1 就出现。
-    const showAbShotFormat = menu.type === "node" && Boolean(node) && abShotFormatCount > 0 && Boolean(onAbShotFormatSelected);
+    // 「AB镜格式转换」：只认视频节点（含 Mochiani），纯函数直出、不用模型。
+    // 🔴 2026-12-07 用户第二次反馈「右键视频节点，转 AB 镜的按钮怎么没有加上」：
+    // 以前用 `abShotFormatCount > 0` 当**显示**条件，只要这条视频的提示词是空的、或者已经转过了，
+    // 菜单项就整块消失 —— 用户根本找不到这个功能。现在改成：
+    // **只要是视频/Mochiani 节点就永远显示**，不可用时置灰 + 说明原因（`abShotFormatHint`）。
+    const isAbShotNode = menu.type === "node" && Boolean(node) && (node!.type === CanvasNodeType.Video || node!.type === CanvasNodeType.Mochiani);
+    const showAbShotFormat = isAbShotNode && Boolean(onAbShotFormatSelected);
+    const abShotFormatEnabled = abShotFormatCount > 0;
     // 批量改图片参数作用在选区里的**图片节点**上：>=2 才叫批量（1 个直接用节点自己的设置面板）。
     // 与视频批量同一条门槛：只认目标类型、跳过生成中的节点，数字由调用方算好传进来。
     const showImageBatch = menu.type === "node" && Boolean(node) && imageBatchCount > 1 && Boolean(onImageBatchSettings);
@@ -484,11 +490,14 @@ export function CanvasNodeContextMenu({
                         />
                     ) : null}
                     {/* AB镜格式转换（用户 2026-12-07）：与脚本生成器勾选「AB镜格式」同一套六段式，
-                        纯函数直出、不调模型；资产锁定只写「谁＋锁什么」，不再二次描述长相穿搭。 */}
+                        纯函数直出、不调模型；资产锁定只写「谁＋锁什么」，不再二次描述长相穿搭。
+                        🔴 永远显示（视频节点），不可用时置灰并给出原因，别再整块消失。 */}
                     {showAbShotFormat ? (
                         <MenuButton
                             icon={<Film className="size-4" />}
-                            label={t("canvas.contextMenu.abShotFormat", { count: abShotFormatCount })}
+                            label={abShotFormatCount > 1 ? t("canvas.contextMenu.abShotFormat", { count: abShotFormatCount }) : t("canvas.contextMenu.abShotFormatNoCount")}
+                            title={abShotFormatEnabled ? t("canvas.contextMenu.abShotFormatHint") : t("canvas.contextMenu.abShotFormatDisabled")}
+                            disabled={!abShotFormatEnabled}
                             onClick={() => {
                                 onBeforeAction?.();
                                 onAbShotFormatSelected?.();
@@ -591,15 +600,35 @@ export function CanvasNodeContextMenu({
     return menuNode;
 }
 
-function MenuButton({ icon, label, onClick, danger = false, active = false }: { icon: ReactNode; label: string; onClick?: () => void; danger?: boolean; active?: boolean }) {
+function MenuButton({
+    icon,
+    label,
+    onClick,
+    danger = false,
+    active = false,
+    disabled = false,
+    title,
+}: {
+    icon: ReactNode;
+    label: string;
+    onClick?: () => void;
+    danger?: boolean;
+    active?: boolean;
+    /** 置灰但仍显示：用于「这条视频暂时没法转 AB 镜」这类**选项必须看得见**的入口。 */
+    disabled?: boolean;
+    title?: string;
+}) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     return (
         <button
             type="button"
-            className={`flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-xs transition-colors hover:opacity-80 [&_svg]:size-4 ${active ? "opacity-100" : ""}`}
+            disabled={disabled}
+            title={title}
+            aria-disabled={disabled}
+            className={`flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-xs transition-colors [&_svg]:size-4 ${disabled ? "cursor-not-allowed opacity-40 hover:opacity-40" : "hover:opacity-80"} ${active ? "opacity-100" : ""}`}
             style={{ color: danger ? "#f87171" : theme.node.text, background: active ? `${theme.node.fill}` : undefined }}
-            onClick={onClick}
+            onClick={disabled ? undefined : onClick}
         >
             {icon}
             <span>{label}</span>

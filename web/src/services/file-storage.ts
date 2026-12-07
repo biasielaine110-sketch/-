@@ -392,21 +392,55 @@ export async function removeIndexedDbMedia(keys: Iterable<string>) {
  * 绝不在这里 requestPermission——出图/落盘时手势已过，会把「生成中」拖死。
  */
 async function persistMediaBlob(storageKey: string, blob: Blob, _options?: { deferLocalMirror?: boolean }) {
-    await putDurableMediaBlob(storageKey, blob);
+    /**
+     * 🔴 **三个存储必须各自兜底，不能一处失败就整条链路中断**（2026-12-07 用户又报「丢我生成的视频」）。
+     *
+     * 以前第一句就是 `await putDurableMediaBlob(...)`（IndexedDB 主库），**没有 try**：只要它抛
+     * `QuotaExceededError`（视频几十 MB，配额满了最先炸的一定是主库），后面 OPFS 镜像、本地文件夹镜像
+     * 一句都不会执行，异常一路抛到 `storeGeneratedVideo` → 退回「只留一条远程 URL、storageKey 为空」。
+     * 结果就是用户看到的那条链：刷新后黑屏 →「正在读取本地文件」→ 媒体体检「本地找回 0 个」。
+     * 而 OPFS 和本地文件夹**有各自独立的配额**，主库满了它们往往还写得进去。
+     *
+     * 现在：谁写成功算谁；三处全灭才抛错，交给上层发「没落库，请立即下载」的告警。
+     */
+    let durableOk = false;
+    let durableError: unknown = null;
+    try {
+        await putDurableMediaBlob(storageKey, blob);
+        durableOk = true;
+    } catch (error) {
+        durableError = error;
+        console.warn("[file-storage] 主库（IndexedDB）写入失败，改走 OPFS / 本地文件夹兜底", error, storageKey);
+    }
     try {
         await store.setItem(storageKey, blob);
     } catch (error) {
         console.warn("[file-storage] legacy media_files mirror failed", error);
     }
     const opfsOk = await writeOpfsBlob(storageKey, blob);
-    if (!opfsOk) console.warn("[file-storage] OPFS mirror failed; durable IDB kept", storageKey);
-    void (async () => {
-        try {
-            if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
-        } catch {
-            // Best-effort mirror only.
+    if (!opfsOk) console.warn("[file-storage] OPFS mirror failed", storageKey, durableOk ? "durable IDB kept" : "durable IDB also failed");
+    // 主库或 OPFS 至少落下一个：本地文件夹只是额外镜像，后台写、不拖慢出图。
+    if (durableOk || opfsOk) {
+        void (async () => {
+            try {
+                if (await isLocalMediaLibraryReady()) await writeLocalMediaBlob(storageKey, blob);
+            } catch {
+                // Best-effort mirror only.
+            }
+        })();
+        return;
+    }
+    // 主库 + OPFS 全灭：只剩本地文件夹一条路，这时必须等结果，写成功也算「已落库」。
+    try {
+        if (await isLocalMediaLibraryReady()) {
+            await writeLocalMediaBlob(storageKey, blob);
+            console.warn("[file-storage] 主库与 OPFS 都写失败，已改存本地媒体文件夹", storageKey);
+            return;
         }
-    })();
+    } catch (error) {
+        console.warn("[file-storage] 本地媒体文件夹兜底也失败", error, storageKey);
+    }
+    throw durableError instanceof Error ? durableError : new Error("媒体写入本地库失败（IndexedDB / OPFS / 本地文件夹均不可用）");
 }
 
 function readVideoMeta(url: string) {

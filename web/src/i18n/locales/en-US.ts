@@ -2066,11 +2066,19 @@ export default {
             scheme04FormatModelEmpty: "Unspecified (use preferred default text model)",
             scheme04FormatSource: "Prompt: built-in Scheme 04 multi-shot template (@图片N asset-lock lines are not converted)",
             scheme04FormatEmptyBody: "This prompt only contains asset-lock content — there is no body text to convert",
-            abShotFormat: "Convert to AB-shot format",
+            abShotFormat: "Convert to AB-shot format ({{count}})",
+            abShotFormatNoCount: "Convert to AB-shot format",
+            abShotFormatHint: "Convert this video node's prompt to the AB-shot six-section format (asset locks only say who + what to lock)",
+            abShotFormatDisabled: "This video has no prompt, or already uses the AB-shot format",
         },
         abShotFormat: {
             empty: "No video node to convert (prompt is empty, or it already uses the AB-shot format)",
             done: "Converted {{count}} video node prompt(s) to the AB-shot six-section format (asset locks only state what is locked, no repeated look/costume descriptions)",
+        },
+        storage: {
+            pressure: "Browser storage is at {{used}} / {{quota}} ({{percent}}%). It is nearly full: if the browser clears storage, local images and videos are lost. Export a config backup and delete old projects you no longer need.",
+            notPersisted: "{{count}} finished video(s) could not be saved into the local library and only keep a remote link: after a refresh, or once the link expires, they turn black and recovery will always find 0. Right-click and Download them to disk now.",
+            notPersistedLocal: "{{count}} finished video(s) come from the local gateway and could not be saved into the local library: restarting the gateway kills that link. Right-click and Download them to disk now.",
         },
         h3Optimize: {
             title: "h3 prompt optimize",

@@ -11,6 +11,7 @@ import "@/i18n";
 import { installLoopbackNetworkPatches } from "@/lib/install-loopback-network-patches";
 import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
+import { ensurePersistentStorage } from "@/services/storage-persistence";
 
 // Chrome LNA：给所有打向 127.0.0.1 的 fetch/axios 自动带上 targetAddressSpace。
 // 必须在任何业务请求之前安装，否则授权成功后生图仍会静默挂起。
@@ -20,6 +21,11 @@ installLoopbackNetworkPatches();
 // `prompt` 状态下会主动打一条 loopback 请求，把「允许访问本地网络」的气泡顶出来 ——
 // 否则请求会静默挂起，画布上就是「一直读秒」（见 lib/local-network-access.ts）。
 void primeLocalNetworkAccess();
+
+// 媒体字节（图片/视频/音频）存在 IndexedDB / OPFS：默认是 best-effort，磁盘紧张时浏览器会
+// **整站清掉**（用户看到的就是「一批视频变黑、图片全坏、找回 0 个」）。启动即申请持久化，
+// 并打一条 usage/quota 日志，下次再丢能直接判断是配额被清还是写盘失败。
+void ensurePersistentStorage();
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 

@@ -2073,11 +2073,19 @@ export default {
             scheme04FormatModelEmpty: "未指定（用偏好默认文本模型）",
             scheme04FormatSource: "提示词：内置方案04 多镜连拍模板（@图片N 资产锁定行不参与转换）",
             scheme04FormatEmptyBody: "当前提示词只有资产锁定内容，没有可转换的正文",
-            abShotFormat: "AB镜格式转换",
+            abShotFormat: "AB镜格式转换（{{count}}）",
+            abShotFormatNoCount: "AB镜格式转换",
+            abShotFormatHint: "把这个视频节点的提示词转成 AB 镜六段式（资产锁定只写谁＋锁什么）",
+            abShotFormatDisabled: "这条视频没有提示词，或已经是 AB 镜格式",
         },
         abShotFormat: {
             empty: "没有可转换的视频节点（提示词为空，或已经是 AB 镜格式）",
             done: "已把 {{count}} 个视频节点的提示词转成 AB 镜六段式（资产锁定只写锁定内容，不再描述长相穿搭）",
+        },
+        storage: {
+            pressure: "浏览器存储已用 {{used}} / {{quota}}（{{percent}}%），快满了：存储被浏览器清理会导致本地图片 / 视频丢失。请尽快用「导出配置」备份，并把用不到的旧画布删掉。",
+            notPersisted: "有 {{count}} 条成片没能存进本地库，只保留了远程链接：刷新页面或链接过期后会变成黑屏，找回必然是 0 个。请立刻右键「下载」把它存到本地。",
+            notPersistedLocal: "有 {{count}} 条成片来自本机网关、没能存进本地库：网关一重启这条地址就失效。请立刻右键「下载」把它存到本地。",
         },
         h3Optimize: {
             title: "h3 提示词优化",

@@ -37,6 +37,8 @@ import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/serv
 import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, setMediaBlob, uploadMediaFile } from "@/services/file-storage";
 import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
+import { warnStoragePressure, formatStorageBytes } from "@/services/storage-persistence";
+import { onMediaNotPersisted } from "@/lib/canvas/media-persist-notice";
 import { nanoid } from "nanoid";
 import { captureVideoFramesDataUrls, CHAT_VIDEO_UNDERSTANDING_FRAME_RATIOS, getDataUrlByteSize, isApiSafeChatImageUrl, readImageMeta } from "@/lib/image-utils";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
@@ -1212,6 +1214,8 @@ function AtelierCanvasPage() {
             // 这里强制重读本地字节重建一次 URL，把还能找回的全部找回来；剩下的才是真没了。
             void (async () => {
                 if (thumbAbort.signal.aborted) return;
+                // 配额快满时提醒一次（不会自动清理任何字节）：浏览器清存储会直接吃掉这些本地片。
+                const storageHealth = await warnStoragePressure();
                 const recovery = await recoverMissingMedia(nodesRef.current).catch(() => null);
                 if (!recovery || thumbAbort.signal.aborted) return;
                 if (recovery.recovered > 0) {
@@ -1223,7 +1227,11 @@ function AtelierCanvasPage() {
                 }
                 if (recovery.missingIds.length) {
                     // 只报数、不动手：绝不因为「找不到」就自动重新生成。
-                    console.warn(`[canvas] 媒体体检：本地找回 ${recovery.recovered} 个，仍有 ${recovery.missingIds.length} 个本地无字节（未发起任何生成）`, recovery.missingIds.slice(0, 20));
+                    // 日志里带上存储健康度：下次再「丢了」，一眼能分清是**配额被浏览器清掉**还是**写盘失败**。
+                    const storageText = storageHealth && storageHealth.quota
+                        ? `存储 ${storageHealth.persisted ? "已持久化" : "未持久化"}，已用 ${formatStorageBytes(storageHealth.usage)} / ${formatStorageBytes(storageHealth.quota)}（${Math.round(storageHealth.ratio * 100)}%）`
+                        : "存储用量未知";
+                    console.warn(`[canvas] 媒体体检：本地找回 ${recovery.recovered} 个，仍有 ${recovery.missingIds.length} 个本地无字节（未发起任何生成；${storageText}）`, recovery.missingIds.slice(0, 20));
                 }
             })();
 
@@ -1500,6 +1508,45 @@ function AtelierCanvasPage() {
     }, []);
 
     useEffect(() => subscribeLocalMediaLibraryAccess(() => void rehydrateLocalMedia()), [rehydrateLocalMedia]);
+
+    /**
+     * 「成片只留远程 URL、没落进本地库」必须当场让用户知道（2026-12-07「怎么又丢我生成的视频了」）。
+     *
+     * `storeGeneratedVideo` 在落库失败时会退回「只留 URL、storageKey 为空」—— 钱已经花了，不能把
+     * 成片整个丢掉，但用户毫不知情的话，下次刷新就是黑屏 +「正在读取本地文件」，而库里**从来没有过
+     * 副本**，所以「媒体体检」永远是「本地找回 0 个」。这里订阅一次并节流：批量生成几十条时只弹
+     * 一条汇总，直接告诉用户现在就下载。
+     */
+    const notPersistedRef = useRef<{ local: number; remote: number; timer: number }>({ local: 0, remote: 0, timer: 0 });
+    useEffect(() => {
+        const off = onMediaNotPersisted((detail) => {
+            const bucket = notPersistedRef.current;
+            if (detail.reason === "local-gateway") bucket.local += 1;
+            else bucket.remote += 1;
+            console.warn("[canvas] 成片没有落进本地库（只保留远程地址）", detail);
+            if (bucket.timer) return;
+            bucket.timer = window.setTimeout(() => {
+                const { local } = bucket;
+                const total = local + bucket.remote;
+                bucket.local = 0;
+                bucket.remote = 0;
+                bucket.timer = 0;
+                if (!total) return;
+                // 全部都是本机网关地址时说得更具体：那个地址网关一重启就是死链。
+                message.warning(t(local === total ? "canvas.storage.notPersistedLocal" : "canvas.storage.notPersisted", { count: total }), 10);
+            }, 900);
+        });
+        return () => {
+            off();
+            const bucket = notPersistedRef.current;
+            if (bucket.timer) {
+                window.clearTimeout(bucket.timer);
+                bucket.timer = 0;
+            }
+            bucket.local = 0;
+            bucket.remote = 0;
+        };
+    }, [message, t]);
 
     useEffect(() => {
         const el = containerRef.current;

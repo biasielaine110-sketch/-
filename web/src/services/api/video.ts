@@ -42,6 +42,7 @@ import {
 } from "@/lib/runninghub-workflow";
 import { isMioraQueueBaseUrl, mediaUrlToBlob, runMioraGeneration } from "@/lib/miora-queue";
 import { assertBrowserPlayableVideo, isRetryableVideoProblem, readVideoContainer } from "@/lib/media-container";
+import { notifyMediaNotPersisted } from "@/lib/canvas/media-persist-notice";
 import { cropVideoBottomBand, normalizeSubtitleCropMode } from "@/lib/video-subtitle-crop";
 import { runModelPlugin } from "./model-plugin";
 import { buildJusuanhubVideoRequestBody, describeJusuanhubUpstreamError, inspectJusuanhubMp4, isJusuanhubMediaBaseUrl, looksLikeTextPayload, orderJusuanhubApiKeys, readJusuanhubJobId, readJusuanhubJobState, resolveJusuanhubRetryDelayMs } from "./jusuanhub-media";
@@ -1502,6 +1503,8 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
                 const reason = error instanceof Error ? error.message : String(error);
                 const host = (result.url.match(/^https?:\/\/([^/?#]+)/i) || [])[1] || "127.0.0.1";
                 console.warn(`[video] 成片只存在本机网关（${host}），未能落库：${reason}`);
+                // 没有本地副本 = 网关一停/一刷新就黑屏，且「找回」永远 0 个。必须让用户当场下载。
+                notifyMediaNotPersisted({ reason: "local-gateway", url: result.url, cause: reason });
                 return { url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4" };
             }
             /**
@@ -1513,6 +1516,7 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
             if (/^https?:\/\//i.test(result.url)) {
                 const reason = error instanceof Error ? error.message : String(error);
                 console.warn(`[video] 成片未能落入本地库（下载可能失败），仅保留远程 URL：${reason}`, result.url);
+                notifyMediaNotPersisted({ reason: "remote-url", url: result.url, cause: reason });
                 return { url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4" };
             }
             throw error instanceof Error ? error : new Error(String(error));
