@@ -266,7 +266,6 @@ function ModelChannelPickerPortal({
             const pending = pendingRef.current;
             pendingRef.current = null;
             if (pending && dragMovedRef.current && overKey && overKey !== pending.key) onReorder(pending.key, overKey);
-            pendingRef.current = null;
             setDragKey(null);
             setOverKey(null);
         };
@@ -320,7 +319,12 @@ function ModelChannelPickerPortal({
             style={style}
             data-canvas-no-zoom
             data-canvas-shortcuts-ignore
-            onPointerDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => {
+                event.stopPropagation();
+                // 每次按下都算「新一轮」：上一次拖拽若落在空白处结束，标记不会自动清，
+                // 不清的话下一次正常点击会被误吞（表现为「点一下没反应」）。
+                dragMovedRef.current = false;
+            }}
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
