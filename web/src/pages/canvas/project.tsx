@@ -175,7 +175,7 @@ import { Minimap } from "@/components/canvas/canvas-mini-map";
 import { CanvasNode, getCanvasMediaToggle } from "@/components/canvas/canvas-node";
 import { CanvasDraftSaveDialog } from "@/components/canvas/canvas-draft-save-dialog";
 import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialog";
-import { CanvasTextClipboardMenu, blurActiveCanvasTextInput, isCanvasTextInteractionTarget, isCanvasTextPasteTarget } from "@/components/canvas/canvas-text-clipboard-menu";
+import { CanvasTextClipboardMenu, blurActiveCanvasTextInput, copyTextToClipboard, isCanvasTextInteractionTarget, isCanvasTextPasteTarget } from "@/components/canvas/canvas-text-clipboard-menu";
 import { isImeComposing, keyLower } from "@/lib/keyboard-event";
 import {
     getCanvasDraftDirectory,
@@ -3720,6 +3720,22 @@ function AtelierCanvasPage() {
             event.stopPropagation();
             // 中键 / 右键不拖节点：中键留给面板内滚动画布或内容滚动，右键留给菜单。
             if (event.button !== 0) return;
+            /**
+             * 已经有文字选区时让位给「扩选」（2026-12-07）：
+             * 在可选中文字的区块里（文本节点 / 脚本单元格）双击选了词、再 Shift+拖想扩选，
+             * 若这里还启动节点拖拽，节点一移动选区就没了 —— 用户看到的是「选不住、复制不上」。
+             * 全新的一次按下（没有选区）仍然按原样拖节点，手感不变。
+             */
+            const activeSelection = window.getSelection();
+            if (activeSelection && !activeSelection.isCollapsed && activeSelection.toString().trim()) {
+                const anchor = activeSelection.anchorNode;
+                const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement || null;
+                const inSelectableText = anchorElement?.closest("[data-canvas-selectable-text]") || (event.target instanceof Element ? event.target.closest("[data-canvas-selectable-text]") : null);
+                if (inSelectableText) {
+                    pendingSelectionRef.current = null;
+                    return;
+                }
+            }
             // 弹窗 / 浮层内的按下不能开始拖节点：portal 事件沿组件树冒泡，弹窗挂在节点子树里时会误触。
             if (isOverlayEventTarget(event.target)) return;
             // Audio-merge "pick" mode: a click on an audio node only toggles it in the merge list and
@@ -4489,14 +4505,29 @@ function AtelierCanvasPage() {
 
             if (isModifierShortcut && (key === "c" || key === "v" || key === "x" || key === "a") && isCanvasTextInteractionTarget(event.target)) return;
             /**
-             * 画布内选中的文字优先走系统复制：节点根上曾有 select-none，部分浏览器选区可见但
-             * Ctrl+C 仍被节点复制抢走。这里主动 writeText，并**不** preventDefault。
+             * 画布内选中的文字优先走我们自己的复制（2026-12-07 修「很多复制不上」）。
+             *
+             * 🔴 以前这里是「writeText 之后直接 return，不 preventDefault」，结果浏览器原生 copy
+             * 紧接着还会再跑一遍，它是从**当前焦点元素**取选区 —— 而焦点经常还停在某个输入框 /
+             * 搜索框里（用户点过输入框又回画布拖选）。那个输入框的选区是空的，于是刚写进剪贴板
+             * 的文字被原生 copy 覆盖成空 → 表现就是「明明选中了，粘贴出来什么都没有」。
+             *
+             * 现在：只要选区不在可编辑控件里，就由我们接管并 **preventDefault**，
+             * 用同步的 execCommand 通道写剪贴板（`copy-to-clipboard`），
+             * 不再依赖异步的 `navigator.clipboard`（它会在失焦 / 无权限时静默失败）。
              */
             if (isModifierShortcut && !event.altKey && key === "c") {
-                const selectedText = window.getSelection()?.toString() || "";
+                const selection = window.getSelection();
+                const selectedText = selection?.toString() || "";
                 if (selectedText.trim()) {
-                    void navigator.clipboard?.writeText(selectedText).catch(() => undefined);
-                    return;
+                    const anchor = selection?.anchorNode;
+                    const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement || null;
+                    // 选区本身在输入框 / textarea / contenteditable 里：交回原生，别抢（否则复制不全）。
+                    if (!isCanvasTextPasteTarget(anchorElement)) {
+                        event.preventDefault();
+                        copyTextToClipboard(selectedText);
+                        return;
+                    }
                 }
             }
 

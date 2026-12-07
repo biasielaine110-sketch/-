@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { ClipboardPaste, Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { App } from "antd";
-import copy from "copy-to-clipboard";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -22,6 +21,75 @@ const FOCUS_SAFE_SELECTOR = ".ant-select,.ant-select-dropdown,.ant-picker,.ant-p
 export function isCanvasTextInteractionTarget(target: EventTarget | null) {
     if (!(target instanceof Element)) return false;
     return Boolean(target.closest(`${SELECTABLE_SELECTOR},${EDITABLE_SELECTOR},[data-canvas-shortcuts-ignore]`));
+}
+
+/**
+ * 同步写剪贴板。
+ *
+ * 🔴 优先 `copy-to-clipboard`（内部走 `execCommand('copy')`）：它是**同步**的、不要求文档有焦点、
+ * 也不要求安全上下文授权，所以在「焦点停在别的输入框」这类情况下依然能写成功。
+ * `navigator.clipboard.writeText` 是异步 + 需要焦点/权限，只作为兜底。
+ */
+export function copyTextToClipboard(text: string): boolean {
+    if (!text) return false;
+
+    // 1) 先走同步 execCommand：它就在这次按键/点击的手势里执行，成功率最高；
+    //    写完由 `writeWithExecCommand` 把用户的文字选区原样还回去，所以高亮不会消失。
+    if (writeWithExecCommand(text)) return true;
+
+    // 2) 同步通道被拒（个别环境禁 execCommand）才用异步剪贴板兜底。
+    try {
+        void navigator.clipboard?.writeText(text).catch(() => undefined);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 用 execCommand 通道同步写剪贴板，并把用户的文字选区原样还回去（否则高亮会消失）。 */
+function writeWithExecCommand(text: string): boolean {
+    const selection = window.getSelection();
+    const ranges: Range[] = [];
+    if (selection) {
+        for (let index = 0; index < selection.rangeCount; index += 1) {
+            ranges.push(selection.getRangeAt(index).cloneRange());
+        }
+    }
+
+    // 🔴 自己建隐藏 textarea + execCommand，不再用 `copy-to-clipboard`：
+    // v4 的 `copy()` 返回 Promise（内部先 await navigator.clipboard），在 keydown 里已经丢了
+    // 用户手势，异步那一步必然被拒；只有同步执行的 execCommand 才能吃到这次按键的授权。
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.setAttribute("aria-hidden", "true");
+    textarea.style.position = "fixed";
+    textarea.style.top = "-1000px";
+    textarea.style.left = "-1000px";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+
+    let written = false;
+    try {
+        textarea.focus({ preventScroll: true });
+        textarea.select();
+        textarea.setSelectionRange(0, text.length);
+        written = document.execCommand("copy");
+    } catch {
+        written = false;
+    } finally {
+        textarea.remove();
+    }
+
+    if (selection && ranges.length) {
+        try {
+            selection.removeAllRanges();
+            ranges.forEach((range) => selection.addRange(range));
+        } catch {
+            // 选区节点已被卸载，忽略
+        }
+    }
+    return written;
 }
 
 /**
@@ -114,8 +182,8 @@ export function CanvasTextClipboardMenu() {
 
     const handleCopy = useCallback(() => {
         if (!menu?.selectedText) return;
-        copy(menu.selectedText);
-        message.success(t("common.copied"));
+        if (!copyTextToClipboard(menu.selectedText)) message.warning(t("canvas.textClipboard.copyFailed"));
+        else message.success(t("common.copied"));
         setMenu(null);
     }, [menu, message, t]);
 

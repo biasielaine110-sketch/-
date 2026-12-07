@@ -3317,6 +3317,21 @@ export function CanvasScriptNodeContent({
                     event.stopPropagation();
                     event.preventDefault();
                 }}
+                /**
+                 * 🔴 表格单元格里的文字按下时**不要启动节点拖拽**（2026-12-07「很多复制不上」）：
+                 * 节点拖拽挂在 `onMouseDown`（冒泡），一按下就把节点标记成「待拖动」，
+                 * 鼠标一移动节点就跟着走、浏览器选区当场作废 —— 表现就是「在脚本表里选字选不住」。
+                 *
+                 * 节点选中走的是 `onMouseDownCapture`（在节点根上），这里 stopPropagation 不影响选中；
+                 * 拖节点仍有抓手：上方工具条 / 表头 / 面板留白都还在冒泡链上。
+                 * 与对话节点 `stopIfInteractive` 同一套做法。
+                 */
+                onMouseDownCapture={(event) => {
+                    const target = event.target;
+                    if (!(target instanceof Element)) return;
+                    if (!target.closest("[data-canvas-selectable-text]")) return;
+                    event.stopPropagation();
+                }}
                 onPointerMove={(event) => {
                     const pan = spacePanStateRef.current;
                     if (!pan || pan.pointerId !== event.pointerId) return;

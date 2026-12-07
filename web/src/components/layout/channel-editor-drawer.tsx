@@ -1,5 +1,5 @@
-import { AutoComplete, Button, Drawer, Input, Segmented, Select, Space, Switch } from "antd";
-import { Cable, GripVertical, ListPlus, Trash2 } from "lucide-react";
+import { AutoComplete, Button, Drawer, Input, Select, Space, Switch } from "antd";
+import { Cable, Eye, EyeOff, FileCode, GripVertical, ListPlus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -15,6 +15,27 @@ import { ModelSelectModal } from "./model-select-modal";
 
 type ScriptTarget = { name: string; capability: ModelCapability; value: string };
 
+/**
+ * 渠道模型列表的列宽（2026-12-07 用户：「一个模型一行，价格那些横着排，一行行去调，现在太挤」）。
+ *
+ * 🔴 表头和每一行共用这同一份宽度定义：整行只有一个 `flex-1` 列（模型名），其余列全是固定宽度，
+ * 所以两者天然对齐。任何一列改宽度只改这里，绝不要在行里另写一套 —— 之前挤成一团就是因为
+ * 名字列里又套了三行控件（画布名 / 模型族 / 价格），右边控件组还会 wrap。
+ */
+const MODEL_COLUMNS = {
+    drag: "w-5 shrink-0",
+    canvasName: "w-[8.5rem] shrink-0",
+    family: "w-[8.5rem] shrink-0",
+    price: "w-[4rem] shrink-0",
+    unit: "w-[6.5rem] shrink-0",
+    currency: "w-[3.5rem] shrink-0",
+    capability: "w-[7.5rem] shrink-0",
+    apiFormat: "w-[7rem] shrink-0",
+    toggle: "w-[3.5rem] shrink-0",
+    actions: "w-[5.5rem] shrink-0",
+} as const;
+
+
 export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: boolean; channel: ModelChannel | null; onSave: (channel: ModelChannel) => void; onClose: () => void }) {
     const { t } = useTranslation();
     const [draft, setDraft] = useState<ModelChannel | null>(channel);
@@ -25,6 +46,8 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     // 用户打到 `0.` 时 `normalizeModelPrice` 判定 amount<=0 把整条价格删掉，输入框立刻被清空、光标跳走。
     // 所以原文单独留在本地 state，只把解析成功的值写回模型。
     const [priceText, setPriceText] = useState<Record<string, string>>({});
+    /** 是否展开低频项（协议 / 独立 API / 调用脚本）。默认收起，一行一个模型才放得下。 */
+    const [showDetail, setShowDetail] = useState(false);
     const [, bumpHealth] = useState(0);
     /** 其它渠道的模型表：只用来算「下拉里有哪些现成分类」，不参与本渠道的保存。 */
     const allChannels = useConfigStore((state) => state.config.channels);
@@ -239,143 +262,178 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 </label>
             </div>
 
-            <div className="mt-6 mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="mt-6 mb-3 flex flex-wrap items-start justify-between gap-2">
                 <div>
                     <div className="text-sm font-semibold">{t("config.channelEditor.models")}</div>
                     <div className="mt-0.5 text-xs text-stone-500">{t("config.channelEditor.modelDescription", { count: draft.models.length, enabled: enabledCount })}</div>
                     <div className="mt-0.5 text-xs text-stone-500">{t("config.channelEditor.reorderHint")}</div>
                 </div>
-                <Button type="primary" icon={<ListPlus className="size-4" />} onClick={() => setSelectOpen(true)}>
-                    {t("config.channelEditor.selectModels")}
-                </Button>
+                <Space>
+                    {/* 显示 / 隐藏低频项：默认收起「协议、独立 API、调用脚本」，一行一个模型不再挤。 */}
+                    <Button
+                        icon={showDetail ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                        onClick={() => setShowDetail((value) => !value)}
+                        title={t("config.channelEditor.detailHint")}
+                    >
+                        {t(showDetail ? "config.channelEditor.hideDetail" : "config.channelEditor.showDetail")}
+                    </Button>
+                    <Button type="primary" icon={<ListPlus className="size-4" />} onClick={() => setSelectOpen(true)}>
+                        {t("config.channelEditor.selectModels")}
+                    </Button>
+                </Space>
             </div>
 
-            <div className="space-y-2 rounded-lg border border-stone-200 p-2 dark:border-stone-800">
-                {draft.models.length ? (
-                    draft.models.map((model) => {
-                        const enabled = isChannelModelEnabled(model);
-                        const hasOwnApi = channelModelHasApiOverride(model);
-                        const dragging = modelDrag.draggingId === model.name;
-                        const isDropTarget = modelDrag.dragOverId === model.name && Boolean(modelDrag.draggingId);
-                        return (
-                        <div
-                            key={model.name}
-                            {...modelDrag.rowProps(model.name)}
-                            className={`flex flex-wrap items-center gap-3 rounded-md px-2 py-1.5 transition-colors hover:bg-stone-50 dark:hover:bg-stone-900/40 ${
-                                dragging ? "opacity-50" : ""
-                            } ${!enabled ? "opacity-50" : ""} ${isDropTarget ? "bg-sky-50 ring-1 ring-sky-400 dark:bg-sky-950/40 dark:ring-sky-500" : ""}`}
-                        >
-                            <span
-                                className="inline-flex shrink-0 cursor-grab touch-none text-stone-400 active:cursor-grabbing"
-                                title={t("config.channelEditor.dragHandle")}
-                                aria-label={t("config.channelEditor.dragHandle")}
-                                {...modelDrag.handleProps(model.name)}
-                            >
-                                <GripVertical className="size-4" />
-                            </span>
-                            {/* 名字列给下限：右侧控件组是 shrink-0，名字列一旦无下限就会被压到只剩省略号。 */}
-                            <div className="min-w-[13rem] flex-1">
-                                <span className="inline-flex max-w-full items-center gap-2 text-sm" title={model.name}>
-                                    <ChannelModelHealth draft={draft} model={model} />
-                                    <span className={`truncate ${enabled ? "" : "line-through text-stone-400"}`}>{model.name}</span>
-                                </span>
-                                <Input
-                                    size="small"
-                                    className="mt-1 max-w-sm"
-                                    placeholder={model.name}
-                                    value={model.canvasName || ""}
-                                    title={t("config.channelEditor.canvasNameHint")}
-                                    aria-label={t("config.channelEditor.canvasName")}
-                                    prefix={<span className="text-[11px] text-stone-400">{t("config.channelEditor.canvasName")}</span>}
-                                    onChange={(event) => setCanvasName(model.name, event.target.value)}
-                                />
-                                {/* 模型族 + 价格：「先选模型、再选渠道」用的两个手填字段。
-                                    🔴 模型族是可下拉的（2026-12-07）：下拉里列出当前已有的分类，选一个即并入，
-                                    也可以直接敲新名字新建；留空就按模型名归并。价格只在选择器里展示，不参与计费。 */}
-                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                    <span className="inline-flex items-center gap-1">
-                                        <span className="text-[11px] text-stone-400">{t("config.channelEditor.family")}</span>
-                                        <AutoComplete
-                                            size="small"
-                                            className="w-[9.5rem]"
-                                            value={model.family || ""}
-                                            options={familyOptionsByCapability[model.capability] || []}
-                                            placeholder={t("config.channelEditor.familyAuto")}
-                                            title={t("config.channelEditor.familyHint")}
-                                            aria-label={t("config.channelEditor.family")}
-                                            allowClear
-                                            // 选项不多（一个能力下就几个到十几个），前缀/包含都认，用户敲「3.0」也能筛出来。
-                                            filterOption={(input, option) => String(option?.value ?? "").toLowerCase().includes(input.trim().toLowerCase())}
-                                            onChange={(value) => setFamily(model.name, String(value ?? ""))}
-                                        />
-                                    </span>
-                                    <Input
-                                        size="small"
-                                        className="w-[5.5rem]"
-                                        inputMode="decimal"
-                                        placeholder={t("config.channelEditor.priceAmount")}
-                                        title={t("config.channelEditor.priceHint")}
-                                        aria-label={t("config.channelEditor.priceAmount")}
-                                        value={priceText[model.name] ?? (model.price ? String(model.price.amount) : "")}
-                                        onChange={(event) => setPriceAmount(model.name, event.target.value)}
-                                    />
-                                    <Select
-                                        size="small"
-                                        className="w-[6.5rem]"
-                                        value={model.price?.unit || "per_call"}
-                                        options={priceUnitOptions}
-                                        title={t("config.channelEditor.priceUnit")}
-                                        onChange={(unit) => setPrice(model.name, { unit: unit as ModelPriceUnit })}
-                                    />
-                                    <Input
-                                        size="small"
-                                        className="w-[4.5rem]"
-                                        placeholder="¥"
-                                        title={t("config.channelEditor.priceCurrency")}
-                                        aria-label={t("config.channelEditor.priceCurrency")}
-                                        value={model.price?.currency || ""}
-                                        onChange={(event) => setPrice(model.name, { currency: event.target.value })}
-                                    />
-                                </div>
-                            </div>
-                            <div className="flex shrink-0 flex-wrap items-center gap-2">
-                                <Switch
-                                    size="small"
-                                    checked={enabled}
-                                    onChange={(checked) => setModelEnabled(model.name, checked)}
-                                    checkedChildren={t("config.channelEditor.enabled")}
-                                    unCheckedChildren={t("config.channelEditor.disabled")}
-                                    title={enabled ? t("config.channelEditor.disableTitle") : t("config.channelEditor.enableTitle")}
-                                />
-                                <Select
-                                    size="small"
-                                    className="w-[7.5rem]"
-                                    value={resolveChannelModelApiFormat(draft, model)}
-                                    options={apiFormatOptions}
-                                    onChange={(value) => setModelApiFormat(model.name, value)}
-                                />
-                                <Segmented size="small" value={model.capability} options={capabilityOptions} onChange={(value) => setCapability(model.name, value as ModelCapability)} />
-                                <Button
-                                    size="small"
-                                    type={hasOwnApi ? "primary" : "default"}
-                                    ghost={hasOwnApi}
-                                    icon={<Cable className="size-3.5" />}
-                                    title={hasOwnApi ? t("config.modelApi.buttonOverrideTitle") : t("config.modelApi.buttonTitle")}
-                                    onClick={() => setApiTargetName(model.name)}
-                                >
-                                    {t(hasOwnApi ? "config.modelApi.buttonOverride" : "config.modelApi.button")}
-                                </Button>
-                                <Button size="small" type={model.script ? "primary" : "default"} ghost={Boolean(model.script)} onClick={() => setScriptTarget({ name: model.name, capability: model.capability, value: model.script || "" })}>
-                                    {t(model.script ? "config.channelEditor.scriptReady" : "config.channelEditor.script")}
-                                </Button>
-                                <Button size="small" danger type="text" icon={<Trash2 className="size-3.5" />} onClick={() => removeModel(model.name)} />
-                            </div>
-                        </div>
-                        );
-                    })
-                ) : (
-                    <div className="px-2 py-8 text-center text-sm text-stone-500">{t("config.channelEditor.empty")}</div>
-                )}
+            <div className="overflow-x-auto rounded-lg border border-stone-200 dark:border-stone-800">
+                <div className="min-w-[950px] p-2">
+                    {/* 表头：列宽跟每一行共用 MODEL_COLUMNS，只有「模型」列是 flex-1。 */}
+                    <div className="flex items-center gap-2 border-b border-stone-200 pb-1.5 text-[11px] text-stone-400 dark:border-stone-800">
+                        <span className={MODEL_COLUMNS.drag} />
+                        <span className="min-w-[7rem] flex-1">{t("config.channelEditor.modelName")}</span>
+                        <span className={MODEL_COLUMNS.canvasName}>{t("config.channelEditor.canvasName")}</span>
+                        <span className={MODEL_COLUMNS.family}>{t("config.channelEditor.family")}</span>
+                        <span className={MODEL_COLUMNS.price}>{t("config.channelEditor.priceAmount")}</span>
+                        <span className={MODEL_COLUMNS.unit}>{t("config.channelEditor.priceUnit")}</span>
+                        <span className={MODEL_COLUMNS.currency}>{t("config.channelEditor.priceCurrency")}</span>
+                        <span className={MODEL_COLUMNS.capability}>{t("config.channelEditor.capability")}</span>
+                        {showDetail ? <span className={MODEL_COLUMNS.apiFormat}>{t("config.channelEditor.protocol")}</span> : null}
+                        <span className={MODEL_COLUMNS.toggle}>{t("config.channelEditor.enabledColumn")}</span>
+                        <span className={MODEL_COLUMNS.actions}>{t("config.channelEditor.actions")}</span>
+                    </div>
+
+                    <div className="mt-1 space-y-1">
+                        {draft.models.length ? (
+                            draft.models.map((model) => {
+                                const enabled = isChannelModelEnabled(model);
+                                const hasOwnApi = channelModelHasApiOverride(model);
+                                const dragging = modelDrag.draggingId === model.name;
+                                const isDropTarget = modelDrag.dragOverId === model.name && Boolean(modelDrag.draggingId);
+                                return (
+                                    <div
+                                        key={model.name}
+                                        {...modelDrag.rowProps(model.name)}
+                                        className={`flex items-center gap-2 rounded-md px-1 py-1 transition-colors hover:bg-stone-50 dark:hover:bg-stone-900/40 ${
+                                            dragging ? "opacity-50" : ""
+                                        } ${!enabled ? "opacity-50" : ""} ${isDropTarget ? "bg-sky-50 ring-1 ring-sky-400 dark:bg-sky-950/40 dark:ring-sky-500" : ""}`}
+                                    >
+                                        <span
+                                            className={`${MODEL_COLUMNS.drag} inline-flex cursor-grab touch-none items-center text-stone-400 active:cursor-grabbing`}
+                                            title={t("config.channelEditor.dragHandle")}
+                                            aria-label={t("config.channelEditor.dragHandle")}
+                                            {...modelDrag.handleProps(model.name)}
+                                        >
+                                            <GripVertical className="size-4" />
+                                        </span>
+                                        <div className="flex min-w-[7rem] flex-1 items-center gap-1.5">
+                                            <ChannelModelHealth draft={draft} model={model} />
+                                            <span className={`truncate text-[13px] leading-5 ${enabled ? "" : "line-through text-stone-400"}`} title={model.name}>
+                                                {model.name}
+                                            </span>
+                                        </div>
+                                        <div className={MODEL_COLUMNS.canvasName}>
+                                            <Input
+                                                size="small"
+                                                className="w-full"
+                                                placeholder={model.name}
+                                                value={model.canvasName || ""}
+                                                title={t("config.channelEditor.canvasNameHint")}
+                                                aria-label={t("config.channelEditor.canvasName")}
+                                                onChange={(event) => setCanvasName(model.name, event.target.value)}
+                                            />
+                                        </div>
+                                        <div className={MODEL_COLUMNS.family}>
+                                            <AutoComplete
+                                                size="small"
+                                                className="w-full"
+                                                value={model.family || ""}
+                                                options={familyOptionsByCapability[model.capability] || []}
+                                                placeholder={t("config.channelEditor.familyAuto")}
+                                                title={t("config.channelEditor.familyHint")}
+                                                aria-label={t("config.channelEditor.family")}
+                                                allowClear
+                                                // 选项不多（一个能力下就几个到十几个），前缀/包含都认，用户敲「3.0」也能筛出来。
+                                                filterOption={(input, option) => String(option?.value ?? "").toLowerCase().includes(input.trim().toLowerCase())}
+                                                onChange={(value) => setFamily(model.name, String(value ?? ""))}
+                                            />
+                                        </div>
+                                        <div className={MODEL_COLUMNS.price}>
+                                            <Input
+                                                size="small"
+                                                className="w-full"
+                                                inputMode="decimal"
+                                                placeholder="¥"
+                                                title={t("config.channelEditor.priceHint")}
+                                                aria-label={t("config.channelEditor.priceAmount")}
+                                                value={priceText[model.name] ?? (model.price ? String(model.price.amount) : "")}
+                                                onChange={(event) => setPriceAmount(model.name, event.target.value)}
+                                            />
+                                        </div>
+                                        <div className={MODEL_COLUMNS.unit}>
+                                            <Select className="w-full" size="small" value={model.price?.unit || "per_call"} options={priceUnitOptions} title={t("config.channelEditor.priceUnit")} onChange={(unit) => setPrice(model.name, { unit: unit as ModelPriceUnit })} />
+                                        </div>
+                                        <div className={MODEL_COLUMNS.currency}>
+                                            <Input
+                                                size="small"
+                                                className="w-full"
+                                                placeholder="¥"
+                                                title={t("config.channelEditor.priceCurrency")}
+                                                aria-label={t("config.channelEditor.priceCurrency")}
+                                                value={model.price?.currency || ""}
+                                                onChange={(event) => setPrice(model.name, { currency: event.target.value })}
+                                            />
+                                        </div>
+                                        <div className={MODEL_COLUMNS.capability}>
+                                            {/* 这里是表格里的一列，宽度固定：`Segmented` 四个中文/英文标签会撑破列宽
+                                                （英文 Image/Video/Text/Audio 更宽），换成下拉既对齐又不换行。 */}
+                                            <Select className="w-full" size="small" value={model.capability} options={capabilityOptions} onChange={(value) => setCapability(model.name, value as ModelCapability)} />
+                                        </div>
+                                        {showDetail ? (
+                                            <div className={MODEL_COLUMNS.apiFormat}>
+                                                <Select className="w-full" size="small" value={resolveChannelModelApiFormat(draft, model)} options={apiFormatOptions} onChange={(value) => setModelApiFormat(model.name, value)} />
+                                            </div>
+                                        ) : null}
+                                        <div className={`${MODEL_COLUMNS.toggle} flex justify-center`}>
+                                            <Switch
+                                                size="small"
+                                                checked={enabled}
+                                                onChange={(checked) => setModelEnabled(model.name, checked)}
+                                                checkedChildren={t("config.channelEditor.enabled")}
+                                                unCheckedChildren={t("config.channelEditor.disabled")}
+                                                title={enabled ? t("config.channelEditor.disableTitle") : t("config.channelEditor.enableTitle")}
+                                            />
+                                        </div>
+                                        <div className={`${MODEL_COLUMNS.actions} flex items-center justify-end gap-1`}>
+                                            {showDetail ? (
+                                                <>
+                                                    <Button
+                                                        size="small"
+                                                        type={hasOwnApi ? "primary" : "default"}
+                                                        ghost={hasOwnApi}
+                                                        icon={<Cable className="size-3.5" />}
+                                                        title={hasOwnApi ? t("config.modelApi.buttonOverrideTitle") : t("config.modelApi.buttonTitle")}
+                                                        aria-label={t(hasOwnApi ? "config.modelApi.buttonOverride" : "config.modelApi.button")}
+                                                        onClick={() => setApiTargetName(model.name)}
+                                                    />
+                                                    <Button
+                                                        size="small"
+                                                        type={model.script ? "primary" : "default"}
+                                                        ghost={Boolean(model.script)}
+                                                        icon={<FileCode className="size-3.5" />}
+                                                        title={t(model.script ? "config.channelEditor.scriptReady" : "config.channelEditor.script")}
+                                                        aria-label={t(model.script ? "config.channelEditor.scriptReady" : "config.channelEditor.script")}
+                                                        onClick={() => setScriptTarget({ name: model.name, capability: model.capability, value: model.script || "" })}
+                                                    />
+                                                </>
+                                            ) : null}
+                                            <Button size="small" type="text" danger icon={<Trash2 className="size-3.5" />} onClick={() => removeModel(model.name)} title={t("config.channelEditor.removeModel")} aria-label={t("config.channelEditor.removeModel")} />
+                                        </div>
+                                    </div>
+                                );
+                            })
+                        ) : (
+                            <div className="px-2 py-8 text-center text-sm text-stone-500">{t("config.channelEditor.empty")}</div>
+                        )}
+                    </div>
+                </div>
             </div>
 
             <ModelSelectModal open={selectOpen} channel={draft} selectedNames={draft.models.map((model) => model.name)} onConfirm={applySelection} onClose={() => setSelectOpen(false)} />

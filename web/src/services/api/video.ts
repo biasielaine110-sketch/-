@@ -2518,6 +2518,7 @@ export type JsonVideoRequestBody = {
  * aicost.me Seedance2.5 型号能力（模型广场 / api-docs §5 + boyesir 列表）：
  * - `seedance2.5-af-720p`：4–30s · 固定 720p · 30 图 / 10 视频 / 10 音频
  * - `seedance2.5-mm-720p`：5–30s · 固定 720p · 30 图 / 10 视频 / 10 音频
+ * - `seedance2.5-aa-720p`：5–30s · 固定 720p · 30 图 / 10 视频 / 10 音频（2026-12-07 用户报障补登）
  */
 export type AicostSeedance25Spec = {
     durationMin: number;
@@ -2554,14 +2555,39 @@ const AICOST_SPEC_SEEDANCE25_MM_720P: AicostSeedance25Spec = {
     maxAudios: 10,
 };
 
+/**
+ * `aa` 档，2026-12-07 用户报障「aicost 的 seedance2.5-aa-720p 生视频报错」。
+ *
+ * 🔴 它此前只能落到 `AICOST_SPEC_SEEDANCE25_DEFAULT`（下限 4 秒）：模型实际是 5 秒起，
+ *    面板默认/脚本排期给出 4 秒时上游直接 400 参数错误。显式登记成 5–30 就消失。
+ *    分辨率仍以模型名后缀为准（720p），不接受 UI 的 1080p —— 文档 §2 写明
+ *    「resolution 必须在该模型支持范围内，传其它值返回参数错误」。
+ */
+const AICOST_SPEC_SEEDANCE25_AA_720P: AicostSeedance25Spec = {
+    durationMin: 5,
+    durationMax: 30,
+    durationFallback: 5,
+    ratios: [...AICOST_SEEDANCE25_RATIOS],
+    resolutions: ["720p"],
+    maxImages: 30,
+    maxVideos: 10,
+    maxAudios: 10,
+};
+
 const AICOST_SEEDANCE25_SPECS: Record<string, AicostSeedance25Spec> = {
     "seedance2.5-af-720p": AICOST_SPEC_SEEDANCE25_AF_720P,
     "seedance2.5-mm-720p": AICOST_SPEC_SEEDANCE25_MM_720P,
+    "seedance2.5-aa-720p": AICOST_SPEC_SEEDANCE25_AA_720P,
 };
 
-/** 其它 `seedance2.5-*` 的兜底：docs §5 写 1–30（按型号）、30/10/10；分辨率跟模型名后缀。 */
+/**
+ * 其它 `seedance2.5-*` 的兜底：docs §5 写 1–30（按型号）、30/10/10；分辨率跟模型名后缀。
+ *
+ * 🔴 下限取 5 而不是 4：`5` 对「4–30」的型号完全合法，而 `4` 对「5–30」的型号会直接 400。
+ *    型号未登记时选能够同时通过两类下限的那个值，才不会再冒出「未知 2.5 型号一点就报参数错」。
+ */
 const AICOST_SPEC_SEEDANCE25_DEFAULT: AicostSeedance25Spec = {
-    durationMin: 4,
+    durationMin: 5,
     durationMax: 30,
     durationFallback: 5,
     ratios: [...AICOST_SEEDANCE25_RATIOS],

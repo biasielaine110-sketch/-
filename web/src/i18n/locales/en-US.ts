@@ -1512,6 +1512,7 @@ export default {
         textClipboard: {
             emptyClipboard: "Clipboard has no text to paste",
             pasteFailed: "Unable to read the clipboard. Check browser permissions.",
+            copyFailed: "Copy failed, please try again",
         },
         imagePreview: {
             infoTitle: "Image info",
@@ -2716,6 +2717,14 @@ export default {
             reorderHint: "Drag the handle to reorder models; model pickers follow this order.",
             dragHandle: "Drag to reorder",
             selectModels: "Select models",
+            showDetail: "Show hidden fields",
+            hideDetail: "Hide extra fields",
+            detailHint: "Reveal low-frequency fields (protocol, per-model API, request script). Collapsed keeps one row per model with the common fields only.",
+            modelName: "Model",
+            capability: "Capability",
+            actions: "Actions",
+            enabledColumn: "On",
+            removeModel: "Remove this model from the provider",
             enabled: "On",
             disabled: "Off",
             enableTitle: "Enable this model",

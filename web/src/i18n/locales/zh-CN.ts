@@ -1520,6 +1520,7 @@ export default {
         textClipboard: {
             emptyClipboard: "剪贴板没有可粘贴的文本",
             pasteFailed: "无法读取剪贴板，请检查浏览器权限",
+            copyFailed: "复制失败，请重试",
         },
         imagePreview: {
             infoTitle: "图片信息",
@@ -2723,6 +2724,14 @@ export default {
             reorderHint: "拖动手柄可调整模型顺序；选择模型时会按此顺序显示。",
             dragHandle: "拖动排序",
             selectModels: "选择模型",
+            showDetail: "显示隐藏项",
+            hideDetail: "收起隐藏项",
+            detailHint: "展开后显示「协议、独立 API、调用脚本」这些低频项；收起则一行只保留常用字段。",
+            modelName: "模型",
+            capability: "能力",
+            actions: "操作",
+            enabledColumn: "启用",
+            removeModel: "从该渠道移除这个模型",
             enabled: "开",
             disabled: "关",
             enableTitle: "启用该模型",
