@@ -1,11 +1,12 @@
-import { Button, Drawer, Input, Segmented, Select, Space, Switch } from "antd";
+import { AutoComplete, Button, Drawer, Input, Segmented, Select, Space, Switch } from "antd";
 import { Cable, GripVertical, ListPlus, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HealthDot } from "@/components/model-picker";
 import { useOrderDrag } from "@/hooks/use-order-drag";
-import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
+import { groupModelFamilies } from "@/lib/canvas/model-family";
+import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, useConfigStore, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
 import { runningHubOrigin } from "@/lib/runninghub-workflow";
 import { getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
 import { ChannelModelApiEditor, type ChannelModelApiPatch } from "./channel-model-api-editor";
@@ -25,6 +26,8 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     // 所以原文单独留在本地 state，只把解析成功的值写回模型。
     const [priceText, setPriceText] = useState<Record<string, string>>({});
     const [, bumpHealth] = useState(0);
+    /** 其它渠道的模型表：只用来算「下拉里有哪些现成分类」，不参与本渠道的保存。 */
+    const allChannels = useConfigStore((state) => state.config.channels);
     const apiFormatOptions: Array<{ label: string; value: ApiCallFormat }> = [
         { label: "OpenAI", value: "openai" },
         { label: "Gemini", value: "gemini" },
@@ -63,6 +66,34 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             return { ...current, models: next };
         });
     });
+
+    /**
+     * 🔴 「模型族」下拉选项（2026-12-07 用户：「需要自己能够下拉选择，把当前的分类显示出来，
+     * 自己去选或者手动新建」）。
+     *
+     * 选项来源 = 拿「其它渠道 + 当前草稿」真实跑一遍 `groupModelFamilies`，
+     * 所以下拉里列的就是模型选择器左栏此刻真实存在的分类，**不是另造一份名单**
+     * （另造名单就会跟选择器对不上，正是这类功能最容易踩的坑）。按能力分开，
+     * 免得把「wan 3.0」这种视频族塞进生图模型的下拉里。
+     *
+     * 🔴 选项 value 用 `family.label`，绝不能用 `familyKey`：
+     *   · 规则族的 label（`wan 3.0` / `超分` / `seedream`…）本身能命中规则，写回 `family` 后仍归同一族
+     *     （规则优先于手工值，见 `groupModelFamilies`）；
+     *   · 非规则族的 label 就是模型名，写进去等于「跟这个名字同族」。
+     *   而 `familyKey` 是内部归一化键（`seedance20fast`），它不命中任何规则，
+     *   写进 `family` 会被当成强制隔离 —— 左栏标签会从「seedance 2.0 fast」掉回某个渠道的怪名字。
+     */
+    const familyOptionsByCapability = useMemo(() => {
+        const table = draft ? [...allChannels.filter((item) => item.id !== draft.id), draft] : allChannels;
+        const result: Partial<Record<ModelCapability, Array<{ value: string; label: string }>>> = {};
+        for (const capability of ["image", "video", "text", "audio"] as ModelCapability[]) {
+            result[capability] = groupModelFamilies(table, capability, { includeDisabled: true }).map((family) => ({
+                value: family.label,
+                label: family.label,
+            }));
+        }
+        return result;
+    }, [allChannels, draft]);
 
     if (!draft) return null;
 
@@ -259,18 +290,25 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                     onChange={(event) => setCanvasName(model.name, event.target.value)}
                                 />
                                 {/* 模型族 + 价格：「先选模型、再选渠道」用的两个手填字段。
-                                    模型族留空就按模型名归并；价格只在选择器里展示，不参与计费。 */}
+                                    🔴 模型族是可下拉的（2026-12-07）：下拉里列出当前已有的分类，选一个即并入，
+                                    也可以直接敲新名字新建；留空就按模型名归并。价格只在选择器里展示，不参与计费。 */}
                                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                    <Input
-                                        size="small"
-                                        className="max-w-[11rem]"
-                                        placeholder={model.name}
-                                        value={model.family || ""}
-                                        title={t("config.channelEditor.familyHint")}
-                                        aria-label={t("config.channelEditor.family")}
-                                        prefix={<span className="text-[11px] text-stone-400">{t("config.channelEditor.family")}</span>}
-                                        onChange={(event) => setFamily(model.name, event.target.value)}
-                                    />
+                                    <span className="inline-flex items-center gap-1">
+                                        <span className="text-[11px] text-stone-400">{t("config.channelEditor.family")}</span>
+                                        <AutoComplete
+                                            size="small"
+                                            className="w-[9.5rem]"
+                                            value={model.family || ""}
+                                            options={familyOptionsByCapability[model.capability] || []}
+                                            placeholder={t("config.channelEditor.familyAuto")}
+                                            title={t("config.channelEditor.familyHint")}
+                                            aria-label={t("config.channelEditor.family")}
+                                            allowClear
+                                            // 选项不多（一个能力下就几个到十几个），前缀/包含都认，用户敲「3.0」也能筛出来。
+                                            filterOption={(input, option) => String(option?.value ?? "").toLowerCase().includes(input.trim().toLowerCase())}
+                                            onChange={(value) => setFamily(model.name, String(value ?? ""))}
+                                        />
+                                    </span>
                                     <Input
                                         size="small"
                                         className="w-[5.5rem]"
