@@ -278,7 +278,7 @@ chip 上的 × 断开的是那根连线（`handleRemoveLinkedMedia`，Config 汇
 | 现象 | 原因 | 现在怎么处理 |
 |---|---|---|
 | 一次发送 200~240 秒 | 画布里的本地图只能内联 base64：3 张 3.7MB 的图 → 请求体 **14.77MB**。走公网地址时按 ≈60KB/s 传，正好 240s | 前端发之前把参考图压到**长边 1280 / JPEG 0.86**（`web/src/lib/canvas/mochiani-payload.ts`），单张落到 ~200KB；`http(s)` 的图仍然只传地址、不传内容 |
-| 同上，但地址栏填的是 `https://xxx.ts.net:8443` | 网页和桥在同一台机器上，请求却出网绕 Tailscale 中转再回来 | 页面在 `127.0.0.1` 上时，前端先探一次 `http://127.0.0.1:17399/health`，通就直接连本机；不通才用配置的地址（对真远程零影响） |
+| 同上，但地址栏填的是 `https://xxx.ts.net/mochiani` | 网页和桥在同一台机器上，请求却出网绕 Tailscale 中转再回来 | 页面在 `127.0.0.1` 上时，前端先探一次 `http://127.0.0.1:17399/health`，通就直接连本机；不通才用配置的地址（对真远程零影响） |
 
 桥这一侧也把能并的都并了：
 
@@ -348,19 +348,25 @@ Tailscale Funnel 在同机反代 `127.0.0.1:17399`，所以只加令牌、不动
 ```bash
 # 1) 令牌放 tools/mochiani-bridge/remote.env（已在 .gitignore 里，别提交）
 #    MOCHIANI_BRIDGE_TOKEN=mochi…（模板见 remote.env.example）
-# 2) 双击 start-remote.bat —— 它读 remote.env、带令牌启动，并把可填的地址打在窗口里
-# 3) 给桥一个固定 HTTPS 入口（只用一次，配置会留着）
-tailscale funnel --bg --https=8443 17399
+# 2) 双击 start-guard.bat —— 它读 remote.env、带令牌启动桥，并且**自动重建 Funnel 的四条路由**
+# 3) 想要手动配也可以，四条路由必须同时在（443 一个端口上按路径分流）：
+#    /         -> 127.0.0.1:7863    (主站)
+#    /qf       -> 127.0.0.1:17800   (网关)
+#    /muse     -> 127.0.0.1:18610
+#    /mochiani -> 127.0.0.1:17399   (桥)
+tailscale funnel --bg --set-path /mochiani http://127.0.0.1:17399
 ```
 
 本机现在的固定地址（画布节点里「本机桥」直接填这一整行）：
 
 ```
-https://wb2api.tailb5bc86.ts.net:8443/?token=mochia6262f1472a18dc7fe55c9c5
+https://wb2api.tailb5bc86.ts.net/mochiani/?token=mochia6262f1472a18dc7fe55c9c5
 ```
 
-> 8443 是 Funnel 允许的端口之一；443 已经被本机别的服务（`/`、`/qf`）占着，
-> 所以桥单独走 8443，互不影响。`tailscale funnel status` 能同时看到两条映射。
+> ⚠️ 老文档里的 `https://wb2api.tailb5bc86.ts.net:8443/?token=...` 已经**作废**：
+> 现在 443 由主站统一占着，桥改成按路径挂在 `/mochiani` 下面，早先那条 8443 映射已不存在。
+> 判断当前真实地址最快的办法：看 `start-guard.bat` 窗口里打印的那一行，或
+> `tailscale funnel status` 里 `/mochiani` 那条。
 
 `?token=` 会被前端剥出来改成 `x-mochiani-token` 请求头（不留在 URL 里，折叠显示时打码成 `token=***`）。
 桥这侧：`/health` 永远放行（画布要能区分「桥没开」和「令牌不对」），其它 `/api/*` 一律验令牌，

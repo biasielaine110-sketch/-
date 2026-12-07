@@ -142,7 +142,8 @@ export function describeJusuanhubUpstreamError(error: unknown): string {
     const inner = typeof payload.error === "object" && payload.error ? payload.error : payload;
     const code = typeof inner.code === "string" || typeof inner.code === "number" ? String(inner.code) : "";
     const message = typeof inner.message === "string" ? inner.message : typeof payload.detail === "string" ? payload.detail : "";
-    const constraints = readJusuanhubConstraintLabels(inner.details ?? (typeof payload.error === "object" ? payload.error?.details : undefined));
+    const details = inner.details ?? (typeof payload.error === "object" ? payload.error?.details : undefined);
+    const constraints = readJusuanhubConstraintLabels(details);
     const parts = [code, message.trim()].filter(Boolean);
     if (!parts.length && !constraints.length) {
         return typeof payload.error === "string" && payload.error.trim() ? `上游原因：${payload.error.trim()}` : "";
@@ -150,7 +151,52 @@ export function describeJusuanhubUpstreamError(error: unknown): string {
     let text = "上游原因";
     if (parts.length) text += `：${parts.join("：")}`;
     if (constraints) text += parts.length ? `（${constraints}）` : `：${constraints}`;
+    const hint = explainJusuanhubErrorCode(code, details);
+    if (hint) text += `；${hint}`;
     return text;
+}
+
+/**
+ * 门户 `error.code` → 一句「接下来该改什么」。
+ *
+ * 🔴 为什么非加不可（2026-12-07 用户报障「minimax-h3 生视频报错」）：门户这两类失败的真实原因只写在
+ * `error.code` 里，原样抛给用户就是一串英文 —— 而它们的处置方式**完全相反**：
+ *
+ *  · `portal_user_media_quota_exceeded`（HTTP 429）**不是 Key 的问题、也不是没钱**，是**账号并发上限**：
+ *    实测免费档 `details.limit = 1`，只要还有 1 条视频没出片，第 2 条一律被拒。所以「铺 N 镜视频」
+ *    从第 2 条起必然报错；换 Key 也没用（12 把 Key 同属一个账号时会一起被拒）。
+ *    正确做法：一条一条来（等上一条出片）、给 Key 开「立即名额满时自动转闲时」、或升会员。
+ *  · `source_fetch_failed`（HTTP 502）是**参考素材地址他们拉不到**：境外图床（wikimedia 之类）实测必挂，
+ *    而我们自己的 `/api/temp-media`（Cloudflare 全球边缘）实测可拉。所以别去改 Key / 改模型。
+ *
+ * 认不出的 code 一律返回空串，保持「只复述上游原话」的旧行为。
+ */
+export function explainJusuanhubErrorCode(code: string, details?: unknown): string {
+    const key = String(code || "").trim().toLowerCase();
+    if (!key) return "";
+    const record = asRecord(details) || {};
+    if (key === "portal_user_media_quota_exceeded") {
+        const limitRaw = Number(record.limit);
+        const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? String(Math.floor(limitRaw)) : "1";
+        const tier = typeof record.tierName === "string" && record.tierName.trim() ? `，当前档位「${record.tierName.trim()}」` : "";
+        return `这是账号的并发名额上限${tier}：同时只能有 ${limit} 条未完成的视频任务，已有一条在跑，所以这一条没进队（跟 Key、余额、提示词都无关）。请等上一条出片再提交；要连发就去门户 /keys 给 Key 勾「立即名额满时自动转闲时」，或升级会员。`;
+    }
+    if (key === "source_fetch_failed") {
+        return "上游下载不到参考素材：这张图/视频的公网地址在他们的网络里取不到。请换成公网可访问的直链（本站临时托管 /api/temp-media 通常能拉，境外图床常不行），或断开参考图重试。";
+    }
+    if (key === "invalid_source_url") {
+        return "参考素材链接无效或已过期（本地 blob/data 地址、临时链接过期都会这样）。请重新上传参考图后再提交。";
+    }
+    return "";
+}
+
+/** 从上游错误里读 `error.code`（读不到给空串）；给文案层判断「这是不是账号级业务拒绝」用。 */
+export function readJusuanhubErrorCode(error: unknown): string {
+    const payload = asRecord((error as JusuanhubUpstreamErrorLike | undefined)?.response?.data);
+    if (!payload) return "";
+    const inner = asRecord(payload.error) || payload;
+    const code = inner.code ?? payload.code;
+    return typeof code === "string" || typeof code === "number" ? String(code) : "";
 }
 
 /** 把 `details` 里的 constraint 标签读成 `constraint: xxx` 片段（门户凭它翻人类文案）。 */

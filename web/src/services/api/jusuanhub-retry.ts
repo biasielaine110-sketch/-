@@ -13,8 +13,10 @@
 import axios from "axios";
 import {
     JUSUANHUB_RETRY_MAX_ATTEMPTS,
+    explainJusuanhubErrorCode,
     isJusuanhubKeyFailoverStatus,
     isJusuanhubRetryableStatus,
+    readJusuanhubErrorCode,
     readJusuanhubRetryAfterMs,
     resolveJusuanhubRetryDelayMs,
     summarizeJusuanhubKeyFailoverStatuses,
@@ -197,10 +199,18 @@ export function readJusuanhubKeyFailoverSummary(error: unknown): string {
     return "";
 }
 
-/** 把摘要接在用户可见的错误文案后面：`上游返回 402…（12 把 Key 全部被拒（402×11、401×1））`。 */
+/**
+ * 把摘要接在用户可见的错误文案后面：`上游返回 402…（12 把 Key 全部被拒（402×11、401×1））`。
+ *
+ * 🔴 账号级业务拒绝（并发名额满 `portal_user_media_quota_exceeded` / 素材拉不到 `source_fetch_failed`）
+ * **不挂这句摘要**（2026-12-07）：这类失败换 Key 也是同一个账号同一个限额，挂上「12 把 Key 全部被拒」
+ * 只会把用户引去查 Key 余额，而真因在 `describeJusuanhubUpstreamError` 的中文提示里。
+ */
 export function appendJusuanhubKeyFailoverSummary(error: unknown, text: string): string {
     const summary = readJusuanhubKeyFailoverSummary(error);
-    return summary ? `${text}（${summary}）` : text;
+    if (!summary) return text;
+    if (explainJusuanhubErrorCode(readJusuanhubErrorCode(error))) return text;
+    return `${text}（${summary}）`;
 }
 
 function sleep(ms: number, signal?: AbortSignal) {    return new Promise<void>((resolve, reject) => {
