@@ -1191,6 +1191,8 @@ function AtelierCanvasPage() {
             setBackgroundMode(project.backgroundMode);
             setShowImageInfo(project.showImageInfo || false);
             setViewport(project.viewport);
+            // 已恢复项目视口：禁止后面 ResizeObserver 首屏居中把它盖回「世界中心」。
+            didInitialCenterRef.current = true;
             historyRef.current = { past: [], future: [] };
             if (historyCommitTimerRef.current) {
                 clearTimeout(historyCommitTimerRef.current);
@@ -1263,7 +1265,7 @@ function AtelierCanvasPage() {
                 activeChatId: project.activeChatId || null,
                 backgroundMode: project.backgroundMode,
                 showImageInfo: project.showImageInfo || false,
-                viewport: project.viewport,
+                viewport: viewportRef.current,
             });
             resumeCanvasStorePersist();
             // 首屏恢复结束立刻落盘：否则用户马上改两下就刷新，会撞上大库 1–4s 防抖窗口丢进度。
@@ -1319,13 +1321,27 @@ function AtelierCanvasPage() {
                     const merged = prev.map((node) => {
                         const next = byId.get(node.id);
                         if (!next?.metadata?.images?.length) return node;
+                        // 🔴 用户可能已在后台补全完成前「替换首图」：绝不能用打开时的旧 images/content 整表盖回去。
+                        const liveImages = node.metadata?.images || [];
+                        const livePrimaryId = node.metadata?.primaryImageId;
+                        const openedImages = next.metadata?.images || [];
+                        const liveIds = new Set(liveImages.map((image) => image.id));
+                        const mergedImages = [
+                            ...liveImages,
+                            ...openedImages.filter((image) => image?.id && !liveIds.has(image.id)),
+                        ];
+                        const liveHasPrimary =
+                            Boolean(livePrimaryId) && mergedImages.some((image) => image.id === livePrimaryId);
                         return {
                             ...node,
                             metadata: {
                                 ...node.metadata,
-                                content: next.metadata?.content || node.metadata?.content,
-                                storageKey: next.metadata?.storageKey || node.metadata?.storageKey,
-                                images: next.metadata?.images,
+                                content: node.metadata?.content || next.metadata?.content,
+                                storageKey: node.metadata?.storageKey || next.metadata?.storageKey,
+                                thumbnailContent: node.metadata?.thumbnailContent || next.metadata?.thumbnailContent,
+                                thumbnailStorageKey: node.metadata?.thumbnailStorageKey || next.metadata?.thumbnailStorageKey,
+                                images: mergedImages.length ? mergedImages : openedImages,
+                                primaryImageId: liveHasPrimary ? livePrimaryId : node.metadata?.primaryImageId || next.metadata?.primaryImageId,
                             },
                         };
                     });
@@ -1452,6 +1468,7 @@ function AtelierCanvasPage() {
                 activeChatId,
                 backgroundMode,
                 showImageInfo,
+                viewport: viewportRef.current,
             });
             void flushCanvasStorePersist({ urgent: true });
         };
@@ -1742,6 +1759,7 @@ function AtelierCanvasPage() {
         const updateSize = () => {
             const rect = el.getBoundingClientRect();
             setSize({ width: rect.width, height: rect.height });
+            // 仅「从未恢复过项目视口」时才落到世界中心；打开项目后 didInitialCenterRef 已 true。
             if (!didInitialCenterRef.current) {
                 didInitialCenterRef.current = true;
                 setViewport({ x: rect.width / 2, y: rect.height / 2, k: 1 });
@@ -10086,8 +10104,8 @@ function AtelierCanvasPage() {
      */
     const applyReplacePrimaryImage = useCallback(
         (nodeId: string, candidate: ReplacePrimaryCandidate) => {
-            setNodes((prev) =>
-                prev.map((node) => {
+            setNodes((prev) => {
+                const nextNodes = prev.map((node) => {
                     if (node.id !== nodeId) return node;
                     const history = collectSuccessfulImageHistory(node);
                     const deduped = history.filter((image) => {
@@ -10133,11 +10151,20 @@ function AtelierCanvasPage() {
                             errorDetails: undefined,
                         },
                     };
-                }),
-            );
+                });
+                // 立刻同步 ref + 紧急落盘：否则后台 deferred hydrate / 刷新会把首图盖回打开时的旧版。
+                nodesRef.current = nextNodes;
+                updateProject(projectId, {
+                    nodes: nextNodes,
+                    connections: connectionsRef.current,
+                    chatSessions: chatSessionsRef.current,
+                });
+                void flushCanvasStorePersist({ urgent: true });
+                return nextNodes;
+            });
             message.success(t("canvas.contextMenu.replacePrimaryDone"));
         },
-        [message, t],
+        [message, projectId, t, updateProject],
     );
 
     const openReplacePrimary = useCallback(() => {
@@ -12566,7 +12593,16 @@ function AtelierCanvasPage() {
         // 同步 nodesRef：UI effect 挂完声音后立刻点铺链路，不能等下一帧 React 同步。
         nodesRef.current = nodesRef.current.map(apply);
         setNodes((prev) => prev.map(apply));
-    }, []);
+        // 音色挂载也立刻紧急落盘，避免刷新滚回未挂状态。
+        if (metadata.scriptRowAudios) {
+            updateProject(projectId, {
+                nodes: nodesRef.current,
+                connections: connectionsRef.current,
+                chatSessions: chatSessionsRef.current,
+            });
+            void flushCanvasStorePersist({ urgent: true });
+        }
+    }, [projectId, updateProject]);
 
     // 一键铺链路：每一镜铺出「文本（分镜提示词）→ 图片」两个节点，「视频」则按分段方式（单镜 / 每 N 镜 /
     // 按每段时长）合并——同一段里的多个关键帧会一起喂给那一个视频节点，多镜的提示词合成一条视频提示词。

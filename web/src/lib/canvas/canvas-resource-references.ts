@@ -128,11 +128,12 @@ export async function resolveCanvasReferenceImages(references: CanvasResourceRef
 }
 
 export function getMentionResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    const ownInputs = getContextResourceNodes(nodeId, nodes, connections);
-    const hubInputs = getConnectedConfigResourceNodes(nodeId, nodes, connections);
     const self = nodes.find((node) => node.id === nodeId);
-    // 脚本生成器：直连图 + Config 上的音频经常同时存在。旧逻辑「有直连就忽略 Config」会让
-    // 只挂在 Config 上的音色在引用栏 / 对齐 / 铺链路里整段消失（看起来像「连了音频却挂不上」）。
+    const ownInputs = self?.type === CanvasNodeType.Script
+        ? getScriptDirectResourceNodes(nodeId, nodes, connections)
+        : getContextResourceNodes(nodeId, nodes, connections);
+    const hubInputs = getConnectedConfigResourceNodes(nodeId, nodes, connections);
+    // 脚本生成器：直连（双向）+ Config 枢纽并集；有直连时也不能丢掉 Config 上的音色。
     if (self?.type === CanvasNodeType.Script) {
         if (!ownInputs.length) return hubInputs;
         if (!hubInputs.length) return ownInputs;
@@ -169,10 +170,26 @@ function getContextResourceNodes(nodeId: string, nodes: CanvasNodeData[], connec
         .filter((node): node is CanvasNodeData => Boolean(node && isResourceNode(node)));
 }
 
+/** 脚本生成器：音频/图双向直连都算上游（用户从脚本拖到音频或反过来都要能挂音色）。 */
+function getScriptDirectResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const incoming = getContextResourceNodes(nodeId, nodes, connections);
+    const outgoing = connections
+        .filter((connection) => connection.fromNodeId === nodeId)
+        .map((connection) => nodes.find((node) => node.id === connection.toNodeId))
+        .filter((node): node is CanvasNodeData => Boolean(node && isResourceNode(node)));
+    if (!outgoing.length) return incoming;
+    const seen = new Set(incoming.map((node) => node.id));
+    return [...incoming, ...outgoing.filter((node) => !seen.has(node.id))];
+}
+
 function getConnectedConfigResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    const configConnection = connections.find((connection) => connection.fromNodeId === nodeId && nodes.find((node) => node.id === connection.toNodeId)?.type === CanvasNodeType.Config);
+    // Script → Config 或 Config → Script 都认：用户连线方向不统一。
+    const configConnection =
+        connections.find((connection) => connection.fromNodeId === nodeId && nodes.find((node) => node.id === connection.toNodeId)?.type === CanvasNodeType.Config) ||
+        connections.find((connection) => connection.toNodeId === nodeId && nodes.find((node) => node.id === connection.fromNodeId)?.type === CanvasNodeType.Config);
     if (!configConnection) return [];
-    return getContextResourceNodes(configConnection.toNodeId, nodes, connections).filter((node) => node.id !== nodeId);
+    const configId = configConnection.fromNodeId === nodeId ? configConnection.toNodeId : configConnection.fromNodeId;
+    return getContextResourceNodes(configId, nodes, connections).filter((node) => node.id !== nodeId);
 }
 
 function pickResourcePreviewStorageKey(node: CanvasNodeData): string | undefined {
