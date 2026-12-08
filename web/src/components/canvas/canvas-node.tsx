@@ -1041,7 +1041,7 @@ function LoadingContent({
     // 🔴 刷新后的「从本地库读字节」不是生成任务：文案、计时、取消按钮全都要区别对待，
     // 否则用户看到「生成中 4 秒」会以为在跑付费任务（2026-11-19 反馈）。
     const restoring = Boolean(metadata?.mediaRestoring);
-    const elapsed = useElapsedSeconds(!restoring, nodeId);
+    const elapsed = useElapsedSeconds(!restoring, nodeId ? `${nodeId}:loading` : undefined);
     // 转超过约 30 秒再亮「重新取回」，避免刚提交就误点；有 task id 才传 onRefetchVideoTask。
     const showRefetch = Boolean(onRefetchVideoTask) && !restoring && elapsed >= 30;
     return (
@@ -2680,7 +2680,8 @@ function ImageContent({
             images.some((image) => Boolean(image.mediaRestoring) && image.status === "loading" && !image.content && !image.thumbnailContent));
     const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
     const queueLabel = useNativeVideoQueueLabel(node.id, node.metadata);
-    const elapsed = useElapsedSeconds(isGenerating && !restoring, node.id);
+    // 读秒 key 必须和提示栏 / ImageSlotStatus 分开：共用 node.id 时，任一处 active=false 会清掉起点，看起来像没在读秒。
+    const elapsed = useElapsedSeconds(isGenerating && !restoring, `${node.id}:media`);
     const canRefetchVideo =
         isVideo && Boolean(onRefetchVideoTask) && Boolean(node.metadata?.videoTask?.id) && isGenerating && !restoring && elapsed >= 30;
 
@@ -2728,7 +2729,8 @@ function ImageContent({
                 : null}
             <div className="relative h-full w-full overflow-hidden rounded-3xl">
                 {/* 读秒胶囊放在媒体容器内，避免落在 BatchFrame 外被裁切/挡视线。 */}
-                {(isGenerating || restoring) && canMountMedia ? (
+                {/* 有无旧画面都要挂读秒胶囊：空节点以前只靠 ImageSlotStatus，容易被其它状态盖住。 */}
+                {isGenerating || restoring ? (
                     <div
                         className="pointer-events-none absolute left-1/2 top-2.5 z-40 max-w-[calc(100%-12px)] -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
@@ -3092,7 +3094,7 @@ function ImageSlotStatus({
     // 真在跑生成（loading 且槽位没标恢复）时必须读秒，不能被节点上残留的 mediaRestoring 掐掉。
     const isLoading = image?.status === "loading";
     const restoring = Boolean(image?.mediaRestoring) || (Boolean(metadata?.mediaRestoring) && !isLoading);
-    const elapsed = useElapsedSeconds(isLoading && !restoring, nodeId);
+    const elapsed = useElapsedSeconds(isLoading && !restoring, nodeId ? `${nodeId}:slot` : undefined);
     const failed = image?.status === "error" || (!isLoading && !image?.content && !image?.thumbnailContent);
     const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (failed || (isLoading && elapsed >= 30));
     const message = failed

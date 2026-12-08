@@ -1416,7 +1416,7 @@ function AtelierCanvasPage() {
         if (!projectLoaded || historyPausedRef.current || persistMutedRef.current) return;
         const timer = window.setTimeout(() => {
             if (historyPausedRef.current || persistMutedRef.current) return;
-            updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
+        updateProject(projectId, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
         }, 800);
         return () => window.clearTimeout(timer);
     }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
@@ -2720,7 +2720,7 @@ function AtelierCanvasPage() {
             const patches = new Map<string, CanvasNodeData>();
             let keptMedia = false;
             for (const node of ready) {
-                const converted = convertNodeType(node, targetType);
+            const converted = convertNodeType(node, targetType);
                 if (converted === node) continue;
                 if (convertedNodeKeptMedia(converted, node.type as CanvasNodeType)) keptMedia = true;
                 // 只有尺寸变了才重新落位（同尺寸原地换类型，保持用户摆好的位置）
@@ -4206,13 +4206,13 @@ function AtelierCanvasPage() {
             const clickedDefinition = clickedNode ? getNodeDefinition(clickedNode.type) : undefined;
             // Defer panel mount so selection chrome paints first (video nodes are especially heavy).
             startTransition(() => {
-                if (clickedDefinition?.hidePanel) {
-                    // Clicking a display-only plugin node selects it without opening a lower panel.
-                    setDialogNodeId((current) => (current === clickedNodeId ? current : null));
-                } else if (clickedNode?.type !== CanvasNodeType.Group) {
-                    setDialogNodeId(clickedNodeId);
-                    setDismissedGeneratingNodeIds((prev) => (prev.has(clickedNodeId) ? new Set([...prev].filter((id) => id !== clickedNodeId)) : prev));
-                }
+            if (clickedDefinition?.hidePanel) {
+                // Clicking a display-only plugin node selects it without opening a lower panel.
+                setDialogNodeId((current) => (current === clickedNodeId ? current : null));
+            } else if (clickedNode?.type !== CanvasNodeType.Group) {
+                setDialogNodeId(clickedNodeId);
+                setDismissedGeneratingNodeIds((prev) => (prev.has(clickedNodeId) ? new Set([...prev].filter((id) => id !== clickedNodeId)) : prev));
+            }
             });
         }
     }, []);
@@ -4227,7 +4227,7 @@ function AtelierCanvasPage() {
                 const dy = (event.clientY - dragRef.current.startY) / currentViewport.k;
                 if (Math.abs(event.clientX - dragRef.current.startX) > 3 || Math.abs(event.clientY - dragRef.current.startY) > 3) {
                     if (!dragRef.current.hasMoved) {
-                        dragRef.current.hasMoved = true;
+                    dragRef.current.hasMoved = true;
                         setIsNodeDragging(true);
                     }
                 }
@@ -7041,6 +7041,16 @@ function AtelierCanvasPage() {
                     ),
                 );
             }
+            // 视频节点同口径：hydrate 参考可能要几秒，期间也要立刻读秒。
+            if (sourceNode?.type === CanvasNodeType.Video && mode === "video") {
+                setNodes((prev) =>
+                    prev.map((node) =>
+                        node.id === nodeId
+                            ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, mediaRestoring: undefined, errorDetails: undefined } }
+                            : node,
+                    ),
+                );
+            }
 
             try {
                 if (mode === "image") {
@@ -7300,37 +7310,37 @@ function AtelierCanvasPage() {
                         // 留下永久 loading → 前台无限读秒（后台其实已经出图）。
                         setNodes((prev) => {
                             const nextNodes = prev.map((node) => {
-                                if (node.id === nodeId && isConfigNode) {
-                                    return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } };
-                                }
-                                if (node.id !== rootId) return node;
-                                const images = node.metadata?.images?.map((current) => (current.id === imageId ? item : current)) || [];
-                                const promoteNew = newImageIdSet.has(imageId);
-                                if (!promoteNew && node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
-                                const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
-                                return {
-                                    ...node,
-                                    position: { x: center.x - imageSize.width / 2, y: center.y - imageSize.height / 2 },
-                                    ...imageSize,
-                                    metadata: {
-                                        ...node.metadata,
-                                        content: durableContent || item.content,
-                                        storageKey: item.storageKey,
-                                        thumbnailContent: item.thumbnailContent,
-                                        thumbnailStorageKey: item.thumbnailStorageKey,
-                                        naturalWidth: item.naturalWidth,
-                                        naturalHeight: item.naturalHeight,
-                                        bytes: item.bytes,
-                                        mimeType: item.mimeType,
-                                        midjourneyTaskId: item.midjourneyTaskId,
-                                        midjourneyIndex: item.midjourneyIndex,
-                                        images,
-                                        primaryImageId: imageId,
-                                        status: NODE_STATUS_SUCCESS,
+                            if (node.id === nodeId && isConfigNode) {
+                                return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } };
+                            }
+                            if (node.id !== rootId) return node;
+                            const images = node.metadata?.images?.map((current) => (current.id === imageId ? item : current)) || [];
+                            const promoteNew = newImageIdSet.has(imageId);
+                            if (!promoteNew && node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
+                            const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
+                            return {
+                                ...node,
+                                position: { x: center.x - imageSize.width / 2, y: center.y - imageSize.height / 2 },
+                                ...imageSize,
+                                metadata: {
+                                    ...node.metadata,
+                                    content: durableContent || item.content,
+                                    storageKey: item.storageKey,
+                                    thumbnailContent: item.thumbnailContent,
+                                    thumbnailStorageKey: item.thumbnailStorageKey,
+                                    naturalWidth: item.naturalWidth,
+                                    naturalHeight: item.naturalHeight,
+                                    bytes: item.bytes,
+                                    mimeType: item.mimeType,
+                                    midjourneyTaskId: item.midjourneyTaskId,
+                                    midjourneyIndex: item.midjourneyIndex,
+                                    images,
+                                    primaryImageId: imageId,
+                                    status: NODE_STATUS_SUCCESS,
                                         mediaRestoring: undefined,
-                                    },
-                                };
-                            });
+                                },
+                            };
+                        });
                             updateProject(projectId, {
                                 nodes: nextNodes,
                                 connections: connectionsRef.current,
@@ -7492,9 +7502,9 @@ function AtelierCanvasPage() {
                         prev.map((node) => {
                             if (node.id === nodeId && isConfigNode) {
                                 return {
-                                    ...node,
-                                    metadata: {
-                                        ...node.metadata,
+                                        ...node,
+                                        metadata: {
+                                            ...node.metadata,
                                         status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                         errorDetails: hasSuccess ? undefined : t("canvas.projectPage.generationFailed"),
                                         mediaRestoring: undefined,
@@ -7516,11 +7526,11 @@ function AtelierCanvasPage() {
                                 metadata: {
                                     ...node.metadata,
                                     images,
-                                    // Keep prior versions visible if this round failed entirely.
-                                    status: hasSuccess || appendImageHistory ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
-                                    errorDetails: hasSuccess || appendImageHistory ? undefined : t("canvas.projectPage.allFailed"),
+                                            // Keep prior versions visible if this round failed entirely.
+                                            status: hasSuccess || appendImageHistory ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                                            errorDetails: hasSuccess || appendImageHistory ? undefined : t("canvas.projectPage.allFailed"),
                                     mediaRestoring: undefined,
-                                },
+                                        },
                             };
                         }),
                     );
@@ -7677,36 +7687,36 @@ function AtelierCanvasPage() {
                         // 与生图同口径：函数式合并，避免后台回来时与 onTaskCreated 等写回互踩留下 loading。
                         setNodes((prev) => {
                             const nextNodes = prev.map((node) =>
-                                node.id === videoId
-                                    ? {
-                                          ...node,
-                                          width: videoSize.width,
-                                          height: videoSize.height,
+                            node.id === videoId
+                                ? {
+                                      ...node,
+                                      width: videoSize.width,
+                                      height: videoSize.height,
                                           position: {
                                               x: node.position.x + node.width / 2 - videoSize.width / 2,
                                               y: node.position.y + node.height / 2 - videoSize.height / 2,
                                           },
-                                          metadata: {
-                                              ...node.metadata,
-                                              ...meta,
-                                              prompt: effectivePrompt,
-                                              model: generationConfig.model,
-                                              size: generationConfig.size,
-                                              seconds: generationConfig.videoSeconds,
-                                              vquality: generationConfig.vquality,
-                                              generateAudio: generationConfig.videoGenerateAudio,
-                                              watermark: generationConfig.videoWatermark,
-                                              references: generationReferenceUrls({ ...generationContext, referenceImages }),
-                                              images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
-                                              primaryImageId: versionId,
+                                      metadata: {
+                                          ...node.metadata,
+                                          ...meta,
+                                          prompt: effectivePrompt,
+                                          model: generationConfig.model,
+                                          size: generationConfig.size,
+                                          seconds: generationConfig.videoSeconds,
+                                          vquality: generationConfig.vquality,
+                                          generateAudio: generationConfig.videoGenerateAudio,
+                                          watermark: generationConfig.videoWatermark,
+                                          references: generationReferenceUrls({ ...generationContext, referenceImages }),
+                                          images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
+                                          primaryImageId: versionId,
                                               status: NODE_STATUS_SUCCESS,
                                               mediaRestoring: undefined,
-                                              errorDetails: undefined,
+                                          errorDetails: undefined,
                                               videoTask: undefined,
-                                          },
-                                      }
-                                    : node,
-                            );
+                                      },
+                                  }
+                                : node,
+                        );
                             updateProject(projectId, {
                                 nodes: nextNodes,
                                 connections: connectionsRef.current,
@@ -8737,7 +8747,7 @@ function AtelierCanvasPage() {
                         try {
                             const attachmentUrl = await resolveChatVideoAttachmentUrl(video.playUrl, controller.signal);
                             if (attachmentUrl) videoParts.push({ type: "video_url", video_url: { url: attachmentUrl } });
-                        } catch {
+                            } catch {
                             // 单个视频失败不拖垮整次对话；下面在「整段一个都没挂上」时再抽帧兜底。
                         }
                     }
@@ -8747,7 +8757,7 @@ function AtelierCanvasPage() {
                 const shouldSampleFrames = playableVideos.length > 0 && videoParts.length === 0;
                 const videoFrames: ReferenceImage[] = shouldSampleFrames
                     ? (
-                          await Promise.all(
+                            await Promise.all(
                               playableVideos.map(async (video) => {
                                   const frames = await captureVideoFramesDataUrls(video.playUrl, CHAT_VIDEO_UNDERSTANDING_FRAME_RATIOS);
                                   return frames.map(
@@ -8755,12 +8765,12 @@ function AtelierCanvasPage() {
                                           ({
                                               id: `video-frame:${video.id}:${index}`,
                                               name: `${video.title || video.id}-frame-${index + 1}.jpg`,
-                                              type: "image/jpeg",
-                                              dataUrl: frame,
+                                        type: "image/jpeg",
+                                        dataUrl: frame,
                                           }) satisfies ReferenceImage,
                                   );
-                              }),
-                          )
+                                }),
+                            )
                       ).flat()
                     : [];
 
@@ -13703,10 +13713,10 @@ function AtelierCanvasPage() {
                       ),
                   }
                 : {
-                      ...(scriptVideoModel && !useMochianiVideo ? { model: scriptVideoModel } : {}),
-                      ...(scriptVideoSize ? { size: scriptVideoSize } : {}),
-                      ...(scriptVideoQuality ? { vquality: scriptVideoQuality } : {}),
-                  };
+                ...(scriptVideoModel && !useMochianiVideo ? { model: scriptVideoModel } : {}),
+                ...(scriptVideoSize ? { size: scriptVideoSize } : {}),
+                ...(scriptVideoQuality ? { vquality: scriptVideoQuality } : {}),
+            };
             const imageSpec = nodeSizeFromRatio(scriptImageSize, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width, NODE_DEFAULT_SIZE[CanvasNodeType.Image].height) || NODE_DEFAULT_SIZE[CanvasNodeType.Image];
             const imageWidth = imageSpec.width;
             const imageHeight = imageSpec.height;
@@ -13967,23 +13977,23 @@ function AtelierCanvasPage() {
                     const startSeconds = scheme04TimelineCursor;
                     scheme04TimelineCursor += durationSeconds;
                     return {
-                        shotNo: member.row.shot_no || member.index + 1,
-                        // ⚠️ 只带视频段：视频节点不再拼分镜提示词（用户 2026-10-19 要求）。
-                        // 分镜提示词已经在本镜的文本 / 图片节点上，视频节点拿的是它的关键帧首帧。
-                        // 裸角色名 → `妈妈（外出）`（用户 2026-11-22 第 02 条）：按这一镜真的连上的
-                        // 造型资产改写，让每一镜的提示词自己锁定哪套衣服，跨镜不再串衣。
-                        videoPrompt: withScriptVariantNamesInVideoPrompt(member.prompts.videoPrompt, memberVariantTitles[memberIndex] || []),
-                        // 人物站位随各镜走（用户 2026-11-24 第 02 条）：合并段不再抽成顶上一组，
-                        // `buildMergedVideoNodePrompt` 把站位原文接在每镜块尾（`人物站位，`），原样不合并。
-                        // 用户 2026-11-25：站位里不要再出现长相与穿着（资产图已锁定），合并段同样要过一遍清洗。
-                        // 用户 2026-11-25 第 02 条：站位里的角色名必须跟镜头正文**同一个写法** —— 资产名是
-                        // `男青年（便服）` 而站位只写 `男青年` 时补成 `男青年（便服）`（同一个改写器、同一份
-                        // 本镜资产标题），否则正文锁的是全名、站位写的本名，模型会当成两个人 / 不知道该套哪件衣服。
-                        // 顺序：先剥长相穿着（否则 `（便服）` 会被当成穿搭词判掉），再补造型名。
+                    shotNo: member.row.shot_no || member.index + 1,
+                    // ⚠️ 只带视频段：视频节点不再拼分镜提示词（用户 2026-10-19 要求）。
+                    // 分镜提示词已经在本镜的文本 / 图片节点上，视频节点拿的是它的关键帧首帧。
+                    // 裸角色名 → `妈妈（外出）`（用户 2026-11-22 第 02 条）：按这一镜真的连上的
+                    // 造型资产改写，让每一镜的提示词自己锁定哪套衣服，跨镜不再串衣。
+                    videoPrompt: withScriptVariantNamesInVideoPrompt(member.prompts.videoPrompt, memberVariantTitles[memberIndex] || []),
+                    // 人物站位随各镜走（用户 2026-11-24 第 02 条）：合并段不再抽成顶上一组，
+                    // `buildMergedVideoNodePrompt` 把站位原文接在每镜块尾（`人物站位，`），原样不合并。
+                    // 用户 2026-11-25：站位里不要再出现长相与穿着（资产图已锁定），合并段同样要过一遍清洗。
+                    // 用户 2026-11-25 第 02 条：站位里的角色名必须跟镜头正文**同一个写法** —— 资产名是
+                    // `男青年（便服）` 而站位只写 `男青年` 时补成 `男青年（便服）`（同一个改写器、同一份
+                    // 本镜资产标题），否则正文锁的是全名、站位写的本名，模型会当成两个人 / 不知道该套哪件衣服。
+                    // 顺序：先剥长相穿着（否则 `（便服）` 会被当成穿搭词判掉），再补造型名。
                         blocking: includeBlockingPrompt
                             ? withScriptVariantNamesInVideoPrompt(
-                                  stripScriptBlockingAppearance(member.row.blocking_detail),
-                                  memberVariantTitles[memberIndex] || [],
+                        stripScriptBlockingAppearance(member.row.blocking_detail),
+                        memberVariantTitles[memberIndex] || [],
                               )
                             : "",
                         // 方案04 直出：按行字段组装八段正文（时长 / 景别／机位 / 运镜 …）。
@@ -16229,9 +16239,9 @@ function AtelierCanvasPage() {
             const omitBlockingComposition = source.metadata?.scriptOmitBlockingCompositionPrompt !== false;
             const blockingBlock = includeBlockingPrompt
                 ? withScriptSceneAssetLock(
-                      withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),
-                      sceneLocks,
-                      characterNames,
+                withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),
+                sceneLocks,
+                characterNames,
                   )
                 : "";
             const lockedShotBody = withScriptCharacterAssetLocks(withScriptBlockingBlock(variantShotPrompt, blockingBlock), characterLocks);

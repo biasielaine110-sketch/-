@@ -3696,26 +3696,65 @@ async function postGeminiImageParts(config: AiConfig, prompt: string, parts: Gem
         },
         { headers: geminiHeaders(config), signal: options?.signal },
     );
-    return parseGeminiImagePayload(response.data);
+    return parseGeminiImagePayload(response.data, config);
 }
 
-function parseGeminiImagePayload(payload: GeminiPayload) {
+async function parseGeminiImagePayload(payload: GeminiPayload, config: AiConfig) {
     validateGeminiPayload(payload);
-    const dataUrls =
-        payload.candidates
-            ?.flatMap((candidate) => candidate.content?.parts || [])
-            .map((part) => {
-                const inlineData = part.inlineData || (part.inline_data ? { mimeType: part.inline_data.mimeType || part.inline_data.mime_type, data: part.inline_data.data } : undefined);
-                if (inlineData?.data) return `data:${inlineData.mimeType || "image/png"};base64,${inlineData.data}`;
-                return part.fileData?.fileUri || null;
-            })
-            .filter((value): value is string => Boolean(value)) || [];
+    const parts = payload.candidates?.flatMap((candidate) => candidate.content?.parts || []) || [];
+    const dataUrls: string[] = [];
+    for (const part of parts) {
+        // Thinking / intermediate images must not be treated as the final result.
+        if ((part as { thought?: boolean }).thought) continue;
+        const inlineData = part.inlineData || (part.inline_data ? { mimeType: part.inline_data.mimeType || part.inline_data.mime_type, data: part.inline_data.data } : undefined);
+        if (inlineData?.data) {
+            dataUrls.push(`data:${inlineData.mimeType || "image/png"};base64,${inlineData.data}`);
+            continue;
+        }
+        const rawFile = part.fileData || (part as { file_data?: { mime_type?: string; mimeType?: string; file_uri?: string; fileUri?: string } }).file_data;
+        const fileUri = rawFile ? (("fileUri" in rawFile ? rawFile.fileUri : undefined) || ("file_uri" in rawFile ? (rawFile as { file_uri?: string }).file_uri : undefined)) : undefined;
+        const mimeType = rawFile ? (("mimeType" in rawFile ? rawFile.mimeType : undefined) || ("mime_type" in rawFile ? (rawFile as { mime_type?: string }).mime_type : undefined)) : undefined;
+        if (!fileUri) continue;
+        const resolved = await resolveGeminiImageFileUri(config, String(fileUri), mimeType ? String(mimeType) : undefined);
+        if (resolved) dataUrls.push(resolved);
+    }
     // Higher resolutions may return a 1K preview first, then the final image — prefer the last.
     const selected = dataUrls.length ? [dataUrls[dataUrls.length - 1]] : [];
     const images = selected.map((dataUrl) => ({ id: nanoid(), dataUrl }));
     if (!images.length) throw new Error(apiText("geminiNoImage"));
     return images;
 }
+
+/** Google / relays often return a private https fileUri that needs the API key to download. */
+async function resolveGeminiImageFileUri(config: AiConfig, fileUri: string, mimeType?: string) {
+    const uri = String(fileUri || "").trim();
+    if (!uri) return "";
+    if (/^data:image\//i.test(uri)) return uri;
+    if (/^gs:\/\//i.test(uri)) {
+        throw new Error(`${apiText("geminiNoImage")} (gs:// output is not downloadable in-browser)`);
+    }
+    if (!/^https?:\/\//i.test(uri)) return uri;
+    try {
+        const response = await axios.get<ArrayBuffer>(proxyApiUrl(uri), {
+            headers: geminiHeaders(config),
+            responseType: "arraybuffer",
+            timeout: 120_000,
+        });
+        const bytes = new Uint8Array(response.data);
+        if (!bytes.length) return "";
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        const mime = mimeType || String(response.headers?.["content-type"] || "").split(";")[0].trim() || "image/png";
+        return `data:${mime};base64,${btoa(binary)}`;
+    } catch (error) {
+        console.warn("[gemini] fileUri download failed, keeping keyed URL", uri, error);
+        return uri.includes("key=") ? uri : `${uri}${uri.includes("?") ? "&" : "?"}key=${encodeURIComponent(config.apiKey || "")}`;
+    }
+}
+
 
 /** WorkBuddy local file-queue ImageGen — no API key; requires Vite + WorkBuddy worker on this machine. */
 async function requestMioraImages(

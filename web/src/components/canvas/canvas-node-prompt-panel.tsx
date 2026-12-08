@@ -107,7 +107,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
     const [scheduleOpen, setScheduleOpen] = useState(false);
     const optimizeControllerRef = useRef<AbortController | null>(null);
     const running = isRunning || localRunning;
-    const elapsed = useElapsedSeconds(running, node.id);
+    const elapsed = useElapsedSeconds(running, `${node.id}:prompt`);
     const promptPlaceholder = t(`canvas.promptPanel.${mode === "text" && hasTextContent ? "editText" : mode}`);
     // 主按钮文案：默认走词库的「生成」，内嵌方（MochiAni 的「预检」）可以整条覆盖。
     const submitLabel = generateLabel ?? t("canvas.promptPanel.generate");

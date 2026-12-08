@@ -914,6 +914,10 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         return createNativeComfyUiVideoTask(requestConfig, selectedModel, script, prompt, safeReferences, options);
     }
     if (script) return createPluginVideoTask(requestConfig, selectedModel, script, prompt, safeReferences, options);
+    // Gemini / Veo 原生格式：predictLongRunning + 轮询 operation（不依赖用户手写模型脚本）。
+    if (requestConfig.apiFormat === "gemini") {
+        return createGeminiVeoVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     assertVideoConfig(requestConfig, requestConfig.model);
     return createOpenAIVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
 }
@@ -1031,6 +1035,72 @@ async function createMioraVideoTask(
     const id = nanoid();
     pluginVideoResults.set(id, { blob, mimeType: blob.type || "video/mp4" });
     return { id, provider: "plugin", model };
+}
+
+
+async function createGeminiVeoVideoTask(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+): Promise<VideoGenerationTask> {
+    if (!config.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
+    if (!config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+    if (!model.trim()) throw new Error(apiText("videoModelRequired"));
+
+    const baseUrl = config.baseUrl.trim().replace(/\/+$/, "");
+    const headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": config.apiKey,
+        Authorization: `Bearer ${config.apiKey}`,
+    };
+    const instance: Record<string, unknown> = { prompt };
+    const first = references[0];
+    if (first) {
+        try {
+            const dataUrl = await imageToDataUrl(first);
+            const match = String(dataUrl || "").match(/^data:([^;]+);base64,(.+)$/);
+            if (match) {
+                instance.image = { bytesBase64Encoded: match[2], mimeType: match[1] };
+            }
+        } catch (error) {
+            console.warn("[gemini-veo] reference image skipped", error);
+        }
+    }
+    const ratio = normalizeVideoRatio(config.size);
+    const submitUrl = proxyApiUrl(`${baseUrl}/v1beta/models/${encodeURIComponent(model)}:predictLongRunning`);
+    const submit = await axios.post<{ name?: string }>(
+        submitUrl,
+        { instances: [instance], parameters: { aspectRatio: ratio || "16:9" } },
+        { headers, signal: options?.signal, timeout: 120_000 },
+    );
+    const operationName = String(submit.data?.name || "").trim();
+    if (!operationName) throw new Error(i18n.t("modelPlugin.templates.geminiNoVideoUri"));
+
+    const started = Date.now();
+    const timeoutMs = 15 * 60 * 1000;
+    while (Date.now() - started < timeoutMs) {
+        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        await delay(5000, options?.signal);
+        const opPath = operationName.startsWith("operations/") || operationName.includes("/") ? operationName : `operations/${operationName}`;
+        const pollUrl = proxyApiUrl(`${baseUrl}/v1beta/${opPath}`);
+        const poll = await axios.get<{
+            done?: boolean;
+            error?: { message?: string };
+            response?: { generateVideoResponse?: { generatedSamples?: Array<{ video?: { uri?: string } }> } };
+        }>(pollUrl, { headers, signal: options?.signal, timeout: 60_000 });
+        if (poll.data?.error?.message) throw new Error(poll.data.error.message);
+        if (!poll.data?.done) continue;
+        const uri = poll.data?.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
+        if (!uri) throw new Error(i18n.t("modelPlugin.templates.geminiNoVideoUri"));
+        const keyed = uri.includes("key=") ? uri : `${uri}${uri.includes("?") ? "&" : "?"}key=${encodeURIComponent(config.apiKey)}`;
+        const blob = await mediaUrlToBlob(keyed, options?.signal);
+        const id = nanoid();
+        pluginVideoResults.set(id, { blob, mimeType: blob.type || "video/mp4", url: keyed });
+        return { id, provider: "plugin", model };
+    }
+    throw new Error(i18n.t("modelPlugin.templates.geminiNoVideoUri"));
 }
 
 async function createPluginVideoTask(config: AiConfig, model: string, script: string, prompt: string, references: ReferenceImage[], options?: RequestOptions): Promise<VideoGenerationTask> {
