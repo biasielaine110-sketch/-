@@ -44,10 +44,11 @@ import type { TextPromptEntry } from "@/constant/text-prompt-library";
  *   + 每镜一行 `[环境音效(SFX)：…]`（见 `STORY_SCRIPT_MASHU_VIDEO_FORMAT`）。
  *   ⚠️ 这一套**切过去就顺手把「每镜时长」设成 15 秒**（用户 2026-11-06 明确要求）——
  *   一个分镜组正好就是一行 15 秒的成片，组内 2~5 个镜头相加凑满 15 秒。
- * - `novideo`：第九套 · 不执行视频方案（2026-12-08 用户要求）——
- *   自定义提示词与分镜提示词都填词库「视频提示词」（一段两用）；资产提示词仍走词库两条（各套共用）。
+ * - `novideo`：第九套 · 不执行视频方案（2026-12-08 / 2026-12-09 用户要求）——
+ *   自定义提示词与分镜提示词都取**连到脚本生成器的文本节点正文**（一段两用，不是词库）；
+ *   资产提示词仍走词库两条（各套共用）。
  *   **不挂**第四～八套那些视频格式硬约束（八段标签 / muse 长视频 / 鬼怪光影 / 魔漫时间码 / 麻薯分镜组），
- *   生成后把用户提供的视频提示词**原文**写进分镜表的 `分镜提示词`（`shot_prompt`）与
+ *   生成后把这段链接文本**原文**写进分镜表的 `分镜提示词`（`shot_prompt`）与
  *   `视频运动提示词`（`video_motion_prompt`）两列 —— 见 `applyNovideoVideoPromptOverlay`。
  *
  * ⚠️ 默认是 **`moman`（第七套 · 魔漫 15 秒分镜）**（2026-11-17 用户要求：02 脚本生成器默认选择第 7 套；
@@ -155,13 +156,6 @@ export const SCRIPT_SCHEME_LIBRARY_NEEDLES = {
      * 归一后标题是 `麻薯优化镜头音色光影空气版`，两个 needle 都要在。
      */
     shotMashu: ["麻薯", "光影空气"],
-    /**
-     * 第九套 · 不执行视频方案 —— 自定义 / 分镜都取词库「视频提示词」。
-     * ⚠️ 第二套标题「分镜表------首帧图和视频提示词」归一后也含「视频提示词」，
-     * 所以不能只用 `resolvePromptLibraryEntry` 的「任一 needle」兜底 —— 见 `resolveNovideoVideoPromptEntry`
-     * （优先精确标题，并排除带「分镜表 / 首帧图」等其它方案特征的条目）。
-     */
-    shotNovideo: ["视频提示词"],
     /** 最佳短剧 · 资产提取提示词（第二 ~ 第九套方案共用） */
     assetExtract: ["资产提取"],
     /** 配合最佳拍档生图（第二 ~ 第九套方案共用） */
@@ -290,36 +284,11 @@ function shotNeedlesOf(scheme: ScriptLibrarySchemeId): readonly string[] {
     if (scheme === "moman") return SCRIPT_SCHEME_LIBRARY_NEEDLES.shotMoman;
     // 第八套：同第七套，自定义系统提示词取词库（分镜提示词来自技能库，见 buildScriptMashuPrefill）。
     if (scheme === "mashu") return SCRIPT_SCHEME_LIBRARY_NEEDLES.shotMashu;
-    // 第九套：见 `resolveNovideoVideoPromptEntry`（不能走通用「任一 needle」兜底）。
-    if (scheme === "novideo") return SCRIPT_SCHEME_LIBRARY_NEEDLES.shotNovideo;
+    // 第九套：自定义 / 分镜来自**链接文本节点**，不是词库 —— 返回空 needle，误调也绝不会串到别套。
+    if (scheme === "novideo") return [];
     // 第六套的自定义 / 分镜来自**技能**不是词库 —— 返回空 needle，误调也绝不会串到第二套词条。
     if (scheme === "ghost") return [];
     return SCRIPT_SCHEME_LIBRARY_NEEDLES.shot;
-}
-
-/**
- * 第九套专用：从词库取「视频提示词」。
- *
- * 第二套标题「分镜表------首帧图和视频提示词」归一后也包含「视频提示词」，
- * 若走通用 `resolvePromptLibraryEntry` 的「全部 / 任一 needle」会串到第二套。
- * 这里优先精确标题，其次标题含「视频提示词」且不含其它方案特征词。
- */
-export function resolveNovideoVideoPromptEntry(entries: readonly TextPromptEntry[] | null | undefined): TextPromptEntry | null {
-    const usable = (entries || []).filter((entry) => entry && typeof entry.content === "string" && entry.content.trim());
-    if (!usable.length) return null;
-    const ordered = [...usable].sort((left, right) => Number(right.enabled !== false) - Number(left.enabled !== false));
-    const titleOf = (entry: TextPromptEntry) => normalizePromptLibraryTitle(entry.title);
-    const needle = normalizePromptLibraryTitle("视频提示词");
-    const exact = ordered.find((entry) => titleOf(entry) === needle);
-    if (exact) return exact;
-    /** 其它方案标题里常带的特征 —— 命中任一就不当第九套词条。 */
-    const foreign = ["分镜表", "首帧图", "muse", "魔漫", "麻薯", "影视分镜导演", "主图分镜图", "x20", "鬼怪", "光影全流程"].map(normalizePromptLibraryTitle);
-    const loose = ordered.find((entry) => {
-        const title = titleOf(entry);
-        if (!title.includes(needle)) return false;
-        return !foreign.some((mark) => title.includes(mark));
-    });
-    return loose || null;
 }
 
 /** 两条资产提示词拼起来（去重，避免同一 needle 命中同一条贴两遍）。 */
@@ -341,13 +310,13 @@ function collectAssetParts(entries: readonly TextPromptEntry[] | null | undefine
  * ⚠️ 第七 / 第八套也不走这里 —— 见 `buildScriptMomanPrefill` / `buildScriptMashuPrefill`
  * （第七套的 shot 有「技能库兜底」这一步，第八套的 system / shot 来源不同；都不能被这里的
  * 「一段两用」逻辑顺手改掉来源）。
- * ⚠️ 第九套也不走通用 needle —— 见 `buildScriptNovideoPrefill`（要避开第二套「…视频提示词」串味）。
+ * ⚠️ 第九套也不走这里 —— 见 `buildScriptNovideoPrefill`（自定义 / 分镜来自链接文本节点）。
  *
  * 一段两用是用户明确要求的（自定义提示词与分镜提示词填同一条）；
  * 两段资产提示词用空行拼起来，避免两套要求粘成一句。
  */
-export function buildScriptSchemePrefill(entries: readonly TextPromptEntry[] | null | undefined, scheme: ScriptLibrarySchemeId): ScriptSchemePrefill {
-    if (scheme === "novideo") return buildScriptNovideoPrefill(entries);
+export function buildScriptSchemePrefill(entries: readonly TextPromptEntry[] | null | undefined, scheme: ScriptLibrarySchemeId, linkedText?: string): ScriptSchemePrefill {
+    if (scheme === "novideo") return buildScriptNovideoPrefill(entries, linkedText);
     const shotEntry = resolvePromptLibraryEntry(entries, shotNeedlesOf(scheme));
     const assetParts = collectAssetParts(entries);
 
@@ -495,22 +464,24 @@ export function buildScriptMusePrefill(entries: readonly TextPromptEntry[] | nul
 }
 
 /**
- * 第九套（不执行视频方案）的预填：自定义 / 分镜 ← 词库「视频提示词」（一段两用），
+ * 第九套（不执行视频方案）的预填：自定义 / 分镜 ← **连到脚本生成器的文本节点正文**（一段两用），
  * 资产 ← 词库两条（与各套共用）。生成后还会把这段原文灌进分镜表的 `shot_prompt` /
  * `video_motion_prompt` 列（见 `applyNovideoVideoPromptOverlay`），这里只负责预填三段输入框。
+ *
+ * @param linkedText 上游文本节点拼起来的正文（`getScriptSource` / `connectedText`）；空 = 还没连文本。
  */
-export function buildScriptNovideoPrefill(entries: readonly TextPromptEntry[] | null | undefined): ScriptSchemePrefill {
-    const shotEntry = resolveNovideoVideoPromptEntry(entries);
+export function buildScriptNovideoPrefill(entries: readonly TextPromptEntry[] | null | undefined, linkedText?: unknown): ScriptSchemePrefill {
+    const shot = String(linkedText ?? "").trim();
     const assetParts = collectAssetParts(entries);
-    const shot = shotEntry?.content?.trim() || "";
+    const linkedTitle = shot ? "链接文本" : "";
     const result: ScriptSchemePrefill = {
         scheme: "novideo",
         system: shot,
         shot,
         asset: assetParts.map((entry) => entry.content.trim()).join("\n\n"),
         titles: {
-            system: shotEntry?.title || "",
-            shot: shotEntry?.title || "",
+            system: linkedTitle,
+            shot: linkedTitle,
             asset: assetParts.map((entry) => entry.title),
         },
         missing: [],
@@ -547,12 +518,14 @@ export function buildScriptSchemePrefillLive(
     scheme: unknown,
     entries: readonly TextPromptEntry[] | null | undefined,
     skills?: readonly ScriptSchemeSkillSource[] | null,
+    linkedText?: unknown,
 ): ScriptSchemePrefill | null {
     const id = resolveScriptSchemeId(scheme);
     if (id === "builtin") return null;
     if (id === "ghost") return buildScriptGhostPrefill(entries, skills);
     if (id === "moman") return buildScriptMomanPrefill(entries, skills);
     if (id === "mashu") return buildScriptMashuPrefill(entries, skills);
+    if (id === "novideo") return buildScriptNovideoPrefill(entries, linkedText);
     return buildScriptSchemePrefill(entries, id);
 }
 
@@ -565,7 +538,7 @@ export function buildScriptSchemePrefillLive(
  *
  * 判定顺序（每段独立）：
  *  1. `pins[field] === true` → 用节点上那份（用户明确固定；即使是空串也尊重，= 回落到内置提示词）；
- *  2. 词库这一段有内容 → 用词库里**此刻**的内容；
+ *  2. 词库 / 链接文本这一段有内容 → 用**此刻**的内容（第九套的自定义 / 分镜跟链接文本走）；
  *  3. 词库这一段没有 → 保留节点上那份（不因为词条被删就把用户已有的正文清空）。
  *
  * ⚠️ 老节点（改造前建的、metadata 里没有 `pins`）一律按**跟随词库**处理 —— 那正是这次要修的
@@ -575,10 +548,12 @@ export function resolveScriptPromptValues(options: {
     scheme?: unknown;
     textPrompts?: readonly TextPromptEntry[] | null;
     skills?: readonly ScriptSchemeSkillSource[] | null;
+    /** 第九套：连到脚本生成器的文本节点正文（自定义 / 分镜跟它走）。 */
+    linkedText?: unknown;
     pins?: ScriptPromptPins | null;
     stored?: Partial<Record<ScriptPromptField, unknown>> | null;
 }): ScriptPromptValues & { live: ScriptSchemePrefill | null } {
-    const live = buildScriptSchemePrefillLive(options.scheme, options.textPrompts, options.skills);
+    const live = buildScriptSchemePrefillLive(options.scheme, options.textPrompts, options.skills, options.linkedText);
     const stored = options.stored || {};
     const pins = options.pins || {};
     const pick = (field: ScriptPromptField): string => {
@@ -718,6 +693,8 @@ export function buildScriptSchemeSeed(options: {
     explicit?: boolean;
     textPrompts?: readonly TextPromptEntry[] | null;
     skills?: readonly ScriptSchemeSkillSource[] | null;
+    /** 第九套：连到脚本生成器的文本节点正文。 */
+    linkedText?: unknown;
     mergeMode?: unknown;
     stored?: Partial<Record<ScriptPromptField, unknown>> | null;
 }): ScriptSchemeSeed | null {
@@ -749,7 +726,7 @@ export function buildScriptSchemeSeed(options: {
     if (next === "builtin") {
         return { scriptScheme: "builtin", ...(mergeMode && !hasText(options.mergeMode) ? { scriptMergeMode: mergeMode } : {}) };
     }
-    const prefill = buildScriptSchemePrefillLive(next, options.textPrompts, options.skills);
+    const prefill = buildScriptSchemePrefillLive(next, options.textPrompts, options.skills, options.linkedText);
     return {
         scriptScheme: next,
         // ⚠️ 只在**用户没设过**时写：老节点可能早就自己选过「单镜」，自动预填不该把它悄悄改掉。

@@ -11268,18 +11268,25 @@ function AtelierCanvasPage() {
      * ⚠️ 所有脚本生成入口（整表生成 / 单镜重生成 / 补资产描述）都必须经过这一个函数，别再各读各的 metadata。
      */
     const resolveScriptPromptsOf = useCallback(
-        (sourceNode: CanvasNodeData) =>
-            resolveScriptPromptValues({
+        (sourceNode: CanvasNodeData) => {
+            // ??????? / ???**??????**??????????????????
+            const linkedText = buildNodeGenerationInputs(sourceNode.id, nodesRef.current, connectionsRef.current)
+                .filter((input) => input.type === "text" && Boolean(input.text?.trim()))
+                .map((input) => (input.text || "").trim())
+                .join("\n\n");
+            return resolveScriptPromptValues({
                 scheme: sourceNode.metadata?.scriptScheme,
                 textPrompts: effectiveConfig.textPrompts,
                 skills: chatSkillPacks,
+                linkedText,
                 pins: sourceNode.metadata?.scriptPromptPins,
                 stored: {
                     system: sourceNode.metadata?.scriptSystemPrompt,
                     asset: sourceNode.metadata?.scriptAssetPrompt,
                     shot: sourceNode.metadata?.scriptShotPrompt,
                 },
-            }),
+            });
+        },
         [chatSkillPacks, effectiveConfig.textPrompts],
     );
 
@@ -11545,7 +11552,8 @@ function AtelierCanvasPage() {
                           : mashuScheme
                             ? normalizeStoryScriptMashuRows(applyMashuVideoScriptOverlay(dedupedRows, sourceText, presetId), presetId)
                             : novideoScheme
-                              ? applyNovideoVideoPromptOverlay(dedupedRows, scriptPrompts.shot || scriptPrompts.system, presetId)
+                              ? // ????????????????/???????????sourceText ?????
+                                applyNovideoVideoPromptOverlay(dedupedRows, scriptPrompts.shot || scriptPrompts.system || sourceText, presetId)
                               : dedupedRows;
                 /**
                  * **自动沿用**（`metadata.scriptAssetInheritAuto`，默认关）：生成 / 重生成分镜表后，
@@ -11971,7 +11979,8 @@ function AtelierCanvasPage() {
                         workingRows = workingRows.map((item, index) => (index === rowIndex ? normalizedRows[index] : item));
                     }
                     if (novideoScheme) {
-                        const overlaid = applyNovideoVideoPromptOverlay(workingRows, scriptPrompts.shot || scriptPrompts.system, presetId);
+                        // ?????????????? / ?????sourceText???????
+                        const overlaid = applyNovideoVideoPromptOverlay(workingRows, scriptPrompts.shot || scriptPrompts.system || sourceText, presetId);
                         workingRows = workingRows.map((item, index) => (index === rowIndex ? overlaid[index] : item));
                     }
                     // 单镜重写常把「后面几镜」的描述又写全了（模型看不到整表已经去重过）——

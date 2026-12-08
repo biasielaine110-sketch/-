@@ -8987,7 +8987,7 @@ const STORY_SCRIPT_MASHU_VIDEO_SYSTEM_OVERRIDE = [
 export const STORY_SCRIPT_NOVIDEO_VIDEO_FORMAT = [
     "## 第九套 · 不执行视频方案（`shot_prompt` / `video_motion_prompt`）",
     "本方案**不执行**第四～八套的视频格式硬约束：不要写八段标签块、`### 视频N（X秒）`、`———————————— 镜头N｜起—止秒`、`0.00—1.50：【景别，运镜】`、`### 【分镜组N】` 等形态。",
-    "`shot_prompt` 与 `video_motion_prompt` 两列由系统在生成后用用户提供的「视频提示词」原文填入；你可以在这两列留空或写占位，**不要**另编一套视频运动脚本去覆盖它们。",
+    "`shot_prompt` 与 `video_motion_prompt` 两列由系统在生成后用**链接到本脚本生成器的文本节点正文**原文填入；你可以在这两列留空或写占位，**不要**另编一套视频运动脚本去覆盖它们。",
     "其它列（镜号、时长、场景、人物、资产、对白、风格等）仍按任务书正常产出。",
 ].join("\n");
 
@@ -9489,7 +9489,7 @@ export function buildStoryScriptSchemeFormatHint(scheme?: unknown): string {
 }
 
 /**
- * 第九套：把用户提供的视频提示词原文写进分镜表对应列。
+ * 第九套：把链接到脚本生成器的文本节点正文原文写进分镜表对应列。
  *
  * - 有 `shot_prompt` 列 → 整列写成这段原文（对应「分镜提示词」）；
  * - 有 `video_motion_prompt` 列 → 整列写成这段原文（对应「视频运动提示词」）；

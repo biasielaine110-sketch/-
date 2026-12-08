@@ -559,9 +559,10 @@ export function CanvasScriptNodeContent({
             ghost: buildScriptGhostPrefill(globalConfig?.textPrompts, skillPacks),
             moman: buildScriptMomanPrefill(globalConfig?.textPrompts, skillPacks),
             mashu: buildScriptMashuPrefill(globalConfig?.textPrompts, skillPacks),
-            novideo: buildScriptSchemePrefill(globalConfig?.textPrompts, "novideo"),
+            // 第九套：自定义 / 分镜跟链接文本走，资产仍取词库。
+            novideo: buildScriptSchemePrefill(globalConfig?.textPrompts, "novideo", connectedText),
         }),
-        [globalConfig?.textPrompts, skillPacks],
+        [connectedText, globalConfig?.textPrompts, skillPacks],
     );
     const libraryPrefill = schemePrefills.library;
     const x20Prefill = schemePrefills.x20;
@@ -588,6 +589,7 @@ export function CanvasScriptNodeContent({
                 scheme: schemeId,
                 textPrompts: globalConfig?.textPrompts,
                 skills: skillPacks,
+                linkedText: connectedText,
                 pins: promptPins,
                 stored: {
                     system: node.metadata?.scriptSystemPrompt,
@@ -595,7 +597,7 @@ export function CanvasScriptNodeContent({
                     shot: node.metadata?.scriptShotPrompt,
                 },
             }),
-        [globalConfig?.textPrompts, node.metadata?.scriptAssetPrompt, node.metadata?.scriptPromptPins, node.metadata?.scriptShotPrompt, node.metadata?.scriptSystemPrompt, promptPins, schemeId, skillPacks],
+        [connectedText, globalConfig?.textPrompts, node.metadata?.scriptAssetPrompt, node.metadata?.scriptPromptPins, node.metadata?.scriptShotPrompt, node.metadata?.scriptSystemPrompt, promptPins, schemeId, skillPacks],
     );
     /** 这套方案**有没有**可跟随的词库内容（第一套没有 → 三段只能靠节点自己那份）。 */
     const schemeHasLibraryPrompts = Boolean(scriptPromptValues.live);
