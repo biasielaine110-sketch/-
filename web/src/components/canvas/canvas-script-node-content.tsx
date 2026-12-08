@@ -100,7 +100,7 @@ import {
 import { withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { isSameScriptAssetByName, isScriptAssetAlignSkipped, planScriptAssetAlignment, shouldApplyScriptAssetAlignment, type ScriptAssetAlignCandidate } from "@/lib/canvas/script-asset-align";
-import { planScriptVoiceAlignment, shouldApplyScriptVoiceAlignment } from "@/lib/canvas/script-voice-align";
+import { parseScriptDialogueSpeakers, planScriptVoiceAlignment, shouldApplyScriptVoiceAlignment } from "@/lib/canvas/script-voice-align";
 import { buildScriptAssetBatchItems, isScriptAssetDirectRole, mergeScriptAssetBatchLockedIds, type ScriptAssetBatchItem } from "@/lib/canvas/script-asset-batch";
 import { normalizeScriptCharacterLookLevel, nextScriptCharacterLookLevel } from "@/lib/canvas/script-character-look";
 import type { ScriptAssetInheritOptions, ScriptAssetInheritSource } from "@/lib/canvas/script-asset-inherit";
@@ -896,14 +896,31 @@ export function CanvasScriptNodeContent({
      *  - 幂等：`shouldApplyScriptAssetAlignment` 只在真有新锁 / 新分类时才为真，写完之后再算就是空；
      *  - 不自激：写 metadata → 重渲染 → 签名没变 → `alignBusyRef` 直接短路（否则会无限写）。
      */
-    const alignSignature = useMemo(
+    /**
+     * 对白说话人指纹：表生成 / 改对白后必须重跑音色挂载。
+     * 🔴 以前签名只看「连进来的图/音频 id+标题」——先连音频、对白还是「无」，图对齐成功后
+     * `alignBusyRef` 锁死同一签名；用户后来才把第 5 镜改成「角色A：…」时，音色永远不会再挂上去。
+     */
+    const dialogueVoiceFingerprint = useMemo(
         () =>
-            activeReferences
+            rows
+                .map((row, index) => {
+                    const shotNo = Number(row?.shot_no) || index + 1;
+                    return `${shotNo}:${parseScriptDialogueSpeakers(row?.dialogue).join(",")}`;
+                })
+                .join("|"),
+        [rows],
+    );
+    const alignSignature = useMemo(
+        () => {
+            const refs = activeReferences
                 // 音频也进签名：用户把音频改名成「张曼」、或新连一段配音，都要重新算一遍台词对齐。
                 .filter((reference) => reference.kind === "image" || reference.kind === "audio")
                 .map((reference) => `${reference.nodeId}:${reference.kind}:${reference.title}`)
-                .join("|"),
-        [activeReferences],
+                .join("|");
+            return `${refs}::${dialogueVoiceFingerprint}`;
+        },
+        [activeReferences, dialogueVoiceFingerprint],
     );
     const alignBusyRef = useRef("");
     useEffect(() => {
@@ -916,9 +933,9 @@ export function CanvasScriptNodeContent({
         // 下次签名一变（改名 / 新连一张）就被锁回来，表现就是「解绑不掉、保有历史状态」。
         const plan = planScriptAssetAlignment({ scriptNode: node, candidates, rows, preset: presetId, extras: extraColumns, skipNames: node.metadata?.scriptAssetAlignSkip });
         /**
-         * **音色**（用户 2026-11-15）：连进来、标题改成「张曼」/「张曼的音色」的音频，按这一镜有没有
-         * 这个人说话挂进「声音」列。与图片共用同一个 effect、同一份解绑名单，但落到另一个字段
-         * （逐镜 `scriptRowAudios`，不做名字锁 —— 同一个人不同镜头可以用不同音色）。
+         * **音色**（用户 2026-11-15 / 2026-12-08）：连进来、标题改成「角色A」/「角色A的音色」的音频，
+         * 按这一镜对白里有没有这个人说话挂进「声音」列；一镜两人说话且两人都给了音频 → 挂两段。
+         * 与图片共用同一个 effect、同一份解绑名单，但落到另一个字段（逐镜 `scriptRowAudios`）。
          */
         const voiceCandidates = activeReferences
             .filter((reference) => reference.kind === "audio")
@@ -931,7 +948,13 @@ export function CanvasScriptNodeContent({
         if (!Object.keys(patch).length) return;
         alignBusyRef.current = alignSignature;
         onAlignAssets(node.id, patch);
-    }, [activeReferences, alignSignature, extraColumns, isRunning, node, onAlignAssets, presetId, rows]);
+        if (shouldApplyScriptVoiceAlignment(voicePlan)) {
+            const names = Array.from(new Set(voicePlan.matches.map((item) => item.title).filter(Boolean)));
+            if (names.length) message.success(t("canvas.scriptNode.alignVoiceMounted", { count: names.length, names: names.join("、") }));
+            const unmatched = voicePlan.unmatched.map((item) => item.title).filter(Boolean);
+            if (unmatched.length) message.info(t("canvas.scriptNode.alignVoiceUnmatched", { names: unmatched.join("、") }));
+        }
+    }, [activeReferences, alignSignature, extraColumns, isRunning, message, node, onAlignAssets, presetId, rows, t]);
     /**
      * 「一键直接生图」要生的那几条（只算按钮显不显示 / 提示里的数字）。
      *

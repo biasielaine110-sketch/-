@@ -88,32 +88,43 @@ export function stripScriptVoiceFileExtension(value: unknown): string {
  *  - `张曼：“你来了。”`
  *  - `张曼: 你来了`
  *  - `张曼（冷笑）：“…”`（括号注释先剥掉）
+ *  - `张曼说：“…”` / `张曼道：…`（口语句式，先归一成冒号）
+ *  - `【张曼】你好` / `「张曼」：…`
  *  - `张曼：“…” 李四：“…”`（一句里两个人 → 两条）
  *  - 纯台词没有说话人（`你来了。` / `无`）→ 空数组（这一镜谁的话都不知道，不挂）
  *
- * 为什么按「冒号前 1~10 个非标点字符」扫而不是只取第一个冒号：一镜里两个人对话是常态，
+ * 为什么按「冒号前 1~12 个非标点字符」扫而不是只取第一个冒号：一镜里两个人对话是常态，
  * 只取第一个会让第二个人的音色永远挂不上。
  */
 export function parseScriptDialogueSpeakers(text: unknown): string[] {
     const raw = storyScriptCellText(text);
     if (!raw) return [];
     // 括号注释（情绪 / 语气）先剥掉，否则「张曼（冷笑）：」的说话人会带上括号内容。
-    const cleaned = raw.replace(/[（(][^）)]*[）)]/g, "");
+    let cleaned = raw.replace(/[（(][^）)]*[）)]/g, "");
+    // `张曼说：` / `张曼道：` / `叶辰讲：` → 收成 `张曼：`，否则冒号前只会抠到「说」。
+    cleaned = cleaned.replace(
+        /([^\s：:，,。；;、！!？?“”"'‘’「」『』（）()\[\]【】《》<>~～]{1,12})\s*(?:说|道|讲)\s*[：:]/g,
+        "$1：",
+    );
     const out: string[] = [];
     const seen = new Set<string>();
-    // 冒号前：不含空白与各类标点；冒号支持中英文。
-    const pattern = /([^\s：:，,。；;、！!？?“”"'‘’「」『』（）()\[\]【】《》<>~～]{1,10})\s*[：:]/g;
-    for (const match of cleaned.matchAll(pattern)) {
-        const speaker = scriptNameLockName(match[1]);
-        if (!speaker) continue;
-        if (VOICE_SPEAKER_STOPWORDS.has(speaker.toLowerCase())) continue;
+    const pushSpeaker = (value: string) => {
+        const speaker = scriptNameLockName(value);
+        if (!speaker) return;
+        if (VOICE_SPEAKER_STOPWORDS.has(speaker.toLowerCase())) return;
         // 「镜头 3：」「第 2 段：」这种是时间码 / 分段标题，不是人。
-        if (/^(镜头|第|时间|时长|景别|画面|备注|音效|旁白提示|OS|VO)\d*$/.test(speaker)) continue;
+        if (/^(镜头|第|时间|时长|景别|画面|备注|音效|旁白提示|OS|VO|对白|台词)\d*$/i.test(speaker)) return;
         const key = speaker.toLowerCase();
-        if (seen.has(key)) continue;
+        if (seen.has(key)) return;
         seen.add(key);
         out.push(speaker);
-    }
+    };
+    // 冒号前：不含空白与各类标点；冒号支持中英文。
+    const pattern = /([^\s：:，,。；;、！!？?“”"'‘’「」『』（）()\[\]【】《》<>~～]{1,12})\s*[：:]/g;
+    for (const match of cleaned.matchAll(pattern)) pushSpeaker(match[1]);
+    // `【张曼】…` / `「李四」…`：部分方案把说话人写在书名号 / 方括号里、后面直接跟台词。
+    for (const match of cleaned.matchAll(/[【\[]([^】\]]{1,12})[】\]]/g)) pushSpeaker(match[1]);
+    for (const match of cleaned.matchAll(/[「『]([^」』]{1,12})[」』]/g)) pushSpeaker(match[1]);
     return out;
 }
 
