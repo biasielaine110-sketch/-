@@ -258,6 +258,7 @@ import {
     resolveScriptGroupVoiceAudioIds,
     shouldApplyScriptVoiceAlignment,
 } from "@/lib/canvas/script-voice-align";
+import { listStuckVideoTaskNodes, settleStuckGenerationNodes } from "@/lib/canvas/settle-stuck-generation";
 import { stripScriptAssetReferences } from "@/lib/canvas/script-asset-detach";
 import { planScriptPipelineGenerateOrder, readScriptPipelineVideoOutcome, resolveScriptPipelineRetryModel, SCRIPT_PIPELINE_GENERATE_INTERVAL_MS, waitScriptPipelineGenerateSlot } from "@/lib/canvas/script-pipeline-run";
 import {
@@ -7656,42 +7657,47 @@ function AtelierCanvasPage() {
                             bytes: meta.bytes || 0,
                             mimeType: meta.mimeType || "video/mp4",
                         };
-                        const nextNodes = nodesRef.current.map((node) =>
-                            node.id === videoId
-                                ? {
-                                      ...node,
-                                      width: videoSize.width,
-                                      height: videoSize.height,
-                                      position: { x: node.position.x + node.width / 2 - videoSize.width / 2, y: node.position.y + node.height / 2 - videoSize.height / 2 },
-                                      metadata: {
-                                          ...node.metadata,
-                                          ...meta,
-                                          prompt: effectivePrompt,
-                                          model: generationConfig.model,
-                                          size: generationConfig.size,
-                                          seconds: generationConfig.videoSeconds,
-                                          vquality: generationConfig.vquality,
-                                          generateAudio: generationConfig.videoGenerateAudio,
-                                          watermark: generationConfig.videoWatermark,
-                                          references: generationReferenceUrls({ ...generationContext, referenceImages }),
-                                          images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
-                                          primaryImageId: versionId,
-                                          status: NODE_STATUS_SUCCESS,
-                                          mediaRestoring: undefined,
-                                          errorDetails: undefined,
-                                          videoTask: undefined,
-                                      },
-                                  }
-                                : node,
-                        );
-                        nodesRef.current = nextNodes;
-                        setNodes(nextNodes);
-                        updateProject(projectId, {
-                            nodes: nextNodes,
-                            connections: connectionsRef.current,
-                            chatSessions: chatSessionsRef.current,
+                        // 与生图同口径：函数式合并，避免后台回来时与 onTaskCreated 等写回互踩留下 loading。
+                        setNodes((prev) => {
+                            const nextNodes = prev.map((node) =>
+                                node.id === videoId
+                                    ? {
+                                          ...node,
+                                          width: videoSize.width,
+                                          height: videoSize.height,
+                                          position: {
+                                              x: node.position.x + node.width / 2 - videoSize.width / 2,
+                                              y: node.position.y + node.height / 2 - videoSize.height / 2,
+                                          },
+                                          metadata: {
+                                              ...node.metadata,
+                                              ...meta,
+                                              prompt: effectivePrompt,
+                                              model: generationConfig.model,
+                                              size: generationConfig.size,
+                                              seconds: generationConfig.videoSeconds,
+                                              vquality: generationConfig.vquality,
+                                              generateAudio: generationConfig.videoGenerateAudio,
+                                              watermark: generationConfig.videoWatermark,
+                                              references: generationReferenceUrls({ ...generationContext, referenceImages }),
+                                              images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
+                                              primaryImageId: versionId,
+                                              status: NODE_STATUS_SUCCESS,
+                                              mediaRestoring: undefined,
+                                              errorDetails: undefined,
+                                              videoTask: undefined,
+                                          },
+                                      }
+                                    : node,
+                            );
+                            updateProject(projectId, {
+                                nodes: nextNodes,
+                                connections: connectionsRef.current,
+                                chatSessions: chatSessionsRef.current,
+                            });
+                            void flushCanvasStorePersist();
+                            return nextNodes;
                         });
-                        await flushCanvasStorePersist();
                         if (videoResult.extraImages?.length) {
                             void spawnExtraImageNodes(videoId, videoResult.extraImages, { prompt: effectivePrompt, model: generationConfig.model });
                         }
@@ -9905,6 +9911,57 @@ function AtelierCanvasPage() {
         },
         [abortGenerationControllersForNode, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, projectId, startGenerationRequest, t, updateProject],
     );
+
+    /**
+     * Chrome 后台标签页：上游可能已出片，但轮询/写盘 await 被挂住，或 loading 槽没收口 → 无限读秒。
+     * 回到前台时：① 收口「请求已结束、画面已有」的 loading；② 对仍转圈且带 task id 的视频自动续查。
+     */
+    useEffect(() => {
+        if (!projectLoaded) return;
+        let refetchBusy = false;
+        const reconcileOnForeground = () => {
+            if (document.visibilityState !== "visible") return;
+            const isActive = (nodeId: string) => {
+                if (runningNodeId === nodeId) return true;
+                for (const request of generationRequestsRef.current.values()) {
+                    if (request.runningNodeId === nodeId || request.originNodeId === nodeId || request.targetNodeId === nodeId) return true;
+                }
+                return false;
+            };
+            const settled = settleStuckGenerationNodes(nodesRef.current, isActive);
+            if (settled !== nodesRef.current) {
+                setNodes(settled);
+                updateProject(projectId, {
+                    nodes: settled,
+                    connections: connectionsRef.current,
+                    chatSessions: chatSessionsRef.current,
+                });
+                void flushCanvasStorePersist();
+            }
+            setGenerationEpoch((value) => value + 1);
+
+            if (refetchBusy) return;
+            const stuckVideos = listStuckVideoTaskNodes(settled);
+            if (!stuckVideos.length) return;
+            refetchBusy = true;
+            void (async () => {
+                try {
+                    for (const videoNode of stuckVideos) {
+                        await handleRefetchVideoTask(videoNode);
+                    }
+                } finally {
+                    refetchBusy = false;
+                }
+            })();
+        };
+        document.addEventListener("visibilitychange", reconcileOnForeground);
+        window.addEventListener("focus", reconcileOnForeground);
+        return () => {
+            document.removeEventListener("visibilitychange", reconcileOnForeground);
+            window.removeEventListener("focus", reconcileOnForeground);
+        };
+    }, [handleRefetchVideoTask, projectId, projectLoaded, runningNodeId, updateProject]);
+
     const handleNodeContextMenu = useCallback((event: ReactMouseEvent, nodeId: string) => {
         if (isCanvasTextInteractionTarget(event.target)) return;
         event.preventDefault();

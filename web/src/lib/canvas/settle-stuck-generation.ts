@@ -1,0 +1,74 @@
+import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage } from "@/types/canvas";
+
+/**
+ * Chrome 把标签页丢到后台时：上游可能早就出片了，但轮询 / 写盘的 await 被挂住，
+ * 或完成写回后 loading 槽没收口 → 前台无限读秒。
+ *
+ * 回到前台时：对「请求表里已经不在跑、但画面/槽位已有成片」的节点收口 loading。
+ * 仍挂着请求的节点不动（视频挂死轮询走 `listStuckVideoTaskNodes` 续查）。
+ */
+export function settleStuckGenerationNodes(
+    nodes: readonly CanvasNodeData[],
+    isActivelyGenerating: (nodeId: string) => boolean,
+): CanvasNodeData[] {
+    let changed = false;
+    const next = nodes.map((node) => {
+        if (isActivelyGenerating(node.id)) return node;
+        const statusLoading = node.metadata?.status === "loading";
+        const images = node.metadata?.images || [];
+        const loadingSlots = images.filter((image) => image.status === "loading" && !image.mediaRestoring);
+        if (!statusLoading && !loadingSlots.length) return node;
+
+        const hasNodeMedia = Boolean(node.metadata?.content || node.metadata?.storageKey);
+        const successImage = images.find((image) => image.status === "success" && (image.content || image.storageKey));
+        if (!hasNodeMedia && !successImage) return node;
+
+        changed = true;
+        const settledImages: CanvasNodeImage[] = images.map((image) => {
+            if (image.status !== "loading" || image.mediaRestoring) return image;
+            if (image.content || image.storageKey) {
+                return { ...image, status: "success", mediaRestoring: undefined, errorDetails: undefined };
+            }
+            return { ...image, status: "error", mediaRestoring: undefined, errorDetails: image.errorDetails || "settled" };
+        });
+        const primary =
+            (successImage && (settledImages.find((image) => image.id === successImage.id) || successImage)) ||
+            settledImages.find((image) => image.status === "success" && (image.content || image.storageKey));
+        return {
+            ...node,
+            metadata: {
+                ...node.metadata,
+                status: "success",
+                mediaRestoring: undefined,
+                errorDetails: undefined,
+                images: settledImages.length ? settledImages : node.metadata?.images,
+                ...(primary
+                    ? {
+                          primaryImageId: primary.id,
+                          content: node.metadata?.content || primary.content,
+                          storageKey: node.metadata?.storageKey || primary.storageKey,
+                          thumbnailContent: node.metadata?.thumbnailContent || primary.thumbnailContent,
+                          thumbnailStorageKey: node.metadata?.thumbnailStorageKey || primary.thumbnailStorageKey,
+                      }
+                    : {}),
+            },
+        };
+    });
+    return changed ? next : (nodes as CanvasNodeData[]);
+}
+
+/**
+ * 仍显示生成中、且带有可续查 task id、还没有可播放成片的视频节点。
+ * 回到前台时掐掉挂死的旧轮询，再 resume（不重新提交、不重复扣费）。
+ */
+export function listStuckVideoTaskNodes(nodes: readonly CanvasNodeData[]): CanvasNodeData[] {
+    return nodes.filter((node) => {
+        if (node.type !== CanvasNodeType.Video) return false;
+        if (!node.metadata?.videoTask?.id) return false;
+        if (node.metadata.videoTask.provider === "plugin") return false;
+        const statusLoading = node.metadata?.status === "loading";
+        const slotLoading = (node.metadata?.images || []).some((image) => image.status === "loading" && !image.mediaRestoring);
+        if (!statusLoading && !slotLoading) return false;
+        return !node.metadata?.content && !node.metadata?.storageKey;
+    });
+}
