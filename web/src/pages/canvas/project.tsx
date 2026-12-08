@@ -1,5 +1,5 @@
 import { Suspense, lazy, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SetStateAction } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { saveAs } from "file-saver";
 import { Group, Video } from "lucide-react";
@@ -750,9 +750,40 @@ function AtelierCanvasPage() {
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
     const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const [nodes, setNodes] = useState<CanvasNodeData[]>([]);
-    const [connections, setConnections] = useState<CanvasConnection[]>([]);
-    const [chatSessions, setChatSessions] = useState<CanvasAssistantSession[]>([]);
+    const nodesRef = useRef<CanvasNodeData[]>([]);
+    const nodeByIdRef = useRef(new Map<string, CanvasNodeData>());
+    const connectionsRef = useRef<CanvasConnection[]>([]);
+    const chatSessionsRef = useRef<CanvasAssistantSession[]>([]);
+    const [nodes, setNodesState] = useState<CanvasNodeData[]>([]);
+    const [connections, setConnectionsState] = useState<CanvasConnection[]>([]);
+    const [chatSessions, setChatSessionsState] = useState<CanvasAssistantSession[]>([]);
+    /**
+     * 包装 setState：更新时立刻同步 ref。
+     * 否则 pagehide / 草稿快照会读到「React 已有新值、ref 还是旧值」的中间态，
+     * 表现为保存成功、一刷新又滚回旧画布（2026-12-08）。
+     */
+    const setNodes = useCallback((update: SetStateAction<CanvasNodeData[]>) => {
+        setNodesState((prev) => {
+            const next = typeof update === "function" ? update(prev) : update;
+            nodesRef.current = next;
+            nodeByIdRef.current = new Map(next.map((node) => [node.id, node]));
+            return next;
+        });
+    }, []);
+    const setConnections = useCallback((update: SetStateAction<CanvasConnection[]>) => {
+        setConnectionsState((prev) => {
+            const next = typeof update === "function" ? update(prev) : update;
+            connectionsRef.current = next;
+            return next;
+        });
+    }, []);
+    const setChatSessions = useCallback((update: SetStateAction<CanvasAssistantSession[]>) => {
+        setChatSessionsState((prev) => {
+            const next = typeof update === "function" ? update(prev) : update;
+            chatSessionsRef.current = next;
+            return next;
+        });
+    }, []);
     const [activeChatId, setActiveChatId] = useState<string | null>(null);
     const [viewport, setViewport] = useState<ViewportTransform>({ x: 0, y: 0, k: 1 });
     const [canvasTool, setCanvasTool] = useState<"select" | "pan">("pan");
@@ -837,10 +868,6 @@ function AtelierCanvasPage() {
     const [isNodeResizing, setIsNodeResizing] = useState(false);
     const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
 
-    const nodesRef = useRef(nodes);
-    const nodeByIdRef = useRef(new Map(nodes.map((node) => [node.id, node])));
-    const chatSessionsRef = useRef(chatSessions);
-    const connectionsRef = useRef(connections);
     /**
      * 拖入/上传等本地文件入库后立刻落盘，避免只靠防抖导致刷新丢文件。
      * 🔴 必须顺带带上 `connectionsRef`：只写 nodes 再 flush 会把 IndexedDB 里的连线定格在旧版
@@ -3144,12 +3171,15 @@ function AtelierCanvasPage() {
             ...project,
             nodes: nodesRef.current,
             connections: connectionsRef.current,
+            chatSessions: chatSessionsRef.current,
             updatedAt: new Date().toISOString(),
         };
     }, [projectId]);
 
     const overwriteBoundDraft = useCallback(
         async (quiet = false) => {
+            // 先把活快照刷进 IndexedDB：刷新读的是库，不是草稿 zip；只写 zip 会出现「提示保存成功、一刷新回旧画布」。
+            await flushCanvasStorePersist();
             const project = buildLiveProjectSnapshot();
             if (!project) {
                 if (!quiet) message.error(t("canvas.projectPage.notFound"));
@@ -3175,6 +3205,17 @@ function AtelierCanvasPage() {
                     else setDraftMeta((current) => (current ? { ...current, hasHandle: false } : current));
                     return false;
                 }
+                // 草稿 zip 与本地项目库对齐，刷新才能看到刚保存的内容。
+                updateProject(projectId, {
+                    nodes: project.nodes,
+                    connections: project.connections,
+                    chatSessions: project.chatSessions,
+                    activeChatId: project.activeChatId,
+                    backgroundMode: project.backgroundMode,
+                    showImageInfo: project.showImageInfo,
+                    viewport: project.viewport,
+                });
+                await flushCanvasStorePersist();
                 setDraftMeta(meta);
                 if (!quiet) message.success(t("canvas.draft.saved", { name: meta.fileName }));
                 return true;
@@ -3204,7 +3245,7 @@ function AtelierCanvasPage() {
                 setDraftSaving(false);
             }
         },
-        [buildLiveProjectSnapshot, message, t],
+        [buildLiveProjectSnapshot, message, projectId, t, updateProject],
     );
 
     const handleDraftPickPath = useCallback(
@@ -7226,47 +7267,49 @@ function AtelierCanvasPage() {
                             midjourneyIndex: image.midjourneyIndex,
                             ...(durableContent ? { content: durableContent } : {}),
                         });
-                        // 同步算出 nextNodes：既更新 React，也立刻写入 zustand + flush IndexedDB。
-                        // 以前只靠 useEffect 防抖 400ms 异步写盘，刷新就会丢刚生成的 storageKey。
-                        const nextNodes = nodesRef.current.map((node) => {
-                            if (node.id === nodeId && isConfigNode) {
-                                return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } };
-                            }
-                            if (node.id !== rootId) return node;
-                            const images = node.metadata?.images?.map((current) => (current.id === imageId ? item : current)) || [];
-                            const promoteNew = newImageIdSet.has(imageId);
-                            if (!promoteNew && node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
-                            const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
-                            return {
-                                ...node,
-                                position: { x: center.x - imageSize.width / 2, y: center.y - imageSize.height / 2 },
-                                ...imageSize,
-                                metadata: {
-                                    ...node.metadata,
-                                    content: durableContent || item.content,
-                                    storageKey: item.storageKey,
-                                    thumbnailContent: item.thumbnailContent,
-                                    thumbnailStorageKey: item.thumbnailStorageKey,
-                                    naturalWidth: item.naturalWidth,
-                                    naturalHeight: item.naturalHeight,
-                                    bytes: item.bytes,
-                                    mimeType: item.mimeType,
-                                    midjourneyTaskId: item.midjourneyTaskId,
-                                    midjourneyIndex: item.midjourneyIndex,
-                                    images,
-                                    primaryImageId: imageId,
-                                    status: NODE_STATUS_SUCCESS,
-                                },
-                            };
+                        // 函数式合并：多槽并行时若都读 nodesRef 再整表覆盖，会互相踩掉已成功的槽，
+                        // 留下永久 loading → 前台无限读秒（后台其实已经出图）。
+                        setNodes((prev) => {
+                            const nextNodes = prev.map((node) => {
+                                if (node.id === nodeId && isConfigNode) {
+                                    return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } };
+                                }
+                                if (node.id !== rootId) return node;
+                                const images = node.metadata?.images?.map((current) => (current.id === imageId ? item : current)) || [];
+                                const promoteNew = newImageIdSet.has(imageId);
+                                if (!promoteNew && node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
+                                const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
+                                return {
+                                    ...node,
+                                    position: { x: center.x - imageSize.width / 2, y: center.y - imageSize.height / 2 },
+                                    ...imageSize,
+                                    metadata: {
+                                        ...node.metadata,
+                                        content: durableContent || item.content,
+                                        storageKey: item.storageKey,
+                                        thumbnailContent: item.thumbnailContent,
+                                        thumbnailStorageKey: item.thumbnailStorageKey,
+                                        naturalWidth: item.naturalWidth,
+                                        naturalHeight: item.naturalHeight,
+                                        bytes: item.bytes,
+                                        mimeType: item.mimeType,
+                                        midjourneyTaskId: item.midjourneyTaskId,
+                                        midjourneyIndex: item.midjourneyIndex,
+                                        images,
+                                        primaryImageId: imageId,
+                                        status: NODE_STATUS_SUCCESS,
+                                        mediaRestoring: undefined,
+                                    },
+                                };
+                            });
+                            updateProject(projectId, {
+                                nodes: nextNodes,
+                                connections: connectionsRef.current,
+                                chatSessions: chatSessionsRef.current,
+                            });
+                            void flushCanvasStorePersist();
+                            return nextNodes;
                         });
-                        nodesRef.current = nextNodes;
-                        setNodes(nextNodes);
-                        updateProject(projectId, {
-                            nodes: nextNodes,
-                            connections: connectionsRef.current,
-                            chatSessions: chatSessionsRef.current,
-                        });
-                        await flushCanvasStorePersist();
                         hasSuccess = true;
                         succeededImages.push({ storageKey: uploaded.storageKey, mimeType: uploaded.mimeType, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes });
                         // 画幅没按要求的来（偏差 > 12%）→ 收集，末尾统一提示一次：这说明这家模型/中转
@@ -7414,22 +7457,43 @@ function AtelierCanvasPage() {
                             6,
                         );
                     }
+                    // 🔴 收口本轮仍卡在 loading 的槽：只改节点 status 不够，images[] 残留 loading
+                    // 会让 `imagesGenerating` 永真 → 成片已出仍无限读秒（2026-12-08）。
                     setNodes((prev) =>
-                        prev.map((node) =>
-                            node.id === nodeId && isConfigNode
-                                ? { ...node, metadata: { ...node.metadata, status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR, errorDetails: hasSuccess ? undefined : t("canvas.projectPage.generationFailed") } }
-                                : node.id === rootId
-                                  ? {
-                                        ...node,
-                                        metadata: {
-                                            ...node.metadata,
-                                            // Keep prior versions visible if this round failed entirely.
-                                            status: hasSuccess || appendImageHistory ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
-                                            errorDetails: hasSuccess || appendImageHistory ? undefined : t("canvas.projectPage.allFailed"),
-                                        },
-                                    }
-                                  : node,
-                        ),
+                        prev.map((node) => {
+                            if (node.id === nodeId && isConfigNode) {
+                                return {
+                                    ...node,
+                                    metadata: {
+                                        ...node.metadata,
+                                        status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                                        errorDetails: hasSuccess ? undefined : t("canvas.projectPage.generationFailed"),
+                                        mediaRestoring: undefined,
+                                    },
+                                };
+                            }
+                            if (node.id !== rootId) return node;
+                            const images = (node.metadata?.images || []).map((image) => {
+                                if (!newImageIdSet.has(image.id) || image.status !== NODE_STATUS_LOADING) return image;
+                                return {
+                                    ...image,
+                                    status: NODE_STATUS_ERROR,
+                                    errorDetails: image.errorDetails || firstError || t("canvas.projectPage.generationFailed"),
+                                    mediaRestoring: undefined,
+                                };
+                            });
+                            return {
+                                ...node,
+                                metadata: {
+                                    ...node.metadata,
+                                    images,
+                                    // Keep prior versions visible if this round failed entirely.
+                                    status: hasSuccess || appendImageHistory ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                                    errorDetails: hasSuccess || appendImageHistory ? undefined : t("canvas.projectPage.allFailed"),
+                                    mediaRestoring: undefined,
+                                },
+                            };
+                        }),
                     );
                     return;
                 }
@@ -7601,6 +7665,8 @@ function AtelierCanvasPage() {
                                           references: generationReferenceUrls({ ...generationContext, referenceImages }),
                                           images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
                                           primaryImageId: versionId,
+                                          status: NODE_STATUS_SUCCESS,
+                                          mediaRestoring: undefined,
                                           errorDetails: undefined,
                                           videoTask: undefined,
                                       },
