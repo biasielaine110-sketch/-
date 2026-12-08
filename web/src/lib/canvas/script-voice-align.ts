@@ -158,14 +158,13 @@ export function parseScriptVoiceColumnSpeakers(text: unknown): string[] {
 }
 
 /**
- * 这一镜该认谁是「说话人」，用来挂角色音色。
- *
- * 顺序（宁可挂不上，也不全镜糊）：
+ * 这一镜该认谁用来挂角色音色（并集，去重）：
  *  ① 对白里标了说话人（`张曼：“…”`）；
- *  ② 角色音色列里的角色名（这一镜有人说话才会写，没人说话是 `无`）；
- *  ③ 对白有正文但没标说话人 → 退回本镜角色列（`character_1` / `character_2`…）。
+ *  ② 角色音色列里的角色名；
+ *  ③ 本镜角色列（与资产图「按名字锁定」同口径：标题叫张曼，角色列有张曼就该挂上）。
  *
- * 纯对白为空 / `无` 时不走 ③，避免静音镜被角色列拖上音色。
+ * 以前 ③ 只在「有对白正文却没标人」时才启用 —— 对白格式一偏、或只有角色列有名时，
+ * 连进来的音色会整表挂零。现改为始终并入角色列；BGM 仍走标题分流，不会因此糊到每镜。
  */
 export function collectScriptShotVoiceSpeakers(
     row: StoryScriptRow | null | undefined,
@@ -190,11 +189,7 @@ export function collectScriptShotVoiceSpeakers(
     };
     pushAll(parseScriptDialogueSpeakers(row.dialogue));
     pushAll(parseScriptVoiceColumnSpeakers(row[STORY_SCRIPT_VOICE_COLUMN_KEY] ?? row.character_voice));
-    // 对白有正文但没标人 → 角色列兜底。`无` / 静音停用词不算「有对白」，避免静音镜被角色列拖上音色。
-    const dialogueText = storyScriptCellText(row.dialogue);
-    if (!out.length && dialogueText && !VOICE_SPEAKER_STOPWORDS.has(dialogueText.toLowerCase())) {
-        pushAll(scriptRowCharacterNames(row, options?.preset, options?.extras));
-    }
+    pushAll(scriptRowCharacterNames(row, options?.preset, options?.extras));
     return out;
 }
 
@@ -228,6 +223,10 @@ export function isSameScriptVoiceByName(title: unknown, speaker: unknown): boole
     const baseName = splitScriptAssetVariant(base).base || base;
     const speakerName = splitScriptAssetVariant(name).base || name;
     if (baseName.toLowerCase() === speakerName.toLowerCase()) return true;
+    // 短名仍禁止「张曼」⊂「张曼丽」那种包含串音；但允许两边本体在去空白后相等。
+    const compactBase = baseName.replace(/\s+/g, "").toLowerCase();
+    const compactSpeaker = speakerName.replace(/\s+/g, "").toLowerCase();
+    if (compactBase && compactBase === compactSpeaker) return true;
     if (Array.from(speakerName).length <= 3) return false;
     return storyScriptAssetNameSimilarity(baseName, speakerName) >= STORY_SCRIPT_ASSET_MATCH_THRESHOLD;
 }

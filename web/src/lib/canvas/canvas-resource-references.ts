@@ -129,9 +129,19 @@ export async function resolveCanvasReferenceImages(references: CanvasResourceRef
 
 export function getMentionResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     const ownInputs = getContextResourceNodes(nodeId, nodes, connections);
+    const hubInputs = getConnectedConfigResourceNodes(nodeId, nodes, connections);
+    const self = nodes.find((node) => node.id === nodeId);
+    // 脚本生成器：直连图 + Config 上的音频经常同时存在。旧逻辑「有直连就忽略 Config」会让
+    // 只挂在 Config 上的音色在引用栏 / 对齐 / 铺链路里整段消失（看起来像「连了音频却挂不上」）。
+    if (self?.type === CanvasNodeType.Script) {
+        if (!ownInputs.length) return hubInputs;
+        if (!hubInputs.length) return ownInputs;
+        const seen = new Set(ownInputs.map((node) => node.id));
+        return [...ownInputs, ...hubInputs.filter((node) => !seen.has(node.id))];
+    }
     if (ownInputs.length) return ownInputs;
     // Only fall back to a shared Config hub when nothing is wired directly to this node.
-    return getConnectedConfigResourceNodes(nodeId, nodes, connections);
+    return hubInputs;
 }
 
 export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
