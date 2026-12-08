@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { HealthDot } from "@/components/model-picker";
 import { useOrderDrag } from "@/hooks/use-order-drag";
-import { groupModelFamilies } from "@/lib/canvas/model-family";
+import { familyLabelOptions, groupModelFamilies } from "@/lib/canvas/model-family";
 import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, useConfigStore, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
 import { runningHubOrigin } from "@/lib/runninghub-workflow";
 import { getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
@@ -99,6 +99,11 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
      * （另造名单就会跟选择器对不上，正是这类功能最容易踩的坑）。按能力分开，
      * 免得把「wan 3.0」这种视频族塞进生图模型的下拉里。
      *
+     * 🔴 必须过 `familyLabelOptions()` 去重（2026-12-08 用户：「模型的分类下拉中，怎么那么多乱掉的分类」）：
+     * 未命中规则的族会把 `canvasName` 当族名，用户把几个模型都改名成「视频」时，
+     * 就会冒出几个 key 不同、label 相同的族 —— 下拉里一排一模一样的行（value 也是 label，
+     * 选哪个都等价，纯噪音）。去重在 `familyLabelOptions` 里统一收口。
+     *
      * 🔴 选项 value 用 `family.label`，绝不能用 `familyKey`：
      *   · 规则族的 label（`wan 3.0` / `超分` / `seedream`…）本身能命中规则，写回 `family` 后仍归同一族
      *     （规则优先于手工值，见 `groupModelFamilies`）；
@@ -110,10 +115,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
         const table = draft ? [...allChannels.filter((item) => item.id !== draft.id), draft] : allChannels;
         const result: Partial<Record<ModelCapability, Array<{ value: string; label: string }>>> = {};
         for (const capability of ["image", "video", "text", "audio"] as ModelCapability[]) {
-            result[capability] = groupModelFamilies(table, capability, { includeDisabled: true }).map((family) => ({
-                value: family.label,
-                label: family.label,
-            }));
+            result[capability] = familyLabelOptions(groupModelFamilies(table, capability, { includeDisabled: true }));
         }
         return result;
     }, [allChannels, draft]);
@@ -350,6 +352,10 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                                 title={t("config.channelEditor.familyHint")}
                                                 aria-label={t("config.channelEditor.family")}
                                                 allowClear
+                                                // 🔴 下拉不要跟随输入框宽度（表格里这列只有几十像素）：
+                                                // 否则 `AI短剧制作全流程-场景图` / `…-人物图` 全被截成同一个
+                                                // 「AI短剧制作全…」，看着就像重复分类（2026-12-08 用户报）。
+                                                popupMatchSelectWidth={false}
                                                 // 选项不多（一个能力下就几个到十几个），前缀/包含都认，用户敲「3.0」也能筛出来。
                                                 filterOption={(input, option) => String(option?.value ?? "").toLowerCase().includes(input.trim().toLowerCase())}
                                                 onChange={(value) => setFamily(model.name, String(value ?? ""))}

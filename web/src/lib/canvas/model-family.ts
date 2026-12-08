@@ -334,11 +334,74 @@ export function groupModelFamilies(
         });
     }
 
+    /**
+     * 🔴 同名族合并（2026-12-08 用户：「模型的分类下拉中，怎么那么多乱掉的分类」）。
+     *
+     * 成因：`pickFamilyLabel()` 对**未命中规则的族**是「族里有人填了 `canvasName` 就用它当族名」。
+     * 用户把几个不相关模型都改名成「视频」（或「AI短剧制作全流程-xx」）时，就会产生
+     * **key 不同、label 相同**的好几个族 —— 左栏和「模型族」下拉里就是三四行一模一样的文字。
+     *
+     * 为什么不只在下拉里 dedupe：渠道编辑器那条注释写得很清楚，下拉列的就是左栏此刻真实存在的分类。
+     * 只去重下拉，两者立刻对不上（下拉 1 行「视频」，左栏 4 行「视频」），又是另一处不一致。
+     * 所以合并在**数据层**收口，两个界面看到的永远是同一份。
+     *
+     * 合并口径：同一 `capability` 下、label 去空格忽略大小写相同 → 并成一族，
+     * 保留**先出现**的那个族（线路多为序，即线路最多、最常用的那条做主族），
+     * 其余族的线路追加进来（按 `route.value` 去重）。
+     * 被并掉的 `familyKey` 不再出现在列表里，但它的线路还在（选得到、价格也还在）。
+     */
+    const mergedFamilies: ModelFamily[] = [];
+    const labelIndex = new Map<string, number>();
+    for (const family of families) {
+        const labelKey = `${family.capability}\u0000${family.label.trim().toLowerCase()}`;
+        const at = labelIndex.get(labelKey);
+        if (at === undefined) {
+            labelIndex.set(labelKey, mergedFamilies.length);
+            mergedFamilies.push(family);
+            continue;
+        }
+        const target = mergedFamilies[at];
+        for (const route of family.routes) {
+            if (target.routes.some((item) => item.value === route.value)) continue;
+            target.routes.push(route);
+        }
+    }
+
     // 多渠道的常用模型排前面，同数量按展示名排（中文按拼音，别用裸 `<` 比较）。
-    return families.sort((a, b) => {
+    return mergedFamilies.sort((a, b) => {
         if (b.routes.length !== a.routes.length) return b.routes.length - a.routes.length;
         return a.label.localeCompare(b.label, "zh-Hans-CN");
     });
+}
+
+// ---------------------------------------------------------------------------
+// 「模型族」下拉选项（渠道编辑器里每行的 family 输入框）
+// ---------------------------------------------------------------------------
+
+/**
+ * 族列表 → 「模型族」下拉选项，**按 label 去重**。
+ *
+ * 同名族已在 `groupModelFamilies()` 末尾合并过了，这里只是**最后一道保险**：
+ * 下拉是用户直接看见并写回 `model.family` 的地方，一条重复行都不能漏
+ * （写回的是 label，重复行语义完全等价，纯噪音）。
+ *
+ * 去重口径：`trim + toLowerCase`（用户手打容易多空格、大小写飘）。
+ * **保留首个**出现的那条 —— 族列表已按「线路多者优先」排过序，常用族留在上面。
+ * 🔴 千万别拿 `familyKey` 当 value（见 `groupModelFamilies` 的注释：它不命中任何规则，
+ *   写进 `family` 会被当成强制隔离）。
+ */
+export function familyLabelOptions(families: ModelFamily[]): Array<{ value: string; label: string }> {
+    const seen = new Set<string>();
+    const options: Array<{ value: string; label: string }> = [];
+    for (const family of families || []) {
+        const label = String(family?.label ?? "").trim();
+        if (!label) continue;
+        const dedupeKey = label.toLowerCase();
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        options.push({ value: label, label });
+    }
+    return options;
 }
 
 // ---------------------------------------------------------------------------
