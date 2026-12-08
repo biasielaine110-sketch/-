@@ -1,16 +1,16 @@
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 /**
- * 「替换首图」候选：连进图片节点的一张链接图，打包成可直接落到目标节点
- * `metadata.images` 列表里的一份**拷贝**（content / storageKey / 缩略图 / 原始尺寸一起搬）。
+ * 「替换首图 / 替换视频」候选：连进目标节点的一份媒体拷贝
+ * （content / storageKey / 缩略图 / 原始尺寸一起搬）。
  *
- * 字段口径与「连线即拾取 → Annotate 载图」（project.tsx）完全一致：先取列表里的主图，
- * 没有列表才回落 `metadata.content` 那份旧版单图。
+ * 字段口径与「连线即拾取 → Annotate 载图」（project.tsx）完全一致：先取列表里的主图/主视频，
+ * 没有列表才回落 `metadata.content` 那份旧版单媒体。
  */
 export type ReplacePrimaryCandidate = {
-    /** 链接图所在的源节点（多图源节点会产出多个候选）。 */
+    /** 链接媒体所在的源节点（多版本源节点会产出多个候选）。 */
     nodeId: string;
-    /** 源节点里这张图自己的 id（多图源的 React key / 去重用）。 */
+    /** 源节点里这一份媒体自己的 id（多版本源的 React key / 去重用）。 */
     imageId: string;
     /** 源节点标题，选择弹窗里显示用。 */
     title: string;
@@ -22,6 +22,13 @@ export type ReplacePrimaryCandidate = {
     naturalHeight: number;
     bytes: number;
     mimeType: string;
+};
+
+/** 批量替换时的一个目标：图片节点换首图，或视频节点换主视频。 */
+export type ReplaceMediaBatchTarget = {
+    nodeId: string;
+    kind: "image" | "video";
+    candidates: ReplacePrimaryCandidate[];
 };
 
 const IMAGE_STATUS_SUCCESS = "success";
@@ -49,9 +56,9 @@ function payloadFromImage(node: CanvasNodeData, imageId: string, image: { conten
 }
 
 /**
- * 一个图片 / 标注节点上所有「能当首图」的图：
- * - 有批图列表（`metadata.images`）→ 列出全部成功且带内容的图（一张源节点也能给出多张候选）；
- * - 没有列表 → 回落旧版单图 `metadata.content`。
+ * 一个图片 / 标注 / 视频节点上所有「能当主媒体」的条目：
+ * - 有批列表（`metadata.images`）→ 列出全部成功且带内容的条目；
+ * - 没有列表 → 回落旧版单媒体 `metadata.content`。
  */
 export function imagePayloadsFromNode(node: CanvasNodeData | undefined): ReplacePrimaryCandidate[] {
     if (!node?.metadata) return [];
@@ -73,6 +80,16 @@ export function imagePayloadsFromNode(node: CanvasNodeData | undefined): Replace
     ];
 }
 
+function collectLinkedNodeIds(nodeId: string, connections: CanvasConnection[]): Set<string> {
+    const linkedIds = new Set<string>();
+    for (const connection of connections) {
+        if (connection.toNodeId === nodeId) linkedIds.add(connection.fromNodeId);
+        else if (connection.fromNodeId === nodeId) linkedIds.add(connection.toNodeId);
+    }
+    linkedIds.delete(nodeId);
+    return linkedIds;
+}
+
 /**
  * 「替换首图」的候选集：图片节点上**连着的**图片 / 标注节点（连线即拾取的那批）。
  *
@@ -83,12 +100,7 @@ export function imagePayloadsFromNode(node: CanvasNodeData | undefined): Replace
  */
 export function collectReplacePrimaryCandidates(node: CanvasNodeData | undefined, nodes: CanvasNodeData[], connections: CanvasConnection[]): ReplacePrimaryCandidate[] {
     if (!node) return [];
-    const linkedIds = new Set<string>();
-    for (const connection of connections) {
-        if (connection.toNodeId === node.id) linkedIds.add(connection.fromNodeId);
-        else if (connection.fromNodeId === node.id) linkedIds.add(connection.toNodeId);
-    }
-    linkedIds.delete(node.id);
+    const linkedIds = collectLinkedNodeIds(node.id, connections);
     if (!linkedIds.size) return [];
     const byId = new Map(nodes.map((item) => [item.id, item]));
     const candidates: ReplacePrimaryCandidate[] = [];
@@ -100,4 +112,57 @@ export function collectReplacePrimaryCandidates(node: CanvasNodeData | undefined
         candidates.push(...imagePayloadsFromNode(source));
     }
     return candidates;
+}
+
+/**
+ * 「替换视频」的候选集：视频节点上**连着的**其它视频节点。
+ *
+ * 口径与「替换首图」对称：只认 `Video` 源、双向连线、排除自己；
+ * 多版本视频源会拆成多条候选（与图片批列表同结构）。
+ */
+export function collectReplaceVideoCandidates(node: CanvasNodeData | undefined, nodes: CanvasNodeData[], connections: CanvasConnection[]): ReplacePrimaryCandidate[] {
+    if (!node) return [];
+    const linkedIds = collectLinkedNodeIds(node.id, connections);
+    if (!linkedIds.size) return [];
+    const byId = new Map(nodes.map((item) => [item.id, item]));
+    const candidates: ReplacePrimaryCandidate[] = [];
+    for (const id of linkedIds) {
+        const source = byId.get(id);
+        if (!source || source.type !== CanvasNodeType.Video) continue;
+        candidates.push(...imagePayloadsFromNode(source));
+    }
+    return candidates;
+}
+
+/**
+ * 选区里可批量「替换首图 / 替换视频」的目标：
+ * - 图片节点：至少有一张链接图；
+ * - 视频节点：至少有一个链接视频。
+ *
+ * 返回顺序跟随 `nodeIds`（选区遍历顺序），方便批量时稳定落库。
+ */
+export function collectReplaceMediaBatchTargets(
+    nodes: readonly CanvasNodeData[] | null | undefined,
+    nodeIds: readonly string[] | null | undefined,
+    connections: CanvasConnection[],
+): ReplaceMediaBatchTarget[] {
+    const wanted = nodeIds || [];
+    if (!wanted.length) return [];
+    const list = nodes || [];
+    const byId = new Map(list.map((node) => [node.id, node]));
+    const targets: ReplaceMediaBatchTarget[] = [];
+    for (const id of wanted) {
+        const node = byId.get(id);
+        if (!node) continue;
+        if (node.type === CanvasNodeType.Image) {
+            const candidates = collectReplacePrimaryCandidates(node, list as CanvasNodeData[], connections);
+            if (candidates.length) targets.push({ nodeId: id, kind: "image", candidates });
+            continue;
+        }
+        if (node.type === CanvasNodeType.Video) {
+            const candidates = collectReplaceVideoCandidates(node, list as CanvasNodeData[], connections);
+            if (candidates.length) targets.push({ nodeId: id, kind: "video", candidates });
+        }
+    }
+    return targets;
 }

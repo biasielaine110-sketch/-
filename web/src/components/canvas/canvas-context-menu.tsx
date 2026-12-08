@@ -77,6 +77,17 @@ export function CanvasNodeContextMenu({
     /** 图片节点上连着的链接图数量。>=1 才出现「替换首图」。 */
     replacePrimaryCount = 0,
     onReplacePrimaryImage,
+    /** 视频节点上连着的链接视频数量。>=1 才出现「替换视频」。 */
+    replaceVideoCount = 0,
+    onReplaceVideo,
+    /**
+     * 选区里可批量替换首图/视频的节点数（各有对应链接媒体）。
+     * >=2 才在菜单顶部出现「批量替换」。
+     */
+    batchReplaceMediaCount = 0,
+    /** 批量替换文案：纯图 / 纯视频 / 混合。 */
+    batchReplaceMediaKind = "image" as "image" | "video" | "mixed",
+    onBatchReplaceMedia,
     scriptAssetShareCount = 0,
     onScriptAssetShare,
 }: {
@@ -137,6 +148,13 @@ export function CanvasNodeContextMenu({
     /** 图片节点连着的链接图数量（图片 / 标注源）。>=1 才显示「替换首图」。 */
     replacePrimaryCount?: number;
     onReplacePrimaryImage?: () => void;
+    /** 视频节点连着的链接视频数量。>=1 才显示「替换视频」。 */
+    replaceVideoCount?: number;
+    onReplaceVideo?: () => void;
+    /** 选区里可批量替换首图/视频的节点数。>=2 才显示批量入口。 */
+    batchReplaceMediaCount?: number;
+    batchReplaceMediaKind?: "image" | "video" | "mixed";
+    onBatchReplaceMedia?: () => void;
     /** 选区里的脚本节点数（`CanvasNodeType.Script`）。>=2 才出现「资产关联」。 */
     scriptAssetShareCount?: number;
     onScriptAssetShare?: () => void;
@@ -188,7 +206,9 @@ export function CanvasNodeContextMenu({
     const showVideoBatch = menu.type === "node" && Boolean(node) && videoBatchCount > 1 && Boolean(onVideoBatchSettings);
     // 「资产关联」只对脚本节点有意义（多集 / 多分场共用一套角色场景图）：>=2 个脚本节点才出现。
     const showScriptAssetShare = menu.type === "node" && Boolean(node) && (scriptAssetShareCount ?? 0) > 1 && Boolean(onScriptAssetShare);
-    const showSelectionActions = showBatchGenerate || showGroup || showH3Optimize || showChanganFormat || showScheme04Format || showAbShotFormat || showImageBatch || showVideoBatch || showScriptAssetShare;
+    // 批量替换首图/视频：选区里至少 2 个节点各自有对应链接媒体才出现。
+    const showBatchReplaceMedia = menu.type === "node" && Boolean(node) && batchReplaceMediaCount > 1 && Boolean(onBatchReplaceMedia);
+    const showSelectionActions = showBatchGenerate || showGroup || showH3Optimize || showChanganFormat || showScheme04Format || showAbShotFormat || showImageBatch || showVideoBatch || showScriptAssetShare || showBatchReplaceMedia;
 
     const quickImageToolIds = useMemo(() => {
         const normalized = normalizeImageQuickToolIds(imageQuickTools?.ids || []);
@@ -407,6 +427,24 @@ export function CanvasNodeContextMenu({
                             }}
                         />
                     ) : null}
+                    {showBatchReplaceMedia ? (
+                        <MenuButton
+                            icon={<Replace className="size-4" />}
+                            label={t(
+                                batchReplaceMediaKind === "video"
+                                    ? "canvas.contextMenu.batchReplaceVideo"
+                                    : batchReplaceMediaKind === "mixed"
+                                      ? "canvas.contextMenu.batchReplaceMedia"
+                                      : "canvas.contextMenu.batchReplacePrimary",
+                                { count: batchReplaceMediaCount },
+                            )}
+                            onClick={() => {
+                                onBeforeAction?.();
+                                onBatchReplaceMedia?.();
+                                onClose();
+                            }}
+                        />
+                    ) : null}
                     {/* 批量设置图片参数：只对选区里的图片节点生效（弹窗里可一次改模型 / 画幅 / 分辨率 / 风格）。
                         放在「一键生成」之后、视频批量之前 —— 图片 / 视频两块参数各归各的，按生成类型贴近排。 */}
                     {showImageBatch ? (
@@ -540,8 +578,8 @@ export function CanvasNodeContextMenu({
                     })}
                 </div>
             ) : null}
-            {/* 替换首图：图片节点专属的结构操作（同「转换为 XX」一样不进可排序工具列表）。
-                候选 = 连进来的链接图；多张时由弹窗挑一张，原图进节点历史。 */}
+            {/* 替换首图 / 替换视频：结构操作（同「转换为 XX」一样不进可排序工具列表）。
+                候选 = 连进来的链接图或链接视频；多份时由弹窗挑一份，原媒体进节点历史。 */}
             {node?.type === CanvasNodeType.Image && replacePrimaryCount > 0 && onReplacePrimaryImage ? (
                 <div className="mb-1 border-b pb-1" style={{ borderColor: theme.toolbar.border }}>
                     <MenuButton
@@ -550,6 +588,19 @@ export function CanvasNodeContextMenu({
                         onClick={() => {
                             onBeforeAction?.();
                             onReplacePrimaryImage();
+                            onClose();
+                        }}
+                    />
+                </div>
+            ) : null}
+            {node?.type === CanvasNodeType.Video && replaceVideoCount > 0 && onReplaceVideo ? (
+                <div className="mb-1 border-b pb-1" style={{ borderColor: theme.toolbar.border }}>
+                    <MenuButton
+                        icon={<Replace className="size-4" />}
+                        label={t("canvas.contextMenu.replaceVideo", { count: replaceVideoCount })}
+                        onClick={() => {
+                            onBeforeAction?.();
+                            onReplaceVideo();
                             onClose();
                         }}
                     />

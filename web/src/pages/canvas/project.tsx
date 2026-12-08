@@ -51,7 +51,7 @@ import { isVideoUpscalerModel, loadVideoBlob, resolveUpscaleResolutionForRequest
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { fitNodeSize, nodeSizeFromRatio, sizeFromDisplayScalePercent } from "@/lib/canvas/canvas-node-size";
-import { collectReplacePrimaryCandidates, type ReplacePrimaryCandidate } from "@/lib/canvas/canvas-replace-primary";
+import { collectReplaceMediaBatchTargets, collectReplacePrimaryCandidates, collectReplaceVideoCandidates, type ReplaceMediaBatchTarget, type ReplacePrimaryCandidate } from "@/lib/canvas/canvas-replace-primary";
 import { App, Button, Modal } from "antd";
 import { DEFAULT_CANVAS_FONT_SIZE, NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
@@ -10128,28 +10128,44 @@ function AtelierCanvasPage() {
     }, [contextMenu, nodes]);
 
     /**
-     * 「替换首图」候选 = 右键的这个图片节点上**连着的**链接图（含多图源里的每一张）。
-     * 只在右键菜单开着时才算，不进渲染路径；点菜单项时再冻结一份，弹窗不受菜单关闭影响。
+     * ???????? = ??????????**???**???????????????
+     * ?????????????????????????????????????????
      */
     const replacePrimaryCandidates = useMemo(() => {
         if (!contextMenu || contextMenu.type !== "node" || contextMenuNode?.type !== CanvasNodeType.Image) return [];
         return collectReplacePrimaryCandidates(contextMenuNode, nodes, connections);
     }, [contextMenu, contextMenuNode, connections, nodes]);
 
-    const [replacePrimaryTargetId, setReplacePrimaryTargetId] = useState<string | null>(null);
-    /** 弹窗打开时冻结的候选列表（同 h3 弹窗的道理：菜单一关 memo 就空了）。 */
-    const [replacePrimarySnapshot, setReplacePrimarySnapshot] = useState<ReplacePrimaryCandidate[]>([]);
+    /** ???????? = ??????????????? */
+    const replaceVideoCandidates = useMemo(() => {
+        if (!contextMenu || contextMenu.type !== "node" || contextMenuNode?.type !== CanvasNodeType.Video) return [];
+        return collectReplaceVideoCandidates(contextMenuNode, nodes, connections);
+    }, [contextMenu, contextMenuNode, connections, nodes]);
 
     /**
-     * 把选中的链接图落成图片节点的新首图。
-     *
-     * 原图进历史：现有 `metadata.images` 列表（旧版单图会被包装成一条）整体保留，
-     * 新首图追加到末尾并置为 `primaryImageId` —— 展示层按 `primaryImageId` 取大图，
-     * 列表里其余的就是历史。同一张图重复替换会先去重，不会在历史里攒重复条目；
-     * 超过 `MAX_IMAGE_NODE_HISTORY` 时从最旧的一头裁（与生成写历史的口径一致）。
+     * ?????????????????????????? / ?????
+     * ?2 ?????????????????????????? / ?????
      */
-    const applyReplacePrimaryImage = useCallback(
-        (nodeId: string, candidate: ReplacePrimaryCandidate) => {
+    const replaceMediaBatchTargets = useMemo(() => {
+        if (!contextMenu || contextMenu.type !== "node" || selectedNodeIds.size < 2) return [] as ReplaceMediaBatchTarget[];
+        return collectReplaceMediaBatchTargets(nodes, Array.from(selectedNodeIds), connections);
+    }, [connections, contextMenu, nodes, selectedNodeIds]);
+
+    const [replacePrimaryTargetId, setReplacePrimaryTargetId] = useState<string | null>(null);
+    /** ?????????????? h3 ?????????? memo ????? */
+    const [replacePrimarySnapshot, setReplacePrimarySnapshot] = useState<ReplacePrimaryCandidate[]>([]);
+    /** ????????? or ????? / ???????? */
+    const [replacePrimaryKind, setReplacePrimaryKind] = useState<"image" | "video">("image");
+
+    /**
+     * ?????????????????????? = ????? = ?????
+     *
+     * ????????? `metadata.images` ?????????????????????
+     * ???????????? `primaryImageId` ?? ???? `primaryImageId` ???/????
+     * ??????????????????????????? `MAX_IMAGE_NODE_HISTORY` ?????????
+     */
+    const applyReplacePrimaryMedia = useCallback(
+        (nodeId: string, candidate: ReplacePrimaryCandidate, kind: "image" | "video", options?: { silent?: boolean }) => {
             setNodes((prev) => {
                 const nextNodes = prev.map((node) => {
                     if (node.id !== nodeId) return node;
@@ -10170,13 +10186,16 @@ function AtelierCanvasPage() {
                         naturalWidth: candidate.naturalWidth,
                         naturalHeight: candidate.naturalHeight,
                         bytes: candidate.bytes,
-                        mimeType: candidate.mimeType,
+                        mimeType: candidate.mimeType || (kind === "video" ? "video/mp4" : ""),
                     };
-                    // 新首图必须在末尾（最外面）；旧成功图留在前面进折叠。
+                    // ????????????????????????????
                     const images = orderImagesPrimaryLast([...retained, nextImage], nextImage.id);
-                    const size = node.metadata?.freeResize || !candidate.naturalWidth || !candidate.naturalHeight
-                        ? { width: node.width, height: node.height }
-                        : fitNodeSize(candidate.naturalWidth, candidate.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
+                    const size =
+                        node.metadata?.freeResize || !candidate.naturalWidth || !candidate.naturalHeight
+                            ? { width: node.width, height: node.height }
+                            : kind === "video"
+                              ? fitNodeSize(candidate.naturalWidth, candidate.naturalHeight, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT)
+                              : fitNodeSize(candidate.naturalWidth, candidate.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
                     return {
                         ...node,
                         position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 },
@@ -10199,7 +10218,7 @@ function AtelierCanvasPage() {
                         },
                     };
                 });
-                // 立刻同步 ref + 紧急落盘：否则后台 deferred hydrate / 刷新会把首图盖回打开时的旧版。
+                // ???? ref + ????????? deferred hydrate / ????????????????
                 nodesRef.current = nextNodes;
                 updateProject(projectId, {
                     nodes: nextNodes,
@@ -10210,9 +10229,21 @@ function AtelierCanvasPage() {
                 return nextNodes;
             });
             collapseBatchNode(nodeId, setExpandedImageNodeIds);
-            message.success(t("canvas.contextMenu.replacePrimaryDone"));
+            if (!options?.silent) {
+                message.success(t(kind === "video" ? "canvas.contextMenu.replaceVideoDone" : "canvas.contextMenu.replacePrimaryDone"));
+            }
         },
         [message, projectId, t, updateProject],
+    );
+
+    const applyReplacePrimaryImage = useCallback(
+        (nodeId: string, candidate: ReplacePrimaryCandidate, options?: { silent?: boolean }) => applyReplacePrimaryMedia(nodeId, candidate, "image", options),
+        [applyReplacePrimaryMedia],
+    );
+
+    const applyReplacePrimaryVideo = useCallback(
+        (nodeId: string, candidate: ReplacePrimaryCandidate, options?: { silent?: boolean }) => applyReplacePrimaryMedia(nodeId, candidate, "video", options),
+        [applyReplacePrimaryMedia],
     );
 
     const openReplacePrimary = useCallback(() => {
@@ -10220,14 +10251,109 @@ function AtelierCanvasPage() {
         if (!nodeId || contextMenuNode?.type !== CanvasNodeType.Image) return;
         const candidates = collectReplacePrimaryCandidates(contextMenuNode, nodes, connections);
         if (!candidates.length) return;
-        // 只有一张链接图：直接换，不弹选择窗；多张才让用户挑。
+        // ??????????????????????????
         if (candidates.length === 1) {
             applyReplacePrimaryImage(nodeId, candidates[0]);
             return;
         }
+        setReplacePrimaryKind("image");
         setReplacePrimarySnapshot(candidates);
         setReplacePrimaryTargetId(nodeId);
     }, [applyReplacePrimaryImage, contextMenu, contextMenuNode, connections, nodes]);
+
+    const openReplaceVideo = useCallback(() => {
+        const nodeId = contextMenu?.type === "node" ? contextMenu.nodeId : null;
+        if (!nodeId || contextMenuNode?.type !== CanvasNodeType.Video) return;
+        const candidates = collectReplaceVideoCandidates(contextMenuNode, nodes, connections);
+        if (!candidates.length) return;
+        if (candidates.length === 1) {
+            applyReplacePrimaryVideo(nodeId, candidates[0]);
+            return;
+        }
+        setReplacePrimaryKind("video");
+        setReplacePrimarySnapshot(candidates);
+        setReplacePrimaryTargetId(nodeId);
+    }, [applyReplacePrimaryVideo, contextMenu, contextMenuNode, connections, nodes]);
+
+    /**
+     * ???????????????????????????????????
+     * ??????????????????????????
+     */
+    const runReplaceMediaBatch = useCallback(() => {
+        const targets = replaceMediaBatchTargets.filter((item) => item.candidates[0]);
+        if (targets.length < 2) return;
+        const byTarget = new Map(targets.map((item) => [item.nodeId, item]));
+        setNodes((prev) => {
+            const nextNodes = prev.map((node) => {
+                const target = byTarget.get(node.id);
+                const candidate = target?.candidates[0];
+                if (!target || !candidate) return node;
+                const kind = target.kind;
+                const history = collectSuccessfulImageHistory(node);
+                const deduped = history.filter((image) => {
+                    if (candidate.storageKey && image.storageKey && image.storageKey === candidate.storageKey) return false;
+                    if (candidate.content && image.content && image.content === candidate.content) return false;
+                    return true;
+                });
+                const retained = deduped.length + 1 > MAX_IMAGE_NODE_HISTORY ? deduped.slice(Math.max(0, deduped.length - (MAX_IMAGE_NODE_HISTORY - 1))) : deduped;
+                const nextImage: CanvasNodeImage = {
+                    id: nanoid(),
+                    status: NODE_STATUS_SUCCESS,
+                    content: candidate.content,
+                    storageKey: candidate.storageKey,
+                    thumbnailContent: candidate.thumbnailContent,
+                    thumbnailStorageKey: candidate.thumbnailStorageKey,
+                    naturalWidth: candidate.naturalWidth,
+                    naturalHeight: candidate.naturalHeight,
+                    bytes: candidate.bytes,
+                    mimeType: candidate.mimeType || (kind === "video" ? "video/mp4" : ""),
+                };
+                const images = orderImagesPrimaryLast([...retained, nextImage], nextImage.id);
+                const size =
+                    node.metadata?.freeResize || !candidate.naturalWidth || !candidate.naturalHeight
+                        ? { width: node.width, height: node.height }
+                        : kind === "video"
+                          ? fitNodeSize(candidate.naturalWidth, candidate.naturalHeight, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT)
+                          : fitNodeSize(candidate.naturalWidth, candidate.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
+                return {
+                    ...node,
+                    position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 },
+                    ...size,
+                    metadata: {
+                        ...node.metadata,
+                        content: nextImage.content || undefined,
+                        storageKey: nextImage.storageKey || undefined,
+                        thumbnailContent: nextImage.thumbnailContent || undefined,
+                        thumbnailStorageKey: nextImage.thumbnailStorageKey || undefined,
+                        naturalWidth: nextImage.naturalWidth || undefined,
+                        naturalHeight: nextImage.naturalHeight || undefined,
+                        bytes: nextImage.bytes || undefined,
+                        mimeType: nextImage.mimeType || undefined,
+                        images,
+                        count: images.length,
+                        primaryImageId: nextImage.id,
+                        status: NODE_STATUS_SUCCESS,
+                        errorDetails: undefined,
+                    },
+                };
+            });
+            nodesRef.current = nextNodes;
+            updateProject(projectId, {
+                nodes: nextNodes,
+                connections: connectionsRef.current,
+                chatSessions: chatSessionsRef.current,
+            });
+            void flushCanvasStorePersist({ urgent: true });
+            return nextNodes;
+        });
+        for (const target of targets) collapseBatchNode(target.nodeId, setExpandedImageNodeIds);
+        const done = targets.length;
+        const imageCount = targets.filter((item) => item.kind === "image").length;
+        const videoCount = targets.filter((item) => item.kind === "video").length;
+        if (imageCount && videoCount) message.success(t("canvas.contextMenu.batchReplaceMediaDone", { count: done, images: imageCount, videos: videoCount }));
+        else if (videoCount) message.success(t("canvas.contextMenu.batchReplaceVideoDone", { count: done }));
+        else message.success(t("canvas.contextMenu.batchReplacePrimaryDone", { count: done }));
+    }, [message, projectId, replaceMediaBatchTargets, t, updateProject]);
 
     /** 右键菜单顶部「h3 提示词优化」作用的节点：选区里的图片 / 视频节点，且提示词非空。 */
     const [h3OptimizeOpen, setH3OptimizeOpen] = useState(false);
@@ -17089,6 +17215,19 @@ function AtelierCanvasPage() {
                         onVideoBatchSettings={openVideoBatch}
                         replacePrimaryCount={replacePrimaryCandidates.length}
                         onReplacePrimaryImage={openReplacePrimary}
+                        replaceVideoCount={replaceVideoCandidates.length}
+                        onReplaceVideo={openReplaceVideo}
+                        batchReplaceMediaCount={replaceMediaBatchTargets.length}
+                        batchReplaceMediaKind={
+                            replaceMediaBatchTargets.length >= 2
+                                ? replaceMediaBatchTargets.every((item) => item.kind === "video")
+                                    ? "video"
+                                    : replaceMediaBatchTargets.every((item) => item.kind === "image")
+                                      ? "image"
+                                      : "mixed"
+                                : "image"
+                        }
+                        onBatchReplaceMedia={runReplaceMediaBatch}
                         scriptAssetShareCount={scriptAssetShareTargets.length}
                         onScriptAssetShare={() => handleShareScriptAssets(scriptAssetShareTargets)}
                         onDuplicate={() => {
@@ -17164,11 +17303,11 @@ function AtelierCanvasPage() {
 
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
 
-                {/* 右键「替换首图」的选择窗：连了多张链接图时让用户挑一张当首图（antd Modal 不受画布吞 pointerdown 影响）。 */}
+                {/* ??????? / ??????????????????????????????antd Modal ????? pointerdown ???? */}
                 {replacePrimaryTargetId ? (
                     <Modal
                         open
-                        title={t("canvas.contextMenu.replacePrimaryTitle", { count: replacePrimarySnapshot.length })}
+                        title={t(replacePrimaryKind === "video" ? "canvas.contextMenu.replaceVideoTitle" : "canvas.contextMenu.replacePrimaryTitle", { count: replacePrimarySnapshot.length })}
                         footer={null}
                         width={720}
                         onCancel={() => {
@@ -17184,13 +17323,22 @@ function AtelierCanvasPage() {
                                     className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-white/10 p-2 text-left transition hover:border-sky-400/60 hover:bg-sky-400/10"
                                     onClick={() => {
                                         const nodeId = replacePrimaryTargetId;
+                                        const kind = replacePrimaryKind;
                                         setReplacePrimaryTargetId(null);
                                         setReplacePrimarySnapshot([]);
-                                        if (nodeId) applyReplacePrimaryImage(nodeId, candidate);
+                                        if (!nodeId) return;
+                                        if (kind === "video") applyReplacePrimaryVideo(nodeId, candidate);
+                                        else applyReplacePrimaryImage(nodeId, candidate);
                                     }}
                                 >
-                                    <img src={candidate.thumbnailContent || candidate.content} alt={candidate.title} className="h-36 w-full rounded-md bg-black/20 object-cover" />
-                                    <span className="truncate text-xs opacity-75">{candidate.title || t("canvas.contextMenu.replacePrimaryUntitled", { index: index + 1 })}</span>
+                                    {replacePrimaryKind === "video" && !candidate.thumbnailContent ? (
+                                        <video src={candidate.content} className="h-36 w-full rounded-md bg-black/20 object-cover" muted playsInline preload="metadata" />
+                                    ) : (
+                                        <img src={candidate.thumbnailContent || candidate.content} alt={candidate.title} className="h-36 w-full rounded-md bg-black/20 object-cover" />
+                                    )}
+                                    <span className="truncate text-xs opacity-75">
+                                        {candidate.title || t(replacePrimaryKind === "video" ? "canvas.contextMenu.replaceVideoUntitled" : "canvas.contextMenu.replacePrimaryUntitled", { index: index + 1 })}
+                                    </span>
                                 </button>
                             ))}
                         </div>
