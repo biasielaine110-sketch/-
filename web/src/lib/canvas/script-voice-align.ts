@@ -67,8 +67,8 @@ export type ScriptVoiceAlignPlan = {
 /** 台词里这些「冒号前的东西」不是说话人（音效 / 字幕 / 无）—— 别给它们配音色。 */
 const VOICE_SPEAKER_STOPWORDS = new Set(["无", "空", "无台词", "没台词", "音效", "配乐", "音乐", "字幕", "环境音", "静音", "无声", "n/a", "na", "none", "null", "-", "—", "/"]);
 
-/** 音色标题的后缀：`张曼的音色` / `张曼音色` / `张曼的配音` / `张曼 声音` 都归一到 `张曼`。 */
-const VOICE_TITLE_SUFFIX = /(的)?(音色|配音|声音|语音|声线)$/;
+/** 音色标题的后缀：`张曼的音色` / `张曼的音色参考` / `张曼音色` / `张曼的配音` 都归一到 `张曼`（与绑定层 voiceLookupSubject 同口径）。 */
+const VOICE_TITLE_SUFFIX = /(的)?(音色|配音|声音|语音|声线)(参考)?$/u;
 
 /**
  * 音频**文件名**后缀（`.mp3` / `.wav` / `.m4a`…）。
@@ -190,7 +190,9 @@ export function collectScriptShotVoiceSpeakers(
     };
     pushAll(parseScriptDialogueSpeakers(row.dialogue));
     pushAll(parseScriptVoiceColumnSpeakers(row[STORY_SCRIPT_VOICE_COLUMN_KEY] ?? row.character_voice));
-    if (!out.length && storyScriptCellText(row.dialogue)) {
+    // 对白有正文但没标人 → 角色列兜底。`无` / 静音停用词不算「有对白」，避免静音镜被角色列拖上音色。
+    const dialogueText = storyScriptCellText(row.dialogue);
+    if (!out.length && dialogueText && !VOICE_SPEAKER_STOPWORDS.has(dialogueText.toLowerCase())) {
         pushAll(scriptRowCharacterNames(row, options?.preset, options?.extras));
     }
     return out;

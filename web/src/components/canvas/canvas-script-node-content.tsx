@@ -103,7 +103,7 @@ import { isUsableMediaUrl } from "@/lib/object-url";
 import { refreshImageUrl } from "@/services/image-storage";
 import { CanvasReferenceThumb, canShowReferenceThumb } from "@/components/canvas/canvas-reference-thumb";
 import { isSameScriptAssetByName, isScriptAssetAlignSkipped, planScriptAssetAlignment, shouldApplyScriptAssetAlignment, type ScriptAssetAlignCandidate } from "@/lib/canvas/script-asset-align";
-import { parseScriptDialogueSpeakers, planScriptVoiceAlignment, shouldApplyScriptVoiceAlignment } from "@/lib/canvas/script-voice-align";
+import { collectScriptShotVoiceSpeakers, planScriptVoiceAlignment, shouldApplyScriptVoiceAlignment } from "@/lib/canvas/script-voice-align";
 import { buildScriptAssetBatchItems, isScriptAssetDirectRole, mergeScriptAssetBatchLockedIds, type ScriptAssetBatchItem } from "@/lib/canvas/script-asset-batch";
 import { normalizeScriptCharacterLookLevel, nextScriptCharacterLookLevel } from "@/lib/canvas/script-character-look";
 import type { ScriptAssetInheritOptions, ScriptAssetInheritSource } from "@/lib/canvas/script-asset-inherit";
@@ -909,10 +909,11 @@ export function CanvasScriptNodeContent({
             rows
                 .map((row, index) => {
                     const shotNo = Number(row?.shot_no) || index + 1;
-                    return `${shotNo}:${parseScriptDialogueSpeakers(row?.dialogue).join(",")}`;
+                    // 与挂载判据同源：对白说话人 + 音色列 +（有对白时）角色列；只扫对白会漏改音色列/角色列后的重挂。
+                    return `${shotNo}:${collectScriptShotVoiceSpeakers(row, { preset: presetId, extras: extraColumns }).join(",")}`;
                 })
                 .join("|"),
-        [rows],
+        [extraColumns, presetId, rows],
     );
     const alignSignature = useMemo(
         () => {
@@ -943,7 +944,7 @@ export function CanvasScriptNodeContent({
         const voiceCandidates = activeReferences
             .filter((reference) => reference.kind === "audio")
             .map((reference) => ({ nodeId: reference.nodeId, title: reference.title }));
-        const voicePlan = planScriptVoiceAlignment({ scriptNode: node, candidates: voiceCandidates, rows, skipNames: node.metadata?.scriptAssetAlignSkip });
+        const voicePlan = planScriptVoiceAlignment({ scriptNode: node, candidates: voiceCandidates, rows, skipNames: node.metadata?.scriptAssetAlignSkip, preset: presetId, extras: extraColumns });
         const patch = {
             ...(shouldApplyScriptAssetAlignment(plan) ? plan.metadata : {}),
             ...(shouldApplyScriptVoiceAlignment(voicePlan) ? voicePlan.metadata : {}),

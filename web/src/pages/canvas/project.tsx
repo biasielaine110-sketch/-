@@ -12541,17 +12541,13 @@ function AtelierCanvasPage() {
      */
     const handleAlignScriptAssets = useCallback((nodeId: string, metadata: Partial<CanvasNodeMetadata>) => {
         if (!metadata || (!metadata.scriptNameLocks && !metadata.scriptAssetRoles && !metadata.scriptRowAudios)) return;
-        setNodes((prev) =>
-            prev.map((item) => {
+        const apply = (item: CanvasNodeData): CanvasNodeData => {
                 if (item.id !== nodeId) return item;
                 const nextLocks: Record<string, string[]> = { ...(item.metadata?.scriptNameLocks || {}) };
                 for (const [name, ids] of Object.entries(metadata.scriptNameLocks || {})) {
                     nextLocks[name] = Array.from(new Set([...(nextLocks[name] || []), ...ids]));
                 }
-                /**
-                 * 逐镜声音同样只做**并集**：自动对齐算出来的是「这一镜该有的音色」，
-                 * 而用户可能刚在同一镜手动挂了另一条配音 —— 整份替换会把它抹掉。
-                 */
+                // 逐镜声音只做并集：自动对齐算出「这一镜该有的音色」，不抹用户刚手动挂的配音。
                 let nextAudios = item.metadata?.scriptRowAudios;
                 for (const [shotNo, ids] of Object.entries(metadata.scriptRowAudios || {})) {
                     const current = scriptRowAudioIds(nextAudios, shotNo);
@@ -12566,8 +12562,10 @@ function AtelierCanvasPage() {
                         ...(metadata.scriptRowAudios ? { scriptRowAudios: nextAudios } : {}),
                     },
                 };
-            }),
-        );
+        };
+        // 同步 nodesRef：UI effect 挂完声音后立刻点铺链路，不能等下一帧 React 同步。
+        nodesRef.current = nodesRef.current.map(apply);
+        setNodes((prev) => prev.map(apply));
     }, []);
 
     // 一键铺链路：每一镜铺出「文本（分镜提示词）→ 图片」两个节点，「视频」则按分段方式（单镜 / 每 N 镜 /
