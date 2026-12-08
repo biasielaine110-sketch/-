@@ -106,7 +106,7 @@ import {
     aimaskerVideoSpec,
     isAimaskerVideoHost,
 } from "@/services/api/aimasker-media";
-import { isVideoUpscalerModel } from "@/lib/canvas/canvas-video-tools";
+import { isVideoUpscalerModel, resolveUpscaleResolutionForRequest, upscaleResolutionOptionsFor } from "@/lib/canvas/canvas-video-tools";
 import { isApimartMuseVideoModel } from "@/services/api/video";
 import {
     COMFY_H3_STABLE_SEED,
@@ -864,11 +864,13 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     }, [aimaskerRequestConfig]);
     const qualityChoices = useMemo(() => resolutionChoicesForFlags(flags, model), [flags, model, huimiaoCatalogTick, aimaskerCatalogTick]);
     /**
-     * 超分模型（hfsy `video-upscale` / 火山超分 / zhenzhen-upscaler）被当普通视频模型选中时：
-     * 这里的「清晰度」对它没有意义 —— 它的档位（含 4K）在「视频工具 → 超分」页签里。
-     * 面板改成只显示用法提示，不再露 720/480 这种注定被上游拒的档。
+     * 超分模型：清晰度改成超分档位（720p/1080p/…），点「生成」走超分 API（接入参考视频或本节点成片）。
+     * 同时也能在「视频工具 → 超分」里跑同一套模型。
      */
     const upscalerModel = isVideoUpscalerModel(model);
+    const upscalerBaseUrl = useMemo(() => (upscalerModel ? resolveModelRequestConfig({ ...config, model }, model).baseUrl || "" : ""), [config, model, upscalerModel]);
+    const upscalerResolutionChoices = useMemo(() => (upscalerModel ? upscaleResolutionOptionsFor(model, upscalerBaseUrl) : []), [model, upscalerBaseUrl, upscalerModel]);
+    const upscalerResolution = upscalerModel ? resolveUpscaleResolutionForRequest(model, resolution) : "1080p";
     const fisherModeChoices: Array<{ value: FisherPipelineMode; labelKey: string }> = [
         { value: "video", labelKey: "video" },
         { value: "character", labelKey: "character" },
@@ -1202,8 +1204,17 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </div>
                     ) : null}
                     {upscalerModel ? (
-                        <div className="rounded-xl border px-3 py-2 text-[11px] leading-5 opacity-70" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
-                            {t("settingsPanels.video.upscalerQualityHint")}
+                        <div className="space-y-2.5">
+                            <div className="rounded-xl border px-3 py-2 text-[11px] leading-5 opacity-80" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+                                {t("settingsPanels.video.upscalerQualityHint")}
+                            </div>
+                            <div className={`grid gap-2.5 ${upscalerResolutionChoices.length >= 4 ? "grid-cols-4" : "grid-cols-3"}`}>
+                                {upscalerResolutionChoices.map((item) => (
+                                    <OptionPill key={item.value} selected={upscalerResolution === item.value} theme={theme} onClick={() => onConfigChange("vquality", item.value)}>
+                                        {item.label}
+                                    </OptionPill>
+                                ))}
+                            </div>
                         </div>
                     ) : (
                     <div className={`grid gap-2.5 ${qualityChoices.length >= 3 ? "grid-cols-4" : "grid-cols-3"}`}>

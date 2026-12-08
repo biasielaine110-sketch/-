@@ -853,15 +853,6 @@ export function CanvasScriptNodeContent({
     const videoTaskRunning = videoTaskRun?.status === "running";
     const videoTaskPaused = videoTaskRun?.status === "paused";
     const videoTaskLabel = videoTaskRunning ? t("canvas.scriptNode.taskPause") : videoTaskPaused ? t("canvas.scriptNode.taskPaused") : t("canvas.scriptNode.pipelineVideoGenerate");
-    /** 关键动作上色：生成脚本 / 风格 / 一键生图 / 铺视频链路 / 时长，方便在密集面板里一眼找到。 */
-    const SCRIPT_ACCENT = {
-        generate: "#0f766e",
-        style: "#b45309",
-        image: "#047857",
-        video: "#1d4ed8",
-        duration: "#c2410c",
-    } as const;
-
     /** 运行 / 暂停两态的公共描边色：红色 = 「这条自动化停下了 / 再点就停」，与「一键视频」暂停态一致。 */
     const taskTone = (running: boolean, paused: boolean) => (running ? theme.toolbar.activeText : paused ? "#dc2626" : theme.toolbar.activeText);
     /**
@@ -1930,12 +1921,8 @@ export function CanvasScriptNodeContent({
         <CanvasStylePicker
             value={node.metadata?.styleTemplateId}
             onChange={(styleTemplateId) => patchMetadata({ styleTemplateId })}
-            buttonClassName="!h-8 !max-w-[128px] !shrink-0 !justify-start !rounded-full !px-2.5 !border !border-solid"
-            buttonStyle={{
-                borderColor: SCRIPT_ACCENT.style,
-                background: `${SCRIPT_ACCENT.style}22`,
-                color: SCRIPT_ACCENT.style,
-            }}
+            buttonClassName="!h-8 !max-w-[128px] !shrink-0 !justify-start !rounded-full !px-2.5 !font-semibold"
+            buttonStyle={{ border: "1px solid #7c3aed", background: "rgba(124,58,237,0.16)", color: "#6d28d9" }}
             placement="bottomLeft"
         />
     );
@@ -2116,8 +2103,8 @@ export function CanvasScriptNodeContent({
                 ) : (
                     <button
                         type="button"
-                        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-medium text-white transition disabled:opacity-35"
-                        style={{ background: SCRIPT_ACCENT.generate }}
+                        className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-semibold text-white transition disabled:opacity-35"
+                        style={{ background: "#2563eb", boxShadow: "0 0 0 1px rgba(37,99,235,0.35)" }}
                         disabled={!canGenerate}
                         onClick={() => onGenerate(node.id, { scriptSource: sourceDraft, scriptPrompt: promptDraft })}
                         title={rows.length ? t("canvas.scriptNode.regenerate") : t("canvas.scriptNode.generate")}
@@ -2684,10 +2671,10 @@ export function CanvasScriptNodeContent({
     const totalSecondsUnlimited = isScriptTotalSecondsUnlimited(node.metadata);
     const totalSecondsSelector = (
         <div
-            className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-full border px-2.5 py-1 text-[0.923em]"
-            style={{ color: SCRIPT_ACCENT.duration, borderColor: `${SCRIPT_ACCENT.duration}88`, background: `${SCRIPT_ACCENT.duration}18` }}
+            className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-xl border px-2 py-1 text-[0.923em]"
+            style={{ color: theme.node.text, borderColor: "rgba(225,29,72,0.45)", background: "rgba(225,29,72,0.10)" }}
         >
-            <span className="font-medium opacity-90">{t("canvas.scriptNode.totalSecondsLabel")}</span>
+            <span className="font-semibold" style={{ color: "#be123c" }}>{t("canvas.scriptNode.totalSecondsLabel")}</span>
             {/* 包一层：`data-canvas-text-input` 让画布快捷键让路，`stopPropagation` 防止拖节点。 */}
             <span className="inline-flex" data-canvas-text-input data-canvas-no-zoom onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                 <InputNumber
@@ -3138,11 +3125,11 @@ export function CanvasScriptNodeContent({
         onDirectGenerateAssets && (directAssetItems.length || imageTaskRun) ? (
             <button
                 type="button"
-                className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-medium text-white transition hover:opacity-100"
+                className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-semibold transition hover:opacity-100"
                 style={{
-                    borderColor: imageTaskPaused ? "#dc2626" : SCRIPT_ACCENT.image,
-                    background: imageTaskPaused ? "#dc2626" : SCRIPT_ACCENT.image,
-                    color: "#fff",
+                    borderColor: imageTaskPaused ? "#dc2626" : "#d97706",
+                    color: imageTaskPaused ? "#dc2626" : "#b45309",
+                    background: imageTaskPaused ? "rgba(220,38,38,0.12)" : "rgba(217,119,6,0.16)",
                 }}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
@@ -3171,8 +3158,8 @@ export function CanvasScriptNodeContent({
     const buildVideoChainButton = onBuildPipeline ? (
         <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-medium text-white transition hover:opacity-100"
-            style={{ borderColor: SCRIPT_ACCENT.video, background: SCRIPT_ACCENT.video, color: "#fff", opacity: 0.95 }}
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-semibold transition hover:opacity-100"
+            style={{ borderColor: "#0891b2", color: "#0e7490", background: "rgba(8,145,178,0.16)" }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {

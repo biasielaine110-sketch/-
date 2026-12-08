@@ -47,7 +47,7 @@ import { useAssetStore } from "@/stores/use-asset-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropDataUrl, mergeDataUrls, resizeDataUrlByPercent, splitDataUrl, upscaleDataUrl, adjustDataUrl, type ImageAdjustParams } from "@/lib/canvas/canvas-image-data";
-import { isVideoUpscalerModel, loadVideoBlob, scaleVideoBlob, upscaleResolutionFromModelName, VIDEO_SCALE_SHORTCUT_PERCENT } from "@/lib/canvas/canvas-video-tools";
+import { isVideoUpscalerModel, loadVideoBlob, resolveUpscaleResolutionForRequest, scaleVideoBlob, VIDEO_SCALE_SHORTCUT_PERCENT } from "@/lib/canvas/canvas-video-tools";
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { fitNodeSize, nodeSizeFromRatio, sizeFromDisplayScalePercent } from "@/lib/canvas/canvas-node-size";
@@ -168,7 +168,7 @@ import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/compon
 import { CanvasNodeMjUpscaleDialog } from "@/components/canvas/canvas-node-mj-upscale-dialog";
 import { CanvasNodeScaleDialog } from "@/components/canvas/canvas-node-scale-dialog";
 import { CanvasNodeAdjustDialog } from "@/components/canvas/canvas-node-adjust-dialog";
-import { CanvasNodeVideoToolsDialog, type VideoToolsFrameResult, type VideoToolsScaleResult, type VideoToolsTab, type VideoToolsTrimResult, type VideoToolsUpscaleResult } from "@/components/canvas/canvas-node-video-tools-dialog";
+import { CanvasNodeVideoToolsDialog, type VideoToolsTab, type VideoToolsFrameResult, type VideoToolsScaleResult, type VideoToolsTrimResult, type VideoToolsUpscaleResult } from "@/components/canvas/canvas-node-video-tools-dialog";
 import { CanvasNodeAudioToolsDialog, type AudioToolsTrimResult } from "@/components/canvas/canvas-node-audio-tools-dialog";
 import { CanvasNodeAudioMergeDialog, type AudioMergeCandidate } from "@/components/canvas/canvas-node-audio-merge-dialog";
 import { CanvasImagePreviewModal } from "@/components/canvas/canvas-image-preview-modal";
@@ -5820,13 +5820,12 @@ function AtelierCanvasPage() {
     }, []);
 
     const openVideoTools = useCallback(
-        (node: CanvasNodeData, tab: VideoToolsTab = "trim") => {
-            // 刷新后 content 常被 scrub，只剩 storageKey —— 工具/超分必须认本地 key。
+        (node: CanvasNodeData, initialTab: VideoToolsTab = "trim") => {
             if (!node.metadata?.content && !node.metadata?.storageKey) {
                 message.warning(t("canvas.node.emptyVideo"));
                 return;
             }
-            setVideoToolsInitialTab(tab);
+            setVideoToolsInitialTab(initialTab);
             setVideoToolsNodeId(node.id);
         },
         [message, t],
@@ -6262,15 +6261,15 @@ function AtelierCanvasPage() {
         async (result: VideoToolsUpscaleResult, signal?: AbortSignal) => {
             const source = videoToolsNode;
             if (!source?.metadata?.content && !source?.metadata?.storageKey) return;
-            const sourceUrl = source.metadata.content || "";
-            const blob = await loadVideoBlob(sourceUrl, source.metadata.storageKey);
+            const blob = await loadVideoBlob(source.metadata.content || "", source.metadata.storageKey);
             const upscaleConfig = { ...effectiveConfig, model: result.model, videoModel: result.model };
             // hfsyapi video-upscale：公网链路径必须带 .mp4 等后缀；本地 / 无后缀 / 过期链一律重传成 source.mp4。
             // 🔴 聚算 Hub 的 seedvr2-7b 例外：门户不提供素材上传（/v1/assets/input 明确回不可用），
             //    源片统一交给 requestVideoUpscale 内部挂本站 /api/temp-media，这里别先去 provider 白撞。
+            const sourceUrl = source.metadata.content || "";
             const publicUrl = isJusuanhubUpscaleTarget(upscaleConfig, result.model)
-                ? sourceUrl || "source.mp4"
-                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl || "source.mp4", { signal, blob });
+                ? sourceUrl
+                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl, { signal, blob });
             const generated = await requestVideoUpscale(upscaleConfig, { videoUrl: publicUrl, resolution: result.resolution, signal, blob });
             const stored = await storeGeneratedVideo(generated);
             await createAdjacentVideoNode(source, stored, t("canvas.videoTools.upscaleSuccess"));
@@ -7671,113 +7670,54 @@ function AtelierCanvasPage() {
                     const controller = videoId === nodeId ? runController : startGenerationRequest(videoId, nodeId, nodeId, new AbortController(), queuedVideoSerial ? { replaceTarget: false } : undefined);
                     const runNativeVideoJob = async () => {
                         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
-                        // 超分模型：有接入的源视频（或本节点已有成片）时走 requestVideoUpscale，不再当文生视频硬撞。
-                        const upscaleModelName = generationConfig.model || "";
-                        if (isVideoUpscalerModel(upscaleModelName)) {
-                            const refVideo = (generationContext.referenceVideos || [])[0];
-                            const sourceUrl = String(refVideo?.url || (writeVideoToSelf ? selfContent : "") || "").trim();
-                            const sourceKey = String(refVideo?.storageKey || (writeVideoToSelf ? selfStorageKey : "") || "").trim();
+                        // 视频也吃风格模板；超分模型则走 requestVideoUpscale（接入参考视频或本节点成片）。
+                        const upscaleModelSelected = isVideoUpscalerModel(generationConfig.model || "");
+                        let videoResult: Awaited<ReturnType<typeof requestVideoGeneration>>;
+                        if (upscaleModelSelected) {
+                            const refVideo = (generationContext.referenceVideos || []).find((item) => item.url || item.storageKey);
+                            const sourceUrl = String(refVideo?.url || sourceNode?.metadata?.content || "").trim();
+                            const sourceKey = String(refVideo?.storageKey || sourceNode?.metadata?.storageKey || "").trim();
                             if (!sourceUrl && !sourceKey) {
-                                throw new Error("超分需要一条源视频：请把视频节点连到本节点（或 @ 引用），也可在本节点已有成片上选超分模型后重跑。");
+                                throw new Error(t("canvas.videoTools.upscaleNeedSource"));
                             }
                             const blob = await loadVideoBlob(sourceUrl, sourceKey || undefined);
-                            const upscaleConfig = { ...generationConfig, model: upscaleModelName, videoModel: upscaleModelName };
-                            const resolution = upscaleResolutionFromModelName(upscaleModelName) || "1080p";
-                            const publicUrl = isJusuanhubUpscaleTarget(upscaleConfig, upscaleModelName)
-                                ? sourceUrl || "source.mp4"
-                                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl || "source.mp4", { signal: controller.signal, blob });
-                            const videoResult = await requestVideoUpscale(upscaleConfig, {
-                                videoUrl: publicUrl,
-                                resolution,
+                            const resolution = resolveUpscaleResolutionForRequest(generationConfig.model || "", generationConfig.vquality);
+                            const upscaleConfig = { ...generationConfig, model: generationConfig.model, videoModel: generationConfig.model };
+                            const publicUrl = isJusuanhubUpscaleTarget(upscaleConfig, generationConfig.model || "")
+                                ? sourceUrl
+                                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl, { signal: controller.signal, blob });
+                            videoResult = await requestVideoUpscale(upscaleConfig, { videoUrl: publicUrl, resolution, signal: controller.signal, blob });
+                        } else {
+                            videoResult = await requestVideoGeneration(generationConfig, modelPrompt, referenceImages, {
                                 signal: controller.signal,
-                                blob,
+                                referenceAudios: generationContext.referenceAudios || [],
+                                // A clip wired into the video node is a real reference (not just a frame):
+                                // the RunningHub graph maps it onto `ref_videos.ref_video_0`.
+                                referenceVideos: generationContext.referenceVideos || [],
+                                onTaskCreated: (task) => {
+                                    const stamp = {
+                                        id: task.id,
+                                        provider: task.provider,
+                                        model: task.model,
+                                        ...(task.apiKey ? { apiKey: task.apiKey } : {}),
+                                        createdAt: Date.now(),
+                                    };
+                                    const next = nodesRef.current.map((item) =>
+                                        item.id === videoId ? { ...item, metadata: { ...item.metadata, videoTask: stamp } } : item,
+                                    );
+                                    nodesRef.current = next;
+                                    setNodes(next);
+                                    // 立刻落盘：卡死刷新后还能凭 task id 重新取回成片。
+                                    // 顺带带上连线，避免只写 nodes 把 IndexedDB 里较新的 connections 冲回旧版。
+                                    updateProject(projectId, {
+                                        nodes: next,
+                                        connections: connectionsRef.current,
+                                        chatSessions: chatSessionsRef.current,
+                                    });
+                                    void flushCanvasStorePersist({ urgent: true });
+                                },
                             });
-                            if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
-                            const video = await storeGeneratedVideo(videoResult);
-                            const videoSize = fitNodeSize(video.width || spec.width, video.height || spec.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
-                            const meta = videoMetadata(video);
-                            const version: CanvasNodeImage = {
-                                id: versionId,
-                                status: NODE_STATUS_SUCCESS,
-                                content: meta.content || "",
-                                storageKey: meta.storageKey || "",
-                                naturalWidth: meta.naturalWidth || 0,
-                                naturalHeight: meta.naturalHeight || 0,
-                                bytes: meta.bytes || 0,
-                                mimeType: meta.mimeType || "video/mp4",
-                            };
-                            setNodes((prev) => {
-                                const nextNodes = prev.map((node) =>
-                                    node.id === videoId
-                                        ? {
-                                              ...node,
-                                              width: videoSize.width,
-                                              height: videoSize.height,
-                                              position: {
-                                                  x: node.position.x + node.width / 2 - videoSize.width / 2,
-                                                  y: node.position.y + node.height / 2 - videoSize.height / 2,
-                                              },
-                                              metadata: {
-                                                  ...node.metadata,
-                                                  ...meta,
-                                                  prompt: effectivePrompt,
-                                                  model: generationConfig.model,
-                                                  size: generationConfig.size,
-                                                  seconds: generationConfig.videoSeconds,
-                                                  vquality: generationConfig.vquality,
-                                                  generateAudio: generationConfig.videoGenerateAudio,
-                                                  watermark: generationConfig.videoWatermark,
-                                                  references: generationReferenceUrls({ ...generationContext, referenceImages }),
-                                                  images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
-                                                  primaryImageId: versionId,
-                                                  status: NODE_STATUS_SUCCESS,
-                                                  mediaRestoring: undefined,
-                                                  errorDetails: undefined,
-                                                  videoTask: undefined,
-                                              },
-                                          }
-                                        : node,
-                                );
-                                updateProject(projectId, {
-                                    nodes: nextNodes,
-                                    connections: connectionsRef.current,
-                                    chatSessions: chatSessionsRef.current,
-                                });
-                                void flushCanvasStorePersist({ urgent: true });
-                                return nextNodes;
-                            });
-                            return;
                         }
-                                                // 视频也吃节点上的「风格模板」（`modelPrompt` = 本体 + 风格段；文本/音频模式下两者相等）。
-                        const videoResult = await requestVideoGeneration(generationConfig, modelPrompt, referenceImages, {
-                            signal: controller.signal,
-                            referenceAudios: generationContext.referenceAudios || [],
-                            // A clip wired into the video node is a real reference (not just a frame):
-                            // the RunningHub 文武双全 graph maps it onto `ref_videos.ref_video_0`.
-                            referenceVideos: generationContext.referenceVideos || [],
-                            onTaskCreated: (task) => {
-                                const stamp = {
-                                    id: task.id,
-                                    provider: task.provider,
-                                    model: task.model,
-                                    ...(task.apiKey ? { apiKey: task.apiKey } : {}),
-                                    createdAt: Date.now(),
-                                };
-                                const next = nodesRef.current.map((item) =>
-                                    item.id === videoId ? { ...item, metadata: { ...item.metadata, videoTask: stamp } } : item,
-                                );
-                                nodesRef.current = next;
-                                setNodes(next);
-                                // 立刻落盘：卡死刷新后还能凭 task id「重新取回成片」。
-                                // 顺带带上连线，避免只写 nodes 把 IndexedDB 里较新的 connections 冲回旧版。
-                                updateProject(projectId, {
-                                    nodes: next,
-                                    connections: connectionsRef.current,
-                                    chatSessions: chatSessionsRef.current,
-                                });
-                                void flushCanvasStorePersist({ urgent: true });
-                            },
-                        });
                         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
                         const video = await storeGeneratedVideo(videoResult);
                         const videoSize = fitNodeSize(video.width || spec.width, video.height || spec.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
@@ -17238,8 +17178,8 @@ function AtelierCanvasPage() {
                 {videoToolsNode && (videoToolsNode.metadata?.content || videoToolsNode.metadata?.storageKey) ? (
                     <CanvasNodeVideoToolsDialog
                         open={Boolean(videoToolsNode)}
-                        videoUrl={videoToolsNode.metadata?.content || ""}
-                        videoStorageKey={videoToolsNode.metadata?.storageKey}
+                        videoUrl={videoToolsNode.metadata.content || ""}
+                        videoStorageKey={videoToolsNode.metadata.storageKey}
                         config={effectiveConfig}
                         initialTab={videoToolsInitialTab}
                         onClose={() => setVideoToolsNodeId(null)}

@@ -95,6 +95,20 @@ export function upscaleResolutionFromModelName(model: string): VideoUpscaleResol
     return "";
 }
 
+/** 生成面板 / 视频工具共用：模型名锁档优先，其次读 vquality / 清晰度文案，默认 1080p。 */
+export function resolveUpscaleResolutionForRequest(model: string, vquality?: string): VideoUpscaleResolution {
+    const locked = upscaleResolutionFromModelName(model);
+    if (locked) return locked;
+    const raw = String(vquality || "").trim().toLowerCase();
+    if (/1440/.test(raw)) return "1440p";
+    if (/\b4k\b|2160/.test(raw)) return "4k";
+    if (/\b2k\b|qhd/.test(raw)) return "2k";
+    if (/1080|fhd|high/.test(raw)) return "1080p";
+    if (/720|hd/.test(raw)) return "720p";
+    if (/480|sd/.test(raw)) return "480p";
+    return "1080p";
+}
+
 const isLocalUrl = (url: string) => url.startsWith("blob:") || url.startsWith("data:");
 
 /**
