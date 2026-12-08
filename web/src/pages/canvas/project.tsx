@@ -235,8 +235,8 @@ import {
     collectScriptAssetOccupied,
     describeScriptAssetAspectMismatch,
     collectScriptProductThemeTitles,
-    filterScriptAssetItemsLockedByName,
     matchScriptAssetReferences,
+    mergeScriptAssetBatchLockedIds,
     mountScriptAssetToCells,
     planScriptAssetGrid,
     resolveScriptAssetDirectSize,
@@ -12533,17 +12533,15 @@ function AtelierCanvasPage() {
     );
 
     /**
-     * 「一键直接生图」：**不弹窗、不筛选**，把分镜表里的角色 / 场景 / 道具全部铺成图片节点并立刻开生。
+     * 「一键直接生图」：**不弹勾选窗**，把分镜表里还缺图的角色 / 场景 / 道具铺成图片节点并立刻开生。
      *
      * 用户 2026-11-07 口径：「在一键铺视频链路并生成按钮的左边，添加一键直接生图按钮，直接将分镜表中的
-     * 相关图进行生成，使用偏好的默认生图模型进行全部生图，并按照一键批量生成按钮出来的图片窗口排布的位置
-     * 进行排放并链接到分镜表对应的位置。跟一键批量生成的区分是一键直接生图是直接全生图，不进行筛选哪些生
-     * 哪些不生。生图的比例角色默认选 9x16，场景和道具选 16x9。」
+     * 相关图进行生成……跟一键批量生成的区分是一键直接生图是直接全生图，不进行筛选哪些生哪些不生。」
+     * 这里的「不筛选」= **不弹勾选窗**；2026-12-08 起**已有同名图 / 名字锁**仍跳过，避免跨机草稿二次点击狂生。
      *
-     * 所以与 `handleBatchGenerateScriptAssets` 只有两处不同，其余（资产阵摆位 / 挂格 / 分批提交）**完全共用**：
-     *  ① **选谁**：`buildScriptAssetDirectItems(rows)` —— 内部 `existing` 传空数组，已经出过图的也算在内，
-     *     不做「已有就跳过」的筛选（这正是和「一键批量生成」的区别）；同时**剔除人物站位图**
-     *     （用户 2026-11-07：「站位图这一分类的图不要在一键直接生图时进行生成」）；
+     * 所以与 `handleBatchGenerateScriptAssets` 的差别主要是**不弹勾选窗**，其余（资产阵摆位 / 挂格 / 分批提交）**完全共用**：
+     *  ① **选谁**：表里全部角色 / 场景 / 道具（剔除站位图）；**已有同名图 / 名字锁**的跳过，避免跨机草稿
+     *     或二次点击把整表再狂生一遍（2026-12-08：用户报障一键生出 76 张）；
      *  ② **画幅**：逐条按分类**写死**（角色 9:16、场景 / 道具 16:9），见 `resolveScriptAssetDirectSize`；
      *     🔴 **不接受节点「生图比例」覆盖** —— 曾经收过 `metadata.scriptImageSize`，那份选择器一旦是 16:9，
      *     角色也被整批改成 16:9，用户报障「角色没有按照 9x16 去生」就是它。那颗选择器只管
@@ -12604,36 +12602,57 @@ function AtelierCanvasPage() {
                 ...(options?.skipAssetKeys || []).map((key) => String(key || "")),
                 ...(source.metadata?.scriptReferenceAssetKeys || []).map((key) => String(key || "")),
             ].filter(Boolean));
-            // 不筛「已出过图」是这里唯一的产品口径；站位图在 buildScriptAssetDirectItems 里就剔掉了。
+            // 站位图在 buildScriptAssetDirectItems 里就剔掉了。
             // 再按分类补上**词库里的视图版式**（用户 2026-11-08：角色 →「无头 9x16 竖版排版」、
             // 场景 →「2x2 场景宫格图」），以及**场景 / 道具的空景尾缀**与**画幅的首尾声明**（画幅开头
             // 一句、最后一行再钉一次，见 `applyScriptAssetDirectDecorations` 的顺序说明）。这里就地改 prompt，
             // 所以「节点上显示的提示词」与「真正发给生图模型的提示词」是同一份（下面 `cell.item.prompt` 两处读的都是它）。
             // ⚠️ `skipAssetKeys` 必须在**整形之前**过滤：键是 `分类:标题`，与整形无关，早过滤少算一批提示词。
             /**
-             * ⚠️ 2026-11-13：这里**多剔一类** —— 名字锁已经指定了图的资产（`filterScriptAssetItemsLockedByName`）。
-             * 与「一键直接生图不筛选已出图」不冲突：那条口径讲的是「画布上碰巧有张同名图不算数、全部照生」；
-             * 而名字锁是**用户明确指定的图**（自己锁的 / 上一集沿用来 / 按镜按资产里逐格挑的 / 连上来的图
-             * 被自动对齐锁定的）。再生成一张既是白花钱，又会让锁变成并集、铺链路把两张图一起接上去。
+             * 跳过两类「已经有图」的资产，避免一键狂生：
+             *  ① 名字锁（自己锁的 / 共用沿用 / 对齐挂上的）；
+             *  ② 已连到本脚本、标题对得上的图（跨机草稿打开后锁可能指到死 id，但图还在画布上）。
              */
             const aliveImageIds = nodesRef.current.filter((node) => node.type === CanvasNodeType.Image).map((node) => node.id);
-            const directLocked = filterScriptAssetItemsLockedByName(
-                buildScriptAssetDirectItems(source.metadata?.scriptRows)
+            const aliveImageIdSet = new Set(aliveImageIds);
+            const existingAssets = buildNodeMentionReferences(source, nodesRef.current, connectionsRef.current)
+                .filter((reference) => reference.kind === "image")
+                .filter((reference) => aliveImageIdSet.has(reference.nodeId))
+                .map((reference) => ({
+                    nodeId: reference.nodeId,
+                    title: reference.title,
+                    role: source.metadata?.scriptAssetRoles?.[reference.nodeId] ?? null,
+                }));
+            // 也把画布上「带着 scriptAssetLane=本脚本」的资产图算进去（未必还连着线）。
+            for (const node of nodesRef.current) {
+                if (node.type !== CanvasNodeType.Image || node.metadata?.scriptAssetLane !== source.id) continue;
+                if (!aliveImageIdSet.has(node.id)) continue;
+                if (existingAssets.some((item) => item.nodeId === node.id)) continue;
+                existingAssets.push({
+                    nodeId: node.id,
+                    title: node.title || "",
+                    role: source.metadata?.scriptAssetRoles?.[node.id] ?? null,
+                });
+            }
+            const prepared = mergeScriptAssetBatchLockedIds(
+                buildScriptAssetDirectItems(source.metadata?.scriptRows, existingAssets)
                     .filter((item) => !skipKeys.has(item.key))
                     .filter((item) => item.title.trim() && item.prompt.trim()),
                 source.metadata?.scriptNameLocks,
                 aliveImageIds,
             );
-            const wanted = applyScriptAssetDirectDecorations(directLocked.items, effectiveConfig.textPrompts, undefined, {
+            const skippedExisting = prepared.filter((item) => item.existingNodeIds.length > 0);
+            const missing = prepared.filter((item) => !item.existingNodeIds.length);
+            const wanted = applyScriptAssetDirectDecorations(missing, effectiveConfig.textPrompts, undefined, {
                 // 与「一键批量生成」同一个盐（脚本节点 id）—— 两条路出来的角色必须是同一张脸。
                 lookLevel: source.metadata?.scriptAssetLookLevel,
                 lookSalt: source.id,
             });
             /**
-             * 全部都被名字锁跳过 ≠ 「表里没有资产」：共用/沿用上来之后第二集很常见就是这个状态。
+             * 全部都已有图 ≠ 「表里没有资产」：共用/沿用上来之后第二集很常见就是这个状态。
              * 以前两句都弹 `directAssetEmpty`（「分镜表里还没有可生成的资产」），用户会以为剧本没解析出来。
              */
-            const lockedCount = directLocked.skipped.length;
+            const lockedCount = skippedExisting.length;
             if (!wanted.length) {
                 if (lockedCount) message.success(t("canvas.scriptNode.directAssetAllShared", { count: lockedCount }));
                 else message.warning(t("canvas.scriptNode.directAssetEmpty"));

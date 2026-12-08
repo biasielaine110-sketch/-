@@ -315,7 +315,7 @@ type CanvasScriptNodeContentProps = {
      */
     onBatchGenerateAssets?: (nodeId: string, items: ScriptAssetBatchItem[], options?: { styleTemplateId?: string; size?: string; model?: string }) => void;
     /**
-     * 「一键直接生图」：**不弹窗、不筛选**，把表里全部角色 / 场景 / 道具一次铺成图片节点并立刻开生。
+     * 「一键直接生图」：**不弹勾选窗**，把表里还缺图的角色 / 场景 / 道具一次铺成图片节点并立刻开生。
      *
      * 与 `onBatchGenerateAssets` 的唯一区别就是「不筛」——已经出过图的也照生；
      * 画幅由上层按分类定（角色 9:16、场景 / 道具 16:9），模型走「配置偏好 → 默认生图模型」。
@@ -961,12 +961,13 @@ export function CanvasScriptNodeContent({
     /**
      * 「一键直接生图」要生的那几条（只算按钮显不显示 / 提示里的数字）。
      *
-     * 与 `batchAssetItems` 的差别只在分类：直接生图**不管人物站位图**（用户 2026-11-07：
-     * 「站位图这一分类的图不要在一键直接生图时进行生成」）。所以这里不能复用上面那份计数 ——
-     * 否则「表里只有站位图」时按钮照样出现，点下去却什么都不生。真正的选取逻辑在 lib 里
-     * （`buildScriptAssetDirectItems`），这里只按分类过滤一遍，口径一致。
+     * 与 `batchAssetItems` 的差别：① 不管人物站位图；② 只计**还缺图**的（`existingNodeIds` 为空）——
+     * 与 `handleDirectGenerateScriptAssets` 跳过已有图的口径一致，避免提示写「76 个全部生成」。
      */
-    const directAssetItems = useMemo(() => batchAssetItems.filter((item) => isScriptAssetDirectRole(item.role)), [batchAssetItems]);
+    const directAssetItems = useMemo(
+        () => batchAssetItems.filter((item) => isScriptAssetDirectRole(item.role) && !item.existingNodeIds.length),
+        [batchAssetItems],
+    );
     // 「镜头图」列已从表里移除（见文件头常量处的说明），所以这里不再判断是否显示它。
     // 「按镜按资产」图位：资产列（角色1 / 场景 / 道具 / 人物站位 + 自建资产列）格子里的缩略图 + 「+」。
     const showCellAssets = Boolean(onCellAssetsChange || onCellAssetImport || onCellAssetGenerate);

@@ -126,10 +126,8 @@ export function mergeScriptAssetBatchLockedIds(
 /**
  * 「一键直接生图 / 一键视频」用：剔掉**名字锁已经指定了图**的那几条资产。
  *
- * 与 `buildScriptAssetDirectItems` 的「不筛选已出图」不冲突 —— 那条口径讲的是
- * 「画布上碰巧有一张同名图不算数，全部照生」；而**名字锁**是用户明确指定的图
- * （自己锁的 / 上一集沿用来的 / 「按镜按资产」里逐格挑的），再生成一张就是白花钱，
- * 还会把锁变成并集、铺链路时两张图一起接到该镜上。
+ * 2026-12-08 起直接生图主路径改走 `mergeScriptAssetBatchLockedIds` + 跳过 `existingNodeIds`
+ * （连线图 / 资产阵同名也算已有）；本函数仍留给只认锁表、要拆开 skipped 列表的调用方。
  *
  * @param aliveNodeIds 还在画布上的图片 id：锁里指到已删节点的名字**不算锁定**（否则会漏生成）。
  */
@@ -168,7 +166,7 @@ export function defaultScriptAssetBatchSelection(items: readonly ScriptAssetBatc
     return items.filter((item) => !item.existingNodeIds.length).map((item) => item.key);
 }
 
-// ── 「一键直接生图」：不筛不弹窗，全量出图，画幅按分类定 ────────────────────────────
+// ── 「一键直接生图」：不弹窗；跳过已有图；画幅按分类定 ────────────────────────────
 
 /**
  * 「一键直接生图」会生成的分类 —— **只有角色 / 场景 / 道具**。
@@ -246,11 +244,16 @@ export function resolveScriptAssetSizeForRole(role: ScriptAssetRole, preferred?:
 /**
  * 「一键直接生图」要生成的那一批：表里全部角色 / 场景 / 道具（按分类顺序、按名字去重）。
  *
- * `existing` 传空数组 = **不筛**（已经出过图的也照生，这是与「一键批量生成」的唯一区别）；
+ * `existing`：已连到脚本 / 画布上的同名图。传进来后 `existingNodeIds` 会填上，调用方应跳过这些
+ * （2026-12-08：跨机草稿打开后若只认名字锁、不认已有连线图，会把整表再狂生一遍，动辄几十张）。
+ * 「不筛选」是指**不弹勾选窗**，不是「无视已有图强制重生」。
  * 同时把人物站位 / 音频剔掉（见 `SCRIPT_ASSET_DIRECT_ROLE_IDS`）。
  */
-export function buildScriptAssetDirectItems(rows?: readonly StoryScriptRow[] | null): ScriptAssetBatchItem[] {
-    return buildScriptAssetBatchItems(rows, []).filter((item) => isScriptAssetDirectRole(item.role));
+export function buildScriptAssetDirectItems(
+    rows?: readonly StoryScriptRow[] | null,
+    existing: readonly ScriptAssetExistingAsset[] = [],
+): ScriptAssetBatchItem[] {
+    return buildScriptAssetBatchItems(rows, existing).filter((item) => isScriptAssetDirectRole(item.role));
 }
 
 // ── 「一键直接生图」的视图版式：从**词库**里按标题捞一段拼到提示词后面 ──────────────────

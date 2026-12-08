@@ -4742,14 +4742,20 @@ export function collectScriptAssetPromptCandidates(
     const seen = new Map<string, number>();
     /** 按标题去重 + 「只剩名字 → 有真描述就升级」的唯一入口（单名字 / 多名字两条路共用）。 */
     const upsert = (title: string, prompt: string, meaningful: boolean) => {
-        const existing = seen.get(title);
+        // 🔴 去重键必须归一（空白 / 全角空格），否则「叶辰」与「叶辰 」会各生一张。
+        // 展示标题仍用首次出现的原文，方便和表里格子对得上。
+        const key = scriptNameLockName(title) || String(title || "").trim();
+        if (!key) return;
+        const existing = seen.get(key);
         if (existing !== undefined) {
             // 已经有这一条了：只在「之前只剩名字、这次有真描述」时升级，别把完整描述换掉。
-            if (meaningful && out[existing].prompt === title) out[existing] = { title, prompt };
+            if (meaningful && (out[existing].prompt === out[existing].title || out[existing].prompt === key)) {
+                out[existing] = { title: out[existing].title, prompt };
+            }
             return;
         }
-        seen.set(title, out.length);
-        out.push({ title, prompt });
+        seen.set(key, out.length);
+        out.push({ title: String(title || "").trim() || key, prompt });
     };
     for (const row of rows) {
         for (const spec of specs) {
