@@ -3896,6 +3896,17 @@ export type ScenoraCatalogVideoSpec = {
     durations?: number[];
 };
 
+/**
+ * 映流 Seedance 2.0 竖屏档的秒数档：**4–15 逐秒可选**。
+ *
+ * 🔴 目录 `GET /v1/models` 对这款只给 `duration_by_resolution["720p"] = { min:4, max:15, default:15 }`，
+ *    没有枚举数组。面板的秒数胶囊原来用通用预设 `[2,4,5,6,8,10,12,15]` 过滤，
+ *    结果 7 / 9 / 11 / 13 / 14 秒**根本点不到**（只能在下拉外的手填框里撞运气），
+ *    而文档写的是「Seedance 2.0 为 4–15 秒整数」——所以这里显式铺满整段。
+ *    静态表带上 `durations` 后，面板档位、秒数上限、提交前的吸附三处同源。
+ */
+const SCENORA_SEEDANCE20_DURATIONS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
 const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
     /**
      * `seedance-2.0-720p`（2.0 Fast 720p，2026-12-08 用户要求适配）。
@@ -3915,6 +3926,7 @@ const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
         durationMin: 4,
         durationMax: 15,
         durationFallback: 15,
+        durations: SCENORA_SEEDANCE20_DURATIONS,
         ratios: ["9:16"],
         resolution: "720p",
         maxImages: 9,
@@ -3930,6 +3942,7 @@ const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
         durationMin: 4,
         durationMax: 15,
         durationFallback: 15,
+        durations: SCENORA_SEEDANCE20_DURATIONS,
         ratios: ["9:16"],
         resolution: "720p",
         maxImages: 9,
