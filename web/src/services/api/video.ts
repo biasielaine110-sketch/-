@@ -6333,6 +6333,9 @@ export function isRelayMiniMaxH3Video(config: AiConfig, model: string) {
     // seedance.nz 上的 H3 ComfyUI 系同理：走自己的 `metadata` 契约（createSeedanceH3ComfyuiVideoTask），
     // 不许被这套 CometAPI 形状抢走 —— 否则 400 Aspect ratio must be 16:9 or 9:16…
     if (isSeedanceVideoHost(config.baseUrl) && isWorkFisherH3ComfyuiModel(model)) return false;
+    // AiMasker（vip.aimasker.com）的 `aim-video-minimax-h3-id` 名字命中 minimax-h3，
+    // 但走本站 `/v1/videos` + `metadata.references[assetId]`，不能套 CometAPI WxH。
+    if (isAimaskerVideoHost(config.baseUrl || "")) return false;
     const name = modelOptionName(model).toLowerCase();
     return /minimax[-_]?h3|(?:^|[-_])h3(?:$|[-_])|1ren[-_]?minimax|miora[-_]?minimax/i.test(name);
 }

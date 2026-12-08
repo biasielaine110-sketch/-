@@ -321,7 +321,7 @@ export type VideoSettingFlags = {
     scenoraCatalog: boolean;
     /** 灰苗 www.huimiaovip.com（hm-wan3.0-deal-480-n / hm-video-wan3-pro-deal-d 等 28 款）。 */
     huimiaoCatalog: boolean;
-    /** AiMasker vip.aimasker.com（aim-video-wan-3.0-nn / aim-video-wan3.0-cc / aim-video-happywan-th-480-nn）。 */
+    /** AiMasker vip.aimasker.com（wan / sd2.5-flash / sd2.0-fast / magi2 / kling4 / minimax-h3-id 等）。 */
     aimaskerCatalog: boolean;
     /** hfsyapi（www.hfsyapi.cn）`sd-*` 族：/v1/video/create，4–30s、5 种画幅、分辨率由型号锁死。 */
     hfsyCatalog: boolean;
@@ -457,6 +457,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !apipathCatalog &&
         !scenoraCatalog &&
         !huimiaoCatalog &&
+        !aimaskerCatalog &&
         !hfsyCatalog &&
         !aicostSeedance25 &&
         !xingqiaoCatalog &&
@@ -513,11 +514,29 @@ export function resolutionChoicesForFlags(flags: VideoSettingFlags, model = ""):
         const list = resolutions.length ? resolutions : [huimiaoVideoSpec(model).resolution];
         return list.map((value) => ({ value, label: /^4k$/i.test(value) ? "4K" : /^2k$/i.test(value) ? "2K" : value }));
     }
-    // AiMasker：分辨率按 `GET /v1/models?intake=open` 的 capabilities.resolutions。
+    // AiMasker：分辨率按 `GET /v1/models?intake=open` 的 capabilities.resolutions
+    //（含 480p / 720p / 768p / 1080p / 1440p 等模型白名单档）。
     if (flags.aimaskerCatalog) {
         const spec = aimaskerVideoSpec(model);
         const list = spec.resolutions.length ? spec.resolutions : [spec.resolution];
-        return list.map((value) => ({ value, label: /^4k$/i.test(value) ? "4K" : /^2k$/i.test(value) ? "2K" : /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value }));
+        return list.map((value) => ({
+            value,
+            label: /^4k$/i.test(value)
+                ? "4K"
+                : /^2k$/i.test(value)
+                  ? "2K"
+                  : /^1440p$/i.test(value)
+                    ? "1440p"
+                    : /^1080p$/i.test(value)
+                      ? "1080p"
+                      : /^768p$/i.test(value)
+                        ? "768p"
+                        : /^720p$/i.test(value)
+                          ? "720p"
+                          : /^480p$/i.test(value)
+                            ? "480p"
+                            : value,
+        }));
     }
     // hfsyapi `sd-*`：型号名带档位就锁死（sd-2.5-flash-720-fixed → 720p），面板别让用户误以为能换。
     if (flags.hfsyCatalog) {

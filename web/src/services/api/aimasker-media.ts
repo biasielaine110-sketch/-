@@ -1,6 +1,9 @@
 /**
  * AI Masker（`vip.aimasker.com`）视频协议层 —— 2026-12-08 接入
- * `aim-video-wan-3.0-nn` / `aim-video-wan3.0-cc` / `aim-video-happywan-th-480-nn`。
+ * 静态兜底已登记：
+ *   wan-3.0-nn / wan3.0-cc / happywan-th-480-nn /
+ *   sd2.5-flash-t-hh / sd2.0-fast-t-hh /
+ *   magi2-nx20 / kling4.0-nn / minimax-h3-id
  *
  * 契约来源：① 站内文档 `/downloads/aimasker-api-guide.md`（公开可下）；② SPA 主包里内嵌的
  * 新版文档《模型 API 接入（apicompat165）》；③ 匿名探测返回的错误形状 + CORS 实测。
@@ -108,11 +111,16 @@ function durationRange(min: number, max: number): number[] {
 }
 
 /**
- * 静态兜底表 —— 2026-12-08 用户点名三款的实测口径：
+ * 静态兜底表 —— 用户点名口径（实时目录优先覆盖）：
  *
- *   aim-video-wan-3.0-nn            480p           / 4–20s
- *   aim-video-wan3.0-cc             480p/720p/1080p / 5–30s
- *   aim-video-happywan-th-480-nn    480p           / 4–45s
+ *   aim-video-wan-3.0-nn              480p              / 4–20s
+ *   aim-video-wan3.0-cc               480p/720p/1080p   / 5–30s
+ *   aim-video-happywan-th-480-nn      480p              / 4–45s
+ *   aim-video-sd2.5-flash-t-hh        480p/720p         / 4–30s
+ *   aim-video-sd2.0-fast-t-hh         480p/720p         / 4–15s
+ *   aim-video-magi2-nx20              1080p             / 4–12s
+ *   aim-video-kling4.0-nn             720p              / 4–30s
+ *   aim-video-minimax-h3-id           768p/1440p        / 5–15s
  *
  * 🔴 参考素材上限（maxImages / maxAudios / maxVideos）用户没给，按「给宽」兜底：
  *    站点目录拿不到时宁可放宽，提交真超限上游会明确报错，不会静默丢素材。
@@ -164,22 +172,181 @@ const AIMASKER_CATALOG_VIDEO_SPECS: Record<string, AimaskerVideoSpec> = {
         maxVideos: 3,
         maxPromptChars: 20000,
     },
+    "aim-video-sd2.5-flash-t-hh": {
+        submitModel: "aim-video-sd2.5-flash-t-hh",
+        resolution: "720p",
+        resolutions: ["480p", "720p"],
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
+    "aim-video-sd2.0-fast-t-hh": {
+        submitModel: "aim-video-sd2.0-fast-t-hh",
+        resolution: "720p",
+        resolutions: ["480p", "720p"],
+        durationMin: 4,
+        durationMax: 15,
+        durations: durationRange(4, 15),
+        durationPills: [4, 5, 6, 8, 10, 12, 15],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
+    "aim-video-magi2-nx20": {
+        submitModel: "aim-video-magi2-nx20",
+        resolution: "1080p",
+        resolutions: ["1080p"],
+        durationMin: 4,
+        durationMax: 12,
+        durations: durationRange(4, 12),
+        durationPills: [4, 5, 6, 8, 10, 12],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
+    "aim-video-kling4.0-nn": {
+        submitModel: "aim-video-kling4.0-nn",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
+    "aim-video-minimax-h3-id": {
+        submitModel: "aim-video-minimax-h3-id",
+        resolution: "768p",
+        resolutions: ["768p", "1440p"],
+        durationMin: 5,
+        durationMax: 15,
+        durations: durationRange(5, 15),
+        durationPills: [5, 6, 8, 10, 12, 15],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
 };
 
-/** 名字里带的清晰度档（480p / 720p / 1080p / 2k）。 */
+/** 名字里带的清晰度档（480p / 720p / 768p / 1080p / 1440p / 2k）。 */
 function resolutionFromName(name: string): string {
     const text = name.toLowerCase();
     if (/\b2k\b|[-_ ]2k[-_ ]|2k$/.test(text)) return "2k";
+    if (/1440/.test(text)) return "1440p";
     if (/1080/.test(text)) return "1080p";
+    if (/768/.test(text)) return "768p";
     if (/720/.test(text)) return "720p";
     if (/480/.test(text)) return "480p";
     return "720p";
+}
+
+function aimaskerFamilyFallback(name: string): Partial<AimaskerVideoSpec> | null {
+    // Seedance 2.5 Flash 系：480p/720p、4–30s。
+    if (/sd2\.5[-_]?flash|seedance[-_]?2\.5[-_]?flash|sd[-_]?2\.5[-_]?flash/i.test(name)) {
+        return {
+            resolution: "720p",
+            resolutions: ["480p", "720p"],
+            durationMin: 4,
+            durationMax: 30,
+            durations: durationRange(4, 30),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+        };
+    }
+    // Seedance 2.0 Fast 系：480p/720p、4–15s。
+    if (/sd2\.0[-_]?fast|seedance[-_]?2\.0[-_]?fast|sd[-_]?2\.0[-_]?fast/i.test(name)) {
+        return {
+            resolution: "720p",
+            resolutions: ["480p", "720p"],
+            durationMin: 4,
+            durationMax: 15,
+            durations: durationRange(4, 15),
+            durationPills: [4, 5, 6, 8, 10, 12, 15],
+            durationFallback: 5,
+        };
+    }
+    // Magi 2：1080p、4–12s。
+    if (/magi[-_]?2/i.test(name)) {
+        return {
+            resolution: "1080p",
+            resolutions: ["1080p"],
+            durationMin: 4,
+            durationMax: 12,
+            durations: durationRange(4, 12),
+            durationPills: [4, 5, 6, 8, 10, 12],
+            durationFallback: 5,
+        };
+    }
+    // Kling 4.0：720p、4–30s。
+    if (/kling[-_]?4/i.test(name)) {
+        return {
+            resolution: "720p",
+            resolutions: ["720p"],
+            durationMin: 4,
+            durationMax: 30,
+            durations: durationRange(4, 30),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+        };
+    }
+    // MiniMax H3（Aimasker id 系）：768p/1440p、5–15s。
+    if (/minimax[-_]?h3/i.test(name)) {
+        return {
+            resolution: "768p",
+            resolutions: ["768p", "1440p"],
+            durationMin: 5,
+            durationMax: 15,
+            durations: durationRange(5, 15),
+            durationPills: [5, 6, 8, 10, 12, 15],
+            durationFallback: 5,
+        };
+    }
+    return null;
 }
 
 /** 名字推导（目录拿不到时的兜底；永不返回 null）。 */
 function aimaskerSpecFromModelName(model: string): AimaskerVideoSpec {
     const id = aimaskerModelId(model);
     const name = id.toLowerCase();
+    const family = aimaskerFamilyFallback(name);
+    if (family) {
+        return {
+            submitModel: id,
+            resolution: family.resolution || "720p",
+            resolutions: family.resolutions?.length ? family.resolutions : [family.resolution || "720p"],
+            durationMin: family.durationMin ?? 4,
+            durationMax: family.durationMax ?? 15,
+            durations: family.durations?.length ? family.durations : durationRange(family.durationMin ?? 4, family.durationMax ?? 15),
+            durationPills: family.durationPills,
+            durationFallback: family.durationFallback ?? 5,
+            ratios: AIMASKER_RATIOS,
+            maxImages: 9,
+            maxAudios: 3,
+            maxVideos: 3,
+            maxPromptChars: 20000,
+        };
+    }
     const resolution = resolutionFromName(name);
     // 「-20s」「4-30」这两种写法能读到上界；读不到就按 4–15 保守处理。
     const maxMatch = name.match(/[-_](\d{1,2})[-_ ]?s\b/) || name.match(/[-_](\d{1,2})[-_](\d{1,2})[-_]/);
