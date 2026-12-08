@@ -473,6 +473,75 @@ export function readJusuanhubContentRangeTotal(header: unknown): number {
 let jusuanhubDownloadActive = 0;
 const jusuanhubDownloadWaiters: Array<() => void> = [];
 
+/**
+ * 鉴权取片（scenora / 灰苗 `/videos/{id}/content`）：Bearer + 同源代理，大文件先分片。
+ *
+ * 🔴 2026-12-09：整段经 `/api/proxy?target=https://huimiaovip.com/.../content` 常被边缘掐成
+ * `net::ERR_FAILED`；浏览器再直连又没 CORS，最终被误报成「请走 /api/temp-media」。
+ * 分片搬（2MB）与聚算同口径，单片失败可重试，不把残缺字节拼进 mp4。
+ */
+async function downloadAuthVideoContent(config: AiConfig, seeds: readonly string[], options?: RequestOptions): Promise<Blob> {
+    const targets: string[] = [];
+    const push = (value: string) => {
+        const url = String(value || "").trim();
+        if (!url || targets.includes(url)) return;
+        const proxied = forceProxyApiUrl(url) || forceProxyMediaUrl(url);
+        if (proxied && !targets.includes(proxied)) targets.push(proxied);
+        if (!targets.includes(url)) targets.push(url);
+    };
+    for (const seed of seeds) push(seed);
+    if (!targets.length) throw new Error(apiText("videoResultMissing"));
+
+    let lastError: unknown;
+    for (const target of targets) {
+        if (isProxiedApiUrl(target)) {
+            try {
+                const sliced = await downloadJusuanhubVideoByRange(config, target, options);
+                if (sliced) {
+                    await assertVideoBlob(sliced);
+                    return sliced;
+                }
+            } catch (error) {
+                if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+                lastError = error;
+            }
+        }
+        try {
+            const response = await axios.get<Blob>(target, {
+                headers: aiHeaders(config),
+                responseType: "blob",
+                signal: options?.signal,
+                timeout: 150_000,
+            });
+            await assertVideoBlob(response.data);
+            return response.data;
+        } catch (error) {
+            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+            lastError = error;
+        }
+    }
+
+    // 短时效签链偶发「带 Bearer 反 401」：绝对 https 再无鉴权试一轮（仅直链，不经代理重复撞墙）。
+    for (const seed of seeds) {
+        const url = String(seed || "").trim();
+        if (!/^https?:\/\//i.test(url)) continue;
+        try {
+            const response = await axios.get<Blob>(url, {
+                responseType: "blob",
+                signal: options?.signal,
+                timeout: 150_000,
+            });
+            await assertVideoBlob(response.data);
+            return response.data;
+        } catch (error) {
+            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+            lastError = error;
+        }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error(readAxiosError(lastError, apiText("videoResultMissing")));
+}
+
 async function acquireJusuanhubDownloadSlot(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (jusuanhubDownloadActive < JUSUANHUB_VIDEO_DOWNLOAD_CONCURRENCY) {
@@ -4849,14 +4918,15 @@ async function pollScenoraVideoTask(config: AiConfig, task: VideoGenerationTask,
     if (status !== "completed") return { status: "pending" };
 
     /**
-     * 🔴 2026-12-09：`hm-wan*` 等灰苗模型挂在 scenora 上时，完成态会直接给**绝对**
-     * `download_url`（`https://huimiaovip.com/v1/videos/{id}/content`）。旧逻辑只认相对路径、
-     * 一律去 scenora 本站 `/videos/{id}/content`，结果站内 404/空体，却把「明明有 download_url」
-     * 的响应当成「没有可下载直链」报出来。
+     * 🔴 2026-12-09：`hm-wan*` 挂在 scenora 上时，完成态常给绝对 `download_url`
+     * （`https://huimiaovip.com/v1/videos/{id}/content`）。
      *
-     * 取片顺序：
-     *   ① 响应里的 download_url / video_url（绝对或相对都要试，带本账户 Bearer + 代理）
-     *   ② 本站 `/videos/{id}/content`（老契约兜底）
+     * 取片顺序必须是：
+     *   ① **本站** `/videos/{id}/content`（与轮询同主机，代理可达）
+     *   ② 响应里的 download_url（灰苗绝对地址）
+     *
+     * 反过来会先撞 Cloudflare→huimiaovip 大文件 `net::ERR_FAILED`，再被误诊成「跨域 /
+     * 请走 /api/temp-media」。大文件统一走分片代理（与聚算同口径）。
      */
     const declared = [root.download_url, root.video_url, root.url, root.content_url]
         .map((item) => String(item || "").trim())
@@ -4867,58 +4937,19 @@ async function pollScenoraVideoTask(config: AiConfig, task: VideoGenerationTask,
         else if (item.startsWith("/")) resolvedDeclared.push(buildApiUrl(config.baseUrl, item));
         else resolvedDeclared.push(buildApiUrl(config.baseUrl, `/${item.replace(/^\/+/, "")}`));
     }
-    const contentSeeds = [
-        aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}/content?download=1`),
-        forceProxyApiUrl(buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content?download=1`)),
-        aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}/content`),
-        forceProxyApiUrl(buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content`)),
+    const channelContent = [
+        buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content?download=1`),
+        buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content`),
     ];
-    const targets: string[] = [];
-    const pushTarget = (value: string) => {
-        const url = String(value || "").trim();
-        if (!url || targets.includes(url)) return;
-        targets.push(url);
-        const proxied = forceProxyApiUrl(url);
-        if (proxied && !targets.includes(proxied)) targets.push(proxied);
-    };
-    for (const seed of resolvedDeclared) pushTarget(seed);
-    for (const seed of contentSeeds) pushTarget(seed);
-    let lastError: unknown;
-    for (const target of targets) {
-        try {
-            const response = await axios.get<Blob>(target, {
-                headers: aiHeaders(config),
-                responseType: "blob",
-                signal: options?.signal,
-                timeout: 150_000,
-            });
-            await assertVideoBlob(response.data);
-            return { status: "completed", result: { blob: response.data } };
-        } catch (error) {
-            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
-            lastError = error;
-        }
+    try {
+        const blob = await downloadAuthVideoContent(config, [...channelContent, ...resolvedDeclared], options);
+        return { status: "completed", result: { blob } };
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        const detail = describeVideoPayload(rawResponse);
+        console.warn("[scenora] 任务已完成但成片下载失败", error, rawResponse);
+        throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
     }
-    // 个别 download_url 是短时效公网签链，带 Bearer 反而 401 —— 再无鉴权试一轮绝对地址。
-    for (const seed of resolvedDeclared.filter((item) => /^https?:\/\//i.test(item))) {
-        for (const target of [forceProxyApiUrl(seed), seed]) {
-            try {
-                const response = await axios.get<Blob>(target, {
-                    responseType: "blob",
-                    signal: options?.signal,
-                    timeout: 150_000,
-                });
-                await assertVideoBlob(response.data);
-                return { status: "completed", result: { blob: response.data } };
-            } catch (error) {
-                if (axios.isCancel(error) || options?.signal?.aborted) throw error;
-                lastError = error;
-            }
-        }
-    }
-    const detail = describeVideoPayload(rawResponse);
-    console.warn("[scenora] 任务已完成但成片下载失败", lastError, rawResponse);
-    throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
 }
 
 // ── 灰苗 Huimiao（www.huimiaovip.com）：原生 /v1/videos/generations（2026-12-07）──────────
@@ -5168,58 +5199,23 @@ async function pollHuimiaovipVideoTask(config: AiConfig, task: VideoGenerationTa
     if (state.status === "failed") return { status: "failed", error: state.error || readHuimiaoTaskError(rawResponse) || apiText("videoGenerationFailed") };
     if (state.status !== "completed") return { status: "pending" };
 
-    // download_url 是绝对地址（`https://huimiaovip.com/v1/videos/{id}/content`），
-    // 但裸域一次 302/换域都可能让 `<video src>` 拿到 401 —— 统一走代理并带上 Bearer。
+    // download_url 是绝对地址；整段经边缘代理常 ERR_FAILED —— 走分片鉴权取片。
+    // 同 host 的 `/videos/{id}/content` 与 generations 查询同站，优先于跨域绝对链。
     const seeds = [
-        state.downloadUrl,
         buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content`),
         buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content?download=1`),
+        state.downloadUrl,
         buildApiUrl(config.baseUrl, `/videos/generations/${encodeURIComponent(task.id)}/content`),
     ].filter(Boolean);
-    const targets: string[] = [];
-    for (const seed of seeds) {
-        const url = String(seed || "").trim();
-        if (!url) continue;
-        const proxied = forceProxyApiUrl(url);
-        if (proxied && !targets.includes(proxied)) targets.push(proxied);
-        if (!targets.includes(url)) targets.push(url);
+    try {
+        const blob = await downloadAuthVideoContent(config, seeds, options);
+        return { status: "completed", result: { blob } };
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        const detail = describeVideoPayload(rawResponse);
+        console.warn("[huimiao] 任务已完成但成片下载失败", error, rawResponse);
+        throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
     }
-    let lastError: unknown;
-    for (const target of targets) {
-        try {
-            const response = await axios.get<Blob>(target, {
-                headers: aiHeaders(config),
-                responseType: "blob",
-                signal: options?.signal,
-                timeout: 150_000,
-            });
-            await assertVideoBlob(response.data);
-            return { status: "completed", result: { blob: response.data } };
-        } catch (error) {
-            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
-            lastError = error;
-        }
-    }
-    // 签链偶发「带 Bearer 反 401」：对绝对 download_url 再无鉴权试一轮。
-    if (state.downloadUrl && /^https?:\/\//i.test(state.downloadUrl)) {
-        for (const target of [forceProxyApiUrl(state.downloadUrl), state.downloadUrl].filter(Boolean)) {
-            try {
-                const response = await axios.get<Blob>(target, {
-                    responseType: "blob",
-                    signal: options?.signal,
-                    timeout: 150_000,
-                });
-                await assertVideoBlob(response.data);
-                return { status: "completed", result: { blob: response.data } };
-            } catch (error) {
-                if (axios.isCancel(error) || options?.signal?.aborted) throw error;
-                lastError = error;
-            }
-        }
-    }
-    const detail = describeVideoPayload(rawResponse);
-    console.warn("[huimiao] 任务已完成但成片下载失败", lastError, rawResponse);
-    throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
 }
 
 // ── AiMasker（vip.aimasker.com）：/v1/models?intake=open + /api/v1/assets + POST /v1/videos ──
@@ -7014,8 +7010,10 @@ function readAxiosError(error: unknown, fallback: string) {
                 if (/runninghub\.cn/i.test(url)) return `${apiText("runningHubSubmitTimeout")}${hint}`;
                 return `${apiText("videoTaskTimedOut")}${hint}`;
             }
-            // Pages proxy 502 without ACAO used to surface here as a fake CORS/network failure.
-            if (isProxiedApiUrl(url)) {
+            // Pages proxy 502 / net::ERR_FAILED without ACAO used to surface as a fake CORS failure.
+            // 灰苗成片经 `/api/proxy?target=…huimiaovip…/content` 被边缘掐断时也走这里，别再提示
+            // 「请走 /api/temp-media」（那是参考图托管口，跟取成片无关）。
+            if (isProxiedApiUrl(url) || /huimiaovip\.com/i.test(url)) {
                 if (/runninghub\.ai/i.test(url)) return `${apiText("runningHubAiUnreachable")}${hint}`;
                 return `${apiText("proxyUnreachable")}${hint}`;
             }
