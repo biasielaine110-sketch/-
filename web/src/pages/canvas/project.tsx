@@ -521,17 +521,30 @@ function cloneConnectionsForCopiedNodes(connections: CanvasConnection[], idMap: 
     return next;
 }
 
+/** 刷新/落盘后 content 常被 scrub，只剩 storageKey —— 折叠历史必须认本地 key，否则重生成会把旧图/视频整段丢掉。 */
+function imageSlotHasRetainedMedia(image: Pick<CanvasNodeImage, "content" | "storageKey" | "thumbnailContent" | "thumbnailStorageKey"> | undefined): boolean {
+    if (!image) return false;
+    return Boolean(
+        String(image.content || "").trim() ||
+            String(image.storageKey || "").trim() ||
+            String(image.thumbnailContent || "").trim() ||
+            String(image.thumbnailStorageKey || "").trim(),
+    );
+}
+
 function collectSuccessfulImageHistory(node: CanvasNodeData | undefined): CanvasNodeImage[] {
     if (!node) return [];
-    const listed = (node.metadata?.images || []).filter((image) => Boolean(image.content) && image.status !== NODE_STATUS_LOADING);
+    const listed = (node.metadata?.images || []).filter((image) => imageSlotHasRetainedMedia(image) && image.status !== NODE_STATUS_LOADING);
     if (listed.length) return listed;
-    if (!node.metadata?.content) return [];
+    if (!imageSlotHasRetainedMedia(node.metadata)) return [];
     return [
         {
             id: node.metadata.primaryImageId || `legacy-${node.id}`,
             status: NODE_STATUS_SUCCESS,
-            content: node.metadata.content,
+            content: node.metadata.content || "",
             storageKey: node.metadata.storageKey || "",
+            thumbnailContent: node.metadata.thumbnailContent || "",
+            thumbnailStorageKey: node.metadata.thumbnailStorageKey || "",
             naturalWidth: node.metadata.naturalWidth || 0,
             naturalHeight: node.metadata.naturalHeight || 0,
             bytes: node.metadata.bytes || 0,
@@ -7089,7 +7102,9 @@ function AtelierCanvasPage() {
                     const parentPosition = sourceNode?.position || { x: 0, y: 0 };
                     const rootId = writeImageToSelf ? nodeId : nanoid();
                     const imageIds = Array.from({ length: count }, () => nanoid());
-                    const previousImages = writeImageToSelf ? collectSuccessfulImageHistory(sourceNode) : [];
+                    // 用最新 nodesRef：hydrate 前后 metadata 可能只剩 storageKey，闭包里的 sourceNode 也一样要走 storageKey 口径。
+                    const historySource = writeImageToSelf ? nodesRef.current.find((item) => item.id === nodeId) || sourceNode : undefined;
+                    const previousImages = writeImageToSelf ? collectSuccessfulImageHistory(historySource) : [];
                     const appendImageHistory = writeImageToSelf && previousImages.length > 0;
                     const retainedImages = appendImageHistory && previousImages.length + count > MAX_IMAGE_NODE_HISTORY ? previousImages.slice(Math.max(0, previousImages.length - (MAX_IMAGE_NODE_HISTORY - count))) : previousImages;
                     const loadingImages: CanvasNodeImage[] = imageIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "", storageKey: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" }));
@@ -7559,7 +7574,8 @@ function AtelierCanvasPage() {
                     const referenceImages = generationContext.referenceImages.filter((ref) => ref.id !== nodeId && !generatedChildIds.has(ref.id) && ref.storageKey !== selfStorageKey && ref.dataUrl !== selfContent);
                     const videoId = writeVideoToSelf ? nodeId : nanoid();
                     const versionId = nanoid();
-                    const previousVideos = writeVideoToSelf ? collectSuccessfulImageHistory(sourceNode) : [];
+                    const historySource = writeVideoToSelf ? nodesRef.current.find((item) => item.id === nodeId) || sourceNode : undefined;
+                    const previousVideos = writeVideoToSelf ? collectSuccessfulImageHistory(historySource) : [];
                     const appendVideoHistory = writeVideoToSelf && previousVideos.length > 0;
                     const retainedVideos = appendVideoHistory && previousVideos.length + 1 > MAX_IMAGE_NODE_HISTORY ? previousVideos.slice(Math.max(0, previousVideos.length - (MAX_IMAGE_NODE_HISTORY - 1))) : previousVideos;
                     const loadingVideo: CanvasNodeImage = { id: versionId, status: NODE_STATUS_LOADING, content: "", storageKey: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" };
@@ -10053,7 +10069,11 @@ function AtelierCanvasPage() {
                 prev.map((node) => {
                     if (node.id !== nodeId) return node;
                     const history = collectSuccessfulImageHistory(node);
-                    const deduped = history.filter((image) => image.content !== candidate.content);
+                    const deduped = history.filter((image) => {
+                        if (candidate.storageKey && image.storageKey && image.storageKey === candidate.storageKey) return false;
+                        if (candidate.content && image.content && image.content === candidate.content) return false;
+                        return true;
+                    });
                     const retained = deduped.length + 1 > MAX_IMAGE_NODE_HISTORY ? deduped.slice(Math.max(0, deduped.length - (MAX_IMAGE_NODE_HISTORY - 1))) : deduped;
                     const nextImage: CanvasNodeImage = {
                         id: nanoid(),
