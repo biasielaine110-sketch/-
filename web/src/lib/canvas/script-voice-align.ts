@@ -36,8 +36,8 @@ import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
  *  ② **角色音色匹配不上 ≠ 每镜全挂**（2026-12-08）：标题像「张曼的音色」这种角色参考，
  *     只按对白说话人挂到对应镜；**只有**标题像 BGM / 配乐 / 背景音乐的才进「整表音频」每段都连。
  *     以前「没挂进声音列就当整表」会把 3 条角色音色糊到每一镜视频上。
- *  ③ **短名字必须完全同名**：`张曼` 与 `张曼丽` 是包含关系（0.9），拿 0.5 门槛会互相串音色，
- *     所以说话人 ≤ 3 字时要求归一后**逐字相等**。图片那边靠「分类守卫」规避同类问题，音频没有分类可用。
+ *  ③ **短名允许「标题带上说话人」**：对白是 `红月`，音频叫 `红月a` / `红月的音频` / `红月的声音` 都算挂上。
+ *     仍挡住「张曼」误配「张曼丽」这种**后面直接接汉字续名**（无分隔符的更长人名）。
  */
 
 /** 一段连到脚本节点的音频（对齐的输入；标题就是用户改的那个「角色名 / 音色名」）。 */
@@ -67,8 +67,8 @@ export type ScriptVoiceAlignPlan = {
 /** 台词里这些「冒号前的东西」不是说话人（音效 / 字幕 / 无）—— 别给它们配音色。 */
 const VOICE_SPEAKER_STOPWORDS = new Set(["无", "空", "无台词", "没台词", "音效", "配乐", "音乐", "字幕", "环境音", "静音", "无声", "n/a", "na", "none", "null", "-", "—", "/"]);
 
-/** 音色标题的后缀：`张曼的音色` / `张曼的音色参考` / `张曼音色` / `张曼的配音` 都归一到 `张曼`（与绑定层 voiceLookupSubject 同口径）。 */
-const VOICE_TITLE_SUFFIX = /(的)?(音色|配音|声音|语音|声线)(参考)?$/u;
+/** 音色标题的后缀：`红月的音色` / `红月的声音` / `红月的音频` / `红月音色` 都归一到 `红月`。 */
+const VOICE_TITLE_SUFFIX = /(的)?(音色|配音|声音|语音|声线|音频|音轨|旁白)(参考)?$/u;
 
 /**
  * 音频**文件名**后缀（`.mp3` / `.wav` / `.m4a`…）。
@@ -202,13 +202,40 @@ export function scriptVoiceBaseName(value: unknown): string {
 }
 
 /**
+ * 音频标题是否「带着」这个说话人（用户口径：对白 `红月` ↔ `红月` / `红月a` / `红月的音频` / `红月的声音`）。
+ *
+ * 标题里出现说话人即可；唯一硬挡：`张曼` ↔ `张曼丽`（命中后**直接**又接汉字 = 更长人名，不是修饰）。
+ */
+function scriptVoiceTitleCoversSpeaker(titleBase: string, speakerName: string): boolean {
+    const compactBase = titleBase.replace(/\s+/g, "").toLowerCase();
+    const compactSpeaker = speakerName.replace(/\s+/g, "").toLowerCase();
+    if (!compactBase || !compactSpeaker) return false;
+    if (compactBase === compactSpeaker) return true;
+    // 单字说话人只认全等，避免「月」命中所有带「月」的标题。
+    if (Array.from(speakerName).length < 2) return false;
+
+    let from = 0;
+    while (from < compactBase.length) {
+        const index = compactBase.indexOf(compactSpeaker, from);
+        if (index < 0) return false;
+        const after = compactBase.slice(index + compactSpeaker.length);
+        // 张曼丽：后面直接续汉字 → 跳过这一处，看还有没有别处带这个名
+        if (after && /^[\u4e00-\u9fff]/u.test(after)) {
+            from = index + 1;
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
  * 这段音频算不算这个说话人的音色。
  *
- * 两道判据，顺序不能反：
- *  ① 归一后**逐字相等** → 一定算（`张曼的音色` → `张曼`）；
- *  ② 说话人是**短名（≤ 3 字）**时到此为止 —— 短名之间靠包含关系（`张曼` ⊂ `张曼丽`）串音色，
- *     在配音上是灾难（整段台词用了错的人的声音），宁可挂不上让人手动挑；
- *  ③ 长一些的名字才允许模糊匹配（`奶茶店老板` vs `奶茶店老板（中年男）`）。
+ * 判据顺序：
+ *  ① 归一后逐字相等（`红月的声音` → `红月`）；
+ *  ② 标题带着说话人（`红月a` / `红月的音频`）；仍挡 `张曼`↔`张曼丽`；
+ *  ③ 更长名字才走相似度（`奶茶店老板` vs `奶茶店老板（中年男）`）。
  */
 export function isSameScriptVoiceByName(title: unknown, speaker: unknown): boolean {
     const base = scriptVoiceBaseName(title);
@@ -223,10 +250,9 @@ export function isSameScriptVoiceByName(title: unknown, speaker: unknown): boole
     const baseName = splitScriptAssetVariant(base).base || base;
     const speakerName = splitScriptAssetVariant(name).base || name;
     if (baseName.toLowerCase() === speakerName.toLowerCase()) return true;
-    // 短名仍禁止「张曼」⊂「张曼丽」那种包含串音；但允许两边本体在去空白后相等。
-    const compactBase = baseName.replace(/\s+/g, "").toLowerCase();
-    const compactSpeaker = speakerName.replace(/\s+/g, "").toLowerCase();
-    if (compactBase && compactBase === compactSpeaker) return true;
+    if (scriptVoiceTitleCoversSpeaker(baseName, speakerName)) return true;
+    // 标题侧也可能带着造型后缀，再按说话人去盖一次原始归一名。
+    if (scriptVoiceTitleCoversSpeaker(base, speakerName)) return true;
     if (Array.from(speakerName).length <= 3) return false;
     return storyScriptAssetNameSimilarity(baseName, speakerName) >= STORY_SCRIPT_ASSET_MATCH_THRESHOLD;
 }
