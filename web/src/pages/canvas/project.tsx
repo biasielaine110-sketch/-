@@ -1,5 +1,5 @@
 import { Suspense, lazy, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SetStateAction } from "react";
+import type { ChangeEvent as ReactChangeEvent, Dispatch, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, SetStateAction } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { saveAs } from "file-saver";
 import { Group, Video } from "lucide-react";
@@ -553,9 +553,37 @@ function collectSuccessfulImageHistory(node: CanvasNodeData | undefined): Canvas
     ];
 }
 
+/**
+ * ???????????**???????**??????????
+ * ???? / ???? / ??????????? primary ????????????????? images[0]?
+ */
+function orderImagesPrimaryLast(images: CanvasNodeImage[], primaryId: string | undefined | null): CanvasNodeImage[] {
+    if (!images.length) return images;
+    const resolved =
+        primaryId && images.some((image) => image.id === primaryId) ? primaryId : images[images.length - 1]?.id;
+    if (!resolved) return images;
+    const primary = images.find((image) => image.id === resolved);
+    if (!primary) return images;
+    return [...images.filter((image) => image.id !== resolved), primary];
+}
+
+function collapseBatchNode(nodeId: string, setExpanded: Dispatch<SetStateAction<Set<string>>>) {
+    setExpanded((current) => {
+        if (!current.has(nodeId)) return current;
+        const next = new Set(current);
+        next.delete(nodeId);
+        return next;
+    });
+}
+
 /** Resolve original media pixel size from primary image / metadata / cached DOM image. */
 function resolveNodeMediaNaturalSize(node: CanvasNodeData): { width: number; height: number } | null {
-    const primary = node.metadata?.images?.find((image) => image.id === node.metadata?.primaryImageId) || node.metadata?.images?.[0];
+    const listed = node.metadata?.images || [];
+    const primaryId =
+        (node.metadata?.primaryImageId && listed.some((image) => image.id === node.metadata?.primaryImageId)
+            ? node.metadata.primaryImageId
+            : undefined) || listed[listed.length - 1]?.id;
+    const primary = listed.find((image) => image.id === primaryId) || listed[listed.length - 1];
     const content = primary?.content || node.metadata?.content || node.metadata?.thumbnailContent || "";
     let width = Number(primary?.naturalWidth || node.metadata?.naturalWidth || 0);
     let height = Number(primary?.naturalHeight || node.metadata?.naturalHeight || 0);
@@ -5485,28 +5513,37 @@ function AtelierCanvasPage() {
             prev.map((node) => {
                 if (node.id !== nodeId) return node;
                 const image = node.metadata?.images?.find((item) => item.id === imageId);
-                if (!image?.content) return node;
+                // ??? content ?? scrub??? storageKey ?? ??????????
+                if (!image || !imageSlotHasRetainedMedia(image)) return node;
                 const edge = Math.max(node.width, node.height);
-                const size = node.metadata?.freeResize ? { width: node.width, height: node.height } : fitNodeSize(image.naturalWidth, image.naturalHeight, edge, edge);
+                const size = node.metadata?.freeResize || (!image.naturalWidth && !image.naturalHeight)
+                    ? { width: node.width, height: node.height }
+                    : fitNodeSize(image.naturalWidth, image.naturalHeight, edge, edge);
+                // ???????? = ????????????????????
+                const images = orderImagesPrimaryLast(node.metadata?.images || [], image.id);
                 return {
                     ...node,
                     position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 },
                     ...size,
                     metadata: {
                         ...node.metadata,
-                        content: image.content,
-                        storageKey: image.storageKey,
-                        thumbnailContent: image.thumbnailContent,
-                        thumbnailStorageKey: image.thumbnailStorageKey,
-                        naturalWidth: image.naturalWidth,
-                        naturalHeight: image.naturalHeight,
-                        bytes: image.bytes,
-                        mimeType: image.mimeType,
+                        content: image.content || undefined,
+                        storageKey: image.storageKey || undefined,
+                        thumbnailContent: image.thumbnailContent || undefined,
+                        thumbnailStorageKey: image.thumbnailStorageKey || undefined,
+                        naturalWidth: image.naturalWidth || undefined,
+                        naturalHeight: image.naturalHeight || undefined,
+                        bytes: image.bytes || undefined,
+                        mimeType: image.mimeType || undefined,
+                        images,
                         primaryImageId: image.id,
+                        status: NODE_STATUS_SUCCESS,
+                        errorDetails: undefined,
                     },
                 };
             }),
         );
+        collapseBatchNode(nodeId, setExpandedImageNodeIds);
     }, []);
 
     const duplicateBatchImage = useCallback((node: CanvasNodeData, imageId: string) => {
@@ -7361,9 +7398,12 @@ function AtelierCanvasPage() {
                                 return { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } };
                             }
                             if (node.id !== rootId) return node;
-                            const images = node.metadata?.images?.map((current) => (current.id === imageId ? item : current)) || [];
+                            const mapped = node.metadata?.images?.map((current) => (current.id === imageId ? item : current)) || [];
                             const promoteNew = newImageIdSet.has(imageId);
-                            if (!promoteNew && node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
+                            if (!promoteNew && node.metadata?.primaryImageId) {
+                                return { ...node, metadata: { ...node.metadata, images: orderImagesPrimaryLast(mapped, node.metadata.primaryImageId) } };
+                            }
+                            const images = orderImagesPrimaryLast(mapped, imageId);
                             const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
                             return {
                                 ...node,
@@ -7396,6 +7436,7 @@ function AtelierCanvasPage() {
                             void flushCanvasStorePersist({ urgent: true });
                             return nextNodes;
                         });
+                        collapseBatchNode(rootId, setExpandedImageNodeIds);
                         hasSuccess = true;
                         succeededImages.push({ storageKey: uploaded.storageKey, mimeType: uploaded.mimeType, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes });
                         // 画幅没按要求的来（偏差 > 12%）→ 收集，末尾统一提示一次：这说明这家模型/中转
@@ -7773,7 +7814,10 @@ function AtelierCanvasPage() {
                                           generateAudio: generationConfig.videoGenerateAudio,
                                           watermark: generationConfig.videoWatermark,
                                           references: generationReferenceUrls({ ...generationContext, referenceImages }),
-                                          images: (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
+                                          images: orderImagesPrimaryLast(
+                                              (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
+                                              versionId,
+                                          ),
                                           primaryImageId: versionId,
                                               status: NODE_STATUS_SUCCESS,
                                               mediaRestoring: undefined,
@@ -7791,6 +7835,7 @@ function AtelierCanvasPage() {
                             void flushCanvasStorePersist({ urgent: true });
                             return nextNodes;
                         });
+                        collapseBatchNode(videoId, setExpandedImageNodeIds);
                         if (videoResult.extraImages?.length) {
                             void spawnExtraImageNodes(videoId, videoResult.extraImages, { prompt: effectivePrompt, model: generationConfig.model });
                         }
@@ -10126,7 +10171,8 @@ function AtelierCanvasPage() {
                         bytes: candidate.bytes,
                         mimeType: candidate.mimeType,
                     };
-                    const images = [...retained, nextImage];
+                    // 新首图必须在末尾（最外面）；旧成功图留在前面进折叠。
+                    const images = orderImagesPrimaryLast([...retained, nextImage], nextImage.id);
                     const size = node.metadata?.freeResize || !candidate.naturalWidth || !candidate.naturalHeight
                         ? { width: node.width, height: node.height }
                         : fitNodeSize(candidate.naturalWidth, candidate.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
@@ -10136,10 +10182,10 @@ function AtelierCanvasPage() {
                         ...size,
                         metadata: {
                             ...node.metadata,
-                            content: nextImage.content,
-                            storageKey: nextImage.storageKey,
-                            thumbnailContent: nextImage.thumbnailContent,
-                            thumbnailStorageKey: nextImage.thumbnailStorageKey,
+                            content: nextImage.content || undefined,
+                            storageKey: nextImage.storageKey || undefined,
+                            thumbnailContent: nextImage.thumbnailContent || undefined,
+                            thumbnailStorageKey: nextImage.thumbnailStorageKey || undefined,
                             naturalWidth: nextImage.naturalWidth || undefined,
                             naturalHeight: nextImage.naturalHeight || undefined,
                             bytes: nextImage.bytes || undefined,
@@ -10162,6 +10208,7 @@ function AtelierCanvasPage() {
                 void flushCanvasStorePersist({ urgent: true });
                 return nextNodes;
             });
+            collapseBatchNode(nodeId, setExpandedImageNodeIds);
             message.success(t("canvas.contextMenu.replacePrimaryDone"));
         },
         [message, projectId, t, updateProject],

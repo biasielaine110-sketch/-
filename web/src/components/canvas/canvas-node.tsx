@@ -2662,14 +2662,19 @@ function ImageContent({
     const images = node.metadata?.images || [];
     const batchCount = images.length;
     const isBatchRoot = batchCount > 1;
-    const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
+    // 折叠约定：当前主图在最外面。primaryImageId 优先；缺失时回退**末尾**（最近执行），绝不能 images[0]（最旧）。
+    const primaryImageId =
+        (node.metadata?.primaryImageId && images.some((image) => image.id === node.metadata?.primaryImageId)
+            ? node.metadata.primaryImageId
+            : undefined) || images[images.length - 1]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
-    const primaryContent = primaryImage?.content || node.metadata?.content;
-    const primaryThumb = primaryImage?.thumbnailContent || node.metadata?.thumbnailContent;
+    // 已有主图槽时只用槽内媒体，禁止回落到 node.metadata.content（替换首图后常是旧 URL，会把新主图盖回去）。
+    const primaryContent = primaryImage ? primaryImage.content || "" : node.metadata?.content || "";
+    const primaryThumb = primaryImage ? primaryImage.thumbnailContent || "" : node.metadata?.thumbnailContent || "";
     // After refresh, full blob may fail to hydrate while thumb still resolves — prefer any visible source.
-    const displaySrc = primaryContent || primaryThumb || "";
-    const primaryStorageKey = primaryImage?.storageKey || node.metadata?.storageKey || "";
-    const primaryThumbKey = primaryImage?.thumbnailStorageKey || node.metadata?.thumbnailStorageKey || "";
+    const displaySrc = primaryContent || primaryThumb || (!primaryImage ? node.metadata?.content || node.metadata?.thumbnailContent || "" : "");
+    const primaryStorageKey = (primaryImage ? primaryImage.storageKey : node.metadata?.storageKey) || node.metadata?.storageKey || "";
+    const primaryThumbKey = (primaryImage ? primaryImage.thumbnailStorageKey : node.metadata?.thumbnailStorageKey) || node.metadata?.thumbnailStorageKey || "";
     // 有本地 key 也要挂载播放器/图片：刷新后 content 常被 scrub 成空，靠组件内 resolve 自愈。
     const canMountMedia = Boolean(displaySrc || primaryStorageKey || primaryThumbKey);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());

@@ -195,9 +195,12 @@ function getConnectedConfigResourceNodes(nodeId: string, nodes: CanvasNodeData[]
 function pickResourcePreviewStorageKey(node: CanvasNodeData): string | undefined {
     const meta = node.metadata;
     if (!meta) return undefined;
-    const primaryId = meta.primaryImageId || meta.images?.[0]?.id;
-    const primary = meta.images?.find((image) => image.id === primaryId) || meta.images?.[0];
-    for (const candidate of [meta.thumbnailStorageKey, primary?.thumbnailStorageKey, meta.storageKey, primary?.storageKey, ...(meta.images || []).flatMap((image) => [image.thumbnailStorageKey, image.storageKey])]) {
+    const listed = meta.images || [];
+    const primaryId =
+        (meta.primaryImageId && listed.some((image) => image.id === meta.primaryImageId) ? meta.primaryImageId : undefined) ||
+        listed[listed.length - 1]?.id;
+    const primary = listed.find((image) => image.id === primaryId) || listed[listed.length - 1];
+    for (const candidate of [meta.thumbnailStorageKey, primary?.thumbnailStorageKey, meta.storageKey, primary?.storageKey, ...listed.flatMap((image) => [image.thumbnailStorageKey, image.storageKey])]) {
         const value = String(candidate || "").trim();
         if (value) return value;
     }
@@ -235,9 +238,12 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
  */
 function pickResourcePreviewUrl(node: CanvasNodeData): string | undefined {
     const meta = node.metadata;
-    const primaryId = meta?.primaryImageId || meta?.images?.[0]?.id;
-    const primary = meta?.images?.find((image) => image.id === primaryId) || meta?.images?.[0];
-    for (const candidate of [meta?.thumbnailContent, primary?.thumbnailContent, ...(meta?.images || []).map((image) => image.thumbnailContent)]) {
+    const listed = meta?.images || [];
+    const primaryId =
+        (meta?.primaryImageId && listed.some((image) => image.id === meta.primaryImageId) ? meta.primaryImageId : undefined) ||
+        listed[listed.length - 1]?.id;
+    const primary = listed.find((image) => image.id === primaryId) || listed[listed.length - 1];
+    for (const candidate of [meta?.thumbnailContent, primary?.thumbnailContent, ...listed.map((image) => image.thumbnailContent)]) {
         const value = String(candidate || "").trim();
         // 跳过刷新残留 / 已 revoke 的 blob，避免 chip <img> 刷 ERR_FILE_NOT_FOUND。
         if (value && isUsableMediaUrl(value)) return value;
