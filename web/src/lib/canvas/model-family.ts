@@ -80,6 +80,15 @@ export type ModelFamilyAliasRule = {
      */
     patterns?: RegExp[];
     /**
+     * 必须**全部**命中的正则（AND 语义），用作「额外闸门」。
+     *
+     * 🔴 2026-12-08 用户口径：「只要是模型名带 2.5 和 flash 的，这两个同时存在的就放在
+     * `seedance2.5-flash`」。`patterns` 是 OR，写不出「同时存在」，所以另开一个字段：
+     * 这里每条都必须命中，命中之后才继续看 `patterns` / `tokens`（那两个仍是 OR）。
+     * 典型用法：`allPatterns: [VERSION_25, /flash/]` —— 只有两样都在才算这族。
+     */
+    allPatterns?: RegExp[];
+    /**
      * 只在这些能力下生效；不写 = 全部能力。
      *
      * 🔴 必须按能力分开：`2.5` 在视频下指 seedance 2.5，在生图下可能是 seedream 的版本；
@@ -116,6 +125,7 @@ const VERSION_20 = /(?:^|[^0-9.])2[.\-_]0(?![0-9])/;
  *
  * | 带什么 | 归到 |
  * | --- | --- |
+ * | 视频 `2.5` **且** `flash` | seedance2.5-flash |
  * | 视频 `2.5` | seedance 2.5 |
  * | 视频 `3.0` | wan 3.0 |
  * | 视频 `2.0` | seedance 2.0 fast |
@@ -139,6 +149,14 @@ export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
     // 不加 capabilities 限制：超分是跨能力的（视频超分、图片放大都可能挂），
     // 加了反而在某个能力下不生效 —— 用户口径是「带超分的都是超分」。
     { patterns: [/超分/, /upscal/i], familyKey: "upscale", label: "超分" },
+    /**
+     * 视频 `2.5` **且** `flash`（2026-12-08 用户要求单开一族）。
+     *
+     * 🔴 必须排在通用 `VERSION_25` 之前：`patterns` 是 OR、先命中先返回，
+     * 通用 2.5 规则会把 `Seedance2.5-flash-雪花` / `sd-2.5-flash-720-fixed` 直接截走，
+     * 新族永远进不去。命中条件用 `allPatterns`（AND），只有两样同时出现才归这族。
+     */
+    { capabilities: ["video"], allPatterns: [VERSION_25, /flash/], familyKey: "seedance25flash", label: "seedance2.5-flash" },
     { capabilities: ["video"], patterns: [VERSION_25], familyKey: "seedance25", label: "seedance 2.5" },
     { capabilities: ["video"], patterns: [VERSION_30], familyKey: "wan30", label: "wan 3.0" },
     { capabilities: ["video"], patterns: [VERSION_20], familyKey: "seedance20fast", label: "seedance 2.0 fast" },
@@ -207,6 +225,13 @@ export function matchModelFamilyAlias(name: string, capability?: ModelCapability
     const tokens = modelNameTokens(raw);
     for (const rule of MODEL_FAMILY_ALIAS_RULES) {
         if (rule.capabilities && (!capability || !rule.capabilities.includes(capability))) continue;
+        // AND 闸门：`allPatterns` 每条都要命中，缺一条直接跳过（OR 写不出「同时存在」）。
+        if (rule.allPatterns?.length) {
+            if (!rule.allPatterns.every((pattern) => testPattern(pattern, lower))) continue;
+            // 只要闸门过了、又没有 additional 的 OR 条件，本条就是答案 —— 不能继续往下落到
+            // 更宽的规则（否则 `2.5 且 flash` 会一路滑到通用 `seedance 2.5`）。
+            if (!rule.patterns?.length && !rule.tokens?.length) return rule;
+        }
         if (rule.patterns?.some((pattern) => testPattern(pattern, lower))) return rule;
         if (rule.tokens?.length && tokens.some((token) => rule.tokens!.includes(token))) return rule;
     }

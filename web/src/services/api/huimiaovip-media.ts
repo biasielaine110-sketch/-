@@ -91,7 +91,8 @@ function durationRange(min: number, max: number): number[] {
 }
 
 /**
- * 静态兜底表 —— 只登记**确定的**两款（2026-12-07 实测目录）＋它们的中文展示名。
+ * 静态兜底表 —— 登记**已知规格**的型号（2026-12-07 实测目录两款 + 后续用户点名的三款）
+ * 以及它们的中文展示名。
  * 其它模型一律先查 `GET /v1/models`；查不到再按名字推导（见 `huimiaoSpecFromModelName`）。
  */
 const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
@@ -143,6 +144,55 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         durationMax: 20,
         durations: durationRange(4, 20),
         durationPills: [5, 6, 8, 10, 12, 15, 20],
+        durationFallback: 5,
+        ratios: HUIMIAO_RATIOS,
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
+    /**
+     * `hm-video-vidu-q4-mm`（2026-12-08 用户报「修复适配」）。
+     *
+     * 🔴 灰苗文档是 SPA、`/v1/models` 匿名 401，公开面（`/api/pricing*`、`/api/models*`、
+     *    `/openapi.json`）实测全 404 / 只回 731 B 的 SPA 壳 —— 静态表拿不到权威条目。
+     *    这里按**同 `-mm` 后缀的已上架型号**（`hm-video-wan3.0-deal-mm`）同口径兜底：
+     *    720p / 4–20s 逐秒 / 10 图 5 音 5 视 / 提示词 20000 字。
+     * 🔴 提交前 `fetchHuimiaoLiveModel()` 会用用户 Key 的实时目录覆盖（`applyHuimiaoLiveModel`），
+     *    面板打开时也会预取回填缓存 —— 真实档位不会被这张表写死。
+     *    参考上限**宁可给宽不给窄**：给宽了提交时上游会明确报错，给窄了会静默丢掉用户锁的素材。
+     */
+    "hm-video-vidu-q4-mm": {
+        submitModel: "hm-video-vidu-q4-mm",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 20,
+        durations: durationRange(4, 20),
+        durationPills: [5, 6, 8, 10, 12, 15, 20],
+        durationFallback: 5,
+        ratios: HUIMIAO_RATIOS,
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
+    /**
+     * `hm-video-happywan-prime-deal-d`（2026-12-08 用户报「修复适配」）。
+     *
+     * 同上：静态兜底取 **`-deal-d` 族**的已实测口径（`hm-video-wan3-pro-deal-d`）——
+     * 「特价D = 720p / 2–30s 逐秒 / 10 图 5 音 5 视 / 全参 / 提示词 20000 字」。
+     * 名字里的 `prime` 也印证它是全参档（老推导逻辑只管 `maxVideos=5`，其余字段仍是模糊值）。
+     * 真档位同样由实时目录覆盖。
+     */
+    "hm-video-happywan-prime-deal-d": {
+        submitModel: "hm-video-happywan-prime-deal-d",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 2,
+        durationMax: 30,
+        durations: durationRange(2, 30),
+        durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
         durationFallback: 5,
         ratios: HUIMIAO_RATIOS,
         maxImages: 10,

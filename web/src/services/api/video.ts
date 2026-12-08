@@ -3349,6 +3349,8 @@ export function isXingqiaoVideoHost(baseUrl: string) {
  * - `KL-magi-2-1080p-2`：4–30s · 1080p · 六种画幅 · Magi 系参考上限 10/5/5
  * - `seedance2.0-fast-oy-720p`：4–15s · 720p · 六种画幅 · 9 图 / 3 视频 / 3 音频
  * - `seedance2.5-ip-720p`：4–30s · 720p · 六种画幅 · 30 图 / 10 视频 / 10 音频
+ * - `seedance2.5-480p-on`：4–12s · 480p · adaptive + 六种 · 9 图 / 9 音频（合计 ≤9，无视频参考）
+ * - `seedance2.0-fast-xj`：4–15s（默认 4）· 720p · auto + 六种 · 9 图（无视频/音频参考）
  * 提交 JSON；查询无直链时走 `/videos/{id}/content`（与 minimaxh3 相同）。
  */
 const XINGQIAO_CATALOG_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
@@ -3403,6 +3405,26 @@ const XINGQIAO_CATALOG_VIDEO_SPECS: Record<string, AicostSeedance25Spec> = {
         maxVideos: 0,
         maxAudios: 9,
         maxTotalRefs: 9,
+    },
+    /**
+     * `seedance2.0-fast-xj`（2026-12-08 用户要求适配；来源：`GET /api/pricing` 的
+     * `description` 原文 + `billing_usage_schema` 枚举，非猜测）：
+     *   · 720P，**按条计费不乘时长**（`model_price: 0.6`，`billing_expr: tier("base", 0.6)`）；
+     *   · **4–15 整数秒**，**默认 4 秒**（注意与 `seedance2.5-480p-on` 的默认 5 秒不同）；
+     *   · 七档画幅：自动值这一款叫 **`auto`**（不是 `adaptive`）+ 六种固定比例；
+     *   · 三种模式：文生 / 图生 / 多图参考；**最多 9 张参考图**（PNG/JPG/WebP/GIF，单张 ≤20MB）；
+     *   · **不支持首尾帧、参考视频、参考音频**（所以 maxVideos / maxAudios 都是 0）；
+     *   · prompt 必填，≤112000 字符。
+     */
+    "seedance2.0-fast-xj": {
+        durationMin: 4,
+        durationMax: 15,
+        durationFallback: 4,
+        ratios: ["auto", ...XINGQIAO_CATALOG_RATIOS],
+        resolutions: ["720p"],
+        maxImages: 9,
+        maxVideos: 0,
+        maxAudios: 0,
     },
 };
 
@@ -3875,6 +3897,46 @@ export type ScenoraCatalogVideoSpec = {
 };
 
 const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
+    /**
+     * `seedance-2.0-720p`（2.0 Fast 720p，2026-12-08 用户要求适配）。
+     *
+     * 口径取自公开实时目录 `GET https://scenora.ink/v1/models` 的原文（非猜测）：
+     *   · 时长 `4–15` 整数秒，**默认 15**（目录 `duration_by_resolution["720p"].default = 15`）
+     *   · 画幅**只有 `9:16`** —— 文档明确「仅支持 9:16 竖屏 720×1280，不支持横屏及其他比例」
+     *   · 参考素材 `9 图 + 3 视频 + 3 音频`（视频/音频各单段 ≤15s、累计 ≤15s）
+     *   · 一口价 10 积分/条（`price_units: 1000`）
+     *
+     * 🔴 必须显式登记，不能靠名字推导：
+     *    `scenoraSpecFromModelName` 虽然也给了 `9:16` 和 `4–15`（那是唯一碰巧对的），
+     *    但参考上限会走通用兜底 `10 图 / 5 视频 / 5 音频` —— 多给的 2 视频 2 音频提交时会被上游拒；
+     *    默认秒数也会被写成 5（目录是 15）。
+     */
+    "seedance-2.0-720p": {
+        durationMin: 4,
+        durationMax: 15,
+        durationFallback: 15,
+        ratios: ["9:16"],
+        resolution: "720p",
+        maxImages: 9,
+        maxVideos: 3,
+        maxAudios: 3,
+        submitModel: "seedance-2.0-720p",
+    },
+    /**
+     * `seedance-2.0-fast-720p`：目录里 `alias_of: "seedance-2.0-720p"` 的兼容别名，
+     * 能力完全一致，提交时统一收敛到规范 id（别名长期可用性不如规范 id）。
+     */
+    "seedance-2.0-fast-720p": {
+        durationMin: 4,
+        durationMax: 15,
+        durationFallback: 15,
+        ratios: ["9:16"],
+        resolution: "720p",
+        maxImages: 9,
+        maxVideos: 3,
+        maxAudios: 3,
+        submitModel: "seedance-2.0-720p",
+    },
     /**
      * seedance-2.5 的 720p 分档 SKU（2026-12-07 用户要求适配 `seedance-2.5-720p`）。
      *
