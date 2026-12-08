@@ -9865,6 +9865,7 @@ function AtelierCanvasPage() {
                             ...meta,
                             images,
                             primaryImageId: version.id,
+                            status: NODE_STATUS_SUCCESS,
                             errorDetails: undefined,
                             mediaRestoring: undefined,
                             videoTask: undefined,
