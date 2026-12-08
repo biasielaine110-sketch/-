@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Dropdown, Modal, Segmented, Tooltip } from "antd";
-import { BookOpen, ChevronDown, Clapperboard, Combine, Download, Ellipsis, FolderPlus, Highlighter, Image as ImageIcon, Info, MessageSquare, MessageSquareText, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Trash2, Type, Upload, Video } from "lucide-react";
+import { BookOpen, ChevronDown, Clapperboard, Combine, Download, Ellipsis, FolderPlus, Highlighter, Image as ImageIcon, Info, MessageSquare, MessageSquareText, Minus, Music2, Plus, RefreshCw, Scissors, Settings2, Sparkles, Trash2, Type, Upload, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { TextExportFormat } from "@/lib/canvas/document-text";
@@ -46,7 +46,7 @@ type CanvasNodeHoverToolbarProps = {
     onScale: (node: CanvasNodeData) => void;
     onResetSize: (node: CanvasNodeData) => void;
     onDelete: (node: CanvasNodeData) => void;
-    onOpenVideoTools?: (node: CanvasNodeData) => void;
+    onOpenVideoTools?: (node: CanvasNodeData, tab?: "trim" | "frame" | "upscale" | "scale") => void;
     onOpenAudioTools?: (node: CanvasNodeData) => void;
     onOpenAudioMerge?: () => void;
 };
@@ -166,7 +166,7 @@ export function CanvasNodeHoverToolbar({
     const isVideo = node.type === CanvasNodeType.Video;
     const isAudio = node.type === CanvasNodeType.Audio;
     const hasImage = (isImage || isAnnotate) && Boolean(node.metadata?.content);
-    const hasVideo = isVideo && Boolean(node.metadata?.content);
+    const hasVideo = isVideo && Boolean(node.metadata?.content || node.metadata?.storageKey);
     const hasAudio = isAudio && Boolean(node.metadata?.content);
     const isText = node.type === CanvasNodeType.Text;
     const isChat = node.type === CanvasNodeType.Chat;
@@ -245,7 +245,12 @@ export function CanvasNodeHoverToolbar({
         ...((isImage || isAnnotate) && !hasImage ? [{ id: "uploadImage", title: t("canvas.nodeToolbar.uploadImage"), label: t("canvas.nodeToolbar.uploadImage"), icon: <Upload className="size-[10px]" />, onClick: () => onUpload(node) }] : []),
         ...(isAnnotate && hasImage ? [{ id: "replaceImage", title: t("canvas.editors.annotateReplace"), label: t("canvas.editors.annotateReplace"), icon: <Upload className="size-[10px]" />, onClick: () => onUpload(node) }] : []),
         ...(isVideo ? [{ id: "uploadVideo", title: t(hasVideo ? "canvas.nodeToolbar.replaceVideo" : "canvas.nodeToolbar.uploadVideo"), label: t(hasVideo ? "canvas.nodeToolbar.replaceVideo" : "canvas.nodeToolbar.uploadVideo"), icon: <Video className="size-[10px]" />, onClick: () => onUpload(node) }] : []),
-        ...(hasVideo && onOpenVideoTools ? [{ id: "videoTools", title: t("canvas.videoTools.openTitle"), label: t("canvas.videoTools.open"), icon: <Scissors className="size-[10px]" />, onClick: () => onOpenVideoTools(node) }] : []),
+        ...(hasVideo && onOpenVideoTools
+            ? [
+                  { id: "videoTools", title: t("canvas.videoTools.openTitle"), label: t("canvas.videoTools.open"), icon: <Scissors className="size-[10px]" />, onClick: () => onOpenVideoTools(node) },
+                  { id: "videoUpscale", title: t("canvas.videoTools.tabs.upscale"), label: t("canvas.videoTools.tabs.upscale"), icon: <Sparkles className="size-[10px]" />, onClick: () => onOpenVideoTools(node, "upscale") },
+              ]
+            : []),
         ...(isAudio ? [{ id: "uploadAudio", title: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), label: t(hasAudio ? "canvas.nodeToolbar.replaceAudio" : "canvas.nodeToolbar.uploadAudio"), icon: <Music2 className="size-[10px]" />, onClick: () => onUpload(node) }] : []),
         ...(hasAudio && onOpenAudioTools ? [{ id: "audioTools", title: t("canvas.audioTools.openTitle"), label: t("canvas.audioTools.open"), icon: <Scissors className="size-[10px]" />, onClick: () => onOpenAudioTools(node) }] : []),
         ...(isAudio && onOpenAudioMerge ? [{ id: "audioMerge", title: t("canvas.audioMerge.openTitle"), label: t("canvas.audioMerge.open"), icon: <Combine className="size-[10px]" />, onClick: () => onOpenAudioMerge() }] : []),

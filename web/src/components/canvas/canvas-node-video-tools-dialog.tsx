@@ -58,12 +58,50 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
     const [sourceSize, setSourceSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
     const [busy, setBusy] = useState(false);
     const [progress, setProgress] = useState(0);
+    const [storagePreviewUrl, setStoragePreviewUrl] = useState("");
     const abortRef = useRef<AbortController | null>(null);
 
+    // 刷新后 content 常空、只剩 storageKey：从本地库解出 blob URL 才能预览/裁段。
+    useEffect(() => {
+        if (!open || videoUrl || !videoStorageKey) {
+            setStoragePreviewUrl((current) => {
+                if (current.startsWith("blob:")) URL.revokeObjectURL(current);
+                return "";
+            });
+            return;
+        }
+        let cancelled = false;
+        void loadVideoBlob("", videoStorageKey)
+            .then((blob) => {
+                if (cancelled || !blob.size) return;
+                const objectUrl = URL.createObjectURL(blob);
+                setStoragePreviewUrl((current) => {
+                    if (current.startsWith("blob:")) URL.revokeObjectURL(current);
+                    return objectUrl;
+                });
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setStoragePreviewUrl((current) => {
+                        if (current.startsWith("blob:")) URL.revokeObjectURL(current);
+                        return "";
+                    });
+                }
+            });
+        return () => {
+            cancelled = true;
+            setStoragePreviewUrl((current) => {
+                if (current.startsWith("blob:")) URL.revokeObjectURL(current);
+                return "";
+            });
+        };
+    }, [open, videoStorageKey, videoUrl]);
+
     const previewSrc = useMemo(() => {
-        if (!videoUrl) return "";
-        return videoUrl.startsWith("blob:") || videoUrl.startsWith("data:") ? videoUrl : proxyMediaUrl(videoUrl);
-    }, [videoUrl]);
+        const src = videoUrl || storagePreviewUrl;
+        if (!src) return "";
+        return src.startsWith("blob:") || src.startsWith("data:") ? src : proxyMediaUrl(src);
+    }, [storagePreviewUrl, videoUrl]);
 
     const videoModels = useMemo(() => selectableModelsByCapability(config, "video"), [config]);
     /** `火山-超分-720p` 这类档位模型名里写死了输出分辨率：锁住档位选择，别让用户白点。 */

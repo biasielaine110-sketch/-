@@ -28,10 +28,11 @@ type CanvasStylePickerProps = {
     onChange: (styleTemplateId: string | undefined) => void;
     onOpenChange?: (open: boolean) => void;
     buttonClassName?: string;
+    buttonStyle?: React.CSSProperties;
     placement?: CanvasStylePickerPlacement;
 };
 
-export function CanvasStylePicker({ value, onChange, onOpenChange, buttonClassName, placement = "topLeft" }: CanvasStylePickerProps) {
+export function CanvasStylePicker({ value, onChange, onOpenChange, buttonClassName, buttonStyle, placement = "topLeft" }: CanvasStylePickerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
@@ -96,7 +97,7 @@ export function CanvasStylePicker({ value, onChange, onOpenChange, buttonClassNa
                     size="small"
                     type="text"
                     className={buttonClassName || "!h-8 !max-w-[160px] !justify-start !rounded-full !px-2.5"}
-                    style={{ background: theme.node.fill, color: theme.node.text }}
+                    style={{ background: theme.node.fill, color: theme.node.text, ...buttonStyle }}
                     icon={<Paintbrush className="size-3.5" />}
                     onClick={() => updateOpen(!open)}
                     onMouseDown={(event) => event.stopPropagation()}

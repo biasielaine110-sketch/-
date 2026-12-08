@@ -97,7 +97,7 @@ export function CanvasNodeContextMenu({
     /** Open the video in maximized (fullscreen) view. Video nodes only. */
     onMaximizeVideo?: (node: CanvasNodeData) => void;
     onSaveAsset?: (node: CanvasNodeData) => void;
-    onOpenVideoTools?: (node: CanvasNodeData) => void;
+    onOpenVideoTools?: (node: CanvasNodeData, tab?: "trim" | "frame" | "upscale" | "scale") => void;
     onOpenAudioTools?: (node: CanvasNodeData) => void;
     onOpenAudioMerge?: () => void;
     /** Switch the node's generation type in place (image ↔ video); connections are kept. */
@@ -147,7 +147,7 @@ export function CanvasNodeContextMenu({
     const imageContextMenuOrder = useConfigStore((state) => state.config.imageContextMenuOrder);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const hasImage = Boolean(node && node.type === CanvasNodeType.Image && node.metadata?.content);
-    const hasVideo = Boolean(node && node.type === CanvasNodeType.Video && node.metadata?.content);
+    const hasVideo = Boolean(node && node.type === CanvasNodeType.Video && (node.metadata?.content || node.metadata?.storageKey));
     const hasAudio = Boolean(node && node.type === CanvasNodeType.Audio && node.metadata?.content);
     const isAudio = Boolean(node && node.type === CanvasNodeType.Audio);
     // Image and video nodes are the same generation slot in two flavours; a video node can also
