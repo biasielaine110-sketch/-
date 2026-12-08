@@ -12575,18 +12575,15 @@ function AtelierCanvasPage() {
                     nextLocks[name] = Array.from(new Set([...(nextLocks[name] || []), ...ids]));
                 }
                 // 逐镜声音只做并集：自动对齐算出「这一镜该有的音色」，不抹用户刚手动挂的配音。
-                let nextAudios = item.metadata?.scriptRowAudios;
-                for (const [shotNo, ids] of Object.entries(metadata.scriptRowAudios || {})) {
-                    const current = scriptRowAudioIds(nextAudios, shotNo);
-                    nextAudios = setStoryScriptRowAudioIds(nextAudios, shotNo, Array.from(new Set([...current, ...ids])));
-                }
+                // 声音列：对齐计划给出的是「按对白校正后的整表」，必须整表替换。
+                // 以前并集写入会把「角色列误挂的凯哥/小黄」永远留在每一镜上，摘不掉。
                 return {
                     ...item,
                     metadata: {
                         ...item.metadata,
                         ...(metadata.scriptNameLocks ? { scriptNameLocks: nextLocks } : {}),
                         ...(metadata.scriptAssetRoles ? { scriptAssetRoles: { ...(item.metadata?.scriptAssetRoles || {}), ...metadata.scriptAssetRoles } } : {}),
-                        ...(metadata.scriptRowAudios ? { scriptRowAudios: nextAudios } : {}),
+                        ...(metadata.scriptRowAudios ? { scriptRowAudios: metadata.scriptRowAudios } : {}),
                     },
                 };
         };

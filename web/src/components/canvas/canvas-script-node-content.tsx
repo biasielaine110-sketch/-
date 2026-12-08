@@ -909,11 +909,11 @@ export function CanvasScriptNodeContent({
             rows
                 .map((row, index) => {
                     const shotNo = Number(row?.shot_no) || index + 1;
-                    // 与挂载判据同源：对白说话人 + 音色列 +（有对白时）角色列；只扫对白会漏改音色列/角色列后的重挂。
-                    return `${shotNo}:${collectScriptShotVoiceSpeakers(row, { preset: presetId, extras: extraColumns }).join(",")}`;
+                    // 与挂载判据同源：只扫对白列说话人。
+                    return `${shotNo}:${collectScriptShotVoiceSpeakers(row).join(",")}`;
                 })
                 .join("|"),
-        [extraColumns, presetId, rows],
+        [rows],
     );
     /**
      * 🔴 图片对齐 / 音色对齐必须分签名、分忙碌锁。
@@ -934,7 +934,8 @@ export function CanvasScriptNodeContent({
                 .filter((reference) => reference.kind === "audio")
                 .map((reference) => `${reference.nodeId}:${reference.title}`)
                 .join("|");
-            return `${refs}::${dialogueVoiceFingerprint}`;
+            // v2：只按对白挂，并允许摘掉错挂；升版本逼一次重跑，清掉「每镜全挂」的旧数据。
+            return `v2-dialogue::${refs}::${dialogueVoiceFingerprint}`;
         },
         [activeReferences, dialogueVoiceFingerprint],
     );
@@ -964,8 +965,8 @@ export function CanvasScriptNodeContent({
 
         if (voiceAlignSignature && voiceAlignBusyRef.current !== voiceAlignSignature) {
             /**
-             * **音色**：连进来、标题是「红月」/「红月的音色」的音频，
-             * 对白写着 `红月：“…”` 的那一镜 → 挂进「声音」列。
+             * **音色**：只按对白列说话人挂。标题带「红月」的音频，
+             * 对白写着 `红月：“…”` 的那一镜才进「声音」列；角色列有人也不挂。
              */
             const voiceCandidates = activeReferences
                 .filter((reference) => reference.kind === "audio")
@@ -975,8 +976,6 @@ export function CanvasScriptNodeContent({
                 candidates: voiceCandidates,
                 rows,
                 skipNames: node.metadata?.scriptAssetAlignSkip,
-                preset: presetId,
-                extras: extraColumns,
             });
             voiceAlignBusyRef.current = voiceAlignSignature;
             if (shouldApplyScriptVoiceAlignment(voicePlan)) {

@@ -1,13 +1,11 @@
 import {
     scriptNameLockName,
     scriptRowAudioIds,
-    scriptRowCharacterNames,
     setStoryScriptRowAudioIds,
     splitScriptAssetVariant,
     storyScriptAssetNameSimilarity,
     storyScriptCellText,
     STORY_SCRIPT_ASSET_MATCH_THRESHOLD,
-    STORY_SCRIPT_VOICE_COLUMN_KEY,
     type StoryScriptExtraColumn,
     type StoryScriptRow,
     type StoryScriptRowAudioMap,
@@ -31,13 +29,10 @@ import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
  *    音频不做名字锁：同一个人在不同镜头可能用不同音色（情绪 / 远近），锁死会抹掉这个选择。
  *
  * 三条边界（改这里之前先读）：
- *  ① **只挂不删**：并集写入，用户手动挂的、之前自动挂的都不动；要解绑就在格子里点 ×，
- *     解绑时把标题记进 `scriptAssetAlignSkip`，自动对齐从此绕开它（与图片同一份名单）。
- *  ② **角色音色匹配不上 ≠ 每镜全挂**（2026-12-08）：标题像「张曼的音色」这种角色参考，
- *     只按对白说话人挂到对应镜；**只有**标题像 BGM / 配乐 / 背景音乐的才进「整表音频」每段都连。
- *     以前「没挂进声音列就当整表」会把 3 条角色音色糊到每一镜视频上。
- *  ③ **短名允许「标题带上说话人」**：对白是 `红月`，音频叫 `红月a` / `红月的音频` / `红月的声音` 都算挂上。
- *     仍挡住「张曼」误配「张曼丽」这种**后面直接接汉字续名**（无分隔符的更长人名）。
+ *  ① **连线音色按对白校正**：候选音频（连在脚本上的）每一镜以对白为准可增可删；
+ *     非候选 id（用户从别处塞进格子的）保留。解绑点 × 仍进 `scriptAssetAlignSkip`。
+ *  ② **角色音色匹配不上 ≠ 每镜全挂**：标题像「张曼的音色」只按对白挂；BGM 才整表连。
+ *  ③ **短名允许「标题带上说话人」**：`红月` ↔ `红月a` / `红月的音频`；仍挡 `张曼`↔`张曼丽`。
  */
 
 /** 一段连到脚本节点的音频（对齐的输入；标题就是用户改的那个「角色名 / 音色名」）。 */
@@ -58,10 +53,12 @@ export type ScriptVoiceAlignPlan = {
     matches: ScriptVoiceAlignMatch[];
     /** 一个镜头都没对上的音频（角色音色不会每段都连；BGM 才进整表桶）。 */
     unmatched: Array<{ nodeId: string; title: string }>;
-    /** 要合并进脚本节点 metadata 的补丁（只在真有新增时才有这个键）。 */
+    /** 要写进脚本节点 metadata 的补丁（整表替换 `scriptRowAudios`，可增可删）。 */
     metadata: Partial<CanvasNodeMetadata>;
-    /** 这次新增的「镜 × 音频」挂载数（不含本来就挂好的）。 */
+    /** 这次新增的「镜 × 音频」挂载数。 */
     newMountCount: number;
+    /** 这次从声音列摘掉的错误挂载数（对白对不上的连线音色）。 */
+    removedCount: number;
 };
 
 /** 台词里这些「冒号前的东西」不是说话人（音效 / 字幕 / 无）—— 别给它们配音色。 */
@@ -158,39 +155,21 @@ export function parseScriptVoiceColumnSpeakers(text: unknown): string[] {
 }
 
 /**
- * 这一镜该认谁用来挂角色音色（并集，去重）：
- *  ① 对白里标了说话人（`张曼：“…”`）；
- *  ② 角色音色列里的角色名；
- *  ③ 本镜角色列（与资产图「按名字锁定」同口径：标题叫张曼，角色列有张曼就该挂上）。
+ * 这一镜该认谁用来挂角色音色：**只看对白列**说话人（`红月：“…”`）。
  *
- * 以前 ③ 只在「有对白正文却没标人」时才启用 —— 对白格式一偏、或只有角色列有名时，
- * 连进来的音色会整表挂零。现改为始终并入角色列；BGM 仍走标题分流，不会因此糊到每镜。
+ * 🔴 2026-12-08：不要把角色列 / 音色列并进来。角色列常写「这一镜出场的人」
+ * （红月+凯哥+小黄都在场），并进去会变成**每一镜挂上全部音色**——用户截图就是这个坑。
+ * `options` 保留仅为旧调用点兼容，已不再使用。
  */
 export function collectScriptShotVoiceSpeakers(
     row: StoryScriptRow | null | undefined,
-    options?: {
+    _options?: {
         preset?: string | null;
         extras?: readonly StoryScriptExtraColumn[] | null;
     },
 ): string[] {
     if (!row) return [];
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const pushAll = (names: readonly string[]) => {
-        for (const name of names) {
-            const speaker = scriptNameLockName(name);
-            if (!speaker) continue;
-            if (VOICE_SPEAKER_STOPWORDS.has(speaker.toLowerCase())) continue;
-            const key = speaker.toLowerCase();
-            if (seen.has(key)) continue;
-            seen.add(key);
-            out.push(speaker);
-        }
-    };
-    pushAll(parseScriptDialogueSpeakers(row.dialogue));
-    pushAll(parseScriptVoiceColumnSpeakers(row[STORY_SCRIPT_VOICE_COLUMN_KEY] ?? row.character_voice));
-    pushAll(scriptRowCharacterNames(row, options?.preset, options?.extras));
-    return out;
+    return parseScriptDialogueSpeakers(row.dialogue);
 }
 
 /** 音色标题归一：先剥文件名后缀（`.mp3`），再去掉「的音色 / 的配音 / 声音…」后缀，剩下的就是角色名。 */
@@ -268,51 +247,75 @@ export function planScriptVoiceAlignment(params: {
     candidates: readonly ScriptVoiceCandidate[];
     rows: readonly StoryScriptRow[] | null | undefined;
     skipNames?: readonly string[] | null;
-    /** 角色列口径（自建角色列要靠 preset / extras 才能扫到）。 */
+    /** @deprecated 对白-only 后不再使用；保留参数以免旧调用点报错。 */
     preset?: string | null;
     extras?: readonly StoryScriptExtraColumn[] | null;
 }): ScriptVoiceAlignPlan {
-    const { scriptNode, candidates, rows, skipNames, preset, extras } = params;
-    const empty: ScriptVoiceAlignPlan = { matches: [], unmatched: [], metadata: {}, newMountCount: 0 };
+    const { scriptNode, candidates, rows, skipNames } = params;
+    const empty: ScriptVoiceAlignPlan = { matches: [], unmatched: [], metadata: {}, newMountCount: 0, removedCount: 0 };
     const alive = (candidates || []).filter((item) => item?.nodeId && scriptNameLockName(item.title));
     if (!alive.length || !rows?.length) return empty;
 
-    let nextAudios: StoryScriptRowAudioMap = (scriptNode.metadata?.scriptRowAudios || {}) as StoryScriptRowAudioMap;
+    const aliveIds = new Set(alive.map((item) => item.nodeId));
+    let nextAudios: StoryScriptRowAudioMap = { ...((scriptNode.metadata?.scriptRowAudios || {}) as StoryScriptRowAudioMap) };
     const matches: ScriptVoiceAlignMatch[] = [];
     const matchedIds = new Set<string>();
     let newMountCount = 0;
+    let removedCount = 0;
+    let changed = false;
 
     rows.forEach((row, index) => {
         const shotNo = Number(row?.shot_no) || index + 1;
-        // 对白说话人 + 音色列 +（有对白没标人时）本镜角色列；见 collectScriptShotVoiceSpeakers。
-        const speakers = collectScriptShotVoiceSpeakers(row, { preset, extras });
-        if (!speakers.length) return;
+        // 只认对白列：`红月：“…”` → 只挂红月；角色列有凯哥/小黄也不挂。
+        const speakers = collectScriptShotVoiceSpeakers(row);
         const current = scriptRowAudioIds(nextAudios, shotNo);
-        const additions: string[] = [];
-        for (const candidate of alive) {
-            // 用户亲手解绑过这个标题 → 整段音频都不碰（否则 × 完又被挂回来，就是「解绑不掉」）。
-            if (isScriptAssetAlignSkipped(skipNames, candidate.title)) continue;
-            const speaker = speakers.find((name) => isSameScriptVoiceByName(candidate.title, name));
-            if (!speaker) continue;
-            matchedIds.add(candidate.nodeId);
-            if (current.includes(candidate.nodeId) || additions.includes(candidate.nodeId)) continue;
-            additions.push(candidate.nodeId);
-            matches.push({ nodeId: candidate.nodeId, title: candidate.title, shotNo, speaker });
+        // 非候选（用户从别处塞进格子、或已不在连线上的 id）原样保留；候选音色按对白重算。
+        const preserved = current.filter((id) => !aliveIds.has(id));
+        const desired: string[] = [];
+        const desiredSpeakers = new Map<string, string>();
+        if (speakers.length) {
+            for (const candidate of alive) {
+                if (isScriptAssetAlignSkipped(skipNames, candidate.title)) continue;
+                const speaker = speakers.find((name) => isSameScriptVoiceByName(candidate.title, name));
+                if (!speaker) continue;
+                matchedIds.add(candidate.nodeId);
+                if (desired.includes(candidate.nodeId)) continue;
+                desired.push(candidate.nodeId);
+                desiredSpeakers.set(candidate.nodeId, speaker);
+            }
         }
-        if (additions.length) {
-            nextAudios = setStoryScriptRowAudioIds(nextAudios, shotNo, [...current, ...additions]);
-            newMountCount += additions.length;
+        const nextIds = [...preserved, ...desired];
+        const currentKey = current.join("\0");
+        const nextKey = nextIds.join("\0");
+        if (currentKey === nextKey) {
+            for (const id of desired) {
+                const speaker = desiredSpeakers.get(id);
+                const title = alive.find((item) => item.nodeId === id)?.title || "";
+                if (speaker) matches.push({ nodeId: id, title, shotNo, speaker });
+            }
+            return;
         }
+        for (const id of desired) {
+            if (!current.includes(id)) newMountCount += 1;
+            const speaker = desiredSpeakers.get(id);
+            const title = alive.find((item) => item.nodeId === id)?.title || "";
+            if (speaker) matches.push({ nodeId: id, title, shotNo, speaker });
+        }
+        for (const id of current) {
+            if (aliveIds.has(id) && !desired.includes(id)) removedCount += 1;
+        }
+        nextAudios = setStoryScriptRowAudioIds(nextAudios, shotNo, nextIds);
+        changed = true;
     });
 
     const unmatched = alive.filter((item) => !matchedIds.has(item.nodeId)).map((item) => ({ nodeId: item.nodeId, title: item.title }));
-    const metadata: Partial<CanvasNodeMetadata> = newMountCount ? { scriptRowAudios: nextAudios } : {};
-    return { matches, unmatched, metadata, newMountCount };
+    const metadata: Partial<CanvasNodeMetadata> = changed ? { scriptRowAudios: nextAudios } : {};
+    return { matches, unmatched, metadata, newMountCount, removedCount };
 }
 
-/** 要不要动手：只有真的新增了挂载才写（保证幂等、不会自激）。 */
+/** 要不要动手：有新增或摘掉错挂才写（保证幂等、不会自激）。 */
 export function shouldApplyScriptVoiceAlignment(plan: ScriptVoiceAlignPlan): boolean {
-    return plan.newMountCount > 0;
+    return plan.newMountCount > 0 || plan.removedCount > 0;
 }
 
 /**
