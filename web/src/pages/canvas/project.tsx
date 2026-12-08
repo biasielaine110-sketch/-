@@ -833,12 +833,22 @@ function AtelierCanvasPage() {
 
     const nodesRef = useRef(nodes);
     const nodeByIdRef = useRef(new Map(nodes.map((node) => [node.id, node])));
-    /** 拖入/上传等本地文件入库后立刻落盘，避免只靠 400ms 防抖导致刷新丢文件。 */
+    const chatSessionsRef = useRef(chatSessions);
+    const connectionsRef = useRef(connections);
+    /**
+     * 拖入/上传等本地文件入库后立刻落盘，避免只靠防抖导致刷新丢文件。
+     * 🔴 必须顺带带上 `connectionsRef`：只写 nodes 再 flush 会把 IndexedDB 里的连线定格在旧版
+     * （生图 / 导入资产后常见「界面上有线、一刷新就断」）。
+     */
     const commitNodesNow = useCallback(
         async (nextNodes: CanvasNodeData[]) => {
             nodesRef.current = nextNodes;
             setNodes(nextNodes);
-            updateProject(projectId, { nodes: nextNodes });
+            updateProject(projectId, {
+                nodes: nextNodes,
+                connections: connectionsRef.current,
+                chatSessions: chatSessionsRef.current,
+            });
             await flushCanvasStorePersist();
         },
         [projectId, updateProject],
@@ -854,8 +864,6 @@ function AtelierCanvasPage() {
      * 单集手工点「铺视频链路」照样能读到（节点 id 是 band 的 key），读不到就退回老的空地查找。
      */
     const episodeBandsRef = useRef<Map<string, { baseX: number; top: number; height: number; textId?: string; label?: string }>>(new Map());
-    const chatSessionsRef = useRef(chatSessions);
-    const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const hoveredNodeIdRef = useRef(hoveredNodeId);
     const toolbarNodeIdRef = useRef(toolbarNodeId);
@@ -1199,9 +1207,10 @@ function AtelierCanvasPage() {
             // Fast path finished — allow a single coalesced persist. Background media work below
             // still mutates nodes, but store writes are debounced/coalesced + fingerprint-skipped.
             persistMutedRef.current = false;
+            // 🔴 用 connectionsRef：首开恢复期间用户若已连线，写回闭包里的 `project.connections` 会把新线盖掉。
             updateProject(projectId, {
                 nodes: settledNodes,
-                connections: project.connections,
+                connections: connectionsRef.current,
                 chatSessions: chatSessionsRef.current,
                 activeChatId: project.activeChatId || null,
                 backgroundMode: project.backgroundMode,
@@ -1375,6 +1384,35 @@ function AtelierCanvasPage() {
         }, 800);
         return () => window.clearTimeout(timer);
     }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
+
+    /**
+     * 刷新 / 关页前把活快照立刻写入 IndexedDB。
+     * 防抖 800ms 内刷新会丢刚连的线；pagehide 比 beforeunload 更稳（移动端 / bfcache 也走它）。
+     */
+    useEffect(() => {
+        if (!projectLoaded) return;
+        const flushLive = () => {
+            if (persistMutedRef.current) return;
+            updateProject(projectId, {
+                nodes: nodesRef.current,
+                connections: connectionsRef.current,
+                chatSessions: chatSessionsRef.current,
+                activeChatId,
+                backgroundMode,
+                showImageInfo,
+            });
+            void flushCanvasStorePersist();
+        };
+        const onVisibility = () => {
+            if (document.visibilityState === "hidden") flushLive();
+        };
+        window.addEventListener("pagehide", flushLive);
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => {
+            window.removeEventListener("pagehide", flushLive);
+            document.removeEventListener("visibilitychange", onVisibility);
+        };
+    }, [activeChatId, backgroundMode, projectId, projectLoaded, showImageInfo, updateProject]);
 
     /**
      * 播放器后台把「只有远程 URL」的成片补进 IndexedDB 后，把 storageKey 写回节点，
@@ -1735,7 +1773,10 @@ function AtelierCanvasPage() {
             setConnections((prev) => {
                 const existing = new Set(prev.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
                 const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), fromNodeId: pair.fromNodeId, toNodeId: pair.toNodeId }));
-                return additions.length ? [...prev, ...additions] : prev;
+                const next = additions.length ? [...prev, ...additions] : prev;
+                // 立刻同步 ref：否则紧跟着的 nodes flush 仍会读到旧连线并写进 IndexedDB。
+                connectionsRef.current = next;
+                return next;
             });
 
             /**
@@ -7054,7 +7095,11 @@ function AtelierCanvasPage() {
                         ),
                         ...(writeImageToSelf ? [] : [rootNode]),
                     ]);
-                    if (!writeImageToSelf) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]);
+                    if (!writeImageToSelf) {
+                        const link = { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId };
+                        connectionsRef.current = [...connectionsRef.current, link];
+                        setConnections(connectionsRef.current);
+                    }
                     setSelectedNodeIds(new Set([nodeId]));
                     setSelectedConnectionId(null);
                     setDialogNodeId(nodeId);
@@ -7139,7 +7184,11 @@ function AtelierCanvasPage() {
                                         });
                                         nodesRef.current = retryNodes;
                                         setNodes(retryNodes);
-                                        updateProject(projectId, { nodes: retryNodes });
+                                        updateProject(projectId, {
+                                            nodes: retryNodes,
+                                            connections: connectionsRef.current,
+                                            chatSessions: chatSessionsRef.current,
+                                        });
                                         await flushCanvasStorePersist();
                                     })
                                     .catch((retryError) => console.warn("[canvas] image persist retry failed", retryError));
@@ -7196,7 +7245,11 @@ function AtelierCanvasPage() {
                         });
                         nodesRef.current = nextNodes;
                         setNodes(nextNodes);
-                        updateProject(projectId, { nodes: nextNodes });
+                        updateProject(projectId, {
+                            nodes: nextNodes,
+                            connections: connectionsRef.current,
+                            chatSessions: chatSessionsRef.current,
+                        });
                         await flushCanvasStorePersist();
                         hasSuccess = true;
                         succeededImages.push({ storageKey: uploaded.storageKey, mimeType: uploaded.mimeType, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes });
@@ -7447,7 +7500,11 @@ function AtelierCanvasPage() {
                               )
                             : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode],
                     );
-                    if (!writeVideoToSelf) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId }]);
+                    if (!writeVideoToSelf) {
+                        const link = { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId };
+                        connectionsRef.current = [...connectionsRef.current, link];
+                        setConnections(connectionsRef.current);
+                    }
                     setDialogNodeId(nodeId);
                     // Own AbortController per child clip; replaceTarget=false so queueing the next
                     // native job never abort()/interrupt the one still running on the pod.
@@ -7475,7 +7532,12 @@ function AtelierCanvasPage() {
                                 nodesRef.current = next;
                                 setNodes(next);
                                 // 立刻落盘：卡死刷新后还能凭 task id「重新取回成片」。
-                                updateProject(projectId, { nodes: next });
+                                // 顺带带上连线，避免只写 nodes 把 IndexedDB 里较新的 connections 冲回旧版。
+                                updateProject(projectId, {
+                                    nodes: next,
+                                    connections: connectionsRef.current,
+                                    chatSessions: chatSessionsRef.current,
+                                });
                                 void flushCanvasStorePersist();
                             },
                         });
@@ -7521,7 +7583,11 @@ function AtelierCanvasPage() {
                         );
                         nodesRef.current = nextNodes;
                         setNodes(nextNodes);
-                        updateProject(projectId, { nodes: nextNodes });
+                        updateProject(projectId, {
+                            nodes: nextNodes,
+                            connections: connectionsRef.current,
+                            chatSessions: chatSessionsRef.current,
+                        });
                         await flushCanvasStorePersist();
                         if (videoResult.extraImages?.length) {
                             void spawnExtraImageNodes(videoId, videoResult.extraImages, { prompt: effectivePrompt, model: generationConfig.model });
@@ -7608,7 +7674,11 @@ function AtelierCanvasPage() {
                             ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode, metadata: { ...node.metadata, ...audioNode.metadata, errorDetails: undefined } } : node))
                             : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), audioNode],
                     );
-                    if (!writeAudioToSelf) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
+                    if (!writeAudioToSelf) {
+                        const link = { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId };
+                        connectionsRef.current = [...connectionsRef.current, link];
+                        setConnections(connectionsRef.current);
+                    }
                     const controller = audioId === nodeId ? runController : startGenerationRequest(audioId, nodeId, nodeId, runController);
                     try {
                         const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, effectivePrompt, { signal: controller.signal, referenceAudios }), generationConfig.audioFormat);
@@ -7913,7 +7983,11 @@ function AtelierCanvasPage() {
                                 );
                                 nodesRef.current = next;
                                 setNodes(next);
-                                updateProject(projectId, { nodes: next });
+                                updateProject(projectId, {
+                                    nodes: next,
+                                    connections: connectionsRef.current,
+                                    chatSessions: chatSessionsRef.current,
+                                });
                                 void flushCanvasStorePersist();
                             },
                         });
@@ -9686,7 +9760,11 @@ function AtelierCanvasPage() {
                 // 与正常出片同口径：同步 ref + 项目 JSON，避免下一拍 autosave 用旧快照把成片盖掉。
                 nodesRef.current = nextNodes;
                 setNodes(nextNodes);
-                updateProject(projectId, { nodes: nextNodes });
+                updateProject(projectId, {
+                    nodes: nextNodes,
+                    connections: connectionsRef.current,
+                    chatSessions: chatSessionsRef.current,
+                });
                 await flushCanvasStorePersist();
                 message.success(t("canvas.videoTaskRecover.success"));
             } catch (error) {
@@ -11747,9 +11825,23 @@ function AtelierCanvasPage() {
             const nextNodes = [...nodesRef.current, ...placed];
             nodesRef.current = nextNodes;
             setNodes(nextNodes);
-            updateProject(projectId, { nodes: nextNodes });
+            // 🔴 先补连线再落盘：以前先 flush 再 setConnections，刷新后常见「资产节点在、线没了」。
+            const nextConnections = connect
+                ? [
+                      ...connectionsRef.current,
+                      ...placed.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: source.id })),
+                  ]
+                : connectionsRef.current;
+            if (connect) {
+                connectionsRef.current = nextConnections;
+                setConnections(nextConnections);
+            }
+            updateProject(projectId, {
+                nodes: nextNodes,
+                connections: nextConnections,
+                chatSessions: chatSessionsRef.current,
+            });
             void flushCanvasStorePersist();
-            if (connect) setConnections((prev) => [...prev, ...placed.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: source.id }))]);
             setSelectedNodeIds(new Set(placed.map((node) => node.id)));
             setSelectedConnectionId(null);
             return placed;
