@@ -81,8 +81,10 @@ export function buildCanvasResourceReferences(nodes: CanvasNodeData[]) {
  * 但写进「图片 / 视频节点提示词」的资产绑定文字必须与提示词输入框里渲染出的 chip 标签**逐字一致**
  * —— 标签对不上，那段文字就只会退化成纯文本、不会被识别成参考图引用。所以复用同一个计数器。
  *
- * 注意：判定「是不是资源」用的是同一个 `resourceKind` —— 还没有生成结果的图片节点（`metadata.content`
- * 为空）不算资源、不占编号；这正是「刚铺完链时资产图从 `图片1` 起编号」的原因。
+ * 注意：判定「是不是资源」用的是同一个 `resourceKind` —— 空壳图片节点（既没有可见 content、
+ * 也没有 storageKey）不算资源、不占编号；这正是「刚铺完链时资产图从 `图片1` 起编号」的原因。
+ * 🔴 只有 content、本地字节丢了但还留着 storageKey 的节点**仍然算资源**（引用栏不能消失，
+ * 生成侧靠 `imageToDataUrl(storageKey)` 再读盘；真读不到再报错）。
  */
 export function labelResourceNodeIds(nodeIds: ReadonlyArray<string | undefined | null>, nodes: CanvasNodeData[]) {
     const byId = new Map(nodes.map((node) => [node.id, node]));
@@ -231,10 +233,26 @@ function resourceText(node: CanvasNodeData): string | undefined {
     return resource?.kind === "text" ? resource.text : undefined;
 }
 
+/** 可见 URL（活 blob / https / data）或本地库线索（storageKey）—— 缺 content 不等于没资产。 */
+function hasMediaAssetHint(node: CanvasNodeData): boolean {
+    const meta = node.metadata;
+    if (!meta) return false;
+    if (meta.storageKey || meta.thumbnailStorageKey) return true;
+    if ((meta.images || []).some((image) => image.storageKey || image.thumbnailStorageKey || isUsableMediaUrl(image.content) || isUsableMediaUrl(image.thumbnailContent))) {
+        return true;
+    }
+    return isUsableMediaUrl(meta.content) || isUsableMediaUrl(meta.thumbnailContent);
+}
+
 function resourceKind(node: CanvasNodeData): CanvasResourceKind | null {
-    if (node.type === CanvasNodeType.Image && node.metadata?.content) return "image";
-    if (node.type === CanvasNodeType.Annotate && node.metadata?.content) return "image";
-    if (node.type === CanvasNodeType.Video && node.metadata?.content) return "video";
+    // 图 / 标注 / 视频：跟音频一样认 storageKey。否则「本地文件缺失」只清掉了 object URL，
+    // 引用栏整条蒸发，看起来像「识别不到图」——其实连线还在，只是判定过严。
+    if (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Annotate) {
+        return hasMediaAssetHint(node) ? "image" : null;
+    }
+    if (node.type === CanvasNodeType.Video) {
+        return hasMediaAssetHint(node) ? "video" : null;
+    }
     if (node.type === CanvasNodeType.Audio && (node.metadata?.content || node.metadata?.storageKey)) return "audio";
     if (node.type === CanvasNodeType.Text && (node.metadata?.content || node.metadata?.prompt)) return "text";
     // Plugin nodes declare their input eligibility through definition.resource.

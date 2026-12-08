@@ -115,7 +115,7 @@ function durationRange(min: number, max: number): number[] {
  *
  *   aim-video-wan-3.0-nn              480p              / 4–20s
  *   aim-video-wan3.0-cc               480p/720p/1080p   / 5–30s
- *   aim-video-happywan-th-480-nn      480p              / 4–45s
+ *   aim-video-happywan-th-480-nn      480p              / 4–20s
  *   aim-video-sd2.5-flash-t-hh        480p/720p         / 4–30s
  *   aim-video-sd2.0-fast-t-hh         480p/720p         / 4–15s
  *   aim-video-magi2-nx20              1080p             / 4–12s
@@ -162,9 +162,9 @@ const AIMASKER_CATALOG_VIDEO_SPECS: Record<string, AimaskerVideoSpec> = {
         resolution: "480p",
         resolutions: ["480p"],
         durationMin: 4,
-        durationMax: 45,
-        durations: durationRange(4, 45),
-        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
+        durationMax: 20,
+        durations: durationRange(4, 20),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20],
         durationFallback: 5,
         ratios: AIMASKER_RATIOS,
         maxImages: 9,
