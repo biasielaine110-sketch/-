@@ -112,6 +112,8 @@ type CanvasNodeProps = {
     /** 「转码成 H.264」：浏览器播不了的视频（HEVC / ProRes…）交给本机 ffmpeg 服务转码。 */
     onTranscodeVideoNode?: (node: CanvasNodeData) => void | Promise<void>;
     onCancelGeneration?: (nodeId: string) => void;
+    /** 与底部提示栏同一口径：请求仍在跑时节点画面也要挂读秒/取消。 */
+    generationActive?: boolean;
     onGenerateImage?: (node: CanvasNodeData) => void;
     onCreateChat?: (node: CanvasNodeData) => void;
     /** 文本节点：「15秒-小说转剧本分镜」一键改写。 */
@@ -164,6 +166,8 @@ type NodeContentRendererProps = {
      */
     onTranscodeVideoNode?: (node: CanvasNodeData) => void | Promise<void>;
     onCancelGeneration?: (nodeId: string) => void;
+    /** 与底部提示栏同一口径：请求仍在跑时节点画面也要挂读秒/取消。 */
+    generationActive?: boolean;
     onGenerateImage?: (node: CanvasNodeData) => void;
     onCreateChat?: (node: CanvasNodeData) => void;
     /** 文本节点：「15秒-小说转剧本分镜」一键改写。 */
@@ -234,6 +238,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onRefetchVideoTask,
     onTranscodeVideoNode,
     onCancelGeneration,
+    generationActive = false,
     onGenerateImage,
     onCreateChat,
     onNovelToScript,
@@ -666,6 +671,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onRefetchVideoTask={onRefetchVideoTask}
                         onTranscodeVideoNode={onTranscodeVideoNode}
                         onCancelGeneration={onCancelGeneration}
+                        generationActive={generationActive}
                         onGenerateImage={onGenerateImage}
                         onCreateChat={onCreateChat}
                         onNovelToScript={onNovelToScript}
@@ -767,19 +773,26 @@ function NodeContent(props: NodeContentRendererProps) {
         (Boolean(meta?.mediaRestoring) || (meta?.status === "error" && needsMediaRecovery(props.node)));
 
     if (meta?.status === "loading" && !preferMediaSelfHeal) {
-        return (
-            <LoadingContent
-                theme={props.theme}
-                nodeId={props.node.id}
-                metadata={props.node.metadata}
-                onCancel={props.onCancelGeneration ? () => props.onCancelGeneration?.(props.node.id) : undefined}
-                onRefetchVideoTask={
-                    props.node.type === CanvasNodeType.Video && props.node.metadata?.videoTask?.id && props.onRefetchVideoTask
-                        ? () => void props.onRefetchVideoTask?.(props.node)
-                        : undefined
-                }
-            />
-        );
+        // 已有旧画面时不要整块换成 LoadingContent：用户要看见旧图上的「生成中读秒 / 取消」。
+        // 空节点仍走转圈槽位。generationActive 时也保留媒体层（metadata 可能还没标上 loading）。
+        const hasExistingMedia =
+            Boolean(meta?.content || meta?.storageKey || meta?.thumbnailContent || meta?.thumbnailStorageKey) ||
+            Boolean((meta?.images || []).some((image) => image.content || image.storageKey || image.thumbnailContent || image.thumbnailStorageKey));
+        if (!(isMediaNode && (hasExistingMedia || props.generationActive))) {
+            return (
+                <LoadingContent
+                    theme={props.theme}
+                    nodeId={props.node.id}
+                    metadata={props.node.metadata}
+                    onCancel={props.onCancelGeneration ? () => props.onCancelGeneration?.(props.node.id) : undefined}
+                    onRefetchVideoTask={
+                        props.node.type === CanvasNodeType.Video && props.node.metadata?.videoTask?.id && props.onRefetchVideoTask
+                            ? () => void props.onRefetchVideoTask?.(props.node)
+                            : undefined
+                    }
+                />
+            );
+        }
     }
     if (meta?.status === "error" && !preferMediaSelfHeal) {
         return (
@@ -1476,6 +1489,7 @@ function VideoBatchContent(props: NodeContentRendererProps) {
             onDeleteBatchImage={props.onDeleteBatchImage}
             onViewBatchImage={props.onViewBatchImage}
             onCancelGeneration={props.onCancelGeneration}
+            generationActive={props.generationActive}
             onRefetchVideoTask={props.onRefetchVideoTask}
         />
     );
@@ -1500,6 +1514,7 @@ function ImageNodeContent(props: NodeContentRendererProps) {
             onDeleteBatchImage={props.onDeleteBatchImage}
             onViewBatchImage={props.onViewBatchImage}
             onCancelGeneration={props.onCancelGeneration}
+            generationActive={props.generationActive}
         />
     );
 }
@@ -2626,6 +2641,7 @@ function ImageContent({
     onDeleteBatchImage,
     onViewBatchImage,
     onCancelGeneration,
+    generationActive = false,
     onRefetchVideoTask,
 }: {
     node: CanvasNodeData;
@@ -2637,6 +2653,7 @@ function ImageContent({
     onDeleteBatchImage?: (imageId: string | string[]) => void;
     onViewBatchImage?: (imageId: string) => void;
     onCancelGeneration?: (nodeId: string) => void;
+    generationActive?: boolean;
     onRefetchVideoTask?: (node: CanvasNodeData) => void | Promise<void>;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -2661,7 +2678,8 @@ function ImageContent({
     // 不能算「生成中」，否则主图好好的老节点会一直显示「生成中 N 秒」（2026-11-19 二次反馈）。
     const nodeLoading = node.metadata?.status === "loading";
     const imagesGenerating = images.some((image) => image.status === "loading" && !image.mediaRestoring);
-    const isGenerating = nodeLoading || imagesGenerating;
+    // generationActive = 底部提示栏同一信号；metadata 偶发未及时标 loading 时画面上也不能丢读秒/取消。
+    const isGenerating = nodeLoading || imagesGenerating || Boolean(generationActive);
     // 刷新后「从本地库读字节」复用 loading 状态，但不是生成任务：不显示秒数、不给取消按钮。
     // 🔴 最后一道保险：**画面已经出来了就不再算恢复中**。状态机的收口在
     // `clearRestoringMedia / settleRestoringMedia`，但任何一个环节漏清（尤其是多版本视频节点），
@@ -2728,16 +2746,52 @@ function ImageContent({
                       ))
                 : null}
             <div className="relative h-full w-full overflow-hidden rounded-3xl">
-                {/* 读秒胶囊放在媒体容器内，避免落在 BatchFrame 外被裁切/挡视线。 */}
-                {/* 有无旧画面都要挂读秒胶囊：空节点以前只靠 ImageSlotStatus，容易被其它状态盖住。 */}
+                {/* 读秒 + 取消必须压在画面之上（与底部提示栏同步），z-[60] 盖过媒体层。 */}
                 {isGenerating || restoring ? (
                     <div
-                        className="pointer-events-none absolute left-1/2 top-2.5 z-40 max-w-[calc(100%-12px)] -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
+                        className="pointer-events-none absolute left-1/2 top-2.5 z-[60] max-w-[calc(100%-12px)] -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                         title={restoring ? t("canvas.mediaRecover.restoringHint") : `${queueLabel || t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
                     >
                         {restoring ? t("canvas.mediaRecover.restoring") : queueLabel || t("canvas.node.generating")}
                         {restoring ? null : <span className="ml-1.5 font-semibold opacity-90">{formatDuration(elapsed * 1000)}</span>}
+                    </div>
+                ) : null}
+                {canMountMedia && (canCancel || canRefetchVideo) ? (
+                    <div className="absolute bottom-2.5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2">
+                        {canRefetchVideo ? (
+                            <button
+                                type="button"
+                                className="pointer-events-auto flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    void onRefetchVideoTask?.(node);
+                                }}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onPointerDown={(event) => event.stopPropagation()}
+                                title={t("canvas.videoTaskRecover.actionHint")}
+                            >
+                                <Download className="size-3.5" />
+                                {t("canvas.videoTaskRecover.action")}
+                            </button>
+                        ) : null}
+                        {canCancel ? (
+                            <button
+                                type="button"
+                                className="pointer-events-auto flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    onCancelGeneration?.(node.id);
+                                }}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onPointerDown={(event) => event.stopPropagation()}
+                            >
+                                <Square className="size-3 fill-current" />
+                                {t("canvas.node.cancel")}
+                            </button>
+                        ) : null}
                     </div>
                 ) : null}
                 {canMountMedia ? (
@@ -2820,48 +2874,6 @@ function ImageContent({
                     />
                 )}
             </div>
-            {/*
-              底部浮层只服务「已有画面」的场景：取消 / 重新取回。
-              无画面时这两颗按钮已经在 `ImageSlotStatus` 里了，这里再画一遍就是叠三层。
-              「生成中 + 读秒」胶囊已挪进上方媒体容器内。
-            */}
-            {canMountMedia && (canCancel || canRefetchVideo) ? (
-                <div className="absolute bottom-2.5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2">
-                    {canRefetchVideo ? (
-                        <button
-                            type="button"
-                            className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
-                            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                            onClick={(event) => {
-                                event.stopPropagation();
-                                void onRefetchVideoTask?.(node);
-                            }}
-                            onMouseDown={(event) => event.stopPropagation()}
-                            onPointerDown={(event) => event.stopPropagation()}
-                            title={t("canvas.videoTaskRecover.actionHint")}
-                        >
-                            <Download className="size-3.5" />
-                            {t("canvas.videoTaskRecover.action")}
-                        </button>
-                    ) : null}
-                    {canCancel && canMountMedia ? (
-                        <button
-                            type="button"
-                            className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
-                            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                            onClick={(event) => {
-                                event.stopPropagation();
-                                onCancelGeneration?.(node.id);
-                            }}
-                            onMouseDown={(event) => event.stopPropagation()}
-                            onPointerDown={(event) => event.stopPropagation()}
-                        >
-                            <Square className="size-3 fill-current" />
-                            {t("canvas.node.cancel")}
-                        </button>
-                    ) : null}
-                </div>
-            ) : null}
             {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
             {displaySrc && primaryImage?.status !== "error" ? (
                 <button

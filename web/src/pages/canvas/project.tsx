@@ -6431,6 +6431,7 @@ function AtelierCanvasPage() {
             setSelectedConnectionId(null);
             setDialogNodeId(childId);
             const controller = startGenerationRequest(childId, node.id, childId);
+
             try {
                 const image = await requestEdit(generationConfig, prompt, [source], { id: `${node.id}-mask`, name: "mask.png", type: "image/png", dataUrl: payload.maskDataUrl }, { signal: controller.signal }).then((items) => items[0]);
                 const uploaded = await uploadGeneratedImage(image);
@@ -7002,6 +7003,16 @@ function AtelierCanvasPage() {
             // 公司h3 pod FIFO: do not abort an in-flight job when another submit is queued.
             const queuedVideoSerial = mode === "video" && isQueuedVideoConfig(generationConfig);
             const runController = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), queuedVideoSerial ? { replaceTarget: false } : undefined);
+            // 立刻标 loading（在 hydrate 之前）：提示栏已读秒时，节点画面同步挂读秒/取消。
+            if ((sourceNode?.type === CanvasNodeType.Image && mode === "image") || (sourceNode?.type === CanvasNodeType.Video && mode === "video")) {
+                setNodes((prev) =>
+                    prev.map((node) =>
+                        node.id === nodeId
+                            ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, mediaRestoring: undefined, errorDetails: undefined } }
+                            : node,
+                    ),
+                );
+            }
             const sourceTextContent = sourceNode?.type === CanvasNodeType.Text ? sourceNode.metadata?.content?.trim() || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
             const generationContext = await hydrateNodeGenerationContext(
@@ -16770,6 +16781,7 @@ function AtelierCanvasPage() {
                             onRefetchVideoTask={handleRefetchVideoTask}
                             onTranscodeVideoNode={handleTranscodeVideoNode}
                             onCancelGeneration={stopGenerationForNode}
+                            generationActive={isNodeGenerating(node.id)}
                             onGenerateImage={generateImageFromTextNode}
                             onCreateChat={createChatFromTextNode}
                             onNovelToScript={convertNovelToScriptFromTextNode}
