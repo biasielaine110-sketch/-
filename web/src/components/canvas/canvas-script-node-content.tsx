@@ -915,50 +915,85 @@ export function CanvasScriptNodeContent({
                 .join("|"),
         [extraColumns, presetId, rows],
     );
-    const alignSignature = useMemo(
+    /**
+     * 🔴 图片对齐 / 音色对齐必须分签名、分忙碌锁。
+     * 以前共用一个 `alignBusyRef`：图先对上 → 写入成功就锁死整段签名 → 同一次里音色没挂上，
+     * 之后对白明明是「红月：…」、音频标题也是「红月」，也永远不会再跑音色对齐。
+     */
+    const assetAlignSignature = useMemo(
+        () =>
+            activeReferences
+                .filter((reference) => reference.kind === "image")
+                .map((reference) => `${reference.nodeId}:${reference.title}`)
+                .join("|"),
+        [activeReferences],
+    );
+    const voiceAlignSignature = useMemo(
         () => {
             const refs = activeReferences
-                // 音频也进签名：用户把音频改名成「张曼」、或新连一段配音，都要重新算一遍台词对齐。
-                .filter((reference) => reference.kind === "image" || reference.kind === "audio")
-                .map((reference) => `${reference.nodeId}:${reference.kind}:${reference.title}`)
+                .filter((reference) => reference.kind === "audio")
+                .map((reference) => `${reference.nodeId}:${reference.title}`)
                 .join("|");
             return `${refs}::${dialogueVoiceFingerprint}`;
         },
         [activeReferences, dialogueVoiceFingerprint],
     );
-    const alignBusyRef = useRef("");
+    const assetAlignBusyRef = useRef("");
+    const voiceAlignBusyRef = useRef("");
     useEffect(() => {
         if (!onAlignAssets || !rows.length || isRunning) return;
-        if (!alignSignature || alignBusyRef.current === alignSignature) return;
-        const candidates: ScriptAssetAlignCandidate[] = activeReferences
-            .filter((reference) => reference.kind === "image")
-            .map((reference) => ({ nodeId: reference.nodeId, title: reference.title }));
-        // `scriptAssetAlignSkip` = 用户亲手解绑过的图片 / 音频标题：不加这份名单，用户点完 ×
-        // 下次签名一变（改名 / 新连一张）就被锁回来，表现就是「解绑不掉、保有历史状态」。
-        const plan = planScriptAssetAlignment({ scriptNode: node, candidates, rows, preset: presetId, extras: extraColumns, skipNames: node.metadata?.scriptAssetAlignSkip });
-        /**
-         * **音色**（用户 2026-11-15 / 2026-12-08）：连进来、标题改成「角色A」/「角色A的音色」的音频，
-         * 按这一镜对白里有没有这个人说话挂进「声音」列；一镜两人说话且两人都给了音频 → 挂两段。
-         * 与图片共用同一个 effect、同一份解绑名单，但落到另一个字段（逐镜 `scriptRowAudios`）。
-         */
-        const voiceCandidates = activeReferences
-            .filter((reference) => reference.kind === "audio")
-            .map((reference) => ({ nodeId: reference.nodeId, title: reference.title }));
-        const voicePlan = planScriptVoiceAlignment({ scriptNode: node, candidates: voiceCandidates, rows, skipNames: node.metadata?.scriptAssetAlignSkip, preset: presetId, extras: extraColumns });
-        const patch = {
-            ...(shouldApplyScriptAssetAlignment(plan) ? plan.metadata : {}),
-            ...(shouldApplyScriptVoiceAlignment(voicePlan) ? voicePlan.metadata : {}),
-        };
+        const patch: Partial<CanvasNodeMetadata> = {};
+        let voicePlanApplied: ReturnType<typeof planScriptVoiceAlignment> | null = null;
+
+        if (assetAlignSignature && assetAlignBusyRef.current !== assetAlignSignature) {
+            const candidates: ScriptAssetAlignCandidate[] = activeReferences
+                .filter((reference) => reference.kind === "image")
+                .map((reference) => ({ nodeId: reference.nodeId, title: reference.title }));
+            // `scriptAssetAlignSkip` = 用户亲手解绑过的图片 / 音频标题。
+            const plan = planScriptAssetAlignment({
+                scriptNode: node,
+                candidates,
+                rows,
+                preset: presetId,
+                extras: extraColumns,
+                skipNames: node.metadata?.scriptAssetAlignSkip,
+            });
+            assetAlignBusyRef.current = assetAlignSignature;
+            if (shouldApplyScriptAssetAlignment(plan)) Object.assign(patch, plan.metadata);
+        }
+
+        if (voiceAlignSignature && voiceAlignBusyRef.current !== voiceAlignSignature) {
+            /**
+             * **音色**：连进来、标题是「红月」/「红月的音色」的音频，
+             * 对白写着 `红月：“…”` 的那一镜 → 挂进「声音」列。
+             */
+            const voiceCandidates = activeReferences
+                .filter((reference) => reference.kind === "audio")
+                .map((reference) => ({ nodeId: reference.nodeId, title: reference.title }));
+            const voicePlan = planScriptVoiceAlignment({
+                scriptNode: node,
+                candidates: voiceCandidates,
+                rows,
+                skipNames: node.metadata?.scriptAssetAlignSkip,
+                preset: presetId,
+                extras: extraColumns,
+            });
+            voiceAlignBusyRef.current = voiceAlignSignature;
+            if (shouldApplyScriptVoiceAlignment(voicePlan)) {
+                Object.assign(patch, voicePlan.metadata);
+                voicePlanApplied = voicePlan;
+            }
+        }
+
         if (!Object.keys(patch).length) return;
-        alignBusyRef.current = alignSignature;
         onAlignAssets(node.id, patch);
-        if (shouldApplyScriptVoiceAlignment(voicePlan)) {
-            const names = Array.from(new Set(voicePlan.matches.map((item) => item.title).filter(Boolean)));
+        if (voicePlanApplied) {
+            const names = Array.from(new Set(voicePlanApplied.matches.map((item) => item.title).filter(Boolean)));
             if (names.length) message.success(t("canvas.scriptNode.alignVoiceMounted", { count: names.length, names: names.join("、") }));
-            const unmatched = voicePlan.unmatched.map((item) => item.title).filter(Boolean);
+            const unmatched = voicePlanApplied.unmatched.map((item) => item.title).filter(Boolean);
             if (unmatched.length) message.info(t("canvas.scriptNode.alignVoiceUnmatched", { names: unmatched.join("、") }));
         }
-    }, [activeReferences, alignSignature, extraColumns, isRunning, message, node, onAlignAssets, presetId, rows, t]);
+    }, [activeReferences, assetAlignSignature, extraColumns, isRunning, message, node, onAlignAssets, presetId, rows, t, voiceAlignSignature]);
     /**
      * 「一键直接生图」要生的那几条（只算按钮显不显示 / 提示里的数字）。
      *
