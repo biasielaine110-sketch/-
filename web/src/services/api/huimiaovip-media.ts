@@ -152,24 +152,24 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxPromptChars: 20000,
     },
     /**
-     * `hm-video-vidu-q4-mm`（2026-12-08 用户报「修复适配」）。
+     * `hm-video-vidu-q4-mm`（2026-12-08 用户报「修复适配」，当日二次修正规格）。
      *
      * 🔴 灰苗文档是 SPA、`/v1/models` 匿名 401，公开面（`/api/pricing*`、`/api/models*`、
      *    `/openapi.json`）实测全 404 / 只回 731 B 的 SPA 壳 —— 静态表拿不到权威条目。
-     *    这里按**同 `-mm` 后缀的已上架型号**（`hm-video-wan3.0-deal-mm`）同口径兜底：
-     *    720p / 4–20s 逐秒 / 10 图 5 音 5 视 / 提示词 20000 字。
+     *    2026-12-08 用户给出实测口径：**2–16 秒 / 720p + 1080p**（此前按 `-mm` 同族兜底的
+     *    「720p / 4–20s」是错的，用户报过「时长和分辨率都不对」）。
+     *    参考上限沿用同族（10 图 / 5 音 / 5 视）—— 目录拿不到时宁可给宽，提交时上游会明确报错。
      * 🔴 提交前 `fetchHuimiaoLiveModel()` 会用用户 Key 的实时目录覆盖（`applyHuimiaoLiveModel`），
-     *    面板打开时也会预取回填缓存 —— 真实档位不会被这张表写死。
-     *    参考上限**宁可给宽不给窄**：给宽了提交时上游会明确报错，给窄了会静默丢掉用户锁的素材。
+     *    面板打开时也会预取回填缓存 —— 日后上游改档位仍以实时目录为准。
      */
     "hm-video-vidu-q4-mm": {
         submitModel: "hm-video-vidu-q4-mm",
         resolution: "720p",
-        resolutions: ["720p"],
-        durationMin: 4,
-        durationMax: 20,
-        durations: durationRange(4, 20),
-        durationPills: [5, 6, 8, 10, 12, 15, 20],
+        resolutions: ["720p", "1080p"],
+        durationMin: 2,
+        durationMax: 16,
+        durations: durationRange(2, 16),
+        durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 16],
         durationFallback: 5,
         ratios: HUIMIAO_RATIOS,
         maxImages: 10,
@@ -178,21 +178,20 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxPromptChars: 20000,
     },
     /**
-     * `hm-video-happywan-prime-deal-d`（2026-12-08 用户报「修复适配」）。
+     * `hm-video-happywan-prime-deal-d`（2026-12-08 用户报「修复适配」，当日二次修正规格）。
      *
-     * 同上：静态兜底取 **`-deal-d` 族**的已实测口径（`hm-video-wan3-pro-deal-d`）——
-     * 「特价D = 720p / 2–30s 逐秒 / 10 图 5 音 5 视 / 全参 / 提示词 20000 字」。
-     * 名字里的 `prime` 也印证它是全参档（老推导逻辑只管 `maxVideos=5`，其余字段仍是模糊值）。
+     * 同上：静态兜底原取 `-deal-d` 族口径（2–30s / 720p）。2026-12-08 用户给出实测口径：
+     * **2–45 秒 / 480p + 720p + 1080p**（`prime` = 全参档，吃参考视频）。
      * 真档位同样由实时目录覆盖。
      */
     "hm-video-happywan-prime-deal-d": {
         submitModel: "hm-video-happywan-prime-deal-d",
         resolution: "720p",
-        resolutions: ["720p"],
+        resolutions: ["480p", "720p", "1080p"],
         durationMin: 2,
-        durationMax: 30,
-        durations: durationRange(2, 30),
-        durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationMax: 45,
+        durations: durationRange(2, 45),
+        durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
         durationFallback: 5,
         ratios: HUIMIAO_RATIOS,
         maxImages: 10,
