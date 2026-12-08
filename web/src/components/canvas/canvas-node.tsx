@@ -22,6 +22,7 @@ import { isLocalNetworkUrl } from "@/lib/api-proxy";
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { awaitLoopbackReachability, canUseLocalNetworkDirectly, localNetworkIsRelayed, subscribeLoopbackReachability } from "@/lib/local-network-access";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
+import { isDeadBlobUrl } from "@/lib/object-url";
 import { needsMediaRecovery } from "@/lib/canvas/media-recovery";
 import { resolveBlobSource, saveBlobAs, triggerRemoteUrlDownload } from "@/lib/fs/save-blob";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -1711,6 +1712,22 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                 if (cancelled || localBlobKeyRef.current !== key) return;
                 if (!url || !url.startsWith("blob:")) return;
                 setPlayableSrc((prev) => (prev === url ? prev : url));
+                // 打开草稿后 content 常被 scrub 成空，播放器已靠 storageKey 读出 blob。
+                // 把活地址写回节点并撤掉 mediaRestoring，否则顶上「正在读取本地文件」永不消失。
+                const incoming = String(src || "").trim();
+                if (!incoming || isDeadBlobUrl(incoming) || incoming !== url) {
+                    window.dispatchEvent(
+                        new CustomEvent<CanvasVideoStorageHealedDetail>(CANVAS_VIDEO_STORAGE_HEALED_EVENT, {
+                            detail: {
+                                memoryKey,
+                                storageKey: key,
+                                content: url,
+                                bytes: 0,
+                                mimeType: mimeType || "video/mp4",
+                            },
+                        }),
+                    );
+                }
             })
             .catch(() => {
                 // 读不到本地库不影响预览：继续用原来的网址。
@@ -1718,7 +1735,7 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
         return () => {
             cancelled = true;
         };
-    }, [healedStorageKey, storageKey]);
+    }, [healedStorageKey, memoryKey, mimeType, src, storageKey]);
 
     /** 无 storageKey 的远程成片：后台再试一次入库，修好本会话下载，并通知画布写回。 */
     useEffect(() => {
@@ -2648,13 +2665,17 @@ function ImageContent({
     // 刷新后「从本地库读字节」复用 loading 状态，但不是生成任务：不显示秒数、不给取消按钮。
     // 🔴 最后一道保险：**画面已经出来了就不再算恢复中**。状态机的收口在
     // `clearRestoringMedia / settleRestoringMedia`，但任何一个环节漏清（尤其是多版本视频节点），
-    // 用户看到的就是「视频都能放了，顶上还一直写着正在读取本地文件」（2026-11-20 反馈）。
+    // 用户看到的就是「视频都能放了，顶上还一直写着正在读取本地文件」（2026-11-20 / 2026-12-08 反馈）。
+    //
+    // 🔴 绝不能把「有 storageKey、content 还空」单独当成恢复中：打开草稿时 content 常被 scrub，
+    // 播放器已经靠 storageKey 自愈播起来了，但 metadata.content 还没写回 —— 旧逻辑会永久挂
+    // 「正在读取本地文件」。只认显式的 `mediaRestoring`（以及带该标记的历史版本槽）。
     const hasVisibleMedia = Boolean(displaySrc);
     const restoring =
         !hasVisibleMedia &&
         (Boolean(node.metadata?.mediaRestoring) ||
-            Boolean(primaryStorageKey || primaryThumbKey) ||
-            (!nodeLoading && !imagesGenerating && images.some((image) => image.status === "loading" && !image.content && !image.thumbnailContent)));
+            Boolean(primaryImage?.mediaRestoring) ||
+            images.some((image) => Boolean(image.mediaRestoring) && image.status === "loading" && !image.content && !image.thumbnailContent));
     const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
     const queueLabel = useNativeVideoQueueLabel(node.id, node.metadata);
     const elapsed = useElapsedSeconds(isGenerating && !restoring, node.id);

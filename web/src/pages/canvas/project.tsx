@@ -1390,28 +1390,60 @@ function AtelierCanvasPage() {
                     if (node.id !== nodeId) return node;
                     if (imageId && imageId !== "primary") {
                         const images = (node.metadata?.images || []).map((image) => {
-                            if (image.id !== imageId || image.storageKey === detail.storageKey) return image;
+                            if (image.id !== imageId) return image;
+                            const sameKey = image.storageKey === detail.storageKey;
+                            const nextContent = detail.content || image.content;
+                            const contentChanged = Boolean(detail.content) && detail.content !== image.content;
+                            const clearingRestore = Boolean(image.mediaRestoring || image.status === "loading" || image.status === "error");
+                            if (sameKey && !contentChanged && !clearingRestore) return image;
                             changed = true;
                             return {
                                 ...image,
                                 storageKey: detail.storageKey,
-                                content: detail.content || image.content,
+                                content: nextContent,
                                 bytes: detail.bytes || image.bytes,
                                 mimeType: detail.mimeType || image.mimeType,
+                                status: "success" as const,
+                                mediaRestoring: undefined,
+                                errorDetails: undefined,
                             };
                         });
-                        return changed ? { ...node, metadata: { ...node.metadata, images } } : node;
+                        const nodeClearing = Boolean(node.metadata?.mediaRestoring || node.metadata?.status === "loading");
+                        if (!changed && !nodeClearing) return node;
+                        changed = true;
+                        return {
+                            ...node,
+                            metadata: {
+                                ...node.metadata,
+                                images,
+                                ...(nodeClearing || detail.content
+                                    ? {
+                                          content: detail.content || node.metadata?.content,
+                                          status: "success" as const,
+                                          mediaRestoring: undefined,
+                                          errorDetails: undefined,
+                                      }
+                                    : {}),
+                            },
+                        };
                     }
-                    if (node.metadata?.storageKey === detail.storageKey) return node;
+                    const sameKey = node.metadata?.storageKey === detail.storageKey;
+                    const nextContent = detail.content || node.metadata?.content;
+                    const contentChanged = Boolean(detail.content) && detail.content !== node.metadata?.content;
+                    const clearingRestore = Boolean(node.metadata?.mediaRestoring || node.metadata?.status === "loading" || node.metadata?.status === "error");
+                    if (sameKey && !contentChanged && !clearingRestore) return node;
                     changed = true;
                     return {
                         ...node,
                         metadata: {
                             ...node.metadata,
                             storageKey: detail.storageKey,
-                            content: detail.content || node.metadata?.content,
+                            content: nextContent,
                             bytes: detail.bytes || node.metadata?.bytes,
                             mimeType: detail.mimeType || node.metadata?.mimeType,
+                            status: "success" as const,
+                            mediaRestoring: undefined,
+                            errorDetails: undefined,
                         },
                     };
                 });
