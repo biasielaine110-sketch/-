@@ -6268,8 +6268,8 @@ function AtelierCanvasPage() {
             //    源片统一交给 requestVideoUpscale 内部挂本站 /api/temp-media，这里别先去 provider 白撞。
             const sourceUrl = source.metadata.content || "";
             const publicUrl = isJusuanhubUpscaleTarget(upscaleConfig, result.model)
-                ? sourceUrl
-                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl, { signal, blob });
+                ? sourceUrl || "source.mp4"
+                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl || "source.mp4", { signal, blob });
             const generated = await requestVideoUpscale(upscaleConfig, { videoUrl: publicUrl, resolution: result.resolution, signal, blob });
             const stored = await storeGeneratedVideo(generated);
             await createAdjacentVideoNode(source, stored, t("canvas.videoTools.upscaleSuccess"));
@@ -7684,8 +7684,8 @@ function AtelierCanvasPage() {
                             const resolution = resolveUpscaleResolutionForRequest(generationConfig.model || "", generationConfig.vquality);
                             const upscaleConfig = { ...generationConfig, model: generationConfig.model, videoModel: generationConfig.model };
                             const publicUrl = isJusuanhubUpscaleTarget(upscaleConfig, generationConfig.model || "")
-                                ? sourceUrl
-                                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl, { signal: controller.signal, blob });
+                                ? sourceUrl || "source.mp4"
+                                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl || "source.mp4", { signal: controller.signal, blob });
                             videoResult = await requestVideoUpscale(upscaleConfig, { videoUrl: publicUrl, resolution, signal: controller.signal, blob });
                         } else {
                             videoResult = await requestVideoGeneration(generationConfig, modelPrompt, referenceImages, {
