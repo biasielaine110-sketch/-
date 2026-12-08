@@ -12431,6 +12431,9 @@ function AtelierCanvasPage() {
                 rows,
                 // 与图片共用一份解绑名单（按标题记）：用户在声音格点过 × 的音频不许被挂回来。
                 skipNames: source.metadata?.scriptAssetAlignSkip,
+                // 有对白没标说话人时，要靠本镜角色列兜底；自建角色列必须带上 preset / extras。
+                preset: resolveStoryScriptPresetId(source.metadata?.scriptPreset),
+                extras: normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns),
             });
             const titles = Array.from(new Set(plan.matches.map((match) => match.title)));
             if (!shouldApplyScriptVoiceAlignment(plan)) return titles;
@@ -13607,7 +13610,15 @@ function AtelierCanvasPage() {
             const upstreamAssets = upstreamNodes.filter((node) => node.type === CanvasNodeType.Image && Boolean(node.metadata?.content)).map((node) => ({ id: node.id, title: node.title, role: assetRoleOf(node.id) }));
             // ⚠️ 这里**不再**分「角色 / 全局」两拨：所有素材都交给 `matchScriptRowAssetsByRole` 按分类逐镜匹配。
             // 老实现把场景 / 道具 / 站位无条件连到每一镜，一张表十几个资产 → 每个视频节点挂十几张图（用户报障）。
-            const upstreamAudioRefs = upstreamNodes.filter((node) => node.type === CanvasNodeType.Audio && Boolean(node.metadata?.content || node.metadata?.storageKey)).map((node) => ({ id: node.id, title: node.title }));
+            // 音频候选与「音色对齐」同口径：直连 + 经 Config 枢纽（只认直连会漏掉枢纽上的音色）。
+            const upstreamAudioRefs = buildNodeMentionReferences(source, nodesRef.current, connectionsRef.current)
+                .filter((reference) => reference.kind === "audio")
+                .map((reference) => {
+                    const audioNode = nodesRef.current.find((node) => node.id === reference.nodeId);
+                    if (!audioNode || !Boolean(audioNode.metadata?.content || audioNode.metadata?.storageKey)) return null;
+                    return { id: reference.nodeId, title: reference.title || audioNode.title || "" };
+                })
+                .filter((item): item is { id: string; title: string } => Boolean(item?.id));
             /**
              * 音频分两拨（用户 2026-11-15 / 2026-12-08）：
              *  - **音色参考**：按对白说话人挂到对应镜（声音列 + 铺链时实时匹配），绝不全镜糊上；
@@ -13916,13 +13927,15 @@ function AtelierCanvasPage() {
                         imageNode.metadata = { ...imageNode.metadata, prompt: withScriptAssetBinding(imageNode.metadata?.prompt, imageBinding) };
                     }
                 }
-                // 本段音色：声音列已挂的 + 上游音频标题对得上本段对白说话人的（实时匹配，不依赖对齐是否已写 metadata）。
+                // 本段音色：声音列已挂的 + 上游音频标题对得上本段说话人的（对白 / 音色列 / 角色列兜底）。
                 for (const audioId of resolveScriptGroupVoiceAudioIds({
                     members,
                     upstreamAudios: upstreamAudioRefs,
                     scriptRowAudios: source.metadata?.scriptRowAudios,
                     skipNames: source.metadata?.scriptAssetAlignSkip,
                     existingNodeIds,
+                    preset: presetId,
+                    extras: scriptExtras,
                 })) {
                     groupAudioIds.add(audioId);
                 }
@@ -16136,10 +16149,15 @@ function AtelierCanvasPage() {
                 strict: resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict",
             });
             // 音频素材只连视频节点（不参与生图），与整条铺链路一致：
-            // 角色音色按本镜对白说话人挂；只有 BGM 类标题才当整表音频。
-            const upstreamAudioRefs = upstreamNodes
-                .filter((node) => node.type === CanvasNodeType.Audio && Boolean(node.metadata?.content || node.metadata?.storageKey))
-                .map((node) => ({ id: node.id, title: node.title }));
+            // 角色音色按本镜说话人挂；只有 BGM 类标题才当整表音频。候选含 Config 枢纽。
+            const upstreamAudioRefs = buildNodeMentionReferences(source, nodesRef.current, connectionsRef.current)
+                .filter((reference) => reference.kind === "audio")
+                .map((reference) => {
+                    const audioNode = nodesRef.current.find((node) => node.id === reference.nodeId);
+                    if (!audioNode || !Boolean(audioNode.metadata?.content || audioNode.metadata?.storageKey)) return null;
+                    return { id: reference.nodeId, title: reference.title || audioNode.title || "" };
+                })
+                .filter((item): item is { id: string; title: string } => Boolean(item?.id));
             const audioRefs = upstreamAudioRefs.filter(
                 (asset) => !isRowMountedAudio(source.metadata, asset.id) && isScriptGlobalAudioTitle(asset.title),
             );
@@ -16152,6 +16170,8 @@ function AtelierCanvasPage() {
                 scriptRowAudios: source.metadata?.scriptRowAudios,
                 skipNames: source.metadata?.scriptAssetAlignSkip,
                 existingNodeIds: existingShotNodeIds,
+                preset: presetId,
+                extras: shotExtras,
             });
             // 去重：同一张图可能同时是「图位 / 锁的图」和「镜头图」，别连出两条并行线。
             const linkIds = Array.from(new Set([...assets.map((asset) => asset.id), ...audioRefs.map((asset) => asset.id), ...rowAudioRefs, ...rowAssetRefs, ...cellAssetRefs]));

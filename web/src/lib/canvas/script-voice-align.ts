@@ -1,11 +1,14 @@
 import {
     scriptNameLockName,
     scriptRowAudioIds,
+    scriptRowCharacterNames,
     setStoryScriptRowAudioIds,
     splitScriptAssetVariant,
     storyScriptAssetNameSimilarity,
     storyScriptCellText,
     STORY_SCRIPT_ASSET_MATCH_THRESHOLD,
+    STORY_SCRIPT_VOICE_COLUMN_KEY,
+    type StoryScriptExtraColumn,
     type StoryScriptRow,
     type StoryScriptRowAudioMap,
 } from "@/constant/story-script";
@@ -129,6 +132,70 @@ export function parseScriptDialogueSpeakers(text: unknown): string[] {
     return out;
 }
 
+/**
+ * 从「角色音色描述」列抽出角色名。
+ *
+ * 表约定是 `角色名：音色五要素｜角色名：…`；不能复用对白解析——描述里常有 `语调：偏柔`
+ * 这种冒号，会把「语调」误当成说话人。这里只取**每一段第一个冒号前**的名字。
+ */
+export function parseScriptVoiceColumnSpeakers(text: unknown): string[] {
+    const raw = storyScriptCellText(text);
+    if (!raw) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const segment of raw.split(/[｜|]/)) {
+        const match = String(segment || "").match(/^\s*([^\s：:，,。；;、｜|]{1,24})\s*[：:]/);
+        if (!match) continue;
+        const speaker = scriptNameLockName(match[1]);
+        if (!speaker) continue;
+        if (VOICE_SPEAKER_STOPWORDS.has(speaker.toLowerCase())) continue;
+        const key = speaker.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(speaker);
+    }
+    return out;
+}
+
+/**
+ * 这一镜该认谁是「说话人」，用来挂角色音色。
+ *
+ * 顺序（宁可挂不上，也不全镜糊）：
+ *  ① 对白里标了说话人（`张曼：“…”`）；
+ *  ② 角色音色列里的角色名（这一镜有人说话才会写，没人说话是 `无`）；
+ *  ③ 对白有正文但没标说话人 → 退回本镜角色列（`character_1` / `character_2`…）。
+ *
+ * 纯对白为空 / `无` 时不走 ③，避免静音镜被角色列拖上音色。
+ */
+export function collectScriptShotVoiceSpeakers(
+    row: StoryScriptRow | null | undefined,
+    options?: {
+        preset?: string | null;
+        extras?: readonly StoryScriptExtraColumn[] | null;
+    },
+): string[] {
+    if (!row) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const pushAll = (names: readonly string[]) => {
+        for (const name of names) {
+            const speaker = scriptNameLockName(name);
+            if (!speaker) continue;
+            if (VOICE_SPEAKER_STOPWORDS.has(speaker.toLowerCase())) continue;
+            const key = speaker.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(speaker);
+        }
+    };
+    pushAll(parseScriptDialogueSpeakers(row.dialogue));
+    pushAll(parseScriptVoiceColumnSpeakers(row[STORY_SCRIPT_VOICE_COLUMN_KEY] ?? row.character_voice));
+    if (!out.length && storyScriptCellText(row.dialogue)) {
+        pushAll(scriptRowCharacterNames(row, options?.preset, options?.extras));
+    }
+    return out;
+}
+
 /** 音色标题归一：先剥文件名后缀（`.mp3`），再去掉「的音色 / 的配音 / 声音…」后缀，剩下的就是角色名。 */
 export function scriptVoiceBaseName(value: unknown): string {
     const name = scriptNameLockName(stripScriptVoiceFileExtension(value));
@@ -174,8 +241,11 @@ export function planScriptVoiceAlignment(params: {
     candidates: readonly ScriptVoiceCandidate[];
     rows: readonly StoryScriptRow[] | null | undefined;
     skipNames?: readonly string[] | null;
+    /** 角色列口径（自建角色列要靠 preset / extras 才能扫到）。 */
+    preset?: string | null;
+    extras?: readonly StoryScriptExtraColumn[] | null;
 }): ScriptVoiceAlignPlan {
-    const { scriptNode, candidates, rows, skipNames } = params;
+    const { scriptNode, candidates, rows, skipNames, preset, extras } = params;
     const empty: ScriptVoiceAlignPlan = { matches: [], unmatched: [], metadata: {}, newMountCount: 0 };
     const alive = (candidates || []).filter((item) => item?.nodeId && scriptNameLockName(item.title));
     if (!alive.length || !rows?.length) return empty;
@@ -187,7 +257,8 @@ export function planScriptVoiceAlignment(params: {
 
     rows.forEach((row, index) => {
         const shotNo = Number(row?.shot_no) || index + 1;
-        const speakers = parseScriptDialogueSpeakers(row?.dialogue);
+        // 对白说话人 + 音色列 +（有对白没标人时）本镜角色列；见 collectScriptShotVoiceSpeakers。
+        const speakers = collectScriptShotVoiceSpeakers(row, { preset, extras });
         if (!speakers.length) return;
         const current = scriptRowAudioIds(nextAudios, shotNo);
         const additions: string[] = [];
@@ -257,8 +328,10 @@ export function resolveScriptGroupVoiceAudioIds(params: {
     scriptRowAudios?: StoryScriptRowAudioMap | null;
     skipNames?: readonly string[] | null;
     existingNodeIds?: ReadonlySet<string> | null;
+    preset?: string | null;
+    extras?: readonly StoryScriptExtraColumn[] | null;
 }): string[] {
-    const { members, upstreamAudios, scriptRowAudios, skipNames, existingNodeIds } = params;
+    const { members, upstreamAudios, scriptRowAudios, skipNames, existingNodeIds, preset, extras } = params;
     const out: string[] = [];
     const seen = new Set<string>();
     const push = (id: string) => {
@@ -270,7 +343,7 @@ export function resolveScriptGroupVoiceAudioIds(params: {
     for (const member of members || []) {
         const shotNo = Number(member.row?.shot_no) || member.index + 1;
         for (const audioId of scriptRowAudioIds(scriptRowAudios, shotNo)) push(audioId);
-        const speakers = parseScriptDialogueSpeakers(member.row?.dialogue);
+        const speakers = collectScriptShotVoiceSpeakers(member.row, { preset, extras });
         if (!speakers.length) continue;
         for (const audio of upstreamAudios || []) {
             if (!audio?.id) continue;
