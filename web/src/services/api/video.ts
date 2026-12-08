@@ -68,6 +68,30 @@ import {
     type HuimiaoLiveModel,
 } from "./huimiaovip-media";
 import {
+    aimaskerAssetCategory,
+    aimaskerVideoSpec,
+    applyAimaskerLiveModel,
+    buildAimaskerVideoRequestBody,
+    explainAimaskerFailure,
+    isAimaskerVideoHost,
+    matchAimaskerLiveModel,
+    normalizeAimaskerIdempotencyKey,
+    normalizeAimaskerQuality,
+    parseAimaskerModelCatalog,
+    readAimaskerAssetImportRef,
+    readAimaskerAssetImportState,
+    readAimaskerErrorCode,
+    readAimaskerTaskError,
+    readAimaskerTaskId,
+    readAimaskerTaskState,
+    rememberAimaskerLiveModels,
+    snapAimaskerDuration,
+    snapAimaskerRatio,
+    type AimaskerLiveModel,
+    type AimaskerReferenceInput,
+    type AimaskerReferenceType,
+} from "./aimasker-media";
+import {
     buildHfsyUpscaleBody,
     buildHfsyVideoCreateBody,
     explainHfsyError,
@@ -113,7 +137,7 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoGenerationTask = {
     id: string;
-    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao" | "hfsy";
+    provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao" | "hfsy" | "aimasker";
     model: string;
     /**
      * 聚算 Hub 专用：本次任务随机选中的 Key。
@@ -770,6 +794,18 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createHuimiaovipVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
+    // AI Masker（`vip.aimasker.com`）：目录 `GET /v1/models?intake=open` → 素材导入
+    // `/api/v1/assets` → `POST /v1/videos`（`metadata.references` 里必须是本站 **assetId**）。
+    // 站上只有视频模型，按 **host 全量分流**；模型级脚本仍让位给脚本。
+    // 🔴 两个必须记住的点：
+    //   1. CORS 实测：`OPTIONS /v1/videos` 直接回 **401 且没有任何 `Access-Control-*`** ——
+    //      浏览器直连连预检都过不去，提交 / 轮询 / 素材一律 `forceProxyApiUrl`。
+    //   2. 素材路径是 `/api/v1/assets`（带 `/api` 前缀），**不能**用 `buildApiUrl`（它会补 `/v1`，
+    //      拼出来是 `/v1/api/v1/assets` 直接 404），见 `aimaskerSiteUrl()`。
+    if (isAimaskerVideoHost(requestConfig.baseUrl || "") && !script) {
+        assertVideoConfig(requestConfig, requestConfig.model);
+        return createAimaskerVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     // hfsyapi（`www.hfsyapi.cn`）：自建 `/v1/video/create` + `/v1/video/query/{id}`。
     // 🔴 2026-12-07 实测：`POST /v1/videos` 对 `sd-*` 一律 **501 API not implemented**
     // （老代码就是死在这里），只有 `/v1/video/create` 认。`video-upscale` 也走同一端点，
@@ -913,6 +949,9 @@ async function pollVideoGenerationTaskInner(config: AiConfig, task: VideoGenerat
     if (task.provider === "scenora") return pollScenoraVideoTask(requestConfig, task, options);
     // 灰苗 huimiao：查 `/videos/generations/{id}`，完成态读 `download_url`，取片同样要 Bearer。
     if (task.provider === "huimiao") return pollHuimiaovipVideoTask(requestConfig, task, options);
+    // AiMasker：查 `/videos/{id}`（queued / in_progress / completed / failed），
+    // 完成态读 `video_url`（第三方直链，**不能带本站 Authorization**）。
+    if (task.provider === "aimasker") return pollAimaskerVideoTask(requestConfig, task, options);
     // hfsy：查 `/video/query/{id}`（`fail_reason` 在 data 同级），完成态读 `data.video_url`
     // （`data.detail.url` 是同一份副本，**没有 `result_url`** —— 2026-12-07 实测）。
     if (task.provider === "hfsy") return pollHfsyVideoTask(requestConfig, task, options);
@@ -5034,6 +5073,308 @@ async function pollHuimiaovipVideoTask(config: AiConfig, task: VideoGenerationTa
     }
     const detail = describeVideoPayload(rawResponse);
     console.warn("[huimiao] 任务已完成但成片下载失败", lastError, rawResponse);
+    throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
+}
+
+// ── AiMasker（vip.aimasker.com）：/v1/models?intake=open + /api/v1/assets + POST /v1/videos ──
+//
+// 契约见 `aimasker-media.ts` 顶部。这里只放收发。四条必须记住的：
+//   1. **没有 CORS 头**（`OPTIONS /v1/videos` 回 401 且无 `Access-Control-*`），提交 / 轮询 / 素材
+//      全部 `forceProxyApiUrl`，不看用户的传输设置 —— 直连就是零字节。
+//   2. 素材路径带 `/api` 前缀（`/api/v1/assets`），`buildApiUrl` 会给 base 补 `/v1`，拼出来是
+//      `/v1/api/v1/assets` 直接 404 → 用 `aimaskerSiteUrl()` 只取 origin。
+//   3. `metadata.references` 里必须是**本站 assetId**（站内文档：新模型不收第三方 URL）。
+//      所以本地/公网参考图都要先落本站 `/api/temp-media`，再 `POST /api/v1/assets` URL 导入，
+//      轮询到 `ready` 拿到素材 UUID 才引用。
+//   4. `video_url` 是第三方 CDN 直链，🔴 **不能带本站 Authorization**（带过去就是 403/401）。
+
+/** `/api/v1/...` 这类路径不能走 `buildApiUrl`（它会补 `/v1`），这里只取 origin 再拼。 */
+function aimaskerSiteUrl(config: AiConfig, path: string): string {
+    const raw = String(config.baseUrl || "").trim();
+    let origin = raw.replace(/\/+$/, "");
+    try {
+        const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+        origin = `${url.protocol}//${url.host}`;
+    } catch {
+        origin = origin.replace(/\/api\/v\d+[a-z0-9._-]*$/i, "").replace(/\/v\d+[a-z0-9._-]*$/i, "");
+    }
+    return forceProxyApiUrl(`${origin}${path.startsWith("/") ? path : `/${path}`}`);
+}
+
+/** 素材导入的状态地址：首导回的是相对 `status_url`，也可能是绝对地址。 */
+function aimaskerImportStatusUrl(config: AiConfig, ref: { importId: string; statusUrl: string }): string {
+    const raw = String(ref.statusUrl || "").trim();
+    if (/^https?:\/\//i.test(raw)) return forceProxyApiUrl(raw);
+    if (raw) return aimaskerSiteUrl(config, raw.startsWith("/") ? raw : `/${raw}`);
+    return aimaskerSiteUrl(config, `/api/v1/asset-imports/${encodeURIComponent(ref.importId)}`);
+}
+
+/** AiMasker 取实时规格：`GET /v1/models?intake=open`（要用户 Key，不消耗额度）。取不到回退静态表。 */
+async function fetchAimaskerLiveModel(config: AiConfig, model: string, options?: RequestOptions): Promise<AimaskerLiveModel | null> {
+    const url = forceProxyApiUrl(buildApiUrl(config.baseUrl, "/models?intake=open"));
+    const response = await axios.get<unknown>(url, {
+        headers: aiHeaders(config),
+        signal: options?.signal,
+        timeout: 20_000,
+    });
+    const catalog = parseAimaskerModelCatalog(response.data);
+    // 顺手回填模块缓存：面板下一次同步取 `aimaskerVideoSpec()` 就能拿到真实档位。
+    rememberAimaskerLiveModels(catalog);
+    return matchAimaskerLiveModel(catalog, model);
+}
+
+/**
+ * 给面板用的一次性预取（失败静默）：拉 `GET /v1/models?intake=open` 填进 `aimasker-media` 的缓存。
+ * 面板拿档位是同步的，这一步决定它看到的是目录真值还是静态兜底值，绝不阻塞界面。
+ */
+export async function prefetchAimaskerLiveModels(config: AiConfig, options?: RequestOptions): Promise<number> {
+    try {
+        const url = forceProxyApiUrl(buildApiUrl(config.baseUrl, "/models?intake=open"));
+        const response = await axios.get<unknown>(url, {
+            headers: aiHeaders(config),
+            signal: options?.signal,
+            timeout: 20_000,
+        });
+        const catalog = parseAimaskerModelCatalog(response.data);
+        rememberAimaskerLiveModels(catalog);
+        return catalog.length;
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) return 0;
+        console.warn("[aimasker] 预取模型目录失败，继续用静态规格", error);
+        return 0;
+    }
+}
+
+/** 素材导入轮询：文档建议 10–15s 一次，这里取 5s（上限 5 分钟）兼顾体感与限流。 */
+const AIMASKER_ASSET_IMPORT_POLL_MS = 5_000;
+const AIMASKER_ASSET_IMPORT_MAX_ATTEMPTS = 60;
+
+/**
+ * 把一条**公网 HTTPS 直链**导入 AiMasker 素材库，返回素材 UUID。
+ *
+ * 依次：`POST /api/v1/assets`（JSON `{url,name,category}`）→ 首次 202 回 `import_id` +
+ * `status_url` → 轮询到 `state==="ready"` 且拿到 `id`。同 URL 命中缓存时上游会直接给 id
+ * （`reused:true`），这时一次都不用轮询。
+ */
+async function importAimaskerAsset(
+    config: AiConfig,
+    input: { url: string; name: string; type: AimaskerReferenceType },
+    options?: RequestOptions,
+): Promise<string> {
+    const response = await axios.post<unknown>(
+        aimaskerSiteUrl(config, "/api/v1/assets"),
+        { url: input.url, name: input.name, category: aimaskerAssetCategory(input.type) },
+        {
+            headers: aiHeaders(config, "application/json"),
+            signal: options?.signal,
+            timeout: 60_000,
+            validateStatus: (status) => status >= 200 && status < 300,
+        },
+    );
+    const direct = readAimaskerAssetImportState(response.data);
+    if (direct.state === "ready") return direct.assetId;
+    if (direct.state === "failed") throw new Error(direct.error);
+    const ref = readAimaskerAssetImportRef(response.data);
+    if (!ref.importId && !ref.statusUrl) throw new Error(`素材导入没有拿到 import_id：${describeVideoPayload(response.data).raw}`);
+    const statusUrl = aimaskerImportStatusUrl(config, ref);
+    console.info("[aimasker] 素材导入已受理", { name: input.name, type: input.type, importId: ref.importId });
+    for (let attempt = 0; attempt < AIMASKER_ASSET_IMPORT_MAX_ATTEMPTS; attempt += 1) {
+        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        await delay(AIMASKER_ASSET_IMPORT_POLL_MS, options?.signal);
+        const polled = (
+            await axios.get<unknown>(statusUrl, {
+                headers: aiHeaders(config),
+                signal: options?.signal,
+                timeout: VIDEO_POLL_TIMEOUT_REMOTE_MS,
+            })
+        ).data;
+        const state = readAimaskerAssetImportState(polled);
+        if (state.state === "ready") return state.assetId;
+        if (state.state === "failed") throw new Error(state.error);
+        if (state.retryAfterSeconds > 0) {
+            const extra = state.retryAfterSeconds * 1000 - AIMASKER_ASSET_IMPORT_POLL_MS;
+            if (extra > 0) await delay(extra, options?.signal);
+        }
+    }
+    throw new Error(`参考素材「${input.name}」导入超时（5 分钟还没 ready）：换一张图或稍后重试。`);
+}
+
+/**
+ * 参考素材 → AiMasker `metadata.references`（顺序 = 提示词里的 `@图片1` / `@视频1` / `@音频1`）。
+ *
+ * 🔴 一条失败就整体抛错，**不许静默跳过**：少一条素材会让后面所有编号整体前移，
+ *    用户看到的成片就会「明明写了 @图片2 却用了第一张」。灰苗那边可以跳过（它用 URL 数组，
+ *    缺失不会改语义），这里不行。
+ */
+async function resolveAimaskerReferences(
+    config: AiConfig,
+    references: ReferenceImage[],
+    options: RequestOptions | undefined,
+    spec: ReturnType<typeof aimaskerVideoSpec>,
+): Promise<AimaskerReferenceInput[]> {
+    const out: AimaskerReferenceInput[] = [];
+    const wantedImages = Math.min(references.length, Math.max(0, spec.maxImages));
+    const imageUrls = wantedImages > 0 ? await resolveHuimiaoHttpsImages(config, references, spec.maxImages, options) : [];
+    if (wantedImages > 0 && imageUrls.length < wantedImages) {
+        throw new Error(
+            `参考图没能全部转成公网直链（成功 ${imageUrls.length} / 需要 ${wantedImages}）：` +
+                `AiMasker 要先把每张图导入素材库再按 @图片N 顺序引用，少一张就会整体错位。请重试或换掉那张图。`,
+        );
+    }
+    for (const [index, url] of imageUrls.entries()) {
+        out.push({
+            type: "image",
+            assetId: await importAimaskerAsset(config, { url, name: `canvas-image-${index + 1}`, type: "image" }, options),
+        });
+    }
+    const wantedVideos = Math.min(options?.referenceVideos?.length || 0, Math.max(0, spec.maxVideos));
+    const videoUrls = wantedVideos > 0 ? await resolveHuimiaoHttpsMedia(options?.referenceVideos || [], "video", spec.maxVideos, options) : [];
+    if (wantedVideos > 0 && videoUrls.length < wantedVideos) {
+        throw new Error(`参考视频没能全部转成公网直链（成功 ${videoUrls.length} / 需要 ${wantedVideos}）：少一条会让 @视频N 整体错位，请重试。`);
+    }
+    for (const [index, url] of videoUrls.entries()) {
+        out.push({
+            type: "video",
+            assetId: await importAimaskerAsset(config, { url, name: `canvas-video-${index + 1}`, type: "video" }, options),
+        });
+    }
+    const wantedAudios = Math.min(options?.referenceAudios?.length || 0, Math.max(0, spec.maxAudios));
+    const audioUrls = wantedAudios > 0 ? await resolveHuimiaoHttpsMedia(options?.referenceAudios || [], "audio", spec.maxAudios, options) : [];
+    if (wantedAudios > 0 && audioUrls.length < wantedAudios) {
+        throw new Error(`参考音频没能全部转成公网直链（成功 ${audioUrls.length} / 需要 ${wantedAudios}）：少一条会让 @音频N 整体错位，请重试。`);
+    }
+    for (const [index, url] of audioUrls.entries()) {
+        out.push({
+            type: "audio",
+            assetId: await importAimaskerAsset(config, { url, name: `canvas-audio-${index + 1}`, type: "audio" }, options),
+        });
+    }
+    return out;
+}
+
+/** 上游错误 → 中文处置建议（按 HTTP 状态 + 业务码，只翻文档点明的那几种）。 */
+function describeAimaskerFailure(error: unknown, fallback: string) {
+    const status = Number((error as { response?: { status?: number } } | null)?.response?.status || 0);
+    const response = readObject((error as { response?: unknown } | null)?.response);
+    const code = readAimaskerErrorCode(response?.data);
+    const message = readAxiosError(error, fallback);
+    const hint = explainAimaskerFailure(status, code);
+    if (!hint) return message;
+    return message.includes(hint) ? message : `${message}\n\n${hint}`;
+}
+
+async function createAimaskerVideoTask(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+): Promise<VideoGenerationTask> {
+    const modelName = modelOptionName(model).trim();
+    assertVideoConfig(config, modelName);
+    const promptText = String(prompt || "").trim();
+    if (!promptText) throw new Error(apiText("videoTaskCreateFailed"));
+
+    // 目录 `GET /v1/models?intake=open` 是权威规格：先校正分辨率 / 秒数档 / 画幅 / 参考上限。
+    const baseSpec = aimaskerVideoSpec(modelName);
+    const live = await fetchAimaskerLiveModel(config, modelName, options).catch(() => null as AimaskerLiveModel | null);
+    const spec = applyAimaskerLiveModel(baseSpec, live);
+
+    const seconds = snapAimaskerDuration(spec, config.videoSeconds || spec.durationFallback);
+    const ratio = snapAimaskerRatio(spec, config.size || "");
+    // 画布的画质档是 `480` / `720` / `1080`，目录里是 `480p` / `720p` / `1080p`：先归一再匹配。
+    const wantedResolution = normalizeAimaskerQuality(config.vquality || "");
+    const resolutionValue = spec.resolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : spec.resolution;
+
+    const referenceList = await resolveAimaskerReferences(config, references, options, spec);
+
+    const body = buildAimaskerVideoRequestBody({
+        model: spec.submitModel,
+        prompt: promptText,
+        ratio,
+        resolution: resolutionValue,
+        seconds,
+        references: referenceList,
+    });
+    console.info("[aimasker] create video body", {
+        model: body.model,
+        ratio,
+        seconds,
+        resolution: resolutionValue,
+        references: referenceList.map((item) => item.type),
+        promptPreview: promptText.slice(0, 200),
+    });
+
+    const idempotencyKey = normalizeAimaskerIdempotencyKey(`aimvideo.${nanoid(16)}.${Date.now().toString(36)}`);
+    try {
+        const response = await axios.post<unknown>(forceProxyApiUrl(buildApiUrl(config.baseUrl, "/videos")), body, {
+            headers: { ...aiHeaders(config, "application/json"), "Idempotency-Key": idempotencyKey },
+            signal: options?.signal,
+            timeout: 120_000,
+            // 首次受理 201；同键同参重试 200。
+            validateStatus: (status) => status >= 200 && status < 300,
+        });
+        const id = readAimaskerTaskId(response.data);
+        if (!id) throw new Error(apiText("noVideoTaskId"));
+        return { id, provider: "aimasker", model };
+    } catch (error) {
+        throw new Error(describeAimaskerFailure(error, apiText("videoTaskCreateFailed")));
+    }
+}
+
+async function pollAimaskerVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
+    const queryUrl = forceProxyApiUrl(buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}`));
+    let rawResponse: unknown;
+    try {
+        rawResponse = (
+            await axios.get<unknown>(queryUrl, {
+                headers: aiHeaders(config),
+                signal: options?.signal,
+                timeout: VIDEO_POLL_TIMEOUT_REMOTE_MS,
+            })
+        ).data;
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
+    }
+
+    const state = readAimaskerTaskState(rawResponse);
+    if (state.status === "failed") return { status: "failed", error: state.error || readAimaskerTaskError(rawResponse) || apiText("videoGenerationFailed") };
+    if (state.status !== "completed") return { status: "pending" };
+
+    /**
+     * 取片两条路，**都不带本站 Authorization**：
+     *   1. `video_url` —— 第三方 CDN 直链（带 Bearer 过去会被拒），走 `proxyMediaUrl` 兜 CORS；
+     *   2. `/v1/videos/{id}/content` —— 本站地址，返回 302 到 CDN；由 `/api/proxy` 跟跳
+     *      （跨域重定向时 fetch 会自己把 Authorization 去掉）。
+     */
+    const rawTargets: Array<{ url: string; auth: boolean }> = [];
+    if (state.downloadUrl) rawTargets.push({ url: proxyMediaUrl(state.downloadUrl), auth: false });
+    rawTargets.push({
+        url: forceProxyApiUrl(buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content`)),
+        auth: true,
+    });
+    const seen = new Set<string>();
+    let lastError: unknown;
+    for (const target of rawTargets) {
+        if (!target.url || seen.has(target.url)) continue;
+        seen.add(target.url);
+        try {
+            const response = await axios.get<Blob>(target.url, {
+                headers: target.auth ? aiHeaders(config) : undefined,
+                responseType: "blob",
+                signal: options?.signal,
+                timeout: 150_000,
+            });
+            await assertVideoBlob(response.data);
+            return { status: "completed", result: { blob: response.data } };
+        } catch (error) {
+            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+            lastError = error;
+        }
+    }
+    const detail = describeVideoPayload(rawResponse);
+    console.warn("[aimasker] 任务已完成但成片下载失败", lastError, rawResponse);
     throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
 }
 
