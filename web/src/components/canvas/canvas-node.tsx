@@ -2751,10 +2751,10 @@ function ImageContent({
                       ))
                 : null}
             <div className="relative h-full w-full overflow-hidden rounded-3xl">
-                {/* 读秒 + 取消必须压在画面之上（与底部提示栏同步），z-[60] 盖过媒体层。 */}
+                {/* 读秒靠左上，给右上折叠/删除留空；取消抬高避开视频进度条。 */}
                 {isGenerating || restoring ? (
                     <div
-                        className="pointer-events-none absolute left-1/2 top-2.5 z-[60] max-w-[calc(100%-12px)] -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
+                        className="pointer-events-none absolute left-2.5 top-2.5 z-[55] max-w-[calc(100%-5.75rem)] truncate rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                         title={restoring ? t("canvas.mediaRecover.restoringHint") : `${queueLabel || t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
                     >
@@ -2763,7 +2763,9 @@ function ImageContent({
                     </div>
                 ) : null}
                 {canMountMedia && (canCancel || canRefetchVideo) ? (
-                    <div className="absolute bottom-2.5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2">
+                    <div
+                        className={`absolute left-1/2 z-[55] flex -translate-x-1/2 items-center gap-2 ${isVideo ? "bottom-14" : "bottom-2.5"}`}
+                    >
                         {canRefetchVideo ? (
                             <button
                                 type="button"
@@ -2883,7 +2885,7 @@ function ImageContent({
             {displaySrc && primaryImage?.status !== "error" ? (
                 <button
                     type="button"
-                    className={`absolute z-30 grid size-8 place-items-center rounded-full border shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02] ${isVideo ? "right-2.5 top-2.5" : "bottom-2.5 left-2.5"}`}
+                    className={`absolute z-[70] grid size-8 place-items-center rounded-full border shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02] ${isVideo ? "right-2.5 top-2.5" : "bottom-2.5 left-2.5"}`}
                     style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                     title={t("common.delete")}
                     aria-label={t("common.delete")}
@@ -2899,7 +2901,7 @@ function ImageContent({
             {batchExpanded && selectedIds.size > 0 ? (
                 <button
                     type="button"
-                    className="absolute bottom-2.5 left-1/2 z-40 flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                    className={`absolute left-1/2 z-40 flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02] ${isVideo ? "bottom-14" : "bottom-2.5"}`}
                     style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}
                     onClick={(event) => (event.stopPropagation(), deleteSelected())}
                 >
@@ -2910,7 +2912,7 @@ function ImageContent({
             {isBatchRoot ? (
                 <button
                     type="button"
-                    className={`absolute top-2.5 z-30 flex h-8 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02] ${isVideo && displaySrc && primaryImage?.status !== "error" ? "right-12" : "right-2.5"}`}
+                    className={`absolute top-2.5 z-[70] flex h-8 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02] ${isVideo && displaySrc && primaryImage?.status !== "error" ? "right-12" : "right-2.5"}`}
                     style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}
                     aria-label={batchExpanded ? t("canvas.node.batchExpanded") : t("canvas.node.batchCollapsed")}
                     onClick={(event) => {
