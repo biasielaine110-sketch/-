@@ -6880,7 +6880,7 @@ function AtelierCanvasPage() {
                 if (!scene) return;
                 setRunningNodeId(nodeId);
                 const controller = startGenerationRequest(nodeId, nodeId, nodeId);
-                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt: scene, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)));
+                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, prompt: scene, status: NODE_STATUS_LOADING, mediaRestoring: undefined, errorDetails: undefined } } : node)));
                 try {
                     const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
                     // Upstream image nodes become references; without them this is text-to-image.
@@ -6964,7 +6964,7 @@ function AtelierCanvasPage() {
             }
             let pendingChildIds: string[] = [];
             if (markSourceStatus)
-                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...(node.type === CanvasNodeType.Config ? {} : { prompt }), status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)));
+                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...(node.type === CanvasNodeType.Config ? {} : { prompt }), status: NODE_STATUS_LOADING, mediaRestoring: undefined, errorDetails: undefined } } : node)));
 
             try {
                 if (mode === "image") {
@@ -7029,6 +7029,7 @@ function AtelierCanvasPage() {
                         metadata: {
                             prompt: effectivePrompt,
                             status: NODE_STATUS_LOADING,
+                            mediaRestoring: undefined,
                             images: nextImages,
                             ...(appendImageHistory && retainedPrimary
                                 ? {
@@ -7079,9 +7080,18 @@ function AtelierCanvasPage() {
                                                       storageKey: retainedPrimary?.storageKey || node.metadata?.storageKey,
                                                       primaryImageId: retainedPrimary?.id || node.metadata?.primaryImageId,
                                                       images: nextImages,
+                                                      mediaRestoring: undefined,
                                                       errorDetails: undefined,
                                                   }
-                                                : { ...node.metadata, ...rootNode.metadata, content: undefined, storageKey: undefined, primaryImageId: undefined, errorDetails: undefined },
+                                                : {
+                                                      ...node.metadata,
+                                                      ...rootNode.metadata,
+                                                      content: undefined,
+                                                      storageKey: undefined,
+                                                      primaryImageId: undefined,
+                                                      mediaRestoring: undefined,
+                                                      errorDetails: undefined,
+                                                  },
                                         }
                                       : {
                                             ...node,
@@ -7447,6 +7457,7 @@ function AtelierCanvasPage() {
                         metadata: {
                             prompt: effectivePrompt,
                             status: NODE_STATUS_LOADING,
+                            mediaRestoring: undefined,
                             model: generationConfig.model,
                             size: generationConfig.size,
                             seconds: generationConfig.videoSeconds,
@@ -7492,9 +7503,18 @@ function AtelierCanvasPage() {
                                                       storageKey: retainedPrimary?.storageKey || node.metadata?.storageKey,
                                                       primaryImageId: retainedPrimary?.id || node.metadata?.primaryImageId,
                                                       images: nextImages,
+                                                      mediaRestoring: undefined,
                                                       errorDetails: undefined,
                                                   }
-                                                : { ...node.metadata, ...videoNode.metadata, content: undefined, storageKey: undefined, primaryImageId: undefined, errorDetails: undefined },
+                                                : {
+                                                      ...node.metadata,
+                                                      ...videoNode.metadata,
+                                                      content: undefined,
+                                                      storageKey: undefined,
+                                                      primaryImageId: undefined,
+                                                      mediaRestoring: undefined,
+                                                      errorDetails: undefined,
+                                                  },
                                         }
                                       : node,
                               )
@@ -7937,8 +7957,13 @@ function AtelierCanvasPage() {
                               metadata: {
                                   ...item.metadata,
                                   status: NODE_STATUS_LOADING,
+                                  mediaRestoring: undefined,
                                   errorDetails: undefined,
-                                  images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image)),
+                                  images: item.metadata?.images?.map((image) =>
+                                      image.id === imageId
+                                          ? { ...image, status: NODE_STATUS_LOADING, mediaRestoring: undefined, errorDetails: undefined }
+                                          : image,
+                                  ),
                               },
                           }
                         : item,

@@ -2671,7 +2671,9 @@ function ImageContent({
     // 播放器已经靠 storageKey 自愈播起来了，但 metadata.content 还没写回 —— 旧逻辑会永久挂
     // 「正在读取本地文件」。只认显式的 `mediaRestoring`（以及带该标记的历史版本槽）。
     const hasVisibleMedia = Boolean(displaySrc);
+    // 真有「非恢复」的 loading 槽 = 付费生成在跑：优先读秒，别被节点上残留的 mediaRestoring 盖成「正在读取」。
     const restoring =
+        !imagesGenerating &&
         !hasVisibleMedia &&
         (Boolean(node.metadata?.mediaRestoring) ||
             Boolean(primaryImage?.mediaRestoring) ||
@@ -2783,7 +2785,8 @@ function ImageContent({
                             primaryImage || {
                                 id: "__missing__",
                                 status: node.metadata?.status === "loading" ? "loading" : "error",
-                                mediaRestoring: node.metadata?.mediaRestoring || Boolean(primaryStorageKey || primaryThumbKey),
+                                // 只认显式恢复标记；有 storageKey 不等于「正在读本地」（否则生成读秒被关掉）。
+                                mediaRestoring: node.metadata?.mediaRestoring,
                                 content: "",
                                 storageKey: primaryStorageKey,
                                 thumbnailStorageKey: primaryThumbKey || undefined,
@@ -2805,16 +2808,15 @@ function ImageContent({
                 )}
             </div>
             {/*
-              🔴 无画面时不挂顶部状态胶囊（2026-12-07 用户截图「视频节点生成时显示有点乱」）：
-              那时 `ImageSlotStatus` 自己就在同一块区域画「生成中 57 秒」+ 转圈 + 取回/取消，
-              再叠一颗绝对定位的胶囊 → 同一行字出现两遍、胶囊压在转圈上。
-              有画面（重试 / 续跑）才需要这颗胶囊，因为那时槽位不渲染。
+              🔴 无画面时不挂顶部状态胶囊（2026-12-07：避免与 ImageSlotStatus 叠两层「生成中」）。
+              有画面 / 有 storageKey（重试、追加版本、打开草稿后自愈）时槽位不渲染，必须靠这颗胶囊
+              显示「生成中 + 读秒」——以前只给视频 / 排队文案开，生图重试读秒整段消失（2026-12-08）。
             */}
-            {(isGenerating || restoring) && (isVideo || queueLabel) && canMountMedia ? (
+            {(isGenerating || restoring) && canMountMedia ? (
                 <div
-                    className="pointer-events-none absolute left-1/2 top-2.5 z-40 max-w-[calc(100%-12px)] -translate-x-1/2 truncate whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
+                    className="pointer-events-none absolute left-1/2 top-2.5 z-40 max-w-[calc(100%-12px)] -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
                     style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    title={restoring ? t("canvas.mediaRecover.restoringHint") : undefined}
+                    title={restoring ? t("canvas.mediaRecover.restoringHint") : `${queueLabel || t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
                 >
                     {restoring ? t("canvas.mediaRecover.restoring") : queueLabel || t("canvas.node.generating")}
                     {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
@@ -3090,9 +3092,10 @@ function ImageSlotStatus({
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const queueLabel = useNativeVideoQueueLabel(nodeId || "", metadata);
-    // 与 LoadingContent 同一口径：恢复本地字节 ≠ 生成任务。单图自己也带 `mediaRestoring`。
-    const restoring = Boolean(metadata?.mediaRestoring) || Boolean(image?.mediaRestoring);
+    // 恢复本地字节 ≠ 生成任务。单图自己的 `mediaRestoring` 优先；节点级标记只在槽位没标生成时生效。
+    // 真在跑生成（loading 且槽位没标恢复）时必须读秒，不能被节点上残留的 mediaRestoring 掐掉。
     const isLoading = image?.status === "loading";
+    const restoring = Boolean(image?.mediaRestoring) || (Boolean(metadata?.mediaRestoring) && !isLoading);
     const elapsed = useElapsedSeconds(isLoading && !restoring, nodeId);
     const failed = image?.status === "error" || (!isLoading && !image?.content && !image?.thumbnailContent);
     const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (failed || (isLoading && elapsed >= 30));
