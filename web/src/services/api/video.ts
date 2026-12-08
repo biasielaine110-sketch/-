@@ -4848,9 +4848,41 @@ async function pollScenoraVideoTask(config: AiConfig, task: VideoGenerationTask,
     }
     if (status !== "completed") return { status: "pending" };
 
-    // video_url / download_url 是相对路径，必须带本账户 Key 拉 /content，不能当公网直链。
-    const contentPath = buildApiUrl(config.baseUrl, `/videos/${task.id}/content?download=1`);
-    const targets = [...new Set([aiApiUrl(config, `/videos/${task.id}/content?download=1`), forceProxyApiUrl(contentPath)].filter(Boolean))];
+    /**
+     * 🔴 2026-12-09：`hm-wan*` 等灰苗模型挂在 scenora 上时，完成态会直接给**绝对**
+     * `download_url`（`https://huimiaovip.com/v1/videos/{id}/content`）。旧逻辑只认相对路径、
+     * 一律去 scenora 本站 `/videos/{id}/content`，结果站内 404/空体，却把「明明有 download_url」
+     * 的响应当成「没有可下载直链」报出来。
+     *
+     * 取片顺序：
+     *   ① 响应里的 download_url / video_url（绝对或相对都要试，带本账户 Bearer + 代理）
+     *   ② 本站 `/videos/{id}/content`（老契约兜底）
+     */
+    const declared = [root.download_url, root.video_url, root.url, root.content_url]
+        .map((item) => String(item || "").trim())
+        .filter(Boolean);
+    const resolvedDeclared: string[] = [];
+    for (const item of declared) {
+        if (/^https?:\/\//i.test(item)) resolvedDeclared.push(item);
+        else if (item.startsWith("/")) resolvedDeclared.push(buildApiUrl(config.baseUrl, item));
+        else resolvedDeclared.push(buildApiUrl(config.baseUrl, `/${item.replace(/^\/+/, "")}`));
+    }
+    const contentSeeds = [
+        aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}/content?download=1`),
+        forceProxyApiUrl(buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content?download=1`)),
+        aiApiUrl(config, `/videos/${encodeURIComponent(task.id)}/content`),
+        forceProxyApiUrl(buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content`)),
+    ];
+    const targets: string[] = [];
+    const pushTarget = (value: string) => {
+        const url = String(value || "").trim();
+        if (!url || targets.includes(url)) return;
+        targets.push(url);
+        const proxied = forceProxyApiUrl(url);
+        if (proxied && !targets.includes(proxied)) targets.push(proxied);
+    };
+    for (const seed of resolvedDeclared) pushTarget(seed);
+    for (const seed of contentSeeds) pushTarget(seed);
     let lastError: unknown;
     for (const target of targets) {
         try {
@@ -4867,8 +4899,25 @@ async function pollScenoraVideoTask(config: AiConfig, task: VideoGenerationTask,
             lastError = error;
         }
     }
+    // 个别 download_url 是短时效公网签链，带 Bearer 反而 401 —— 再无鉴权试一轮绝对地址。
+    for (const seed of resolvedDeclared.filter((item) => /^https?:\/\//i.test(item))) {
+        for (const target of [forceProxyApiUrl(seed), seed]) {
+            try {
+                const response = await axios.get<Blob>(target, {
+                    responseType: "blob",
+                    signal: options?.signal,
+                    timeout: 150_000,
+                });
+                await assertVideoBlob(response.data);
+                return { status: "completed", result: { blob: response.data } };
+            } catch (error) {
+                if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+                lastError = error;
+            }
+        }
+    }
     const detail = describeVideoPayload(rawResponse);
-    console.warn("[scenora] 任务已完成但 /content 下载失败", lastError, rawResponse);
+    console.warn("[scenora] 任务已完成但成片下载失败", lastError, rawResponse);
     throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
 }
 
@@ -5121,10 +5170,20 @@ async function pollHuimiaovipVideoTask(config: AiConfig, task: VideoGenerationTa
 
     // download_url 是绝对地址（`https://huimiaovip.com/v1/videos/{id}/content`），
     // 但裸域一次 302/换域都可能让 `<video src>` 拿到 401 —— 统一走代理并带上 Bearer。
-    const fallbackPath = buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content`);
-    const targets = [...new Set([state.downloadUrl, fallbackPath, buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content?download=1`)].filter(Boolean))].map((target) =>
-        forceProxyApiUrl(target),
-    );
+    const seeds = [
+        state.downloadUrl,
+        buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content`),
+        buildApiUrl(config.baseUrl, `/videos/${encodeURIComponent(task.id)}/content?download=1`),
+        buildApiUrl(config.baseUrl, `/videos/generations/${encodeURIComponent(task.id)}/content`),
+    ].filter(Boolean);
+    const targets: string[] = [];
+    for (const seed of seeds) {
+        const url = String(seed || "").trim();
+        if (!url) continue;
+        const proxied = forceProxyApiUrl(url);
+        if (proxied && !targets.includes(proxied)) targets.push(proxied);
+        if (!targets.includes(url)) targets.push(url);
+    }
     let lastError: unknown;
     for (const target of targets) {
         try {
@@ -5139,6 +5198,23 @@ async function pollHuimiaovipVideoTask(config: AiConfig, task: VideoGenerationTa
         } catch (error) {
             if (axios.isCancel(error) || options?.signal?.aborted) throw error;
             lastError = error;
+        }
+    }
+    // 签链偶发「带 Bearer 反 401」：对绝对 download_url 再无鉴权试一轮。
+    if (state.downloadUrl && /^https?:\/\//i.test(state.downloadUrl)) {
+        for (const target of [forceProxyApiUrl(state.downloadUrl), state.downloadUrl].filter(Boolean)) {
+            try {
+                const response = await axios.get<Blob>(target, {
+                    responseType: "blob",
+                    signal: options?.signal,
+                    timeout: 150_000,
+                });
+                await assertVideoBlob(response.data);
+                return { status: "completed", result: { blob: response.data } };
+            } catch (error) {
+                if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+                lastError = error;
+            }
         }
     }
     const detail = describeVideoPayload(rawResponse);
@@ -6645,11 +6721,15 @@ async function videoResultFromUrl(url: string, options?: RequestOptions, config?
     for (const item of remoteSeeds) if (!seeds.includes(item)) seeds.push(item);
     // 什么候选都没剩（本机地址又没授权、也映射不出公开入口）→ 只能原样试一次。
     if (!seeds.length) seeds.push(direct);
-    const targets = [...new Set(seeds.flatMap((seed) => [seed, proxyMediaUrl(seed), forceProxyMediaUrl(seed)]).filter(Boolean))];
+    const targets = [...new Set(seeds.flatMap((seed) => [seed, proxyMediaUrl(seed), forceProxyMediaUrl(seed), forceProxyApiUrl(seed)].filter(Boolean)))];
+    // 灰苗 / scenora 完成态常给 `/videos/{id}/content`：这是鉴权取片口，不带 Bearer 只会 401，
+    // 然后被误判成「响应里没有直链」。有渠道配置时优先带 Key 拉。
+    const authContent = Boolean(config?.apiKey?.trim()) && /\/videos\/[^/?#]+\/content(?:\?|#|$)/i.test(direct);
     for (const target of targets) {
         try {
             const localTarget = isLocalNetworkUrl(target);
             const response = await axios.get<Blob>(target, {
+                ...(authContent && config ? { headers: aiHeaders(config) } : {}),
                 responseType: "blob",
                 signal: options?.signal,
                 // 本机直连要么 10 ms 回来，要么永远不会回来；给 15 s 上限把决定权交给下一条。
