@@ -67,8 +67,16 @@ function yieldToMainThread() {
     });
 }
 
+/**
+ * 紧急落盘（刷新 / pagehide / 手动保存）：禁止先等 rAF。
+ * 刷新瞬间页面马上拆掉，`requestAnimationFrame` 常常永远不会再跑，
+ * 结果是「前台改过、提示也保存了，一刷新滚回旧画布」。
+ */
+let urgentPersistWrites = 0;
+
 async function writePersistValue(name: string, value: StorageValue<CanvasStore>) {
-    await yieldToMainThread();
+    // 普通防抖写盘可以让出一帧，避免大 JSON 卡交互；紧急写盘绝不能等。
+    if (urgentPersistWrites <= 0) await yieldToMainThread();
     const fingerprint = canvasPersistFingerprint(value);
     if (!forceCompactWrite && fingerprint === lastWrittenFingerprint) return;
 
@@ -132,11 +140,13 @@ export function resumeCanvasStorePersist() {
     if (!persistPaused) return;
     persistPaused = false;
     if (!queuedPersistValue) return;
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
+    if (saveTimer) {
+        clearTimeout(saveTimer);
         saveTimer = null;
-        schedulePersistWrite(CANVAS_STORE_KEY);
-    }, persistDebounceMs(lastPayloadBytes));
+    }
+    // 打开项目时已经合并完媒体，恢复写盘应立刻落一次，不能再等 1–4 秒防抖 ——
+    // 用户刚打开就改两下再刷新，会整段丢在防抖窗口里。
+    schedulePersistWrite(CANVAS_STORE_KEY);
 }
 
 const canvasStorage: PersistStorage<CanvasStore> = {
@@ -176,10 +186,12 @@ const canvasStorage: PersistStorage<CanvasStore> = {
 };
 
 /**
- * 出图/拖入后必须调用：把防抖中的项目 JSON **立刻**写入 IndexedDB。
+ * 出图/拖入/刷新前必须调用：把防抖中的项目 JSON **立刻**写入 IndexedDB。
  * 以前只 setTimeout(400ms) + fire-and-forget，用户一刷新就丢刚生成的 storageKey。
+ *
+ * @param options.urgent 跳过 rAF 让出；刷新 / pagehide / 手动保存必须为 true。
  */
-export async function flushCanvasStorePersist() {
+export async function flushCanvasStorePersist(options?: { urgent?: boolean }) {
     if (saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = null;
@@ -191,9 +203,14 @@ export async function flushCanvasStorePersist() {
     // Flushes must win even during hydrate pause (generation / import durability).
     const wasPaused = persistPaused;
     persistPaused = false;
-    schedulePersistWrite(CANVAS_STORE_KEY);
-    await persistChain;
-    persistPaused = wasPaused;
+    if (options?.urgent) urgentPersistWrites += 1;
+    try {
+        schedulePersistWrite(CANVAS_STORE_KEY);
+        await persistChain;
+    } finally {
+        if (options?.urgent) urgentPersistWrites = Math.max(0, urgentPersistWrites - 1);
+        persistPaused = wasPaused;
+    }
 }
 
 export const useCanvasStore = create<CanvasStore>()(

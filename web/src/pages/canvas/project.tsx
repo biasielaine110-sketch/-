@@ -883,7 +883,7 @@ function AtelierCanvasPage() {
                 connections: connectionsRef.current,
                 chatSessions: chatSessionsRef.current,
             });
-            await flushCanvasStorePersist();
+            await flushCanvasStorePersist({ urgent: true });
         },
         [projectId, updateProject],
     );
@@ -1252,6 +1252,8 @@ function AtelierCanvasPage() {
                 viewport: project.viewport,
             });
             resumeCanvasStorePersist();
+            // 首屏恢复结束立刻落盘：否则用户马上改两下就刷新，会撞上大库 1–4s 防抖窗口丢进度。
+            void flushCanvasStorePersist({ urgent: true });
 
             // 🔴 找回（**不生成、不花钱**）：`hydrateCanvasImages` 走的是带缓存的 resolveImageUrl，
             // 缓存里那条 object URL 一旦被 revoke，之后每次「恢复」都会拿到同一个死 URL ——
@@ -1420,13 +1422,15 @@ function AtelierCanvasPage() {
     }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
 
     /**
-     * 刷新 / 关页前把活快照立刻写入 IndexedDB。
-     * 防抖 800ms 内刷新会丢刚连的线；pagehide 比 beforeunload 更稳（移动端 / bfcache 也走它）。
+     * 刷新 / 关页 / 切后台前把活快照立刻写入 IndexedDB。
+     * 这是「不点保存也能刷新保留进度」的最后一道闸：防抖窗口内刷新、hydrate 暂停写盘期间改过的内容，都靠这里兜住。
+     * pagehide 比 beforeunload 更稳（移动端 / bfcache 也走它）；beforeunload 再补一刀给桌面 Chrome。
      */
     useEffect(() => {
         if (!projectLoaded) return;
         const flushLive = () => {
-            if (persistMutedRef.current) return;
+            // 🔴 即使 persistMuted（媒体恢复中）也要写：用户可能已经连线 / 铺链路，
+            // 跳过的话刷新会滚回打开瞬间的旧快照。
             updateProject(projectId, {
                 nodes: nodesRef.current,
                 connections: connectionsRef.current,
@@ -1435,15 +1439,17 @@ function AtelierCanvasPage() {
                 backgroundMode,
                 showImageInfo,
             });
-            void flushCanvasStorePersist();
+            void flushCanvasStorePersist({ urgent: true });
         };
         const onVisibility = () => {
             if (document.visibilityState === "hidden") flushLive();
         };
         window.addEventListener("pagehide", flushLive);
+        window.addEventListener("beforeunload", flushLive);
         document.addEventListener("visibilitychange", onVisibility);
         return () => {
             window.removeEventListener("pagehide", flushLive);
+            window.removeEventListener("beforeunload", flushLive);
             document.removeEventListener("visibilitychange", onVisibility);
         };
     }, [activeChatId, backgroundMode, projectId, projectLoaded, showImageInfo, updateProject]);
@@ -3179,13 +3185,23 @@ function AtelierCanvasPage() {
 
     const overwriteBoundDraft = useCallback(
         async (quiet = false) => {
-            // 先把活快照刷进 IndexedDB：刷新读的是库，不是草稿 zip；只写 zip 会出现「提示保存成功、一刷新回旧画布」。
-            await flushCanvasStorePersist();
+            // 刷新读的是 IndexedDB 项目库，不是草稿 zip。必须先把**活快照**写进 store 再紧急落盘，
+            // 不能先 flush 旧队列（那会把「保存前」的旧画布又盖回磁盘）。
             const project = buildLiveProjectSnapshot();
             if (!project) {
                 if (!quiet) message.error(t("canvas.projectPage.notFound"));
                 return false;
             }
+            updateProject(projectId, {
+                nodes: project.nodes,
+                connections: project.connections,
+                chatSessions: project.chatSessions,
+                activeChatId: project.activeChatId,
+                backgroundMode: project.backgroundMode,
+                showImageInfo: project.showImageInfo,
+                viewport: project.viewport,
+            });
+            await flushCanvasStorePersist({ urgent: true });
             if (draftSavingRef.current) return false;
             draftSavingRef.current = true;
             setDraftSaving(true);
@@ -3206,17 +3222,18 @@ function AtelierCanvasPage() {
                     else setDraftMeta((current) => (current ? { ...current, hasHandle: false } : current));
                     return false;
                 }
-                // 草稿 zip 与本地项目库对齐，刷新才能看到刚保存的内容。
+                // zip 成功后再对齐一次（保存期间若又有改动，以当前 ref 为准）。
+                const latest = buildLiveProjectSnapshot() || project;
                 updateProject(projectId, {
-                    nodes: project.nodes,
-                    connections: project.connections,
-                    chatSessions: project.chatSessions,
-                    activeChatId: project.activeChatId,
-                    backgroundMode: project.backgroundMode,
-                    showImageInfo: project.showImageInfo,
-                    viewport: project.viewport,
+                    nodes: latest.nodes,
+                    connections: latest.connections,
+                    chatSessions: latest.chatSessions,
+                    activeChatId: latest.activeChatId,
+                    backgroundMode: latest.backgroundMode,
+                    showImageInfo: latest.showImageInfo,
+                    viewport: latest.viewport,
                 });
-                await flushCanvasStorePersist();
+                await flushCanvasStorePersist({ urgent: true });
                 setDraftMeta(meta);
                 if (!quiet) message.success(t("canvas.draft.saved", { name: meta.fileName }));
                 return true;
@@ -7258,7 +7275,7 @@ function AtelierCanvasPage() {
                                             connections: connectionsRef.current,
                                             chatSessions: chatSessionsRef.current,
                                         });
-                                        await flushCanvasStorePersist();
+                                        await flushCanvasStorePersist({ urgent: true });
                                     })
                                     .catch((retryError) => console.warn("[canvas] image persist retry failed", retryError));
                                 return;
@@ -7319,7 +7336,7 @@ function AtelierCanvasPage() {
                                 connections: connectionsRef.current,
                                 chatSessions: chatSessionsRef.current,
                             });
-                            void flushCanvasStorePersist();
+                            void flushCanvasStorePersist({ urgent: true });
                             return nextNodes;
                         });
                         hasSuccess = true;
@@ -7640,7 +7657,7 @@ function AtelierCanvasPage() {
                                     connections: connectionsRef.current,
                                     chatSessions: chatSessionsRef.current,
                                 });
-                                void flushCanvasStorePersist();
+                                void flushCanvasStorePersist({ urgent: true });
                             },
                         });
                         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -7695,7 +7712,7 @@ function AtelierCanvasPage() {
                                 connections: connectionsRef.current,
                                 chatSessions: chatSessionsRef.current,
                             });
-                            void flushCanvasStorePersist();
+                            void flushCanvasStorePersist({ urgent: true });
                             return nextNodes;
                         });
                         if (videoResult.extraImages?.length) {
@@ -8102,7 +8119,7 @@ function AtelierCanvasPage() {
                                     connections: connectionsRef.current,
                                     chatSessions: chatSessionsRef.current,
                                 });
-                                void flushCanvasStorePersist();
+                                void flushCanvasStorePersist({ urgent: true });
                             },
                         });
                         if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
@@ -9880,7 +9897,7 @@ function AtelierCanvasPage() {
                     connections: connectionsRef.current,
                     chatSessions: chatSessionsRef.current,
                 });
-                await flushCanvasStorePersist();
+                await flushCanvasStorePersist({ urgent: true });
                 message.success(t("canvas.videoTaskRecover.success"));
             } catch (error) {
                 if (isGenerationCanceled(error)) {
@@ -9937,7 +9954,7 @@ function AtelierCanvasPage() {
                     connections: connectionsRef.current,
                     chatSessions: chatSessionsRef.current,
                 });
-                void flushCanvasStorePersist();
+                void flushCanvasStorePersist({ urgent: true });
             }
             setGenerationEpoch((value) => value + 1);
 
@@ -12007,7 +12024,7 @@ function AtelierCanvasPage() {
                 connections: nextConnections,
                 chatSessions: chatSessionsRef.current,
             });
-            void flushCanvasStorePersist();
+            void flushCanvasStorePersist({ urgent: true });
             setSelectedNodeIds(new Set(placed.map((node) => node.id)));
             setSelectedConnectionId(null);
             return placed;
