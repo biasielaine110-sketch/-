@@ -142,6 +142,13 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                 )}
             </div>
 
+            {running ? (
+                <div className="mb-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold tabular-nums" style={{ borderColor: "currentColor", opacity: 0.9 }}>
+                    <LoaderCircle className="size-3.5 animate-spin" />
+                    <span>{t("canvas.node.generating")}</span>
+                    <span className="opacity-80">{formatDuration(elapsed * 1000)}</span>
+                </div>
+            ) : null}
             {running && allowQueueWhileRunning ? (
                 <div className="mt-auto grid grid-cols-2 gap-2">
                     <Button
@@ -164,12 +171,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                         onClick={handleStop}
                     >
                         <span className="inline-flex items-center gap-1.5">
-                            <LoaderCircle className="size-4 animate-spin" />
                             <Square className="size-3.5 fill-current" />
-                            <span>
-                                {t("canvas.configNode.stop")}
-                                <span className="ml-1 opacity-80">{formatDuration(elapsed * 1000)}</span>
-                            </span>
+                            <span>{t("canvas.configNode.stop")}</span>
                         </span>
                     </Button>
                 </div>
@@ -185,12 +188,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                     <span className="inline-flex items-center gap-1.5">
                         {running ? (
                             <>
-                                <LoaderCircle className="size-4 animate-spin" />
                                 <Square className="size-3.5 fill-current" />
-                                <span>
-                                    {t("canvas.configNode.stop")}
-                                    <span className="ml-1 opacity-80">{formatDuration(elapsed * 1000)}</span>
-                                </span>
+                                <span>{t("canvas.configNode.stop")}</span>
                             </>
                         ) : (
                             <>

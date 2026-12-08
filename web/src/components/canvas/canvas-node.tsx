@@ -2727,6 +2727,17 @@ function ImageContent({
                       ))
                 : null}
             <div className="relative h-full w-full overflow-hidden rounded-3xl">
+                {/* 读秒胶囊放在媒体容器内，避免落在 BatchFrame 外被裁切/挡视线。 */}
+                {(isGenerating || restoring) && canMountMedia ? (
+                    <div
+                        className="pointer-events-none absolute left-1/2 top-2.5 z-40 max-w-[calc(100%-12px)] -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        title={restoring ? t("canvas.mediaRecover.restoringHint") : `${queueLabel || t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
+                    >
+                        {restoring ? t("canvas.mediaRecover.restoring") : queueLabel || t("canvas.node.generating")}
+                        {restoring ? null : <span className="ml-1.5 font-semibold opacity-90">{formatDuration(elapsed * 1000)}</span>}
+                    </div>
+                ) : null}
                 {canMountMedia ? (
                     isVideo ? (
                         <CanvasLazyMedia>
@@ -2808,24 +2819,9 @@ function ImageContent({
                 )}
             </div>
             {/*
-              🔴 无画面时不挂顶部状态胶囊（2026-12-07：避免与 ImageSlotStatus 叠两层「生成中」）。
-              有画面 / 有 storageKey（重试、追加版本、打开草稿后自愈）时槽位不渲染，必须靠这颗胶囊
-              显示「生成中 + 读秒」——以前只给视频 / 排队文案开，生图重试读秒整段消失（2026-12-08）。
-            */}
-            {(isGenerating || restoring) && canMountMedia ? (
-                <div
-                    className="pointer-events-none absolute left-1/2 top-2.5 z-40 max-w-[calc(100%-12px)] -translate-x-1/2 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    title={restoring ? t("canvas.mediaRecover.restoringHint") : `${queueLabel || t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
-                >
-                    {restoring ? t("canvas.mediaRecover.restoring") : queueLabel || t("canvas.node.generating")}
-                    {restoring ? null : <span className="ml-1.5 font-medium opacity-70">{formatDuration(elapsed * 1000)}</span>}
-                </div>
-            ) : null}
-            {/*
               底部浮层只服务「已有画面」的场景：取消 / 重新取回。
-              无画面时这两颗按钮已经在 `ImageSlotStatus` 里了，这里再画一遍就是叠三层
-              （截图里的「重新取回成片 / 取消 / 取回成片」互相压字）。
+              无画面时这两颗按钮已经在 `ImageSlotStatus` 里了，这里再画一遍就是叠三层。
+              「生成中 + 读秒」胶囊已挪进上方媒体容器内。
             */}
             {canMountMedia && (canCancel || canRefetchVideo) ? (
                 <div className="absolute bottom-2.5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2">

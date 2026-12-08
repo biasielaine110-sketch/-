@@ -7012,6 +7012,17 @@ function AtelierCanvasPage() {
             let pendingChildIds: string[] = [];
             if (markSourceStatus)
                 setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...(node.type === CanvasNodeType.Config ? {} : { prompt }), status: NODE_STATUS_LOADING, mediaRestoring: undefined, errorDetails: undefined } } : node)));
+            // 图片节点以前跳过 markSourceStatus，要等 hydrate 完才写 loading —— 中间几秒请求已在跑、
+            // 面板有读秒、节点却没有「生成中」。点生成立刻标 loading，读秒胶囊马上出现。
+            if (sourceNode?.type === CanvasNodeType.Image && mode === "image") {
+                setNodes((prev) =>
+                    prev.map((node) =>
+                        node.id === nodeId
+                            ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, mediaRestoring: undefined, errorDetails: undefined } }
+                            : node,
+                    ),
+                );
+            }
 
             try {
                 if (mode === "image") {

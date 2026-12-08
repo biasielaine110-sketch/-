@@ -660,6 +660,18 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                     </span>
                                 </Tooltip>
                             )}
+                            {/* 读秒独立成块：以前塞进「取消」按钮里太不起眼，用户会以为没在读秒。 */}
+                            {running ? (
+                                <span
+                                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold tabular-nums"
+                                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                                    title={`${t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
+                                >
+                                    <LoaderCircle className="size-3.5 animate-spin opacity-80" />
+                                    <span>{t("canvas.node.generating")}</span>
+                                    <span className="opacity-80">{formatDuration(elapsed * 1000)}</span>
+                                </span>
+                            ) : null}
                             {running && allowQueueWhileRunning ? (
                                 <>
                                     <Button
@@ -682,12 +694,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                         aria-label={t("canvas.promptPanel.stopGeneration")}
                                     >
                                         <span className="flex items-center gap-1.5">
-                                            <LoaderCircle className="size-4 animate-spin" />
                                             <Square className="size-3.5 fill-current" />
-                                            <span className="text-xs font-medium">
-                                                {t("canvas.promptPanel.stop")}
-                                                <span className="ml-1 opacity-80">{formatDuration(elapsed * 1000)}</span>
-                                            </span>
+                                            <span className="text-xs font-medium">{t("canvas.promptPanel.stop")}</span>
                                         </span>
                                     </Button>
                                 </>
@@ -703,12 +711,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                     <span className="flex items-center gap-1.5">
                                         {running ? (
                                             <>
-                                                <LoaderCircle className="size-4 animate-spin" />
                                                 <Square className="size-3.5 fill-current" />
-                                                <span className="text-xs font-medium">
-                                                    {t("canvas.promptPanel.stop")}
-                                                    <span className="ml-1 opacity-80">{formatDuration(elapsed * 1000)}</span>
-                                                </span>
+                                                <span className="text-xs font-medium">{t("canvas.promptPanel.stop")}</span>
                                             </>
                                         ) : (
                                             <>
