@@ -30,8 +30,9 @@ import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
  * 三条边界（改这里之前先读）：
  *  ① **只挂不删**：并集写入，用户手动挂的、之前自动挂的都不动；要解绑就在格子里点 ×，
  *     解绑时把标题记进 `scriptAssetAlignSkip`，自动对齐从此绕开它（与图片同一份名单）。
- *  ② **匹配不上 ≠ 报错**：匹配不上的音频仍然按老口径当「整表音频」（每段视频都连，BGM / 全局旁白）。
- *     所以「没挂进声音列」不会让音频丢失，只是不精准。
+ *  ② **角色音色匹配不上 ≠ 每镜全挂**（2026-12-08）：标题像「张曼的音色」这种角色参考，
+ *     只按对白说话人挂到对应镜；**只有**标题像 BGM / 配乐 / 背景音乐的才进「整表音频」每段都连。
+ *     以前「没挂进声音列就当整表」会把 3 条角色音色糊到每一镜视频上。
  *  ③ **短名字必须完全同名**：`张曼` 与 `张曼丽` 是包含关系（0.9），拿 0.5 门槛会互相串音色，
  *     所以说话人 ≤ 3 字时要求归一后**逐字相等**。图片那边靠「分类守卫」规避同类问题，音频没有分类可用。
  */
@@ -52,7 +53,7 @@ export type ScriptVoiceAlignMatch = {
 export type ScriptVoiceAlignPlan = {
     /** 真挂上去的（镜号 + 音频），同一段音频在多镜说话会有多条。 */
     matches: ScriptVoiceAlignMatch[];
-    /** 一个镜头都没对上的音频（= 按老口径继续当整表音频）。 */
+    /** 一个镜头都没对上的音频（角色音色不会每段都连；BGM 才进整表桶）。 */
     unmatched: Array<{ nodeId: string; title: string }>;
     /** 要合并进脚本节点 metadata 的补丁（只在真有新增时才有这个键）。 */
     metadata: Partial<CanvasNodeMetadata>;
@@ -219,9 +220,10 @@ export function shouldApplyScriptVoiceAlignment(plan: ScriptVoiceAlignPlan): boo
 /**
  * 这条音频是不是「已经逐镜挂好了」= 它出现在任何一镜的声音列里。
  *
- * 铺链路用它把音频分成两拨（这是用户 2026-11-15 口径的落点）：
+ * 铺链路用它把音频分成两拨（用户 2026-11-15 / 2026-12-08）：
  *  - 出现在声音列 → **音色参考**，只连它被挂到的那几镜的视频节点；
- *  - 没出现 → 老口径「整表音频」（BGM / 全局旁白 / 还没对齐过的），每段都连。
+ *  - 没出现且标题像 BGM → 「整表音频」，每段都连；
+ *  - 没出现且是角色音色 → **不**每段都连，改由 `resolveScriptGroupVoiceAudioIds` 按对白实时过滤。
  *
  * 判据只看 metadata、不看标题：用户手动把一条 BGM 挂到第 3 镜，它在这一镜就该只属于这一镜。
  */
@@ -232,4 +234,49 @@ export function isRowMountedAudio(metadata: CanvasNodeMetadata | undefined, audi
         if (Array.isArray(value) && value.includes(audioNodeId)) return true;
     }
     return false;
+}
+
+/**
+ * 标题是否像「整表 BGM / 配乐」（可以每段视频都连）。
+ * 角色音色（`张曼` / `张曼的音色.mp3`）返回 false —— 那些只能按对白挂。
+ */
+export function isScriptGlobalAudioTitle(title: unknown): boolean {
+    const raw = stripScriptVoiceFileExtension(String(title || "")).trim();
+    if (!raw) return false;
+    return /bgm|背景音乐|背景乐|配乐|氛围音乐|环境音|soundtrack|(^|[\s_\-./])music([\s_\-./]|$)|(^|[\s_\-./])score([\s_\-./]|$)/i.test(raw)
+        || /^(bgm|配乐|音乐|氛围|环境音|音效)$/i.test(scriptVoiceBaseName(raw) || scriptNameLockName(raw));
+}
+
+/**
+ * 这一组镜头该挂哪些音色参考：声音列已有的 + 上游音频里标题对得上本段对白说话人的。
+ * 铺链路 / 单镜铺视频共用，不依赖「对齐 effect 是否已经写进 metadata」。
+ */
+export function resolveScriptGroupVoiceAudioIds(params: {
+    members: ReadonlyArray<{ row?: StoryScriptRow | null; index: number }>;
+    upstreamAudios: ReadonlyArray<{ id: string; title: string }>;
+    scriptRowAudios?: StoryScriptRowAudioMap | null;
+    skipNames?: readonly string[] | null;
+    existingNodeIds?: ReadonlySet<string> | null;
+}): string[] {
+    const { members, upstreamAudios, scriptRowAudios, skipNames, existingNodeIds } = params;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (id: string) => {
+        if (!id || seen.has(id)) return;
+        if (existingNodeIds && !existingNodeIds.has(id)) return;
+        seen.add(id);
+        out.push(id);
+    };
+    for (const member of members || []) {
+        const shotNo = Number(member.row?.shot_no) || member.index + 1;
+        for (const audioId of scriptRowAudioIds(scriptRowAudios, shotNo)) push(audioId);
+        const speakers = parseScriptDialogueSpeakers(member.row?.dialogue);
+        if (!speakers.length) continue;
+        for (const audio of upstreamAudios || []) {
+            if (!audio?.id) continue;
+            if (isScriptAssetAlignSkipped(skipNames, audio.title)) continue;
+            if (speakers.some((name) => isSameScriptVoiceByName(audio.title, name))) push(audio.id);
+        }
+    }
+    return out;
 }

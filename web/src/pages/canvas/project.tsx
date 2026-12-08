@@ -251,7 +251,13 @@ import {
 import { applyScriptCharacterLook } from "@/lib/canvas/script-character-look";
 import { buildScriptAssetInheritPlan, buildScriptAssetSharePlan, collectScriptAssetGroupPeers, collectScriptInheritSources, isScriptAssetGroupCarrier, resolveScriptAssetGroupId, scriptAssetGroupIdOf, scriptRowAssetNames, sortScriptAssetGroupNodes, type ScriptAssetInheritOptions } from "@/lib/canvas/script-asset-inherit";
 import { planScriptAssetAlignSkipChange, planScriptAssetAlignment, shouldApplyScriptAssetAlignment } from "@/lib/canvas/script-asset-align";
-import { isRowMountedAudio, planScriptVoiceAlignment, shouldApplyScriptVoiceAlignment } from "@/lib/canvas/script-voice-align";
+import {
+    isRowMountedAudio,
+    isScriptGlobalAudioTitle,
+    planScriptVoiceAlignment,
+    resolveScriptGroupVoiceAudioIds,
+    shouldApplyScriptVoiceAlignment,
+} from "@/lib/canvas/script-voice-align";
 import { stripScriptAssetReferences } from "@/lib/canvas/script-asset-detach";
 import { planScriptPipelineGenerateOrder, readScriptPipelineVideoOutcome, resolveScriptPipelineRetryModel, SCRIPT_PIPELINE_GENERATE_INTERVAL_MS, waitScriptPipelineGenerateSlot } from "@/lib/canvas/script-pipeline-run";
 import {
@@ -13447,7 +13453,7 @@ function AtelierCanvasPage() {
             const existingNodeIds = new Set(nodesRef.current.map((node) => node.id));
             // 上游图片节点 = 角色 / 场景 / 道具 / 站位图素材。分类决定它连到哪些镜：
             //   角色 → 按分镜里的角色名逐镜匹配；场景 / 道具 / 站位图 → 每一镜都连。
-            // 音频素材单独拎出来：它不能参与生图，只连到视频节点（每段视频都连）。
+            // 音频素材单独拎出来：它不能参与生图，只连到视频节点（按对白 / BGM 分流，见下）。
             const assetRoleOf = (assetNodeId: string) => resolveScriptAssetRole(source.metadata?.scriptAssetRoles?.[assetNodeId]);
             // 资产文案的两种写法（用户 2026-10-27 第 02 条）：
             //   第四套（影视分镜导演）→ 多行「资产锁定」块：`@图片1：李曼人物参考，锁定面容、发型、服装、体型。`
@@ -13468,12 +13474,14 @@ function AtelierCanvasPage() {
             // 老实现把场景 / 道具 / 站位无条件连到每一镜，一张表十几个资产 → 每个视频节点挂十几张图（用户报障）。
             const upstreamAudioRefs = upstreamNodes.filter((node) => node.type === CanvasNodeType.Audio && Boolean(node.metadata?.content || node.metadata?.storageKey)).map((node) => ({ id: node.id, title: node.title }));
             /**
-             * 音频分两拨（用户 2026-11-15）：
-             *  - **音色参考**：已经按台词挂进某一镜「声音」列（`scriptRowAudios` 里出现过）→ 只连它被挂到的那几镜；
-             *  - **整表音频**：没挂进去的（BGM / 全局旁白 / 还没对齐过的）→ 老口径，每段视频都连。
-             * 判据只看 metadata、不看标题：用户手动把一条 BGM 挂到第 3 镜，它在第 3 镜就该只属于这一镜。
+             * 音频分两拨（用户 2026-11-15 / 2026-12-08）：
+             *  - **音色参考**：按对白说话人挂到对应镜（声音列 + 铺链时实时匹配），绝不全镜糊上；
+             *  - **整表音频**：标题像 BGM / 配乐、且没被手动挂进某一镜声音列 → 每段视频都连。
+             * 角色音色（`张曼的音色`）即使还没写进声音列，也不再进整表桶。
              */
-            const audioRefs = upstreamAudioRefs.filter((asset) => !isRowMountedAudio(source.metadata, asset.id));
+            const audioRefs = upstreamAudioRefs.filter(
+                (asset) => !isRowMountedAudio(source.metadata, asset.id) && isScriptGlobalAudioTitle(asset.title),
+            );
 
             const textWidth = NODE_DEFAULT_SIZE[CanvasNodeType.Text].width;
             // 文本节点默认 480 高，铺链路时压到 240：否则每一镜的横向三件套会占掉整屏。
@@ -13772,10 +13780,16 @@ function AtelierCanvasPage() {
                         const imageBinding = assetBindingOf(Array.from(linkedIntoImage), nodesRef.current, assetNameOf, assetRoleOf);
                         imageNode.metadata = { ...imageNode.metadata, prompt: withScriptAssetBinding(imageNode.metadata?.prompt, imageBinding) };
                     }
-                    // 这一镜在表里「声音」列挂的音频：只属于这一镜，等下直连本组的视频节点。
-                    for (const audioId of scriptRowAudioIds(source.metadata?.scriptRowAudios, shotNo)) {
-                        if (existingNodeIds.has(audioId)) groupAudioIds.add(audioId);
-                    }
+                }
+                // 本段音色：声音列已挂的 + 上游音频标题对得上本段对白说话人的（实时匹配，不依赖对齐是否已写 metadata）。
+                for (const audioId of resolveScriptGroupVoiceAudioIds({
+                    members,
+                    upstreamAudios: upstreamAudioRefs,
+                    scriptRowAudios: source.metadata?.scriptRowAudios,
+                    skipNames: source.metadata?.scriptAssetAlignSkip,
+                    existingNodeIds,
+                })) {
+                    groupAudioIds.add(audioId);
                 }
 
                 const merged = members.length > 1;
@@ -13931,15 +13945,13 @@ function AtelierCanvasPage() {
                     createdConnections.push({ id: nanoid(), fromNodeId: assetId, toNodeId: videoNode.id });
                     assetLinkCount += 1;
                 }
-                // 音频素材（背景音乐 / 配音）只连视频节点，每段视频都连上，用户可在视频窗口里换成该段要用的音轨。
+                // 整表 BGM：每段都连。角色音色不在这里（已按对白进 groupAudioIds）。
                 for (const audio of audioRefs) {
                     createdConnections.push({ id: nanoid(), fromNodeId: audio.id, toNodeId: videoNode.id });
                     assetLinkCount += 1;
                 }
-                // 表里「声音」列按镜挂的音频：同样只连视频节点，但**只连这一段**（合并模式时同段各镜的都会连上，
-                // 于是这一段视频能看到它们全部；用户可在视频窗口里挑一条）。
+                // 本段对白对应的音色参考：只连这一段（合并模式时同段各镜说话人的音色会并到一段上）。
                 for (const audioId of groupAudioIds) {
-                    // 已经是整表音频的就别连第二条：同一条线连两次会让视频窗口里出现两个同名音轨。
                     if (audioRefs.some((asset) => asset.id === audioId)) continue;
                     createdConnections.push({ id: nanoid(), fromNodeId: audioId, toNodeId: videoNode.id });
                     assetLinkCount += 1;
@@ -15903,6 +15915,8 @@ function AtelierCanvasPage() {
     /** 只给某一行分镜建一个视频节点（预填该镜视频提示词 / 时长，并把命中的角色素材 + 全局素材连上）。 */
     const handleBuildShotVideo = useCallback(
         (nodeId: string, rowIndex: number, options?: { stackIndex?: number; silent?: boolean }) => {
+            // 与整条铺链路同口径：先按对白把音色写进声音列，再读最新 source。
+            alignScriptVoicesByConnections(nodeId);
             const source = nodesRef.current.find((item) => item.id === nodeId);
             if (!source || source.type !== CanvasNodeType.Script) return;
             const rows = source.metadata?.scriptRows || [];
@@ -15986,14 +16000,24 @@ function AtelierCanvasPage() {
                 // 与整条铺链路同口径：严格挂载（缺省）只挂这一镜真的写到的资产。
                 strict: resolveScriptAssetMountMode(source.metadata?.scriptAssetMountMode) === "strict",
             });
-            // 音频素材只连视频节点（不参与生图），与整条铺链路一致。但**按台词挂进声音列的那些**
-            // 只连它们被挂到的镜（用户 2026-11-15）：这里先剔掉，剩下的才是「整表音频」（BGM / 全局旁白）。
-            const upstreamAudioRefs = upstreamNodes.filter((node) => node.type === CanvasNodeType.Audio && Boolean(node.metadata?.content || node.metadata?.storageKey));
-            const audioRefs = upstreamAudioRefs.filter((asset) => !isRowMountedAudio(source.metadata, asset.id));
+            // 音频素材只连视频节点（不参与生图），与整条铺链路一致：
+            // 角色音色按本镜对白说话人挂；只有 BGM 类标题才当整表音频。
+            const upstreamAudioRefs = upstreamNodes
+                .filter((node) => node.type === CanvasNodeType.Audio && Boolean(node.metadata?.content || node.metadata?.storageKey))
+                .map((node) => ({ id: node.id, title: node.title }));
+            const audioRefs = upstreamAudioRefs.filter(
+                (asset) => !isRowMountedAudio(source.metadata, asset.id) && isScriptGlobalAudioTitle(asset.title),
+            );
             // 这一镜自己的「镜头图」也直连视频节点；已删掉的图片节点直接跳过。
             const rowAssetRefs = scriptRowAssetIds(source.metadata?.scriptRowAssets, shotNo).filter((id) => nodesRef.current.some((node) => node.id === id));
-            // 这一镜在表里「声音」列挂的音频：只连视频节点（同口径：已删的跳过）。
-            const rowAudioRefs = scriptRowAudioIds(source.metadata?.scriptRowAudios, shotNo).filter((id) => nodesRef.current.some((node) => node.id === id));
+            const existingShotNodeIds = new Set(nodesRef.current.map((node) => node.id));
+            const rowAudioRefs = resolveScriptGroupVoiceAudioIds({
+                members: [{ row, index: Math.max(0, shotNo - 1) }],
+                upstreamAudios: upstreamAudioRefs,
+                scriptRowAudios: source.metadata?.scriptRowAudios,
+                skipNames: source.metadata?.scriptAssetAlignSkip,
+                existingNodeIds: existingShotNodeIds,
+            });
             // 去重：同一张图可能同时是「图位 / 锁的图」和「镜头图」，别连出两条并行线。
             const linkIds = Array.from(new Set([...assets.map((asset) => asset.id), ...audioRefs.map((asset) => asset.id), ...rowAudioRefs, ...rowAssetRefs, ...cellAssetRefs]));
             // 连线顺序（2026-11-08 第 13 条）：角色 → 场景 → 道具 → 站位/特效 → 镜头图 → 音频。
@@ -16057,7 +16081,7 @@ function AtelierCanvasPage() {
             revealNodes([videoNode], "fit");
             if (!options?.silent) message.success(t("canvas.scriptNode.buildShotVideoDone", { no: shotNo }));
         },
-        [effectiveConfig, message, t, revealNodes],
+        [alignScriptVoicesByConnections, effectiveConfig, message, t, revealNodes],
     );
 
     /**
