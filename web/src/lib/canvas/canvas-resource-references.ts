@@ -15,6 +15,11 @@ export type CanvasResourceReference = {
     label: string;
     title: string;
     previewUrl?: string;
+    /**
+     * 打开跨机 / 刷新草稿后 previewUrl 常被 scrub 成空，引用 chip 靠这个 key 从本地库重建小图。
+     * 优先 thumbnailStorageKey（更轻），没有再退主图 storageKey。
+     */
+    previewStorageKey?: string;
     text?: string;
     active: boolean;
 };
@@ -160,6 +165,18 @@ function getConnectedConfigResourceNodes(nodeId: string, nodes: CanvasNodeData[]
     return getContextResourceNodes(configConnection.toNodeId, nodes, connections).filter((node) => node.id !== nodeId);
 }
 
+function pickResourcePreviewStorageKey(node: CanvasNodeData): string | undefined {
+    const meta = node.metadata;
+    if (!meta) return undefined;
+    const primaryId = meta.primaryImageId || meta.images?.[0]?.id;
+    const primary = meta.images?.find((image) => image.id === primaryId) || meta.images?.[0];
+    for (const candidate of [meta.thumbnailStorageKey, primary?.thumbnailStorageKey, meta.storageKey, primary?.storageKey, ...(meta.images || []).flatMap((image) => [image.thumbnailStorageKey, image.storageKey])]) {
+        const value = String(candidate || "").trim();
+        if (value) return value;
+    }
+    return undefined;
+}
+
 function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
     const counts: Record<CanvasResourceKind, number> = { image: 0, video: 0, audio: 0, text: 0 };
     return nodes.flatMap((node): CanvasResourceReference[] => {
@@ -177,6 +194,7 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 // 芯片 / 提示词内嵌缩略图专用：绝不能塞整图 data URL 或成片视频，
                 // 否则选中「连了很多资产的视频节点」时一次解码几十张全尺寸图会明显卡顿。
                 previewUrl: pickResourcePreviewUrl(node),
+                previewStorageKey: kind === "image" ? pickResourcePreviewStorageKey(node) : undefined,
                 text: resourceText(node),
                 active,
             },

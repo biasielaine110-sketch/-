@@ -22,6 +22,7 @@ import { CanvasStylePicker } from "./canvas-style-picker";
 import { CanvasCameraPicker } from "./canvas-camera-picker";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
+import { CanvasReferenceThumb, canShowReferenceThumb } from "./canvas-reference-thumb";
 import { useCanvasTextEditDialog } from "./use-canvas-text-edit-dialog";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
@@ -245,9 +246,9 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
         setDropSlot(slot);
     };
 
-    /** 只有「有图的图片参考」才有放大预览（视频 / 音频 / 纯文本 chip 不接）。 */
+    /** 只有「有图的图片参考」才有放大预览（视频 / 音频 / 纯文本 chip 不接）。跨机草稿可走 storageKey。 */
     const canPreviewReference = (reference: CanvasResourceReference | undefined) =>
-        Boolean(onPreviewReference && reference && reference.kind === "image" && reference.previewUrl);
+        Boolean(onPreviewReference && reference && reference.kind === "image" && canShowReferenceThumb(reference.previewUrl, reference.previewStorageKey));
 
     const previewReference = (reference: CanvasResourceReference | undefined) => {
         if (!canPreviewReference(reference)) return;
@@ -481,9 +482,9 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                     >
                                         <GripVertical className="size-3" />
                                     </span>
-                                    {reference.kind === "image" && reference.previewUrl ? (
+                                    {reference.kind === "image" && canShowReferenceThumb(reference.previewUrl, reference.previewStorageKey) ? (
                                         <span className="group/ref relative inline-flex shrink-0">
-                                            <img src={reference.previewUrl} alt="" draggable={false} loading="lazy" decoding="async" className="size-6 rounded object-cover" />
+                                            <CanvasReferenceThumb url={reference.previewUrl} storageKey={reference.previewStorageKey} className="size-6 rounded object-cover" />
                                             {canPreview ? (
                                                 // 悬停时缩略图右下角浮出「放大」角标，提示这里可以双击。
                                                 <Maximize2 className="pointer-events-none absolute -bottom-1 -right-1 size-2.5 rounded-sm bg-black/60 p-px text-white opacity-0 transition-opacity group-hover/ref:opacity-100" />

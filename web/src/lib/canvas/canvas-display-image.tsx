@@ -3,6 +3,14 @@ import { useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { createTrackedObjectURL, isDeadBlobUrl, isUsableMediaUrl, revokeTrackedObjectURLLater } from "@/lib/object-url";
 import { refreshImageUrl } from "@/services/image-storage";
 
+/** 画布图从 storageKey 重建出活 blob 后通知画布写回 content（引用 chip / 双击放大共用）。 */
+export const CANVAS_IMAGE_CONTENT_RESTORED_EVENT = "canvas:image-content-restored";
+
+export type CanvasImageContentRestoredDetail = {
+    storageKey: string;
+    content: string;
+};
+
 const MAX_CACHE = 96;
 /** Evicted blob URLs are revoked after this grace period, not immediately. */
 const OWNED_URL_REVOKE_DELAY_MS = 30_000;
@@ -222,10 +230,25 @@ export function CanvasDisplayImage({ src = "", previewSrc, maxEdge, className, a
         if (!storageKey && !previewStorageKey) return;
         let cancelled = false;
         void (async () => {
-            const rebuilt = (await Promise.all([refreshImageUrl(previewStorageKey), refreshImageUrl(storageKey)])).filter((url): url is string => Boolean(url));
+            const keys = [previewStorageKey, storageKey].map((value) => String(value || "").trim()).filter(Boolean);
+            const rebuiltPairs = await Promise.all(keys.map(async (key) => ({ key, url: await refreshImageUrl(key) })));
+            const rebuilt = rebuiltPairs.filter((item) => item.url).map((item) => item.url as string);
             if (cancelled || !rebuilt.length) return;
             setRevived(rebuilt);
             setAttempt(0);
+            // 写回节点 content：否则引用区 / 双击放大仍拿不到可见 URL（画布自己已经显示了）。
+            for (const item of rebuiltPairs) {
+                if (!item.url) continue;
+                try {
+                    window.dispatchEvent(
+                        new CustomEvent<CanvasImageContentRestoredDetail>(CANVAS_IMAGE_CONTENT_RESTORED_EVENT, {
+                            detail: { storageKey: item.key, content: item.url },
+                        }),
+                    );
+                } catch {
+                    // ignore
+                }
+            }
         })();
         return () => {
             cancelled = true;
@@ -260,7 +283,9 @@ export function CanvasDisplayImage({ src = "", previewSrc, maxEdge, className, a
     }, [current, edge]);
 
     const reviveFromStorage = async (chainNow: string[], forCandidatesKey: string) => {
-        const rebuilt = (await Promise.all([refreshImageUrl(previewStorageKey), refreshImageUrl(storageKey)])).filter((url): url is string => Boolean(url) && !chainNow.includes(url));
+        const keys = [previewStorageKey, storageKey].map((value) => String(value || "").trim()).filter(Boolean);
+        const rebuiltPairs = await Promise.all(keys.map(async (key) => ({ key, url: await refreshImageUrl(key) })));
+        const rebuilt = rebuiltPairs.map((item) => item.url).filter((url): url is string => Boolean(url) && !chainNow.includes(url));
         // The candidates changed while the storage reads were in flight (user swapped the
         // media) — the rebuilt URLs belong to the old source, so drop them.
         if (candidatesKeyRef.current !== forCandidatesKey) return;
@@ -272,6 +297,18 @@ export function CanvasDisplayImage({ src = "", previewSrc, maxEdge, className, a
             // never re-runs, and the revived URLs are never displayed — the node stayed blank
             // until the page was reloaded.
             setAttempt(chainNow.length);
+            for (const item of rebuiltPairs) {
+                if (!item.url || !rebuilt.includes(item.url)) continue;
+                try {
+                    window.dispatchEvent(
+                        new CustomEvent<CanvasImageContentRestoredDetail>(CANVAS_IMAGE_CONTENT_RESTORED_EVENT, {
+                            detail: { storageKey: item.key, content: item.url },
+                        }),
+                    );
+                } catch {
+                    // ignore
+                }
+            }
             return;
         }
         // Storage reads can fail transiently (IndexedDB / local-folder hiccup). Retry the

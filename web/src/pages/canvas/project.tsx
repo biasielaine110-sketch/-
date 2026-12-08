@@ -33,7 +33,8 @@ import { defaultConfig, encodeChannelModel, isCursorAgentModel, modelOptionLabel
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
 import { autodlH3DurationSeconds, isAutodlH3ComfyVideoModel, normalizeAutodlH3Resolution, resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
-import { uploadImage, imageToDataUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
+import { uploadImage, imageToDataUrl, refreshImageUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
+import { isDeadBlobUrl, isUsableMediaUrl } from "@/lib/object-url";
 import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, setMediaBlob, uploadMediaFile } from "@/services/file-storage";
 import { materializeLocalFile } from "@/services/durable-blob-store";
 import { subscribeLocalMediaLibraryAccess } from "@/services/local-media-library";
@@ -145,6 +146,7 @@ import type { ImageToolHandlers } from "@/components/canvas/canvas-image-toolbar
 import { useCopyText } from "@/hooks/use-copy-text";
 import { saveBlobAs } from "@/lib/fs/save-blob";
 import { CANVAS_VIDEO_STORAGE_HEALED_EVENT, type CanvasVideoStorageHealedDetail } from "@/components/canvas/canvas-node";
+import { CANVAS_IMAGE_CONTENT_RESTORED_EVENT, type CanvasImageContentRestoredDetail } from "@/lib/canvas/canvas-display-image";
 import { CanvasNodeAngleDialog, type CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { PanoramaCapturePayload } from "@/components/canvas/canvas-node-panorama-dialog";
 
@@ -1454,6 +1456,67 @@ function AtelierCanvasPage() {
         return () => window.removeEventListener(CANVAS_VIDEO_STORAGE_HEALED_EVENT, onHealed);
     }, [setNodes]);
 
+    /**
+     * 画布图从 storageKey 重建出活 blob 后写回 content / 清恢复标记。
+     * 否则节点上看得到图，引用 chip 和双击放大仍拿不到可见 URL（2026-12-08）。
+     */
+    useEffect(() => {
+        const onRestored = (event: Event) => {
+            const detail = (event as CustomEvent<CanvasImageContentRestoredDetail>).detail;
+            const key = String(detail?.storageKey || "").trim();
+            const content = String(detail?.content || "").trim();
+            if (!key || !content) return;
+            setNodes((prev) => {
+                let changed = false;
+                const next = prev.map((node) => {
+                    const meta = node.metadata;
+                    if (!meta) return node;
+                    let nodeChanged = false;
+                    const images = (meta.images || []).map((image) => {
+                        if (image.storageKey !== key && image.thumbnailStorageKey !== key) return image;
+                        if (image.content === content && !image.mediaRestoring && image.status !== "loading" && image.status !== "error") return image;
+                        nodeChanged = true;
+                        return {
+                            ...image,
+                            content: image.storageKey === key || !image.content ? content : image.content,
+                            thumbnailContent: image.thumbnailStorageKey === key ? content : image.thumbnailContent,
+                            status: "success" as const,
+                            mediaRestoring: undefined,
+                            errorDetails: undefined,
+                        };
+                    });
+                    const keyHit = meta.storageKey === key || meta.thumbnailStorageKey === key;
+                    const needClear = Boolean(meta.mediaRestoring || meta.status === "loading" || meta.status === "error");
+                    const contentMissing = !meta.content || isDeadBlobUrl(meta.content);
+                    if (!keyHit && !nodeChanged) return node;
+                    if (keyHit && !contentMissing && !needClear && !nodeChanged) return node;
+                    changed = true;
+                    return {
+                        ...node,
+                        metadata: {
+                            ...meta,
+                            ...(nodeChanged ? { images } : {}),
+                            ...(keyHit
+                                ? {
+                                      content: meta.storageKey === key || contentMissing ? content : meta.content,
+                                      thumbnailContent: meta.thumbnailStorageKey === key ? content : meta.thumbnailContent,
+                                      status: "success" as const,
+                                      mediaRestoring: undefined,
+                                      errorDetails: undefined,
+                                  }
+                                : needClear
+                                  ? { status: "success" as const, mediaRestoring: undefined, errorDetails: undefined }
+                                  : {}),
+                        },
+                    };
+                });
+                return changed ? next : prev;
+            });
+        };
+        window.addEventListener(CANVAS_IMAGE_CONTENT_RESTORED_EVENT, onRestored);
+        return () => window.removeEventListener(CANVAS_IMAGE_CONTENT_RESTORED_EVENT, onRestored);
+    }, [setNodes]);
+
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
     }, [dialogNodeId]);
@@ -1936,7 +1999,46 @@ function AtelierCanvasPage() {
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
     const panoramaNode = panoramaNodeId ? nodeById.get(panoramaNodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
-    const previewContent = previewImageId ? previewNode?.metadata?.images?.find((image) => image.id === previewImageId)?.content : previewNode?.metadata?.content;
+    /**
+     * 双击放大用的地址：跨机 / 刷新草稿后 `content` 常被 scrub，画布靠 storageKey 自愈显示，
+     * 但弹窗以前只读 content → `open={Boolean(previewContent)}` 一直是 false（2026-12-08）。
+     */
+    const [previewContent, setPreviewContent] = useState("");
+    useEffect(() => {
+        if (!previewNode) {
+            setPreviewContent("");
+            return;
+        }
+        const batchImage = previewImageId ? previewNode.metadata?.images?.find((image) => image.id === previewImageId) : null;
+        const direct = String(batchImage?.content || (!previewImageId ? previewNode.metadata?.content : "") || "").trim();
+        if (direct && isUsableMediaUrl(direct) && !isDeadBlobUrl(direct)) {
+            setPreviewContent(direct);
+            return;
+        }
+        const key = String(
+            batchImage?.storageKey ||
+                batchImage?.thumbnailStorageKey ||
+                (!previewImageId ? previewNode.metadata?.storageKey || previewNode.metadata?.thumbnailStorageKey : "") ||
+                "",
+        ).trim();
+        if (!key) {
+            const thumb = String(batchImage?.thumbnailContent || (!previewImageId ? previewNode.metadata?.thumbnailContent : "") || "").trim();
+            setPreviewContent(thumb && isUsableMediaUrl(thumb) ? thumb : "");
+            return;
+        }
+        let cancelled = false;
+        setPreviewContent("");
+        void refreshImageUrl(key)
+            .then((url) => {
+                if (!cancelled) setPreviewContent(url && isUsableMediaUrl(url) ? url : "");
+            })
+            .catch(() => {
+                if (!cancelled) setPreviewContent("");
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [previewNode, previewImageId, previewNode?.metadata?.content, previewNode?.metadata?.storageKey, previewNode?.metadata?.thumbnailContent, previewNode?.metadata?.thumbnailStorageKey, previewNode?.metadata?.images]);
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
     const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
     const groupChildCountById = useMemo(() => {
@@ -16810,8 +16912,8 @@ function AtelierCanvasPage() {
                 />
 
                 <CanvasImagePreviewModal
-                    open={Boolean(previewContent)}
-                    src={previewContent}
+                    open={Boolean(previewNodeId)}
+                    src={previewContent || null}
                     title={previewNode?.title || t("canvas.projectPage.imageDetails")}
                     projectId={projectId}
                     fileName={previewContent ? `canvas-${previewNode?.type || "image"}-${previewNode?.id || "preview"}.${imageExtension(previewContent)}` : undefined}

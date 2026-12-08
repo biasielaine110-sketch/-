@@ -99,6 +99,9 @@ import {
 } from "@/constant/story-script";
 import { withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { isUsableMediaUrl } from "@/lib/object-url";
+import { refreshImageUrl } from "@/services/image-storage";
+import { CanvasReferenceThumb, canShowReferenceThumb } from "@/components/canvas/canvas-reference-thumb";
 import { isSameScriptAssetByName, isScriptAssetAlignSkipped, planScriptAssetAlignment, shouldApplyScriptAssetAlignment, type ScriptAssetAlignCandidate } from "@/lib/canvas/script-asset-align";
 import { parseScriptDialogueSpeakers, planScriptVoiceAlignment, shouldApplyScriptVoiceAlignment } from "@/lib/canvas/script-voice-align";
 import { buildScriptAssetBatchItems, isScriptAssetDirectRole, mergeScriptAssetBatchLockedIds, type ScriptAssetBatchItem } from "@/lib/canvas/script-asset-batch";
@@ -2207,21 +2210,35 @@ export function CanvasScriptNodeContent({
             ) : null}
             <div className="flex flex-wrap items-center gap-1.5">
                 {activeReferences.map((reference, index) => {
-                    const preview = reference.kind === "video" || reference.kind === "audio" ? undefined : reference.previewUrl;
+                    const canPreviewImage =
+                        reference.kind === "image" && canShowReferenceThumb(reference.previewUrl, reference.previewStorageKey);
                     const classifiable = reference.kind === "image" || reference.kind === "video" || reference.kind === "audio";
                     const role = resolveScriptAssetRole(assetRoles?.[reference.nodeId]);
                     // 拖拽换位 / 解除链接只在有上层回调时启用（别的节点复用这个内容区时可能没有）。
                     const reorderable = Boolean(onReorderScriptAssets);
                     const isDragging = assetDrag.draggingId === String(index);
                     const isDropTarget = assetDrag.dragOverId === String(index) && Boolean(assetDrag.draggingId);
+                    const openReferencePreview = () => {
+                        if (!canPreviewImage) return;
+                        const ready = reference.previewUrl && isUsableMediaUrl(reference.previewUrl) ? reference.previewUrl : "";
+                        if (ready) {
+                            setPreviewImage({ src: ready, title: reference.title });
+                            return;
+                        }
+                        const key = String(reference.previewStorageKey || "").trim();
+                        if (!key) return;
+                        void refreshImageUrl(key).then((url) => {
+                            if (url && isUsableMediaUrl(url)) setPreviewImage({ src: url, title: reference.title });
+                        });
+                    };
                     const thumb = (
                         <span
                             className={`relative flex size-12 items-center justify-center overflow-hidden rounded-md border ${isDragging ? "opacity-45" : ""}`}
                             style={{ borderColor: isDropTarget ? "#0ea5e9" : theme.node.stroke, background: theme.node.fill, color: theme.node.text }}
                         >
-                            {preview ? (
+                            {canPreviewImage ? (
                                 // 图片自带 native drag（拖出来是半透明快照），必须关掉，否则抢走缩略图的拖拽换位。
-                                <img src={preview} alt={reference.title} draggable={false} className="size-full object-cover" />
+                                <CanvasReferenceThumb url={reference.previewUrl} storageKey={reference.previewStorageKey} alt={reference.title} className="size-full object-cover" />
                             ) : reference.kind === "video" ? (
                                 <Video className="size-5" />
                             ) : reference.kind === "audio" ? (
@@ -2264,7 +2281,7 @@ export function CanvasScriptNodeContent({
                                         event.stopPropagation();
                                         // 单击 = 轮转分类；同一张图 260ms 内第二击 = 看大图。
                                         const double = armSingleClick(`ref:${reference.nodeId}`, () => onAssetRoleChange(node.id, reference.nodeId, nextScriptAssetRole(role)));
-                                        if (double && preview) setPreviewImage({ src: preview, title: reference.title });
+                                        if (double) openReferencePreview();
                                     }}
                                 >
                                     {thumb}
@@ -2275,10 +2292,10 @@ export function CanvasScriptNodeContent({
                                 <span
                                     className="flex flex-col items-center gap-0.5"
                                     onDoubleClick={
-                                        preview
+                                        canPreviewImage
                                             ? (event) => {
                                                   event.stopPropagation();
-                                                  setPreviewImage({ src: preview, title: reference.title });
+                                                  openReferencePreview();
                                               }
                                             : undefined
                                     }
