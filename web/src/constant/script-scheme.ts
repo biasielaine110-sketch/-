@@ -44,6 +44,11 @@ import type { TextPromptEntry } from "@/constant/text-prompt-library";
  *   + 每镜一行 `[环境音效(SFX)：…]`（见 `STORY_SCRIPT_MASHU_VIDEO_FORMAT`）。
  *   ⚠️ 这一套**切过去就顺手把「每镜时长」设成 15 秒**（用户 2026-11-06 明确要求）——
  *   一个分镜组正好就是一行 15 秒的成片，组内 2~5 个镜头相加凑满 15 秒。
+ * - `novideo`：第九套 · 不执行视频方案（2026-12-08 用户要求）——
+ *   自定义提示词与分镜提示词都填词库「视频提示词」（一段两用）；资产提示词仍走词库两条（各套共用）。
+ *   **不挂**第四～八套那些视频格式硬约束（八段标签 / muse 长视频 / 鬼怪光影 / 魔漫时间码 / 麻薯分镜组），
+ *   生成后把用户提供的视频提示词**原文**写进分镜表的 `分镜提示词`（`shot_prompt`）与
+ *   `视频运动提示词`（`video_motion_prompt`）两列 —— 见 `applyNovideoVideoPromptOverlay`。
  *
  * ⚠️ 默认是 **`moman`（第七套 · 魔漫 15 秒分镜）**（2026-11-17 用户要求：02 脚本生成器默认选择第 7 套；
  * 词库 / 技能里没有魔漫那两段时依次回落第四套 `director`、第二套 `library`；都没有则停在内置）。`resolveScriptSchemeId`
@@ -56,10 +61,10 @@ import type { TextPromptEntry } from "@/constant/text-prompt-library";
  * 覆盖入口（`resolveScriptSystemPrompt` / `buildScriptGenerationPromptSections` 都读它们），
  * 预填之后用户可以照常打开弹窗改一两句，改完仍然生效 —— 方案只是「一键填好」，不是封闭开关。
  */
-export type ScriptSchemeId = "builtin" | "library" | "x20" | "director" | "muse" | "ghost" | "moman" | "mashu";
+export type ScriptSchemeId = "builtin" | "library" | "x20" | "director" | "muse" | "ghost" | "moman" | "mashu" | "novideo";
 
-/** 方案切换器的渲染顺序（第一套 → 第八套）。 */
-export const SCRIPT_SCHEME_IDS = ["builtin", "library", "x20", "director", "muse", "ghost", "moman", "mashu"] as const satisfies readonly ScriptSchemeId[];
+/** 方案切换器的渲染顺序（第一套 → 第九套）。 */
+export const SCRIPT_SCHEME_IDS = ["builtin", "library", "x20", "director", "muse", "ghost", "moman", "mashu", "novideo"] as const satisfies readonly ScriptSchemeId[];
 
 /**
  * 新建脚本节点（含 03 反推建节点）默认套用的方案 —— 用户 2026-11-17：「02 脚本生成器默认选择在第7套方案」。
@@ -73,7 +78,7 @@ export const DEFAULT_SCRIPT_SCHEME: ScriptLibrarySchemeId = "moman";
 
 /** 读方案：认不出 / 没设过一律按 `builtin` 渲染，默认值交给自动预填。 */
 export function resolveScriptSchemeId(value: unknown): ScriptSchemeId {
-    return value === "library" || value === "x20" || value === "director" || value === "muse" || value === "ghost" || value === "moman" || value === "mashu" ? value : "builtin";
+    return value === "library" || value === "x20" || value === "director" || value === "muse" || value === "ghost" || value === "moman" || value === "mashu" || value === "novideo" ? value : "builtin";
 }
 
 /**
@@ -150,9 +155,16 @@ export const SCRIPT_SCHEME_LIBRARY_NEEDLES = {
      * 归一后标题是 `麻薯优化镜头音色光影空气版`，两个 needle 都要在。
      */
     shotMashu: ["麻薯", "光影空气"],
-    /** 最佳短剧 · 资产提取提示词（第二 ~ 第八套方案共用） */
+    /**
+     * 第九套 · 不执行视频方案 —— 自定义 / 分镜都取词库「视频提示词」。
+     * ⚠️ 第二套标题「分镜表------首帧图和视频提示词」归一后也含「视频提示词」，
+     * 所以不能只用 `resolvePromptLibraryEntry` 的「任一 needle」兜底 —— 见 `resolveNovideoVideoPromptEntry`
+     * （优先精确标题，并排除带「分镜表 / 首帧图」等其它方案特征的条目）。
+     */
+    shotNovideo: ["视频提示词"],
+    /** 最佳短剧 · 资产提取提示词（第二 ~ 第九套方案共用） */
     assetExtract: ["资产提取"],
-    /** 配合最佳拍档生图（第二 ~ 第八套方案共用） */
+    /** 配合最佳拍档生图（第二 ~ 第九套方案共用） */
     assetPartner: ["最佳拍档"],
 } as const;
 
@@ -278,9 +290,36 @@ function shotNeedlesOf(scheme: ScriptLibrarySchemeId): readonly string[] {
     if (scheme === "moman") return SCRIPT_SCHEME_LIBRARY_NEEDLES.shotMoman;
     // 第八套：同第七套，自定义系统提示词取词库（分镜提示词来自技能库，见 buildScriptMashuPrefill）。
     if (scheme === "mashu") return SCRIPT_SCHEME_LIBRARY_NEEDLES.shotMashu;
+    // 第九套：见 `resolveNovideoVideoPromptEntry`（不能走通用「任一 needle」兜底）。
+    if (scheme === "novideo") return SCRIPT_SCHEME_LIBRARY_NEEDLES.shotNovideo;
     // 第六套的自定义 / 分镜来自**技能**不是词库 —— 返回空 needle，误调也绝不会串到第二套词条。
     if (scheme === "ghost") return [];
     return SCRIPT_SCHEME_LIBRARY_NEEDLES.shot;
+}
+
+/**
+ * 第九套专用：从词库取「视频提示词」。
+ *
+ * 第二套标题「分镜表------首帧图和视频提示词」归一后也包含「视频提示词」，
+ * 若走通用 `resolvePromptLibraryEntry` 的「全部 / 任一 needle」会串到第二套。
+ * 这里优先精确标题，其次标题含「视频提示词」且不含其它方案特征词。
+ */
+export function resolveNovideoVideoPromptEntry(entries: readonly TextPromptEntry[] | null | undefined): TextPromptEntry | null {
+    const usable = (entries || []).filter((entry) => entry && typeof entry.content === "string" && entry.content.trim());
+    if (!usable.length) return null;
+    const ordered = [...usable].sort((left, right) => Number(right.enabled !== false) - Number(left.enabled !== false));
+    const titleOf = (entry: TextPromptEntry) => normalizePromptLibraryTitle(entry.title);
+    const needle = normalizePromptLibraryTitle("视频提示词");
+    const exact = ordered.find((entry) => titleOf(entry) === needle);
+    if (exact) return exact;
+    /** 其它方案标题里常带的特征 —— 命中任一就不当第九套词条。 */
+    const foreign = ["分镜表", "首帧图", "muse", "魔漫", "麻薯", "影视分镜导演", "主图分镜图", "x20", "鬼怪", "光影全流程"].map(normalizePromptLibraryTitle);
+    const loose = ordered.find((entry) => {
+        const title = titleOf(entry);
+        if (!title.includes(needle)) return false;
+        return !foreign.some((mark) => title.includes(mark));
+    });
+    return loose || null;
 }
 
 /** 两条资产提示词拼起来（去重，避免同一 needle 命中同一条贴两遍）。 */
@@ -302,11 +341,13 @@ function collectAssetParts(entries: readonly TextPromptEntry[] | null | undefine
  * ⚠️ 第七 / 第八套也不走这里 —— 见 `buildScriptMomanPrefill` / `buildScriptMashuPrefill`
  * （第七套的 shot 有「技能库兜底」这一步，第八套的 system / shot 来源不同；都不能被这里的
  * 「一段两用」逻辑顺手改掉来源）。
+ * ⚠️ 第九套也不走通用 needle —— 见 `buildScriptNovideoPrefill`（要避开第二套「…视频提示词」串味）。
  *
  * 一段两用是用户明确要求的（自定义提示词与分镜提示词填同一条）；
  * 两段资产提示词用空行拼起来，避免两套要求粘成一句。
  */
 export function buildScriptSchemePrefill(entries: readonly TextPromptEntry[] | null | undefined, scheme: ScriptLibrarySchemeId): ScriptSchemePrefill {
+    if (scheme === "novideo") return buildScriptNovideoPrefill(entries);
     const shotEntry = resolvePromptLibraryEntry(entries, shotNeedlesOf(scheme));
     const assetParts = collectAssetParts(entries);
 
@@ -451,6 +492,33 @@ export function buildScriptDirectorPrefill(entries: readonly TextPromptEntry[] |
 /** 第五套（muse-长视频）的预填。 */
 export function buildScriptMusePrefill(entries: readonly TextPromptEntry[] | null | undefined): ScriptSchemePrefill {
     return buildScriptSchemePrefill(entries, "muse");
+}
+
+/**
+ * 第九套（不执行视频方案）的预填：自定义 / 分镜 ← 词库「视频提示词」（一段两用），
+ * 资产 ← 词库两条（与各套共用）。生成后还会把这段原文灌进分镜表的 `shot_prompt` /
+ * `video_motion_prompt` 列（见 `applyNovideoVideoPromptOverlay`），这里只负责预填三段输入框。
+ */
+export function buildScriptNovideoPrefill(entries: readonly TextPromptEntry[] | null | undefined): ScriptSchemePrefill {
+    const shotEntry = resolveNovideoVideoPromptEntry(entries);
+    const assetParts = collectAssetParts(entries);
+    const shot = shotEntry?.content?.trim() || "";
+    const result: ScriptSchemePrefill = {
+        scheme: "novideo",
+        system: shot,
+        shot,
+        asset: assetParts.map((entry) => entry.content.trim()).join("\n\n"),
+        titles: {
+            system: shotEntry?.title || "",
+            shot: shotEntry?.title || "",
+            asset: assetParts.map((entry) => entry.title),
+        },
+        missing: [],
+    };
+    if (!result.system) result.missing.push("system");
+    if (!result.asset) result.missing.push("asset");
+    if (!result.shot) result.missing.push("shot");
+    return result;
 }
 
 // ── 「跟随词库」：生成时**按此刻的词库**解析三段，而不是读节点上那份快照 ────────────────

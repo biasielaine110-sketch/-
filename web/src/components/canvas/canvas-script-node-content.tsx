@@ -559,6 +559,7 @@ export function CanvasScriptNodeContent({
             ghost: buildScriptGhostPrefill(globalConfig?.textPrompts, skillPacks),
             moman: buildScriptMomanPrefill(globalConfig?.textPrompts, skillPacks),
             mashu: buildScriptMashuPrefill(globalConfig?.textPrompts, skillPacks),
+            novideo: buildScriptSchemePrefill(globalConfig?.textPrompts, "novideo"),
         }),
         [globalConfig?.textPrompts, skillPacks],
     );
@@ -569,6 +570,7 @@ export function CanvasScriptNodeContent({
     const ghostPrefill = schemePrefills.ghost;
     const momanPrefill = schemePrefills.moman;
     const mashuPrefill = schemePrefills.mashu;
+    const novideoPrefill = schemePrefills.novideo;
     /** 当前方案对应的预填（第一套没有预填）。 */
     const schemePrefill: ScriptSchemePrefill | null = schemeId === "builtin" ? null : schemePrefills[schemeId];
     /**
@@ -1751,7 +1753,22 @@ export function CanvasScriptNodeContent({
     /** 方案 toast 里「缺了哪一段」的中文名。 */
     const schemePartLabel = (part: "system" | "asset" | "shot") => t(`canvas.scriptNode.schemePart_${part}`);
     /** 方案 toast 的 i18n 名（`library` → `Library` / `x20` → `X20` / `director` → `Director` / `muse` → `Muse`）。 */
-    const schemeToastName = (id: ScriptLibrarySchemeId) => (id === "library" ? "Library" : id === "x20" ? "X20" : id === "director" ? "Director" : id === "muse" ? "Muse" : id === "ghost" ? "Ghost" : id === "moman" ? "Moman" : "Mashu");
+    const schemeToastName = (id: ScriptLibrarySchemeId) =>
+        id === "library"
+            ? "Library"
+            : id === "x20"
+              ? "X20"
+              : id === "director"
+                ? "Director"
+                : id === "muse"
+                  ? "Muse"
+                  : id === "ghost"
+                    ? "Ghost"
+                    : id === "moman"
+                      ? "Moman"
+                      : id === "mashu"
+                        ? "Mashu"
+                        : "Novideo";
 
     /**
      * 真正落地方案切换。
@@ -2538,7 +2555,7 @@ export function CanvasScriptNodeContent({
                 只有资产词条时切过去也等于没切（见 `resolveAutoApplyScriptScheme`）。
                 第五 / 第六套只手动选、不参与默认判定，但要一起数进来判断「到底有没有词可用」；
                 第六套那一段来自技能库，没装技能时同样是空。 */}
-            {!node.metadata?.scriptScheme && !directorPrefill.system && !directorPrefill.shot && !x20Prefill.system && !x20Prefill.shot && !libraryPrefill.system && !libraryPrefill.shot && !musePrefill.system && !musePrefill.shot && !ghostPrefill.system && !ghostPrefill.shot && !momanPrefill.system && !momanPrefill.shot && !mashuPrefill.system && !mashuPrefill.shot ? (
+            {!node.metadata?.scriptScheme && !directorPrefill.system && !directorPrefill.shot && !x20Prefill.system && !x20Prefill.shot && !libraryPrefill.system && !libraryPrefill.shot && !musePrefill.system && !musePrefill.shot && !ghostPrefill.system && !ghostPrefill.shot && !momanPrefill.system && !momanPrefill.shot && !mashuPrefill.system && !mashuPrefill.shot && !novideoPrefill.system && !novideoPrefill.shot ? (
                 <span className="opacity-60">{t("canvas.scriptNode.schemeDefaultOff")}</span>
             ) : null}
         </div>

@@ -62,6 +62,7 @@ import {
     applyMashuVideoScriptOverlay,
     applyMomanVideoScriptOverlay,
     applyMuseVideoScriptOverlay,
+    applyNovideoVideoPromptOverlay,
     backfillStoryScriptCastNames,
     describeMomanSourceOverlay,
     applyStoryScriptTemplateOverlay,
@@ -11232,6 +11233,8 @@ function AtelierCanvasPage() {
             const momanScheme = wholeSchemeId === "moman";
             /** 第八套（麻薯 · 分镜组）：视频列是 `### 【分镜组N】（0—15秒）` + 组级四块 + 组内逐镜块。 */
             const mashuScheme = wholeSchemeId === "mashu";
+            /** 第九套（不执行视频方案）：不挂 4~8 套格式；生成后把用户视频提示词原文灌进 shot / video 列。 */
+            const novideoScheme = wholeSchemeId === "novideo";
             const directorFormatHint = buildStoryScriptSchemeFormatHint(sourceNode.metadata?.scriptScheme);
             /**
              * 「成片总时长」（用户 2026-11-09 / 2026-11-11 第 01 条）：反推节点上选的秒数会落到
@@ -11415,7 +11418,9 @@ function AtelierCanvasPage() {
                           ? normalizeStoryScriptMomanRows(applyMomanVideoScriptOverlay(dedupedRows, sourceText, presetId), presetId)
                           : mashuScheme
                             ? normalizeStoryScriptMashuRows(applyMashuVideoScriptOverlay(dedupedRows, sourceText, presetId), presetId)
-                            : dedupedRows;
+                            : novideoScheme
+                              ? applyNovideoVideoPromptOverlay(dedupedRows, scriptPrompts.shot || scriptPrompts.system, presetId)
+                              : dedupedRows;
                 /**
                  * **自动沿用**（`metadata.scriptAssetInheritAuto`，默认关）：生成 / 重生成分镜表后，
                  * 把来源集里「这一集真的会用到的」资产名锁搬过来 —— 只搬名字锁，**不搬逐镜挂图**。
@@ -11666,6 +11671,7 @@ function AtelierCanvasPage() {
             const momanScheme = schemeId === "moman";
             /** 第八套（麻薯）：单镜的 `video_motion_prompt` 是 `### 【分镜组N】（0—15秒）` + 组内逐镜块。 */
             const mashuScheme = schemeId === "mashu";
+            const novideoScheme = schemeId === "novideo";
             const directorFormatHint = buildStoryScriptSchemeFormatHint(sourceNode.metadata?.scriptScheme);
             const extraPlot = (options?.extraPlot || "").trim();
             // 默认保持站位一致（= 改造前的行为）；只有显式传 false 才放开。
@@ -11837,6 +11843,10 @@ function AtelierCanvasPage() {
                         const overlaid = applyMashuVideoScriptOverlay(workingRows, sourceText, presetId);
                         const normalizedRows = normalizeStoryScriptMashuRows(overlaid, presetId);
                         workingRows = workingRows.map((item, index) => (index === rowIndex ? normalizedRows[index] : item));
+                    }
+                    if (novideoScheme) {
+                        const overlaid = applyNovideoVideoPromptOverlay(workingRows, scriptPrompts.shot || scriptPrompts.system, presetId);
+                        workingRows = workingRows.map((item, index) => (index === rowIndex ? overlaid[index] : item));
                     }
                     // 单镜重写常把「后面几镜」的描述又写全了（模型看不到整表已经去重过）——
                     // 这里再跑一遍幂等去重，保证「首现镜写全、其余留空」在单镜改动后依然成立。

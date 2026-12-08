@@ -8979,6 +8979,18 @@ const STORY_SCRIPT_MASHU_VIDEO_SYSTEM_OVERRIDE = [
     STORY_SCRIPT_MASHU_VIDEO_FORMAT,
 ].join("\n");
 
+/**
+ * 第九套 · 不执行视频方案：任务书末尾提示 —— **不要**自创第四～八套视频格式；
+ * `shot_prompt` / `video_motion_prompt` 两列会由系统用用户提供的视频提示词原文回填。
+ * （真正落列在 `applyNovideoVideoPromptOverlay`，这里只压住模型别另起炉灶。）
+ */
+export const STORY_SCRIPT_NOVIDEO_VIDEO_FORMAT = [
+    "## 第九套 · 不执行视频方案（`shot_prompt` / `video_motion_prompt`）",
+    "本方案**不执行**第四～八套的视频格式硬约束：不要写八段标签块、`### 视频N（X秒）`、`———————————— 镜头N｜起—止秒`、`0.00—1.50：【景别，运镜】`、`### 【分镜组N】` 等形态。",
+    "`shot_prompt` 与 `video_motion_prompt` 两列由系统在生成后用用户提供的「视频提示词」原文填入；你可以在这两列留空或写占位，**不要**另编一套视频运动脚本去覆盖它们。",
+    "其它列（镜号、时长、场景、人物、资产、对白、风格等）仍按任务书正常产出。",
+].join("\n");
+
 /** 一行是不是「已经是八段标签块」（至少命中四个标签就算 —— 容忍模型少写一两行）。 */
 function isDirectorVideoBlockText(text: unknown): boolean {
     const value = String(text || "");
@@ -9472,7 +9484,42 @@ export function buildStoryScriptSchemeFormatHint(scheme?: unknown): string {
     if (id === "ghost") return STORY_SCRIPT_GHOST_VIDEO_FORMAT;
     if (id === "moman") return STORY_SCRIPT_MOMAN_VIDEO_FORMAT;
     if (id === "mashu") return STORY_SCRIPT_MASHU_VIDEO_FORMAT;
+    if (id === "novideo") return STORY_SCRIPT_NOVIDEO_VIDEO_FORMAT;
     return "";
+}
+
+/**
+ * 第九套：把用户提供的视频提示词原文写进分镜表对应列。
+ *
+ * - 有 `shot_prompt` 列 → 整列写成这段原文（对应「分镜提示词」）；
+ * - 有 `video_motion_prompt` 列 → 整列写成这段原文（对应「视频运动提示词」）；
+ * 两列都有就都写；正文为空则原样返回（不拿空串清掉模型刚写好的内容）。
+ * 幂等：已经等于目标正文的行一个字节都不动。
+ */
+export function applyNovideoVideoPromptOverlay(
+    rows: readonly StoryScriptRow[],
+    videoPrompt: unknown,
+    preset?: StoryScriptPresetId | string | null,
+): StoryScriptRow[] {
+    const text = String(videoPrompt ?? "").trim();
+    if (!text || !rows?.length) return rows as StoryScriptRow[];
+    const columns = getStoryScriptColumns(preset);
+    const hasShot = columns.some((column) => column.key === "shot_prompt");
+    const hasVideo = columns.some((column) => column.key === "video_motion_prompt");
+    if (!hasShot && !hasVideo) return rows as StoryScriptRow[];
+    return rows.map((row) => {
+        const patch: StoryScriptRow = { ...row };
+        let changed = false;
+        if (hasShot && String(row.shot_prompt ?? "").trim() !== text) {
+            patch.shot_prompt = text;
+            changed = true;
+        }
+        if (hasVideo && String(row.video_motion_prompt ?? "").trim() !== text) {
+            patch.video_motion_prompt = text;
+            changed = true;
+        }
+        return changed ? patch : row;
+    });
 }
 
 /** 旧名（第四套时期就在用，探针与老调用点都认它）—— 现在按方案返回对应格式段。 */
