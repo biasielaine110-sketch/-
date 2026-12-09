@@ -18,23 +18,28 @@ import { Button, Modal, Select } from "antd";
 import { Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { imageAspectOptions, imageQualityOptions } from "@/components/image-settings-panel";
 import { getAllStyleTemplates, getStyleTemplateCategories } from "@/constant/style-templates";
 import { IMAGE_BATCH_STYLE_CLEAR, IMAGE_BATCH_UNCHANGED, type ImageBatchPatchInput } from "@/lib/canvas/image-batch-settings";
+import type { AiConfig } from "@/stores/use-config-store";
 
 export type CanvasImageBatchChoice = { value: string; label: string };
 
 export function CanvasImageBatchDialog({
     open,
     count,
-    modelOptions,
+    config,
+    onMissingConfig,
     onClose,
     onApply,
 }: {
     open: boolean;
     /** 会被改到的节点数（只算图片节点，且不含正在生成的）。 */
     count: number;
-    modelOptions: CanvasImageBatchChoice[];
+    /** 与图片节点工具栏同一份配置，供分类模型选择器读渠道 / 模型族。 */
+    config: AiConfig;
+    onMissingConfig?: () => void;
     onClose: () => void;
     onApply: (input: ImageBatchPatchInput) => void;
 }) {
@@ -92,16 +97,21 @@ export function CanvasImageBatchDialog({
                 <p className="text-xs opacity-60">{t("canvas.imageBatch.description")}</p>
 
                 <Field label={t("canvas.imageBatch.model")}>
-                    <Select
-                        className="w-full"
-                        showSearch
-                        allowClear
-                        value={model || undefined}
-                        placeholder={t("canvas.imageBatch.keep")}
-                        optionFilterProp="label"
-                        options={modelOptions.map((item) => ({ value: item.value, label: item.label }))}
-                        onChange={(value) => setModel(value || IMAGE_BATCH_UNCHANGED)}
-                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Pill active={!model} onClick={() => setModel(IMAGE_BATCH_UNCHANGED)}>
+                            {t("canvas.imageBatch.keep")}
+                        </Pill>
+                        <ModelChannelPicker
+                            config={{ ...config, model: model || config.imageModel || config.model }}
+                            value={model || undefined}
+                            onChange={(next) => setModel(next || IMAGE_BATCH_UNCHANGED)}
+                            capability="image"
+                            className="min-w-[220px] flex-1"
+                            placement="bottomLeft"
+                            placeholder={t("canvas.imageBatch.keep")}
+                            onMissingConfig={onMissingConfig}
+                        />
+                    </div>
                 </Field>
 
                 <Field label={t("canvas.imageBatch.size")}>

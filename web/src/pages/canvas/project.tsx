@@ -10866,12 +10866,6 @@ function AtelierCanvasPage() {
         setImageBatchOpen(true);
     }, [imageBatchTargets]);
 
-    /** 图片模型下拉：与节点工具栏同一个模型目录（渠道名带在 label 里，才知道要改哪条渠道）。 */
-    const imageBatchModelOptions = useMemo(
-        () => selectableModelsByCapability(effectiveConfig, "image").map((value) => ({ value, label: modelOptionLabel(effectiveConfig, value) })),
-        [effectiveConfig],
-    );
-
     /**
      * 落盘：只写用户真改过的字段（空串一律不写，见 `buildImageBatchPatch`）。
      *
@@ -10929,12 +10923,6 @@ function AtelierCanvasPage() {
         setVideoBatchSnapshot(videoBatchTargets);
         setVideoBatchOpen(true);
     }, [videoBatchTargets]);
-
-    /** 视频模型下拉：与节点工具栏同一个模型目录（渠道名带在 label 里，才知道要改哪条渠道）。 */
-    const videoBatchModelOptions = useMemo(
-        () => selectableModelsByCapability(effectiveConfig, "video").map((value) => ({ value, label: modelOptionLabel(effectiveConfig, value) })),
-        [effectiveConfig],
-    );
 
     /** 「某个模型下有哪些档位」的单一来源：弹窗选模型后重算、落盘前校验，全走这一个函数。 */
     const videoBatchChoicesForModel = useCallback(
@@ -13934,7 +13922,7 @@ function AtelierCanvasPage() {
             /**
              * 「每几镜合一个视频节点」：
              *  - 脚本节点点了 2 / 3 / 4 → 一律按那颗切片，优先于分段档位、手动合并组、以及「一键铺视频链路」写死的 4；
-             *  - 没写过 → **单独新建默认 3 镜**（反推创建的脚本会写死反推侧档位，默认 4）；
+             *  - 没写过 → **单独新建默认 4 镜**（反推创建的脚本会写死反推侧档位，默认也是 4）；
              *  - 显式关闭（哨兵 1）→ 交回 `options.mergeEvery`（= 视频链那 4）或「视频分段」档位。
              * （读的是下面那个 `source`，所以这段必须放在它之后。）
              */
@@ -15656,7 +15644,8 @@ function AtelierCanvasPage() {
             /**
              * 「每几镜合一个视频」+ 风格：按反推节点生效值**恒写**进脚本节点。
              * 取 `input.*` 优先：开关刚点完 metadata 还没提交时也能生效。
-             * 反推默认 4 镜 / 冷暖对比；脚本单独新建默认 3 镜 —— 这里不写就会被 NODE_SPECS 的 3 镜盖住。
+             * 反推默认 4 镜 / 冷暖对比；脚本单独新建也默认 4 镜 —— 这里仍要写死反推侧生效档，
+             * 用户在反推窗改过 2/3/6 时不能被 NODE_SPECS 的默认盖回去。
              */
             const targetShotsPerClip = resolveReverseVideoShotsPerClip({
                 shotsPerClip: input.shotsPerClip ?? target.shotsPerClip,
@@ -17342,18 +17331,26 @@ function AtelierCanvasPage() {
                 {scheme04FormatOpen ? <CanvasH3OptimizeDialog mode="scheme04" open targets={scheme04FormatSnapshot} config={h3OptimizeConfig} onStart={runScheme04FormatBatch} onClose={() => setScheme04FormatOpen(false)} /> : null}
 
                 {/* 右键「批量设置图片参数」：只在打开时渲染。档位与节点自己的设置面板同一份来源，
-                    弹窗里的「不变」= 空串 = 不写该字段。 */}
+                    弹窗里的「不变」= 空串 = 不写该字段；模型用与节点工具栏同一套分类选择器。 */}
                 {imageBatchOpen ? (
-                    <CanvasImageBatchDialog open count={imageBatchSnapshot.ids.length} modelOptions={imageBatchModelOptions} onClose={() => setImageBatchOpen(false)} onApply={handleImageBatchApply} />
+                    <CanvasImageBatchDialog
+                        open
+                        count={imageBatchSnapshot.ids.length}
+                        config={effectiveConfig}
+                        onMissingConfig={() => openConfigDialog(true)}
+                        onClose={() => setImageBatchOpen(false)}
+                        onApply={handleImageBatchApply}
+                    />
                 ) : null}
 
                 {/* 右键「批量设置视频参数」：只在打开时渲染。没选模型时档位按选区各节点自己的模型族取并集；
-                    选了模型就换成那个模型的档位规则（用户 2026-11-13 第 2 条）。 */}
+                    选了模型就换成那个模型的档位规则（用户 2026-11-13 第 2 条）；模型用分类选择器。 */}
                 {videoBatchOpen ? (
                     <CanvasVideoBatchDialog
                         open
                         count={videoBatchSnapshot.ids.length}
-                        modelOptions={videoBatchModelOptions}
+                        config={effectiveConfig}
+                        onMissingConfig={() => openConfigDialog(true)}
                         resolutionChoices={videoBatchChoices.resolutions}
                         sizeChoices={videoBatchChoices.sizes}
                         secondChoices={videoBatchChoices.seconds}

@@ -13,11 +13,14 @@
  * 只要在 1..secondMax 之间 —— 落盘校验（`planVideoBatchPatches`）用同一套口径。
  */
 import { useEffect, useMemo, useState } from "react";
-import { Button, InputNumber, Modal, Select } from "antd";
+import { Button, InputNumber, Modal } from "antd";
 import { Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { VIDEO_BATCH_UNCHANGED, type VideoBatchPatchInput } from "@/lib/canvas/video-batch-settings";
+import { modelOptionLabel } from "@/stores/use-config-store";
+import type { AiConfig } from "@/stores/use-config-store";
 
 export type CanvasVideoBatchChoice = { value: string; label: string };
 
@@ -27,7 +30,8 @@ export type CanvasVideoBatchChoicesForModel = (model: string) => { resolutions: 
 export function CanvasVideoBatchDialog({
     open,
     count,
-    modelOptions,
+    config,
+    onMissingConfig,
     resolutionChoices,
     sizeChoices,
     secondChoices,
@@ -39,7 +43,9 @@ export function CanvasVideoBatchDialog({
     open: boolean;
     /** 会被改到的节点数（只算视频节点，且不含正在生成的）。 */
     count: number;
-    modelOptions: CanvasVideoBatchChoice[];
+    /** 与视频节点工具栏同一份配置，供分类模型选择器读渠道 / 模型族。 */
+    config: AiConfig;
+    onMissingConfig?: () => void;
     resolutionChoices: CanvasVideoBatchChoice[];
     sizeChoices: CanvasVideoBatchChoice[];
     /** 时长档位（秒）；空数组 = 选区里没有可改时长的节点。 */
@@ -109,7 +115,7 @@ export function CanvasVideoBatchDialog({
     }, [secondKey, secondsMax]);
 
     const untouched = !model && !vquality && !size && !seconds;
-    const followLabel = model ? modelOptions.find((item) => item.value === model)?.label || model : "";
+    const followLabel = model ? modelOptionLabel(config, model) || model : "";
 
     return (
         <Modal open={open} onCancel={onClose} footer={null} width={560} centered destroyOnHidden title={t("canvas.videoBatch.title", { count })}>
@@ -117,16 +123,21 @@ export function CanvasVideoBatchDialog({
                 <p className="text-xs opacity-60">{t("canvas.videoBatch.description")}</p>
 
                 <Field label={t("canvas.videoBatch.model")}>
-                    <Select
-                        className="w-full"
-                        showSearch
-                        allowClear
-                        value={model || undefined}
-                        placeholder={t("canvas.videoBatch.keep")}
-                        optionFilterProp="label"
-                        options={modelOptions.map((item) => ({ value: item.value, label: item.label }))}
-                        onChange={(value) => setModel(value || VIDEO_BATCH_UNCHANGED)}
-                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Pill active={!model} onClick={() => setModel(VIDEO_BATCH_UNCHANGED)}>
+                            {t("canvas.videoBatch.keep")}
+                        </Pill>
+                        <ModelChannelPicker
+                            config={{ ...config, model: model || config.videoModel || config.model }}
+                            value={model || undefined}
+                            onChange={(next) => setModel(next || VIDEO_BATCH_UNCHANGED)}
+                            capability="video"
+                            className="min-w-[220px] flex-1"
+                            placement="bottomLeft"
+                            placeholder={t("canvas.videoBatch.keep")}
+                            onMissingConfig={onMissingConfig}
+                        />
+                    </div>
                 </Field>
 
                 <Field label={t("canvas.videoBatch.resolution")} hint={followLabel ? t("canvas.videoBatch.followModel", { model: followLabel }) : undefined}>
