@@ -48,8 +48,8 @@ import type { TextPromptEntry } from "@/constant/text-prompt-library";
  *   自定义提示词与分镜提示词都取**连到脚本生成器的文本节点正文**（一段两用，不是词库）；
  *   资产提示词仍走词库两条（各套共用）。
  *   **不挂**第四～八套那些视频格式硬约束（八段标签 / muse 长视频 / 鬼怪光影 / 魔漫时间码 / 麻薯分镜组），
- *   生成后把这段链接文本**原文**写进分镜表的 `分镜提示词`（`shot_prompt`）与
- *   `视频运动提示词`（`video_motion_prompt`）两列 —— 见 `applyNovideoVideoPromptOverlay`。
+ *   生成后把这段链接文本**按镜拆分**写进分镜表的 `分镜提示词`（`shot_prompt`）与
+ *   `视频运动提示词`（`video_motion_prompt`），并对白抽进 `dialogue` —— 见 `applyNovideoVideoPromptOverlay`。
  *
  * ⚠️ 默认是 **`moman`（第七套 · 魔漫 15 秒分镜）**（2026-11-17 用户要求：02 脚本生成器默认选择第 7 套；
  * 词库 / 技能里没有魔漫那两段时依次回落第四套 `director`、第二套 `library`；都没有则停在内置）。`resolveScriptSchemeId`
@@ -466,7 +466,7 @@ export function buildScriptMusePrefill(entries: readonly TextPromptEntry[] | nul
 /**
  * 第九套（不执行视频方案）的预填：自定义 / 分镜 ← **连到脚本生成器的文本节点正文**（一段两用），
  * 资产 ← 词库两条（与各套共用）。生成后还会把这段原文灌进分镜表的 `shot_prompt` /
- * `video_motion_prompt` 列（见 `applyNovideoVideoPromptOverlay`），这里只负责预填三段输入框。
+ * `video_motion_prompt` / `dialogue` 列（见 `applyNovideoVideoPromptOverlay`），这里只负责预填三段输入框。
  *
  * @param linkedText 上游文本节点拼起来的正文（`getScriptSource` / `connectedText`）；空 = 还没连文本。
  */
