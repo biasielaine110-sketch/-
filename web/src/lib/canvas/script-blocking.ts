@@ -22,6 +22,21 @@
 /** 「【人物站位】」块标题（与「【资产锁定】」同款，视频窗口里一眼能分开）。 */
 export const SCRIPT_BLOCKING_TITLE = "【人物站位】";
 
+/** 「【站位锁定】」块标题：铺视频链路时显式写进提示词的轴线 / 站位约束。 */
+export const SCRIPT_VIDEO_BLOCKING_LOCK_TITLE = "【站位锁定】";
+
+/**
+ * 视频提示词用的站位锁定约束（比分镜表任务书更短，面向成片模型）。
+ *
+ * 只在脚本节点勾了「保持站位一致」（`scriptKeepBlocking !== false`）时写入；
+ * 关掉开关则整块不出现，老片提示词逐字不变。
+ */
+export const SCRIPT_VIDEO_BLOCKING_LOCK_RULES_ZH = `同场景连续镜头强制轴线锁定，禁止悄悄换边：
+1. 画面左 / 画面右归属必须与「人物站位」描述以及相邻镜保持一致；景别、越肩、反打可变，左右归属不可对调。
+2. 家具朝向、光源方向、门窗所在墙面与上一镜一致；只改变人物走位与动作。
+3. 人物移动必须写清起点→终点（从…移到…）；禁止瞬移或只丢一个全新坐标。
+4. 仅当剧情明确要求换边 / 换机位轴线时才改轴，并在站位里写明原因；否则一律锁轴。`;
+
 /** 合并选项：`characterNames` = 本段各镜出现过的角色名（`scriptRowCharacterNames` 收的，含造型原串）。 */
 export type ScriptBlockingMergeOptions = {
     characterNames?: ReadonlyArray<unknown>;
@@ -286,5 +301,25 @@ export function buildScriptBlockingPrompt(blockingTexts: ReadonlyArray<unknown>,
 export function withScriptBlockingBlock(prompt: string | undefined, block: string): string {
     const base = String(prompt || "").trim();
     if (!block) return base;
+    return base ? `${block}\n\n${base}` : block;
+}
+
+/** 组装「【站位锁定】」块正文；`enabled === false` 时返回空串。 */
+export function buildScriptVideoBlockingLockPrompt(enabled = true): string {
+    if (!enabled) return "";
+    return `${SCRIPT_VIDEO_BLOCKING_LOCK_TITLE}\n${SCRIPT_VIDEO_BLOCKING_LOCK_RULES_ZH}`;
+}
+
+/**
+ * 把站位锁定约束垫到提示词顶部（资产锁定块之后还会再叠一次，最终顺序：
+ * 资产锁定 → 站位锁定 → 人物站位 → 镜头内容）。
+ *
+ * 幂等：正文里已有「【站位锁定】」标题时不重复叠加。
+ */
+export function withScriptVideoBlockingLock(prompt: string | undefined, enabled = true): string {
+    const base = String(prompt || "").trim();
+    if (!enabled) return base;
+    if (base.includes(SCRIPT_VIDEO_BLOCKING_LOCK_TITLE)) return base;
+    const block = buildScriptVideoBlockingLockPrompt(true);
     return base ? `${block}\n\n${base}` : block;
 }

@@ -227,7 +227,7 @@ import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-
 import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
 import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
-import { buildScriptBlockingPrompt, stripScriptBlockingAppearance, withScriptBlockingBlock } from "@/lib/canvas/script-blocking";
+import { buildScriptBlockingPrompt, stripScriptBlockingAppearance, withScriptBlockingBlock, withScriptVideoBlockingLock } from "@/lib/canvas/script-blocking";
 import {
     applyScriptAssetDirectDecorations,
     buildScriptAssetBatchMounts,
@@ -13935,6 +13935,8 @@ function AtelierCanvasPage() {
             const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
             /** 勾选「移除人物站位与构图」：去掉 `- **人物站位与构图：**` 行（缺省开 = 移除）。 */
             const omitBlockingComposition = source.metadata?.scriptOmitBlockingCompositionPrompt !== false;
+            /** 勾选「保持站位一致」：视频提示词写入「【站位锁定】」约束（缺省开；显式 `false` 才关）。 */
+            const keepBlockingConsistency = source.metadata?.scriptKeepBlocking !== false;
             // 手动追加的资产列（「宠物」「车辆」…）：它们的图位也要参与铺链路，所以一路带到 refs 里。
             const scriptExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const segmentSeconds = source.metadata?.scriptSegmentSeconds;
@@ -14397,11 +14399,15 @@ function AtelierCanvasPage() {
                 // （裸名 → `男青年（便服）`），站位块也已拼好 —— 注入要覆盖镜头正文 + 人物站位两处，
                 // 而且要在资产锁定块垫到最上面之前做（否则会给锁定块里的角色名再套一层）。
                 // AB 镜：主体已在 subject_definitions 用 `<Picture N>` 绑定，不再注入 `（锁定@图片N）` / 顶部【资产锁定】。
-                const lockedVideoBody = abShotFormatPrompt
-                    ? baseVideoPrompt
-                    : withScriptCharacterAssetLocks(withScriptBlockingBlock(baseVideoPrompt, blockingBlock), characterLocks);
+                // 「保持站位一致」→ 显式【站位锁定】约束块（垫在人物站位 / 镜头内容之上；资产锁定再叠到最前）。
+                const lockedVideoBody = withScriptVideoBlockingLock(
+                    abShotFormatPrompt
+                        ? baseVideoPrompt
+                        : withScriptCharacterAssetLocks(withScriptBlockingBlock(baseVideoPrompt, blockingBlock), characterLocks),
+                    keepBlockingConsistency,
+                );
                 // 合规后缀（用户 2026-11-11 第 02 条）必须**最后**拼：资产锁定块（带「【资产锁定】」标题，
-                // 用户 2026-11-23 晚间第 01 条）在最上、人物站位块其次、镜头内容其后、禁止项 / 强制声明收尾。
+                // 用户 2026-11-23 晚间第 01 条）在最上、站位锁定 / 人物站位块其次、镜头内容其后、禁止项 / 强制声明收尾。
                 // AB 镜正文已含【禁止项】【强制声明】；`withVideoComplianceSuffix` 幂等不会叠第二遍。
                 const boundVideoPrompt = abShotFormatPrompt
                     ? withVideoComplianceSuffix(lockedVideoBody)
@@ -14718,6 +14724,9 @@ function AtelierCanvasPage() {
                         ) : null}
                         {omitBlockingComposition && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.omitBlockingCompositionConfirmHint")}</div>
+                        ) : null}
+                        {keepBlockingConsistency && createdVideoNodes.length ? (
+                            <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.keepBlockingConfirmHint")}</div>
                         ) : null}
                         {autoGenerate && createdVideoNodes.length ? (
                             <div className="mt-1.5 opacity-70">{t("canvas.scriptNode.pipelineVideoGenerateHint", { count: createdVideoNodes.length, seconds: SCRIPT_PIPELINE_GENERATE_INTERVAL_MS / 1000 })}</div>
@@ -16540,6 +16549,7 @@ function AtelierCanvasPage() {
             // 但顺序固定下来后面加清洗规则时不容易踩错）。
             const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
             const omitBlockingComposition = source.metadata?.scriptOmitBlockingCompositionPrompt !== false;
+            const keepBlockingConsistency = source.metadata?.scriptKeepBlocking !== false;
             const blockingBlock = includeBlockingPrompt
                 ? withScriptSceneAssetLock(
                 withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),
@@ -16547,7 +16557,10 @@ function AtelierCanvasPage() {
                 characterNames,
                   )
                 : "";
-            const lockedShotBody = withScriptCharacterAssetLocks(withScriptBlockingBlock(variantShotPrompt, blockingBlock), characterLocks);
+            const lockedShotBody = withScriptVideoBlockingLock(
+                withScriptCharacterAssetLocks(withScriptBlockingBlock(variantShotPrompt, blockingBlock), characterLocks),
+                keepBlockingConsistency,
+            );
             // 合规后缀（用户 2026-11-11 第 02 条）：与一键铺链路同口径，拼在资产锁定块之后（= 最后）。
             // 资产锁定块最前面带「【资产锁定】」标题（用户 2026-11-23 晚间第 01 条，与整条铺链路同口径）。
             // MochiAni 节点的 `mochianiPrompt` 是双写过来的初值，这里一起换掉，否则窗口里显示的还是旧版。
