@@ -1,6 +1,7 @@
 import {
     scriptNameLockName,
     scriptRowAudioIds,
+    scriptRowCharacterNames,
     setStoryScriptRowAudioIds,
     splitScriptAssetVariant,
     storyScriptAssetNameSimilarity,
@@ -12,6 +13,9 @@ import {
 } from "@/constant/story-script";
 import { isScriptAssetAlignSkipped } from "@/lib/canvas/script-asset-align";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
+
+/** 对白格里这些不算「有人在说话」（空 / 静音 / 无台词）。 */
+const DIALOGUE_SILENT_PATTERN = /^(无|空|无台词|没台词|无对白|没有对白|静音|无声|n\/a|na|none|null|-|—|\/)$/i;
 
 /**
  * **台词音色对齐**：把「连到脚本节点的音频」按**这一镜有没有它的台词**挂进「声音」列
@@ -155,21 +159,45 @@ export function parseScriptVoiceColumnSpeakers(text: unknown): string[] {
 }
 
 /**
- * 这一镜该认谁用来挂角色音色：**只看对白列**说话人（`红月：“…”`）。
+ * 这一镜该认谁用来挂角色音色。
  *
- * 🔴 2026-12-08：不要把角色列 / 音色列并进来。角色列常写「这一镜出场的人」
- * （红月+凯哥+小黄都在场），并进去会变成**每一镜挂上全部音色**——用户截图就是这个坑。
- * `options` 保留仅为旧调用点兼容，已不再使用。
+ * 顺序（防「每镜全挂」与「裸对白挂不上」两边踩坑）：
+ *  1. 先解析对白列说话人（`红月：“…”`）；
+ *  2. 代词 `他` / `她` → 换成角色列第一人（与第四套 `ensureDirectorDialogueSpeakers` 同口径）；
+ *  3. 对白有正文但解析不到说话人（裸 `“台词”` / 第九套常见）→ **只**兜底角色列第一人，
+ *     绝不把整列角色并进来（那是「每镜挂全部音色」的回归）。
  */
 export function collectScriptShotVoiceSpeakers(
     row: StoryScriptRow | null | undefined,
-    _options?: {
+    options?: {
         preset?: string | null;
         extras?: readonly StoryScriptExtraColumn[] | null;
     },
 ): string[] {
     if (!row) return [];
-    return parseScriptDialogueSpeakers(row.dialogue);
+    const characterNames = scriptRowCharacterNames(row, options?.preset, options?.extras);
+    const primary = characterNames[0] || "";
+    const parsed = parseScriptDialogueSpeakers(row.dialogue).map((speaker) => {
+        if (/^(他|她)$/.test(speaker) && primary) return primary;
+        return speaker;
+    });
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const speaker of parsed) {
+        const name = scriptNameLockName(speaker);
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(name);
+    }
+    if (out.length) return out;
+
+    const dialogue = storyScriptCellText(row.dialogue).trim();
+    if (!dialogue || DIALOGUE_SILENT_PATTERN.test(dialogue)) return [];
+    // 有台词、没标说话人：只挂主角一人，避免把场上配角音色全糊进来。
+    if (!primary) return [];
+    return [scriptNameLockName(primary)].filter(Boolean);
 }
 
 /** 音色标题归一：先剥文件名后缀（`.mp3`），再去掉「的音色 / 的配音 / 声音…」后缀，剩下的就是角色名。 */
@@ -251,7 +279,7 @@ export function planScriptVoiceAlignment(params: {
     preset?: string | null;
     extras?: readonly StoryScriptExtraColumn[] | null;
 }): ScriptVoiceAlignPlan {
-    const { scriptNode, candidates, rows, skipNames } = params;
+    const { scriptNode, candidates, rows, skipNames, preset, extras } = params;
     const empty: ScriptVoiceAlignPlan = { matches: [], unmatched: [], metadata: {}, newMountCount: 0, removedCount: 0 };
     const alive = (candidates || []).filter((item) => item?.nodeId && scriptNameLockName(item.title));
     if (!alive.length || !rows?.length) return empty;
@@ -266,8 +294,8 @@ export function planScriptVoiceAlignment(params: {
 
     rows.forEach((row, index) => {
         const shotNo = Number(row?.shot_no) || index + 1;
-        // 只认对白列：`红月：“…”` → 只挂红月；角色列有凯哥/小黄也不挂。
-        const speakers = collectScriptShotVoiceSpeakers(row);
+        // 对白优先；裸台词才兜底角色列第一人（见 collectScriptShotVoiceSpeakers）。
+        const speakers = collectScriptShotVoiceSpeakers(row, { preset, extras });
         const current = scriptRowAudioIds(nextAudios, shotNo);
         // 非候选（用户从别处塞进格子、或已不在连线上的 id）原样保留；候选音色按对白重算。
         const preserved = current.filter((id) => !aliveIds.has(id));

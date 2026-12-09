@@ -12780,7 +12780,7 @@ function AtelierCanvasPage() {
                 rows,
                 // 与图片共用一份解绑名单（按标题记）：用户在声音格点过 × 的音频不许被挂回来。
                 skipNames: source.metadata?.scriptAssetAlignSkip,
-                // 有对白没标说话人时，要靠本镜角色列兜底；自建角色列必须带上 preset / extras。
+                // 裸对白时 collectScriptShotVoiceSpeakers 会兜底角色列第一人；自建角色列要带 preset / extras。
                 preset: resolveStoryScriptPresetId(source.metadata?.scriptPreset),
                 extras: normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns),
             });
@@ -12792,12 +12792,21 @@ function AtelierCanvasPage() {
                     : item;
             nodesRef.current = nodesRef.current.map(patch);
             setNodes((prev) => prev.map(patch));
+            // 与图片对齐同口径：立刻紧急落盘，避免刷新后声音列滚回未挂状态。
+            if (plan.metadata.scriptRowAudios) {
+                updateProject(projectId, {
+                    nodes: nodesRef.current,
+                    connections: connectionsRef.current,
+                    chatSessions: chatSessionsRef.current,
+                });
+                void flushCanvasStorePersist({ urgent: true });
+            }
             if (titles.length) message.success(t("canvas.scriptNode.alignVoiceMounted", { count: titles.length, names: titles.join("、") }));
             const unmatched = plan.unmatched.map((item) => item.title).filter(Boolean);
             if (unmatched.length) message.info(t("canvas.scriptNode.alignVoiceUnmatched", { names: unmatched.join("、") }));
             return titles;
         },
-        [message, setNodes, t],
+        [message, projectId, setNodes, t, updateProject],
     );
 
     /**
@@ -14279,7 +14288,7 @@ function AtelierCanvasPage() {
                         imageNode.metadata = { ...imageNode.metadata, prompt: withScriptAssetBinding(imageNode.metadata?.prompt, imageBinding) };
                     }
                 }
-                // 本段音色：声音列已挂的 + 上游音频标题对得上本段说话人的（对白 / 音色列 / 角色列兜底）。
+                // 本段音色：声音列已挂的 + 上游音频标题对得上本段对白说话人的（裸对白兜底角色列第一人）。
                 for (const audioId of resolveScriptGroupVoiceAudioIds({
                     members,
                     upstreamAudios: upstreamAudioRefs,
