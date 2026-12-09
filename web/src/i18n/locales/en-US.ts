@@ -1390,7 +1390,7 @@ export default {
             organizeVideoPrompts15sHint: "Ask the assistant to restructure content into ~15s video prompts",
             confirmGenerateVideo: "Confirm and generate video",
             confirmGenerateVideoHint: "Confirm the plan and start video generation",
-            confirmGenerateVideoMessage: "Confirm, then lay out the video nodes and fill in the related video prompts.",
+            confirmGenerateVideoMessage: "Confirm, then lay out the video nodes and fill in the related video prompts, and also link each shot's related asset images and audio.",
 
             createVideoMerge: "Create video merge",
             createVideoMergeHint: "Create a video-merge node and feed these shot videos into its timeline",
