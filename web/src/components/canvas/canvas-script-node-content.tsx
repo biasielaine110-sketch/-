@@ -2102,7 +2102,7 @@ export function CanvasScriptNodeContent({
         <button
             type="button"
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-semibold transition"
-            style={{ border: "1px solid #db2777", background: "rgba(219,39,119,0.16)", color: "#be185d" }}
+            style={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.67), color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -2284,11 +2284,11 @@ export function CanvasScriptNodeContent({
                 {onOneClickStoryboardImages && !rows.length ? (
                     <button
                         type="button"
-                        className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[0.923em] font-medium transition disabled:opacity-35"
+                        className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[0.923em] font-semibold transition disabled:opacity-35"
                         style={{
-                            borderColor: oneClickVideo?.status === "paused" ? "#dc2626" : theme.node.stroke,
-                            color: oneClickVideo?.status === "paused" ? "#dc2626" : theme.node.text,
-                            background: withAlpha(theme.toolbar.panel, 0.8),
+                            border: oneClickVideo?.status === "paused" ? "1px solid #dc2626" : "1px solid #db2777",
+                            color: oneClickVideo?.status === "paused" ? "#dc2626" : "#be185d",
+                            background: oneClickVideo?.status === "paused" ? "rgba(220,38,38,0.12)" : "rgba(219,39,119,0.16)",
                         }}
                         // 运行中不 disabled：与「一键视频」同一条流程，再点一次同样是「暂停后续」。
                         disabled={!oneClickRunning && !canGenerate}
@@ -3028,20 +3028,31 @@ export function CanvasScriptNodeContent({
         </div>
     );
 
+    /**
+     * 生成前口径条：成片总时长 / 每几镜合一视频 / 转格式04 / AB镜。
+     * 挂在标题栏「一键生表生图」正下方（用户 2026-12-09），表体 / 收起面板仍各有一份。
+     */
+    const preGenerateOptionsStrip = (
+        <div className="flex shrink-0 flex-col gap-1.5 px-2 pb-1">
+            {totalSecondsSelector}
+            {shotsPerClipSelector}
+            <div className="flex flex-wrap items-center gap-1.5">
+                {scheme04FormatPromptControl}
+                {abShotFormatPromptControl}
+            </div>
+        </div>
+    );
+
     const sourcePanel = (
         <div className="flex min-h-0 flex-1 flex-col gap-1.5 px-2 pb-2">
             {schemeSelector}
             {presetSwitcher}
-            {/* 成片总时长排最前：它决定「拆多少镜」。
+            {/* 成片总时长 / 每几镜 / 转格式04 / AB镜 → 标题栏「一键生表生图」下方（见 shell）。
                 「每镜时长」「生图比例」两个选择器已按用户要求移除（2026-11-12）。 */}
-            {totalSecondsSelector}
-            {shotsPerClipSelector}
             {/* 资产挂载口径：**生成前就要能改**（它同时决定「生成分镜表时写多少资产」），
                 所以输入视图这一处比表体工具条更要紧。 */}
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 {assetMountControl}
-                {scheme04FormatPromptControl}
-                {abShotFormatPromptControl}
                 {keepBlockingConsistencyControl}
                 {includeBlockingPromptControl}
                 {omitBlockingCompositionControl}
@@ -4488,6 +4499,8 @@ export function CanvasScriptNodeContent({
         >
             {header}
             {errorBanner}
+            {/* 成片总时长等四项：紧挨标题栏「一键生表生图」下方（仅输入 / 原文视图；表体自己有一份）。 */}
+            {!isRunning && !(view === "table" && rows.length) ? preGenerateOptionsStrip : null}
             {/* 收起态（`tableCollapsed`）只换「表体」这一块：表头、错误条、视图切换全都还在，
                 所以节点在收起时依然能「生成 / 一键视频 / 切回剧本原文」。 */}
             {isRunning ? runningPanel : view === "table" && rows.length ? (tableCollapsed ? collapsedPanel : tablePanel) : sourcePanel}
