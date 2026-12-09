@@ -20,6 +20,8 @@ import { DRAFT_DIR_PLACEHOLDER, DRAFT_ROOT_PLACEHOLDER } from "@/lib/canvas/jian
  * 草稿文件夹名由 `jianyingDraftFolderName(节点标题)` 决定 —— `节点名_MMDD`（例：`约会_1107`）。
  * 同一天再导出同一个节点就是覆盖（不会把草稿箱塞满）；换一天导出是新草稿。
  * 名字**撞上已有草稿**时上层会弹一个框，让用户选「覆盖」还是「换个名字」（见 `jianyingDraftFolderExists`）。
+ * 落盘走「先写 `名称.oc-writing` 再替换」：避开 Windows 上先删后建触发的 InvalidStateError，
+ * 正式目录被剪映锁住时再退回原地覆盖。
  */
 
 /** 直写时要落盘的一个文件；`name` 可以带 `materials/` 这类子目录前缀。 */
@@ -242,33 +244,212 @@ export function resolveJianyingPlaceholders(json: string, draftDirPath: string, 
     return json.split(DRAFT_DIR_PLACEHOLDER).join(escape(draftDirPath)).split(DRAFT_ROOT_PLACEHOLDER).join(escape(rootPath));
 }
 
+/** 短暂等待（删目录 / 写文件遇到占用时再试一次）。 */
+function sleep(ms: number) {
+    return new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+    });
+}
+
 /**
- * 写出整个草稿文件夹。
- *
- * 先 `removeEntry(recursive)` 再重建 —— xcopy 那条路是 `/Y` 覆盖但仍会残留上次多出来的素材，
- * 这里直接清空，保证「剪映看到的 = 这次导出的」。
+ * 这类错误通常不是「权限没了」，而是句柄缓存过期 / 文件正被占用：
+ *  - 先 `removeEntry` 再立刻 `createWritable`（Chrome/Windows 常见竞态）；
+ *  - 剪映正打开同一份草稿，目录里的 json / 素材被它改过或锁住；
+ *  - 杀毒 / 同步盘在扫刚写出的临时 `.crswap`。
  */
-export async function writeJianyingDraft(root: FileSystemDirectoryHandle, folderName: string, files: JianyingDraftFile[]) {
-    try {
-        await root.removeEntry(folderName, { recursive: true });
-    } catch {
-        /* 不存在就算了 —— 首次导出必然走到这里 */
+export function isJianyingRetriableFsError(error: unknown): boolean {
+    if (error instanceof DOMException) {
+        return error.name === "InvalidStateError" || error.name === "NoModificationAllowedError" || error.name === "AbortError";
     }
-    const folder = await root.getDirectoryHandle(folderName, { create: true });
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    return /state cached in an interface object|InvalidStateError|NoModificationAllowedError/i.test(message);
+}
+
+/** 给 toast 用：把浏览器那句英文补成可操作的中文提示。 */
+export function formatJianyingWriteError(error: unknown): string {
+    const raw = (error instanceof Error ? error.message : String(error ?? "")).trim() || "unknown error";
+    if (isJianyingRetriableFsError(error) || /state cached in an interface object/i.test(raw)) {
+        return `${raw}（草稿目录状态冲突：请先完全退出剪映后再导出；仍失败则重新点选授权草稿目录，或换个草稿名）`;
+    }
+    return raw;
+}
+
+type MoveableDirectoryHandle = FileSystemDirectoryHandle & {
+    move?: (destination: FileSystemDirectoryHandle | string, newName?: string) => Promise<void>;
+};
+
+/** 递归删目录；`NotFoundError` 当成功。占用类错误会短暂重试。 */
+async function removeEntryWithRetry(root: FileSystemDirectoryHandle, name: string, attempts = 4) {
+    let lastError: unknown;
+    for (let index = 0; index < attempts; index += 1) {
+        try {
+            await root.removeEntry(name, { recursive: true });
+            return;
+        } catch (error) {
+            if (error instanceof DOMException && error.name === "NotFoundError") return;
+            lastError = error;
+            if (!isJianyingRetriableFsError(error) || index === attempts - 1) throw error;
+            await sleep(150 * (index + 1));
+        }
+    }
+    throw lastError;
+}
+
+/**
+ * 写单个文件：每次失败都重新 `getFileHandle` + `createWritable`，
+ * 绝不复用已经报过 InvalidStateError 的 writable（那正是这句报错的根因）。
+ */
+async function writeDraftFile(directory: FileSystemDirectoryHandle, fileName: string, data: Blob | string, attempts = 4) {
+    let lastError: unknown;
+    for (let index = 0; index < attempts; index += 1) {
+        let writable: FileSystemWritableFileStream | null = null;
+        try {
+            const handle = await directory.getFileHandle(fileName, { create: true });
+            writable = await handle.createWritable({ keepExistingData: false });
+            await writable.write(data);
+            await writable.close();
+            writable = null;
+            return;
+        } catch (error) {
+            lastError = error;
+            if (writable) {
+                try {
+                    await writable.abort();
+                } catch {
+                    /* 已经坏掉的流 abort 也可能抛，忽略 */
+                }
+            }
+            if (!isJianyingRetriableFsError(error) || index === attempts - 1) break;
+            await sleep(120 * (index + 1));
+        }
+    }
+    throw lastError;
+}
+
+/** 按 `materials/foo.mp4` 这种相对路径，把文件写进草稿文件夹。 */
+async function writeFilesIntoDraftFolder(folder: FileSystemDirectoryHandle, files: readonly JianyingDraftFile[]) {
     for (const file of files) {
         const segments = String(file.name || "")
+            .replace(/\\/g, "/")
             .split("/")
             .filter(Boolean);
         if (!segments.length) continue;
         let directory = folder;
-        for (const segment of segments.slice(0, -1)) directory = await directory.getDirectoryHandle(segment, { create: true });
-        const handle = await directory.getFileHandle(segments[segments.length - 1], { create: true });
-        const writable = await handle.createWritable();
+        for (const segment of segments.slice(0, -1)) {
+            directory = await directory.getDirectoryHandle(segment, { create: true });
+        }
+        await writeDraftFile(directory, segments[segments.length - 1], file.data);
+    }
+}
+
+/**
+ * 原地覆盖时清掉「这次没再导出」的残留（尤其是 `materials/` 里旧素材）。
+ * 临时写目录互换成功时用不到 —— 只有删不掉旧草稿、退回原地覆盖才走这里。
+ */
+async function pruneDraftExtras(folder: FileSystemDirectoryHandle, files: readonly JianyingDraftFile[]) {
+    const keepTop = new Set<string>();
+    const keepMaterials = new Set<string>();
+    for (const file of files) {
+        const segments = String(file.name || "")
+            .replace(/\\/g, "/")
+            .split("/")
+            .filter(Boolean);
+        if (!segments.length) continue;
+        keepTop.add(segments[0]);
+        if (segments[0] === "materials" && segments[1]) keepMaterials.add(segments.slice(1).join("/"));
+    }
+
+    const entriesOf = async (dir: FileSystemDirectoryHandle) => {
+        const out: Array<[string, FileSystemHandle]> = [];
+        // File System Access：`entries()` 产出 `[name, handle]`。
+        for await (const entry of dir.entries()) {
+            out.push(entry);
+        }
+        return out;
+    };
+
+    for (const [name, handle] of await entriesOf(folder)) {
+        if (name === "materials" && handle.kind === "directory") {
+            const materials = handle as FileSystemDirectoryHandle;
+            for (const [child] of await entriesOf(materials)) {
+                if (keepMaterials.has(child)) continue;
+                try {
+                    await materials.removeEntry(child, { recursive: true });
+                } catch {
+                    /* 被占用就留着，总比整次导出失败强 */
+                }
+            }
+            continue;
+        }
+        if (keepTop.has(name)) continue;
         try {
-            await writable.write(file.data);
-        } finally {
-            await writable.close();
+            await folder.removeEntry(name, { recursive: true });
+        } catch {
+            /* 同上 */
         }
     }
-    return joinDraftPath(folderName);
+}
+
+/**
+ * 写出整个草稿文件夹。
+ *
+ * 口径（2026-12-09）：**先完整写到临时目录 `名称.oc-writing`，再替换正式目录**。
+ * 旧实现「先 `removeEntry` 再重建」在 Windows 上很容易撞上
+ * `InvalidStateError: state cached in an interface object…`——尤其是剪映正开着同名草稿、
+ * 或资源管理器 / 杀毒还握着刚删的目录句柄时。
+ *
+ * 替换顺序：
+ *  1. 写满临时目录（单文件失败会重试）；
+ *  2. 删掉正式目录 → `move` 临时目录改名为正式名（Chrome 支持 `FileSystemHandle.move`）；
+ *  3. 若正式目录删不掉（多半被剪映锁住）→ 退回原地覆盖 + 清理多余素材，再删临时目录。
+ */
+export async function writeJianyingDraft(root: FileSystemDirectoryHandle, folderName: string, files: JianyingDraftFile[]) {
+    const name = String(folderName || "").trim();
+    if (!name) throw new Error("empty-draft-folder-name");
+    const stagingName = `${name}.oc-writing`;
+
+    try {
+        await root.removeEntry(stagingName, { recursive: true });
+    } catch {
+        /* 没有残留临时目录就跳过 */
+    }
+
+    const staging = await root.getDirectoryHandle(stagingName, { create: true });
+    try {
+        await writeFilesIntoDraftFolder(staging, files);
+    } catch (error) {
+        try {
+            await root.removeEntry(stagingName, { recursive: true });
+        } catch {
+            /* 尽量不留下半截临时目录 */
+        }
+        throw error;
+    }
+
+    let swapped = false;
+    try {
+        await removeEntryWithRetry(root, name);
+        const movable = staging as MoveableDirectoryHandle;
+        if (typeof movable.move === "function") {
+            // 同父目录改名：`约会_1209.oc-writing` → `约会_1209`
+            await movable.move(name);
+            swapped = true;
+        }
+    } catch {
+        swapped = false;
+    }
+
+    if (!swapped) {
+        // 正式目录删不掉或浏览器没有 move：原地覆盖，保证用户至少拿到这份新草稿。
+        const target = await root.getDirectoryHandle(name, { create: true });
+        await writeFilesIntoDraftFolder(target, files);
+        await pruneDraftExtras(target, files);
+        try {
+            await root.removeEntry(stagingName, { recursive: true });
+        } catch {
+            /* 临时目录若也删不掉，下次导出会先清一次 */
+        }
+    }
+
+    return joinDraftPath(name);
 }

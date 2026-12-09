@@ -301,6 +301,7 @@ import { buildJianyingBundle, secondsToMicro, type JianyingDraftClip } from "@/l
 import {
     cleanWindowsPathSegment,
     ensureJianyingWritePermission,
+    formatJianyingWriteError,
     jianyingDraftFolderExists,
     jianyingDraftFolderName,
     joinDraftPath,
@@ -3644,7 +3645,7 @@ function AtelierCanvasPage() {
                 message.success(t("canvas.videoMerge.exportDirectSuccess", { folder: payload.folderName }));
             } catch (error) {
                 hide();
-                message.error(t("canvas.videoMerge.exportDirectFailed", { message: error instanceof Error ? error.message : String(error) }));
+                message.error(t("canvas.videoMerge.exportDirectFailed", { message: formatJianyingWriteError(error) }));
             } finally {
                 setJianyingWriting(false);
             }
@@ -3677,7 +3678,7 @@ function AtelierCanvasPage() {
         [writeJianyingPayload],
     );
 
-    /** 重名框里选「覆盖」：沿用原文件夹名，`writeJianyingDraft` 会先递归删掉再重建。 */
+    /** 重名框里选「覆盖」：沿用原文件夹名，writeJianyingDraft 会经临时目录替换（删不掉时退回原地覆盖）。 */
     const handleJianyingConflictOverwrite = useCallback(() => {
         const payload = jianyingPendingRef.current;
         const target = jianyingTargetRef.current;
