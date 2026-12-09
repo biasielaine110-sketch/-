@@ -2410,7 +2410,11 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                 <button
                     type="button"
                     data-video-action
-                    className="absolute left-1/2 top-1/2 z-30 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/55 text-white shadow-[0_10px_28px_rgba(0,0,0,.35)] backdrop-blur-md transition hover:scale-[1.04] hover:bg-black/65"
+                    className={`absolute left-1/2 top-1/2 z-30 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border text-white transition hover:scale-[1.04] ${
+                        playing
+                            ? "border-white/10 bg-black/20 opacity-20 shadow-none backdrop-blur-0 hover:border-white/25 hover:bg-black/55 hover:opacity-90 hover:shadow-[0_10px_28px_rgba(0,0,0,.35)] hover:backdrop-blur-md"
+                            : "border-white/25 bg-black/55 opacity-100 shadow-[0_10px_28px_rgba(0,0,0,.35)] backdrop-blur-md hover:bg-black/65"
+                    }`}
                     title={playing ? t("canvas.controls.pause") : t("canvas.controls.play")}
                     aria-label={playing ? t("canvas.controls.pause") : t("canvas.controls.play")}
                     onMouseDown={stopShell}
