@@ -346,9 +346,38 @@ function paramLabel(key: string) {
     return PARAM_LABEL[key] || key;
 }
 
+/**
+ * 老文档 / 旧 localStorage 里的 `:8443` Funnel 映射已作废（桥改挂在 443 的 `/mochiani`）。
+ * 读到就原地改写成新地址，避免预热一直打 `…:8443/health` 刷 `ERR_CONNECTION_CLOSED`。
+ */
+function normalizeLegacyBridgeBase(raw: string): string {
+    const value = String(raw || "").trim();
+    if (!value) return value;
+    try {
+        const parsed = new URL(value);
+        if (parsed.port !== "8443") return value;
+        parsed.port = "";
+        const path = parsed.pathname.replace(/\/+$/, "");
+        if (!path || path === "/") parsed.pathname = "/mochiani";
+        else if (!path.startsWith("/mochiani")) parsed.pathname = `/mochiani${path.startsWith("/") ? path : `/${path}`}`;
+        return parsed.toString();
+    } catch {
+        return value.replace(/^(https?:\/\/[^/?#:]+):8443(?=\/|\?|$)/i, "$1/mochiani");
+    }
+}
+
 function readBridgeBase() {
     try {
-        return window.localStorage.getItem(BRIDGE_STORAGE_KEY) || DEFAULT_BRIDGE;
+        const stored = window.localStorage.getItem(BRIDGE_STORAGE_KEY) || DEFAULT_BRIDGE;
+        const normalized = normalizeLegacyBridgeBase(stored) || DEFAULT_BRIDGE;
+        if (normalized !== stored) {
+            try {
+                window.localStorage.setItem(BRIDGE_STORAGE_KEY, normalized);
+            } catch {
+                // ignore quota / private mode
+            }
+        }
+        return normalized;
     } catch {
         return DEFAULT_BRIDGE;
     }
@@ -360,7 +389,7 @@ function readBridgeBase() {
  * （留在 URL 上会被日志/截图带出去）。
  */
 function parseBridgeAddress(base: string) {
-    const raw = String(base || "").trim() || DEFAULT_BRIDGE;
+    const raw = normalizeLegacyBridgeBase(String(base || "").trim()) || DEFAULT_BRIDGE;
     let token = "";
     let origin = raw;
     try {
@@ -2340,7 +2369,7 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
     };
 
     const changeBridge = (value: string) => {
-        const next = value.trim() || DEFAULT_BRIDGE;
+        const next = normalizeLegacyBridgeBase(value.trim()) || DEFAULT_BRIDGE;
         // 换了桥 = 旧快照全作废（页面 / 模型目录都是另一台机器上的），否则会拿旧数据糊一屏。
         mochianiSession.delete(node.id);
         setBridgeBase(next);

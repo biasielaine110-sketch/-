@@ -627,6 +627,8 @@ export function CanvasScriptNodeContent({
     const includeBlockingPrompt = node.metadata?.scriptIncludeBlockingPrompt !== false;
     /** 铺视频链路是否移除「- **人物站位与构图：**」行（缺省开 = 移除）。 */
     const omitBlockingComposition = node.metadata?.scriptOmitBlockingCompositionPrompt !== false;
+    /** 加剧情重生成是否保持与上下镜站位一致（缺省开；显式 `false` 才关）。 */
+    const keepBlockingConsistency = node.metadata?.scriptKeepBlocking !== false;
     // 表格实际渲染的列 = 预设列 + 自建资产列（解析 / 导出仍只按预设列走，自建列是用户手填的）。
     const columns = useMemo(() => getStoryScriptColumnsWithExtras(presetId, extraColumns), [presetId, extraColumns]);
     /**
@@ -757,8 +759,6 @@ export function CanvasScriptNodeContent({
     /** 「加剧情 / 批量重生成」弹窗：瞄准的行索引（空 = 未打开）。 */
     const [rowEditTarget, setRowEditTarget] = useState<number[] | null>(null);
     const [rowPlotDraft, setRowPlotDraft] = useState("");
-    /** 是否要求这批镜与上下镜保持人物站位一致（默认开 = 改造前的行为）。 */
-    const [rowKeepBlocking, setRowKeepBlocking] = useState(true);
     /**
      * 单元格是否完整显示。默认 `true`（用户要求：不用拖滑条也要看全内容），
      * 切到 `false` 时退回「4 行 + 悬停看全文」，用来把很长的提示词列压扁。
@@ -1377,6 +1377,30 @@ export function CanvasScriptNodeContent({
         </button>
     );
 
+    /** 「保持站位一致」：加剧情 / 批量重生成时是否锁定与上下镜站位（默认开；与弹窗共用 metadata）。 */
+    const keepBlockingConsistencyControl = (
+        <button
+            type="button"
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
+            style={{
+                borderColor: keepBlockingConsistency ? theme.toolbar.activeText : theme.node.stroke,
+                color: keepBlockingConsistency ? theme.toolbar.activeText : theme.node.text,
+                background: keepBlockingConsistency ? `${theme.toolbar.activeText}14` : "transparent",
+                opacity: keepBlockingConsistency ? 1 : 0.85,
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                event.stopPropagation();
+                patchMetadata({ scriptKeepBlocking: !keepBlockingConsistency });
+            }}
+            title={keepBlockingConsistency ? t("canvas.scriptNode.keepBlockingOnHint") : t("canvas.scriptNode.keepBlockingOffHint")}
+        >
+            <Lock className="size-3.5" />
+            {t("canvas.scriptNode.keepBlocking")}
+        </button>
+    );
+
     /**
      * 分镜表的三种显示档（同一个按钮循环，顺序就是用户口述的
      * 「点一次简化版 → 再点完整版 → 再点缩放」）：
@@ -1678,13 +1702,15 @@ export function CanvasScriptNodeContent({
         // 单镜时把上次给这一镜写的剧情带出来（改一行字重跑一遍，不用重打）。
         const only = valid.length === 1 ? rows[valid[0]] : undefined;
         setRowPlotDraft(only ? storyScriptRowNote(node.metadata?.scriptRowNotes, only.shot_no || valid[0] + 1) : "");
-        setRowKeepBlocking(true);
         setRowEditTarget(valid);
     };
 
     const submitRowEdit = () => {
         if (!rowEditTarget?.length) return;
-        onRegenerateRows?.(node.id, rowEditTarget, { extraPlot: rowPlotDraft.trim() || undefined, keepBlocking: rowKeepBlocking });
+        onRegenerateRows?.(node.id, rowEditTarget, {
+            extraPlot: rowPlotDraft.trim() || undefined,
+            keepBlocking: keepBlockingConsistency,
+        });
         setRowEditTarget(null);
         setSelectedRows(new Set());
     };
@@ -2974,6 +3000,7 @@ export function CanvasScriptNodeContent({
                 {assetMountControl}
                 {scheme04FormatPromptControl}
                 {abShotFormatPromptControl}
+                {keepBlockingConsistencyControl}
                 {includeBlockingPromptControl}
                 {omitBlockingCompositionControl}
             </div>
@@ -3458,6 +3485,7 @@ export function CanvasScriptNodeContent({
                 {assetMountControl}
                 {scheme04FormatPromptControl}
                 {abShotFormatPromptControl}
+                {keepBlockingConsistencyControl}
                 {includeBlockingPromptControl}
                 {omitBlockingCompositionControl}
                 {shotsPerClipSelector}
@@ -4263,9 +4291,10 @@ export function CanvasScriptNodeContent({
                         仍然成立，二是这颗本来就是整表级动作，跟上面「重新生成整表」挨着才顺。 */}
                     {onBuildPipeline ? (
                         <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">
-                            {/* 「转格式04 / AB镜 / 人物站位」紧挨铺视频链路入口。 */}
+                            {/* 「转格式04 / AB镜 / 保持站位一致 / 人物站位」紧挨铺视频链路入口。 */}
                             {scheme04FormatPromptControl}
                             {abShotFormatPromptControl}
+                            {keepBlockingConsistencyControl}
                             {includeBlockingPromptControl}
                             {omitBlockingCompositionControl}
                             <button
@@ -4608,20 +4637,8 @@ export function CanvasScriptNodeContent({
                     placeholder={t("canvas.scriptNode.rowEditPlaceholder")}
                     onChange={(event) => setRowPlotDraft(event.target.value)}
                 />
-                {/* 站位一致性：默认「保持一致」（沿用老行为），关掉就允许这一镜重新安排人物站位。 */}
-                <button
-                    type="button"
-                    className="inline-flex w-fit items-center gap-1.5 rounded-full border px-2.5 py-1 text-[13px] transition"
-                    style={{
-                        borderColor: rowKeepBlocking ? theme.toolbar.activeBg : theme.node.stroke,
-                        background: rowKeepBlocking ? `${theme.toolbar.activeBg}1f` : "transparent",
-                        color: rowKeepBlocking ? theme.toolbar.activeBg : theme.node.text,
-                    }}
-                    onClick={() => setRowKeepBlocking((current) => !current)}
-                    title={t("canvas.scriptNode.rowEditBlockingHint")}
-                >
-                    {rowKeepBlocking ? "✓" : "○"} {t("canvas.scriptNode.rowEditBlocking")}
-                </button>
+                {/* 与主工具栏共用 `scriptKeepBlocking`；默认开，关掉允许这一镜重排站位。 */}
+                {keepBlockingConsistencyControl}
                 {rowEditIndexes.length > 1 ? <div className="text-[12px] opacity-60">{t("canvas.scriptNode.rowEditBatchNote")}</div> : null}
             </div>
         </Modal>

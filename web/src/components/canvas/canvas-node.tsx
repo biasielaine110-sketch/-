@@ -2410,7 +2410,7 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                 <button
                     type="button"
                     data-video-action
-                    className="absolute bottom-11 left-2 z-30 grid size-9 place-items-center rounded-full border border-white/25 bg-black/55 text-white shadow-[0_6px_18px_rgba(0,0,0,.35)] backdrop-blur-md transition hover:scale-[1.05] hover:bg-black/65"
+                    className="absolute left-1/2 top-1/2 z-30 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-white/25 bg-black/55 text-white shadow-[0_10px_28px_rgba(0,0,0,.35)] backdrop-blur-md transition hover:scale-[1.04] hover:bg-black/65"
                     title={playing ? t("canvas.controls.pause") : t("canvas.controls.play")}
                     aria-label={playing ? t("canvas.controls.pause") : t("canvas.controls.play")}
                     onMouseDown={stopShell}
@@ -2420,7 +2420,7 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                         togglePlayback();
                     }}
                 >
-                    {playing ? <Pause className="size-4 fill-current" /> : <Play className="size-4 translate-x-[1px] fill-current" />}
+                    {playing ? <Pause className="size-6 fill-current" /> : <Play className="size-6 translate-x-[1px] fill-current" />}
                 </button>
             ) : null}
             {/* 非最大化状态下也能拖动选择播放位置：滑条排在最下方（按钮行之下），靠 data-video-action 阻止节点拖动 */}

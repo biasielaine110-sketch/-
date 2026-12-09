@@ -489,6 +489,15 @@ export type CanvasNodeMetadata = {
      */
     scriptOmitBlockingCompositionPrompt?: boolean;
     /**
+     * 脚本生成器：单镜 / 批量「加剧情重生成」时是否要求与上下镜**保持人物站位一致**（**默认开**）。
+     *
+     * - 缺省 / `true`：重写时锁定轴线与站位衔接（同场景差分写法）；
+     * - 显式 `false`：允许这一镜重新安排人物站位，只要求剧情接得上。
+     *
+     * 工具栏与加剧情弹窗共用这一项；不参与铺视频链路提示词拼装。
+     */
+    scriptKeepBlocking?: boolean;
+    /**
      * 反推视频节点：由此节点**创建过**的脚本生成器 id 列表（开关同步 + 溯源用）。
      *
      * 02 / 03 / 04 每建出一批脚本就 append；删节点后收集时会自动跳过不存在的 id。

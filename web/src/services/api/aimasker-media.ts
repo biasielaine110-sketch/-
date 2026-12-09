@@ -1,7 +1,7 @@
 /**
  * AI Masker（`vip.aimasker.com`）视频协议层 —— 2026-12-08 接入
  * 静态兜底已登记：
- *   wan-3.0-nn / wan3.0-cc / happywan-th-480-nn /
+ *   wan-3.0-nn / wan3.0-cc / happywan-th-480-nn / happywan-hh /
  *   sd2.5-flash-t-hh / sd2.0-fast-t-hh /
  *   magi2-nx20 / kling4.0-nn / minimax-h3-id
  *
@@ -116,6 +116,7 @@ function durationRange(min: number, max: number): number[] {
  *   aim-video-wan-3.0-nn              480p              / 4–20s
  *   aim-video-wan3.0-cc               480p/720p/1080p   / 5–30s
  *   aim-video-happywan-th-480-nn      480p              / 4–20s
+ *   aim-video--happywan-hh            480p              / 4–45s（官方双连字符 id）
  *   aim-video-sd2.5-flash-t-hh        480p/720p         / 4–30s
  *   aim-video-sd2.0-fast-t-hh         480p/720p         / 4–15s
  *   aim-video-magi2-nx20              1080p             / 4–12s
@@ -165,6 +166,37 @@ const AIMASKER_CATALOG_VIDEO_SPECS: Record<string, AimaskerVideoSpec> = {
         durationMax: 20,
         durations: durationRange(4, 20),
         durationPills: [4, 5, 6, 8, 10, 12, 15, 20],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
+    // 官方 id 为双连字符 `aim-video--happywan-hh`（4–45s / 480p）。
+    "aim-video--happywan-hh": {
+        submitModel: "aim-video--happywan-hh",
+        resolution: "480p",
+        resolutions: ["480p"],
+        durationMin: 4,
+        durationMax: 45,
+        durations: durationRange(4, 45),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
+    "aim-video-happywan-hh": {
+        submitModel: "aim-video--happywan-hh",
+        resolution: "480p",
+        resolutions: ["480p"],
+        durationMin: 4,
+        durationMax: 45,
+        durations: durationRange(4, 45),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
         durationFallback: 5,
         ratios: AIMASKER_RATIOS,
         maxImages: 9,
@@ -319,6 +351,18 @@ function aimaskerFamilyFallback(name: string): Partial<AimaskerVideoSpec> | null
             durationMax: 15,
             durations: durationRange(5, 15),
             durationPills: [5, 6, 8, 10, 12, 15],
+            durationFallback: 5,
+        };
+    }
+    // HappyWan HH：480p、4–45s（官方 id `aim-video--happywan-hh`）。
+    if (/happywan[-_]?hh/i.test(name)) {
+        return {
+            resolution: "480p",
+            resolutions: ["480p"],
+            durationMin: 4,
+            durationMax: 45,
+            durations: durationRange(4, 45),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
             durationFallback: 5,
         };
     }
