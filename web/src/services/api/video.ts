@@ -863,13 +863,13 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createHuimiaovipVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
-    // AI Masker（`vip.aimasker.com`）：目录 `GET /v1/models?intake=open` → 素材导入
-    // `/api/v1/assets` → `POST /v1/videos`（`metadata.references` 里必须是本站 **assetId**）。
+    // AI Masker（`vip.aimasker.com`）：目录 `GET /v1/models?intake=open` →
+    // `POST /v1/videos`（`metadata.references` 优先公网 **url**；上游拒收 url 时再退回 assetId 导入）。
     // 站上只有视频模型，按 **host 全量分流**；模型级脚本仍让位给脚本。
     // 🔴 两个必须记住的点：
     //   1. CORS 实测：`OPTIONS /v1/videos` 直接回 **401 且没有任何 `Access-Control-*`** ——
     //      浏览器直连连预检都过不去，提交 / 轮询 / 素材一律 `forceProxyApiUrl`。
-    //   2. 素材路径是 `/api/v1/assets`（带 `/api` 前缀），**不能**用 `buildApiUrl`（它会补 `/v1`，
+    //   2. 素材兜底路径是 `/api/v1/assets`（带 `/api` 前缀），**不能**用 `buildApiUrl`（它会补 `/v1`，
     //      拼出来是 `/v1/api/v1/assets` 直接 404），见 `aimaskerSiteUrl()`。
     if (isAimaskerVideoHost(requestConfig.baseUrl || "") && !script) {
         assertVideoConfig(requestConfig, requestConfig.model);
@@ -5218,16 +5218,16 @@ async function pollHuimiaovipVideoTask(config: AiConfig, task: VideoGenerationTa
     }
 }
 
-// ── AiMasker（vip.aimasker.com）：/v1/models?intake=open + /api/v1/assets + POST /v1/videos ──
+// ── AiMasker（vip.aimasker.com）：/v1/models?intake=open + POST /v1/videos（url 优先）──
 //
-// 契约见 `aimasker-media.ts` 顶部。这里只放收发。四条必须记住的：
+// 契约见 `aimasker-media.ts` 顶部 + 官方 guide。这里只放收发。四条必须记住的：
 //   1. **没有 CORS 头**（`OPTIONS /v1/videos` 回 401 且无 `Access-Control-*`），提交 / 轮询 / 素材
 //      全部 `forceProxyApiUrl`，不看用户的传输设置 —— 直连就是零字节。
-//   2. 素材路径带 `/api` 前缀（`/api/v1/assets`），`buildApiUrl` 会给 base 补 `/v1`，拼出来是
+//   2. 素材兜底路径带 `/api` 前缀（`/api/v1/assets`），`buildApiUrl` 会给 base 补 `/v1`，拼出来是
 //      `/v1/api/v1/assets` 直接 404 → 用 `aimaskerSiteUrl()` 只取 origin。
-//   3. `metadata.references` 里必须是**本站 assetId**（站内文档：新模型不收第三方 URL）。
-//      所以本地/公网参考图都要先落本站 `/api/temp-media`，再 `POST /api/v1/assets` URL 导入，
-//      轮询到 `ready` 拿到素材 UUID 才引用。
+//   3. `metadata.references` **优先公网 url**（官方「素材 URL 提交」：受理后后台准备素材，
+//      前端立刻拿任务 id）。本地图先落到本站 `/api/temp-media` 再当 url 引用。
+//      仅当上游 400 明确拒收 url 时，才退回 `/api/v1/assets` → assetId。
 //   4. `video_url` 是第三方 CDN 直链，🔴 **不能带本站 Authorization**（带过去就是 403/401）。
 
 /** `/api/v1/...` 这类路径不能走 `buildApiUrl`（它会补 `/v1`），这里只取 origin 再拼。 */
@@ -5344,15 +5344,18 @@ async function importAimaskerAsset(
 /**
  * 参考素材 → AiMasker `metadata.references`（顺序 = 提示词里的 `@图片1` / `@视频1` / `@音频1`）。
  *
+ * 默认只解析成**公网 HTTPS url**（官方 guide：提交后后台准备素材，立刻拿任务 id）。
+ * 传 `asAssetId: true` 时才走 `/api/v1/assets` 导入轮询（上游拒收 url 时的兜底）。
+ *
  * 🔴 一条失败就整体抛错，**不许静默跳过**：少一条素材会让后面所有编号整体前移，
- *    用户看到的成片就会「明明写了 @图片2 却用了第一张」。灰苗那边可以跳过（它用 URL 数组，
- *    缺失不会改语义），这里不行。
+ *    用户看到的成片就会「明明写了 @图片2 却用了第一张」。
  */
 async function resolveAimaskerReferences(
     config: AiConfig,
     references: ReferenceImage[],
     options: RequestOptions | undefined,
     spec: ReturnType<typeof aimaskerVideoSpec>,
+    asAssetId = false,
 ): Promise<AimaskerReferenceInput[]> {
     const out: AimaskerReferenceInput[] = [];
     const wantedImages = Math.min(references.length, Math.max(0, spec.maxImages));
@@ -5360,14 +5363,15 @@ async function resolveAimaskerReferences(
     if (wantedImages > 0 && imageUrls.length < wantedImages) {
         throw new Error(
             `参考图没能全部转成公网直链（成功 ${imageUrls.length} / 需要 ${wantedImages}）：` +
-                `AiMasker 要先把每张图导入素材库再按 @图片N 顺序引用，少一张就会整体错位。请重试或换掉那张图。`,
+                `AiMasker 按 @图片N 顺序引用，少一张就会整体错位。请重试或换掉那张图。`,
         );
     }
     for (const [index, url] of imageUrls.entries()) {
-        out.push({
-            type: "image",
-            assetId: await importAimaskerAsset(config, { url, name: `canvas-image-${index + 1}`, type: "image" }, options),
-        });
+        out.push(
+            asAssetId
+                ? { type: "image", assetId: await importAimaskerAsset(config, { url, name: `canvas-image-${index + 1}`, type: "image" }, options) }
+                : { type: "image", url },
+        );
     }
     const wantedVideos = Math.min(options?.referenceVideos?.length || 0, Math.max(0, spec.maxVideos));
     const videoUrls = wantedVideos > 0 ? await resolveHuimiaoHttpsMedia(options?.referenceVideos || [], "video", spec.maxVideos, options) : [];
@@ -5375,10 +5379,11 @@ async function resolveAimaskerReferences(
         throw new Error(`参考视频没能全部转成公网直链（成功 ${videoUrls.length} / 需要 ${wantedVideos}）：少一条会让 @视频N 整体错位，请重试。`);
     }
     for (const [index, url] of videoUrls.entries()) {
-        out.push({
-            type: "video",
-            assetId: await importAimaskerAsset(config, { url, name: `canvas-video-${index + 1}`, type: "video" }, options),
-        });
+        out.push(
+            asAssetId
+                ? { type: "video", assetId: await importAimaskerAsset(config, { url, name: `canvas-video-${index + 1}`, type: "video" }, options) }
+                : { type: "video", url },
+        );
     }
     const wantedAudios = Math.min(options?.referenceAudios?.length || 0, Math.max(0, spec.maxAudios));
     const audioUrls = wantedAudios > 0 ? await resolveHuimiaoHttpsMedia(options?.referenceAudios || [], "audio", spec.maxAudios, options) : [];
@@ -5386,12 +5391,23 @@ async function resolveAimaskerReferences(
         throw new Error(`参考音频没能全部转成公网直链（成功 ${audioUrls.length} / 需要 ${wantedAudios}）：少一条会让 @音频N 整体错位，请重试。`);
     }
     for (const [index, url] of audioUrls.entries()) {
-        out.push({
-            type: "audio",
-            assetId: await importAimaskerAsset(config, { url, name: `canvas-audio-${index + 1}`, type: "audio" }, options),
-        });
+        out.push(
+            asAssetId
+                ? { type: "audio", assetId: await importAimaskerAsset(config, { url, name: `canvas-audio-${index + 1}`, type: "audio" }, options) }
+                : { type: "audio", url },
+        );
     }
     return out;
+}
+
+/** 上游是否在拒收 `references[].url`（该退回 assetId 导入）。 */
+function aimaskerRejectedUrlReferences(error: unknown): boolean {
+    const status = Number((error as { response?: { status?: number } } | null)?.response?.status || 0);
+    if (status !== 400 && status !== 415 && status !== 422) return false;
+    const raw = JSON.stringify((error as { response?: { data?: unknown } } | null)?.response?.data || "").toLowerCase();
+    const message = String((error as { message?: string } | null)?.message || "").toLowerCase();
+    const text = `${raw}\n${message}`;
+    return /assetid|asset_id|第三方.?url|不接受.*url|url.*不|reference.*url|url.*reference|must.*asset|require.*asset/.test(text);
 }
 
 /** 上游错误 → 中文处置建议（按 HTTP 状态 + 业务码，只翻文档点明的那几种）。 */
@@ -5428,27 +5444,29 @@ async function createAimaskerVideoTask(
     const wantedResolution = normalizeAimaskerQuality(config.vquality || "");
     const resolutionValue = spec.resolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : spec.resolution;
 
-    const referenceList = await resolveAimaskerReferences(config, references, options, spec);
+    // 官方 guide：references 优先 url，受理后后台准备素材 —— 避免先卡在导入轮询「像没反应」。
+    let referenceList = await resolveAimaskerReferences(config, references, options, spec, false);
 
-    const body = buildAimaskerVideoRequestBody({
-        model: spec.submitModel,
-        prompt: promptText,
-        ratio,
-        resolution: resolutionValue,
-        seconds,
-        references: referenceList,
-    });
-    console.info("[aimasker] create video body", {
-        model: body.model,
-        ratio,
-        seconds,
-        resolution: resolutionValue,
-        references: referenceList.map((item) => item.type),
-        promptPreview: promptText.slice(0, 200),
-    });
+    const postBody = (refs: AimaskerReferenceInput[]) =>
+        buildAimaskerVideoRequestBody({
+            model: spec.submitModel,
+            prompt: promptText,
+            ratio,
+            resolution: resolutionValue,
+            seconds,
+            references: refs,
+        });
 
-    const idempotencyKey = normalizeAimaskerIdempotencyKey(`aimvideo.${nanoid(16)}.${Date.now().toString(36)}`);
-    try {
+    const postOnce = async (refs: AimaskerReferenceInput[], idempotencyKey: string) => {
+        const body = postBody(refs);
+        console.info("[aimasker] create video body", {
+            model: body.model,
+            ratio,
+            seconds,
+            resolution: resolutionValue,
+            references: refs.map((item) => (item.assetId ? `assetId:${item.type}` : `url:${item.type}`)),
+            promptPreview: promptText.slice(0, 200),
+        });
         const response = await axios.post<unknown>(forceProxyApiUrl(buildApiUrl(config.baseUrl, "/videos")), body, {
             headers: { ...aiHeaders(config, "application/json"), "Idempotency-Key": idempotencyKey },
             signal: options?.signal,
@@ -5458,8 +5476,26 @@ async function createAimaskerVideoTask(
         });
         const id = readAimaskerTaskId(response.data);
         if (!id) throw new Error(apiText("noVideoTaskId"));
-        return { id, provider: "aimasker", model };
+        return { id, provider: "aimasker" as const, model };
+    };
+
+    const primaryKey = normalizeAimaskerIdempotencyKey(`aimvideo.${nanoid(16)}.${Date.now().toString(36)}`);
+    try {
+        return await postOnce(referenceList, primaryKey);
     } catch (error) {
+        if (options?.signal?.aborted) throw error;
+        // 上游拒收 url 引用：改走 assetId 导入再提交一次（新幂等键，避免同键不同体冲突）。
+        const hasUrlRefs = referenceList.some((item) => String(item.url || "").trim());
+        if (hasUrlRefs && aimaskerRejectedUrlReferences(error)) {
+            console.warn("[aimasker] 上游拒收 url 引用，改走 assetId 导入后重试", error);
+            referenceList = await resolveAimaskerReferences(config, references, options, spec, true);
+            const fallbackKey = normalizeAimaskerIdempotencyKey(`aimvideo.asset.${nanoid(16)}.${Date.now().toString(36)}`);
+            try {
+                return await postOnce(referenceList, fallbackKey);
+            } catch (retryError) {
+                throw new Error(describeAimaskerFailure(retryError, apiText("videoTaskCreateFailed")));
+            }
+        }
         throw new Error(describeAimaskerFailure(error, apiText("videoTaskCreateFailed")));
     }
 }

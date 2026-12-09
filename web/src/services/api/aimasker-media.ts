@@ -15,20 +15,17 @@
  *           minImages / maxReferences / maxPromptChars / generationModes
  *         **这是唯一权威的规格来源**，静态表只兜底（面板打开时会预取一次缓存）。
  *
- *   素材  POST /api/v1/assets               ← 🔴 注意路径是 `/api/v1`，不是 `/v1`
- *         · JSON `{url,name,category}` 走「URL 导入」，首次 202 回
- *           `{import_id, id:null, state:"pending", reused, error, status_url}`
- *         · 之后每 10–15s 轮询 status_url（`/api/v1/asset-imports/{import_id}`），
- *           `ready` 之后才拿到素材 UUID（`id`）；`failed` / `expired` 不可继续引用
- *         · 同一 URL 会命中持久缓存，直接 `ready` + `reused:true`
+ *   素材  references 每项 **url / file / assetId 三选一**（官方 guide 2026-04 口径）：
+ *         · 推荐：`POST /v1/videos` 的 `metadata.references[].url` 直接交公网 HTTPS，
+ *           受理后后台自己准备素材，前端立刻拿到任务 id —— 不必先卡在导入轮询上。
+ *         · 兜底：`POST /api/v1/assets`（路径带 `/api`，不是 `/v1`）URL 导入 → 轮询
+ *           `/api/v1/asset-imports/{import_id}` 到 `ready` 拿 UUID，再按 `assetId` 提交。
+ *           仅当上游明确拒收 url 引用时才走这条。
  *
  *   提交  POST /v1/videos
  *         · Header `Idempotency-Key`（每个逻辑任务唯一；同键同参重试不二次扣费）
  *         · body：`{model, prompt, seconds, metadata:{resolution, ratio, references[]}}`
- *         · `references` 每项 `{assetId, type:image|video|audio, role:"reference"}`
- *           🔴 **新模型（`aim-video-wan-*` 这一代）不收第三方 URL 当素材**，
- *              站内文档原话：「生成接口不接受第三方 URL 代替 assetId；素材必须属于本人当前工作区」。
- *              所以参考素材一律先导入成 assetId 再引用（本模块 `readAimaskerAssetImportState` 负责）
+ *         · `references` 每项 `{type, role, url|assetId}`（同项只填一种来源）
  *         · `generation_mode` 可省略（由素材推导），`audio` 省略即上游默认 —— 两者都不发
  *
  *   查询  GET /v1/videos/{id}               → status: queued / in_progress / completed / failed
@@ -669,8 +666,13 @@ export type AimaskerReferenceType = "image" | "video" | "audio";
 
 export type AimaskerReferenceInput = {
     type: AimaskerReferenceType;
+    /**
+     * 公网 HTTPS 直链（官方 guide「素材 URL 提交」）。与 `assetId` 三选一，同项只填一种。
+     * 优先走 url：提交立刻受理，后台准备素材，避免前端先卡 5 分钟导入轮询。
+     */
+    url?: string;
     /** 已导入本站素材库的 UUID（`POST /api/v1/assets` 之后轮询到的 `id`）。 */
-    assetId: string;
+    assetId?: string;
     /** 缺省 `reference`；模型允许时可用 `first_frame` / `last_frame`。 */
     role?: string;
 };
@@ -689,16 +691,20 @@ export type AimaskerVideoRequestBodyInput = {
  *
  * `generation_mode` 与 `audio` 都**不发**（文档：一个可由素材推导，一个省略即上游默认），
  * 多发反而可能撞上 `400`。纯文字生成时省略 `references` 整个键。
+ * 每条 reference 只带一种来源：优先 `url`，否则 `assetId`（官方：url / file / assetId 三选一）。
  */
 export function buildAimaskerVideoRequestBody(input: AimaskerVideoRequestBodyInput): Record<string, unknown> {
     const spec = aimaskerVideoSpec(input.model);
     const references = (input.references || [])
-        .filter((item) => String(item.assetId || "").trim())
-        .map((item) => ({
-            assetId: String(item.assetId).trim(),
-            type: item.type,
-            role: String(item.role || "reference").trim() || "reference",
-        }));
+        .map((item) => {
+            const url = String(item.url || "").trim();
+            const assetId = String(item.assetId || "").trim();
+            const role = String(item.role || "reference").trim() || "reference";
+            if (url) return { type: item.type, role, url };
+            if (assetId) return { type: item.type, role, assetId };
+            return null;
+        })
+        .filter((item): item is { type: AimaskerReferenceType; role: string; url: string } | { type: AimaskerReferenceType; role: string; assetId: string } => Boolean(item));
     const metadata: Record<string, unknown> = {
         resolution: input.resolution,
         ratio: input.ratio,
