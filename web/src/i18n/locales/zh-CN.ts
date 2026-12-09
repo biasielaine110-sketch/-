@@ -2258,6 +2258,8 @@ export default {
             batchReplacePrimaryDone: "已批量替换 {{count}} 个节点的首图",
             batchReplaceVideoDone: "已批量替换 {{count}} 个节点的视频",
             batchReplaceMediaDone: "已批量替换 {{count}} 个节点（首图 {{images}} / 视频 {{videos}}）",
+            batchReplaceMediaEmpty: "选中的节点里找不到可替换的链接图/链接视频（请先把源媒体连到目标节点）",
+            replaceMediaMissing: "链接媒体已失效或本地文件缺失，无法替换",
             scriptAssetShare: "资产关联（{{count}} 个节点）",
         },
         imageBatch: {

@@ -51,7 +51,7 @@ import { isVideoUpscalerModel, loadVideoBlob, resolveUpscaleResolutionForRequest
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { fitNodeSize, nodeSizeFromRatio, sizeFromDisplayScalePercent } from "@/lib/canvas/canvas-node-size";
-import { collectReplaceMediaBatchTargets, collectReplacePrimaryCandidates, collectReplaceVideoCandidates, type ReplaceMediaBatchTarget, type ReplacePrimaryCandidate } from "@/lib/canvas/canvas-replace-primary";
+import { collectReplaceMediaBatchTargets, collectReplacePrimaryCandidates, collectReplaceVideoCandidates, hasReplaceableMedia, type ReplaceMediaBatchTarget, type ReplacePrimaryCandidate } from "@/lib/canvas/canvas-replace-primary";
 import { App, Button, Modal } from "antd";
 import { DEFAULT_CANVAS_FONT_SIZE, NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
@@ -10159,44 +10159,74 @@ function AtelierCanvasPage() {
     const [replacePrimaryKind, setReplacePrimaryKind] = useState<"image" | "video">("image");
 
     /**
-     * ?????????????????????? = ????? = ?????
-     *
-     * ????????? `metadata.images` ?????????????????????
-     * ???????????? `primaryImageId` ?? ???? `primaryImageId` ???/????
-     * ??????????????????????????? `MAX_IMAGE_NODE_HISTORY` ?????????
+     * 候选可能只有 storageKey（content 被 scrub）。落盘前先还原活 URL，
+     * 否则替换进去的是空 content，节点看起来像没换 / 黑屏。
+     */
+    const resolveReplaceCandidate = useCallback(async (candidate: ReplacePrimaryCandidate, kind: "image" | "video"): Promise<ReplacePrimaryCandidate> => {
+        const live = String(candidate.content || "").trim();
+        if (live && !isDeadBlobUrl(live)) return candidate;
+        const key = String(candidate.storageKey || "").trim() || String(candidate.thumbnailStorageKey || "").trim();
+        if (!key) {
+            const thumb = String(candidate.thumbnailContent || "").trim();
+            if (thumb && !isDeadBlobUrl(thumb)) return { ...candidate, content: thumb };
+            return candidate;
+        }
+        try {
+            const url =
+                kind === "video"
+                    ? await resolveMediaUrl(key, "")
+                    : await refreshImageUrl(key, "").catch(async () => resolveMediaUrl(key, ""));
+            if (!url) {
+                const thumb = String(candidate.thumbnailContent || "").trim();
+                if (thumb && !isDeadBlobUrl(thumb)) return { ...candidate, content: thumb };
+                return candidate;
+            }
+            return { ...candidate, content: url };
+        } catch {
+            return candidate;
+        }
+    }, []);
+
+    /**
+     * 把链接媒体写进目标节点：新条目 = 主媒体 = 历史末尾；
+     * 原主媒体进 images 历史（去重同 storageKey / content）。
      */
     const applyReplacePrimaryMedia = useCallback(
-        (nodeId: string, candidate: ReplacePrimaryCandidate, kind: "image" | "video", options?: { silent?: boolean }) => {
+        async (nodeId: string, candidate: ReplacePrimaryCandidate, kind: "image" | "video", options?: { silent?: boolean }) => {
+            const resolved = await resolveReplaceCandidate(candidate, kind);
+            if (!hasReplaceableMedia(resolved) && !String(resolved.content || "").trim()) {
+                if (!options?.silent) message.warning(t("canvas.contextMenu.replaceMediaMissing"));
+                return;
+            }
             setNodes((prev) => {
                 const nextNodes = prev.map((node) => {
                     if (node.id !== nodeId) return node;
                     const history = collectSuccessfulImageHistory(node);
                     const deduped = history.filter((image) => {
-                        if (candidate.storageKey && image.storageKey && image.storageKey === candidate.storageKey) return false;
-                        if (candidate.content && image.content && image.content === candidate.content) return false;
+                        if (resolved.storageKey && image.storageKey && image.storageKey === resolved.storageKey) return false;
+                        if (resolved.content && image.content && image.content === resolved.content) return false;
                         return true;
                     });
                     const retained = deduped.length + 1 > MAX_IMAGE_NODE_HISTORY ? deduped.slice(Math.max(0, deduped.length - (MAX_IMAGE_NODE_HISTORY - 1))) : deduped;
                     const nextImage: CanvasNodeImage = {
                         id: nanoid(),
                         status: NODE_STATUS_SUCCESS,
-                        content: candidate.content,
-                        storageKey: candidate.storageKey,
-                        thumbnailContent: candidate.thumbnailContent,
-                        thumbnailStorageKey: candidate.thumbnailStorageKey,
-                        naturalWidth: candidate.naturalWidth,
-                        naturalHeight: candidate.naturalHeight,
-                        bytes: candidate.bytes,
-                        mimeType: candidate.mimeType || (kind === "video" ? "video/mp4" : ""),
+                        content: resolved.content,
+                        storageKey: resolved.storageKey,
+                        thumbnailContent: resolved.thumbnailContent,
+                        thumbnailStorageKey: resolved.thumbnailStorageKey,
+                        naturalWidth: resolved.naturalWidth,
+                        naturalHeight: resolved.naturalHeight,
+                        bytes: resolved.bytes,
+                        mimeType: resolved.mimeType || (kind === "video" ? "video/mp4" : ""),
                     };
-                    // ????????????????????????????
                     const images = orderImagesPrimaryLast([...retained, nextImage], nextImage.id);
                     const size =
-                        node.metadata?.freeResize || !candidate.naturalWidth || !candidate.naturalHeight
+                        node.metadata?.freeResize || !resolved.naturalWidth || !resolved.naturalHeight
                             ? { width: node.width, height: node.height }
                             : kind === "video"
-                              ? fitNodeSize(candidate.naturalWidth, candidate.naturalHeight, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT)
-                              : fitNodeSize(candidate.naturalWidth, candidate.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
+                              ? fitNodeSize(resolved.naturalWidth, resolved.naturalHeight, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT)
+                              : fitNodeSize(resolved.naturalWidth, resolved.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
                     return {
                         ...node,
                         position: { x: node.position.x + node.width / 2 - size.width / 2, y: node.position.y + node.height / 2 - size.height / 2 },
@@ -10216,10 +10246,10 @@ function AtelierCanvasPage() {
                             primaryImageId: nextImage.id,
                             status: NODE_STATUS_SUCCESS,
                             errorDetails: undefined,
+                            mediaRestoring: nextImage.content ? undefined : Boolean(nextImage.storageKey) || undefined,
                         },
                     };
                 });
-                // ???? ref + ????????? deferred hydrate / ????????????????
                 nodesRef.current = nextNodes;
                 updateProject(projectId, {
                     nodes: nextNodes,
@@ -10234,7 +10264,7 @@ function AtelierCanvasPage() {
                 message.success(t(kind === "video" ? "canvas.contextMenu.replaceVideoDone" : "canvas.contextMenu.replacePrimaryDone"));
             }
         },
-        [message, projectId, t, updateProject],
+        [message, projectId, resolveReplaceCandidate, t, updateProject],
     );
 
     const applyReplacePrimaryImage = useCallback(
@@ -10247,47 +10277,66 @@ function AtelierCanvasPage() {
         [applyReplacePrimaryMedia],
     );
 
-    const openReplacePrimary = useCallback(() => {
+    const openReplacePrimary = useCallback(async () => {
         const nodeId = contextMenu?.type === "node" ? contextMenu.nodeId : null;
         if (!nodeId || contextMenuNode?.type !== CanvasNodeType.Image) return;
         const candidates = collectReplacePrimaryCandidates(contextMenuNode, nodes, connections);
         if (!candidates.length) return;
-        // ??????????????????????????
         if (candidates.length === 1) {
-            applyReplacePrimaryImage(nodeId, candidates[0]);
+            await applyReplacePrimaryImage(nodeId, candidates[0]);
             return;
         }
+        const resolved = await Promise.all(candidates.map((item) => resolveReplaceCandidate(item, "image")));
         setReplacePrimaryKind("image");
-        setReplacePrimarySnapshot(candidates);
+        setReplacePrimarySnapshot(resolved);
         setReplacePrimaryTargetId(nodeId);
-    }, [applyReplacePrimaryImage, contextMenu, contextMenuNode, connections, nodes]);
+    }, [applyReplacePrimaryImage, contextMenu, contextMenuNode, connections, nodes, resolveReplaceCandidate]);
 
-    const openReplaceVideo = useCallback(() => {
+    const openReplaceVideo = useCallback(async () => {
         const nodeId = contextMenu?.type === "node" ? contextMenu.nodeId : null;
         if (!nodeId || contextMenuNode?.type !== CanvasNodeType.Video) return;
         const candidates = collectReplaceVideoCandidates(contextMenuNode, nodes, connections);
         if (!candidates.length) return;
         if (candidates.length === 1) {
-            applyReplacePrimaryVideo(nodeId, candidates[0]);
+            await applyReplacePrimaryVideo(nodeId, candidates[0]);
             return;
         }
+        const resolved = await Promise.all(candidates.map((item) => resolveReplaceCandidate(item, "video")));
         setReplacePrimaryKind("video");
-        setReplacePrimarySnapshot(candidates);
+        setReplacePrimarySnapshot(resolved);
         setReplacePrimaryTargetId(nodeId);
-    }, [applyReplacePrimaryVideo, contextMenu, contextMenuNode, connections, nodes]);
+    }, [applyReplacePrimaryVideo, contextMenu, contextMenuNode, connections, nodes, resolveReplaceCandidate]);
 
     /**
-     * ???????????????????????????????????
-     * ??????????????????????????
+     * 多选批量替换：每个目标用其**第一份**链接媒体（打开菜单时已按选区算好）。
+     * 点菜单后会关 contextMenu → memo 变空，所以一进来立刻冻结 targets，再异步还原 URL、一次 setNodes。
      */
-    const runReplaceMediaBatch = useCallback(() => {
-        const targets = replaceMediaBatchTargets.filter((item) => item.candidates[0]);
-        if (targets.length < 2) return;
-        const byTarget = new Map(targets.map((item) => [item.nodeId, item]));
+    const replaceMediaBatchTargetsRef = useRef(replaceMediaBatchTargets);
+    replaceMediaBatchTargetsRef.current = replaceMediaBatchTargets;
+
+    const runReplaceMediaBatch = useCallback(async () => {
+        const snapshot = replaceMediaBatchTargetsRef.current.filter((item) => item.candidates[0]);
+        if (snapshot.length < 2) {
+            message.warning(t("canvas.contextMenu.batchReplaceMediaEmpty"));
+            return;
+        }
+        const resolvedTargets = await Promise.all(
+            snapshot.map(async (target) => ({
+                nodeId: target.nodeId,
+                kind: target.kind,
+                candidate: await resolveReplaceCandidate(target.candidates[0], target.kind),
+            })),
+        );
+        const usable = resolvedTargets.filter((item) => hasReplaceableMedia(item.candidate) || String(item.candidate.content || "").trim());
+        if (usable.length < 2) {
+            message.warning(t("canvas.contextMenu.batchReplaceMediaEmpty"));
+            return;
+        }
+        const byTarget = new Map(usable.map((item) => [item.nodeId, item]));
         setNodes((prev) => {
             const nextNodes = prev.map((node) => {
                 const target = byTarget.get(node.id);
-                const candidate = target?.candidates[0];
+                const candidate = target?.candidate;
                 if (!target || !candidate) return node;
                 const kind = target.kind;
                 const history = collectSuccessfulImageHistory(node);
@@ -10335,6 +10384,7 @@ function AtelierCanvasPage() {
                         primaryImageId: nextImage.id,
                         status: NODE_STATUS_SUCCESS,
                         errorDetails: undefined,
+                        mediaRestoring: nextImage.content ? undefined : Boolean(nextImage.storageKey) || undefined,
                     },
                 };
             });
@@ -10347,14 +10397,14 @@ function AtelierCanvasPage() {
             void flushCanvasStorePersist({ urgent: true });
             return nextNodes;
         });
-        for (const target of targets) collapseBatchNode(target.nodeId, setExpandedImageNodeIds);
-        const done = targets.length;
-        const imageCount = targets.filter((item) => item.kind === "image").length;
-        const videoCount = targets.filter((item) => item.kind === "video").length;
+        for (const target of usable) collapseBatchNode(target.nodeId, setExpandedImageNodeIds);
+        const done = usable.length;
+        const imageCount = usable.filter((item) => item.kind === "image").length;
+        const videoCount = usable.filter((item) => item.kind === "video").length;
         if (imageCount && videoCount) message.success(t("canvas.contextMenu.batchReplaceMediaDone", { count: done, images: imageCount, videos: videoCount }));
         else if (videoCount) message.success(t("canvas.contextMenu.batchReplaceVideoDone", { count: done }));
         else message.success(t("canvas.contextMenu.batchReplacePrimaryDone", { count: done }));
-    }, [message, projectId, replaceMediaBatchTargets, t, updateProject]);
+    }, [message, projectId, resolveReplaceCandidate, t, updateProject]);
 
     /** 右键菜单顶部「h3 提示词优化」作用的节点：选区里的图片 / 视频节点，且提示词非空。 */
     const [h3OptimizeOpen, setH3OptimizeOpen] = useState(false);

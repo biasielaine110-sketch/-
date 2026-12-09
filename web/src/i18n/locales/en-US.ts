@@ -2251,6 +2251,8 @@ export default {
             batchReplacePrimaryDone: "Replaced primary images on {{count}} nodes",
             batchReplaceVideoDone: "Replaced videos on {{count}} nodes",
             batchReplaceMediaDone: "Replaced media on {{count}} nodes (images {{images}} / videos {{videos}})",
+            batchReplaceMediaEmpty: "No linked images/videos found on the selected nodes (connect source media first)",
+            replaceMediaMissing: "Linked media is missing or the local file is gone; cannot replace",
             scriptAssetShare: "Share assets ({{count}} nodes)",
         },
         imageBatch: {
