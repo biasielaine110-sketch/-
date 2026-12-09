@@ -17,7 +17,7 @@
  * 画布容器带 `transform: scale()`，任何在容器内 absolute 定位的浮层都会被缩放/裁切。
  * 与 `canvas-style-picker` / `canvas-image-settings-popover` 同一套做法。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Button, Input, Tooltip } from "antd";
 import { Check, ChevronRight, GripVertical, ListChecks, Palette, Search } from "lucide-react";
@@ -61,6 +61,10 @@ type ModelChannelPickerProps = {
     onChange: (value: string) => void;
     capability: ModelCapability;
     className?: string;
+    /** 触发钮额外 class（如脚本生成器标题栏的圆角 pill）。 */
+    buttonClassName?: string;
+    /** 触发钮底色 / 描边（脚本生成器用来给对话 / 视频模型上区分色）。 */
+    buttonStyle?: CSSProperties;
     placeholder?: string;
     onMissingConfig?: () => void;
     placement?: ModelChannelPickerPlacement;
@@ -84,7 +88,7 @@ type ModelChannelPickerProps = {
  */
 const PANEL_WIDTH = 600;
 
-export function ModelChannelPicker({ config, value, onChange, capability, className, placeholder, onMissingConfig, placement = "topLeft", extraOptions }: ModelChannelPickerProps) {
+export function ModelChannelPicker({ config, value, onChange, capability, className, buttonClassName, buttonStyle, placeholder, onMissingConfig, placement = "topLeft", extraOptions }: ModelChannelPickerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
@@ -254,8 +258,8 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                 <Button
                     size="small"
                     type="text"
-                    className="!h-8 min-w-0 max-w-full !justify-start !rounded-full !px-2.5"
-                    style={{ background: theme.node.fill, color: theme.node.text }}
+                    className={cn("!h-8 min-w-0 max-w-full !justify-start !rounded-full !px-2.5", buttonClassName)}
+                    style={{ background: theme.node.fill, color: theme.node.text, ...buttonStyle }}
                     title={`${t("canvas.modelPicker.triggerHint")}${triggerChannel ? `：${triggerChannel}` : ""}`}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}

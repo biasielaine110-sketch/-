@@ -256,6 +256,19 @@ const SCRIPT_ACTIONS: Array<{ key: ScriptGenAction; labelKey: string; Icon: type
     { key: "fromCharacter", labelKey: "canvas.scriptNode.actionFromCharacter", Icon: User },
 ];
 
+/** 九套方案胶囊的固定色：选中实心、未选中淡底，扫一眼能分清当前套。 */
+const SCRIPT_SCHEME_ACCENT: Record<ScriptSchemeId, { border: string; soft: string; solid: string; text: string }> = {
+    builtin: { border: "#64748b", soft: "rgba(100,116,139,0.18)", solid: "#64748b", text: "#94a3b8" },
+    library: { border: "#0ea5e9", soft: "rgba(14,165,233,0.18)", solid: "#0284c7", text: "#38bdf8" },
+    x20: { border: "#f97316", soft: "rgba(249,115,22,0.18)", solid: "#ea580c", text: "#fb923c" },
+    director: { border: "#6366f1", soft: "rgba(99,102,241,0.18)", solid: "#4f46e5", text: "#a5b4fc" },
+    muse: { border: "#ec4899", soft: "rgba(236,72,153,0.18)", solid: "#db2777", text: "#f9a8d4" },
+    ghost: { border: "#14b8a6", soft: "rgba(20,184,166,0.18)", solid: "#0d9488", text: "#5eead4" },
+    moman: { border: "#22c55e", soft: "rgba(34,197,94,0.18)", solid: "#16a34a", text: "#86efac" },
+    mashu: { border: "#eab308", soft: "rgba(234,179,8,0.18)", solid: "#ca8a04", text: "#fde047" },
+    novideo: { border: "#f43f5e", soft: "rgba(244,63,94,0.18)", solid: "#e11d48", text: "#fb7185" },
+};
+
 type CanvasScriptNodeContentProps = {
     node: CanvasNodeData;
     theme: CanvasTheme;
@@ -2002,6 +2015,7 @@ export function CanvasScriptNodeContent({
             className="w-full"
             placement="bottomLeft"
             placeholder={t("canvas.chat.selectTextModel")}
+            buttonStyle={{ border: "1px solid #0284c7", background: "rgba(2,132,199,0.16)", color: "#0369a1" }}
         />
     );
 
@@ -2019,6 +2033,7 @@ export function CanvasScriptNodeContent({
             className="max-w-[158px]"
             placement="bottomLeft"
             placeholder={t("canvas.scriptNode.videoModelFollow")}
+            buttonStyle={{ border: "1px solid #d97706", background: "rgba(217,119,6,0.18)", color: "#b45309" }}
             extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: t("canvas.scriptNode.videoEngineMochiani"), title: t("canvas.scriptNode.videoEngineMochianiHint") }]}
         />
     );
@@ -2046,8 +2061,8 @@ export function CanvasScriptNodeContent({
     const videoRatioSelector = (
         <button
             type="button"
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 transition"
-            style={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.67), color: theme.node.text }}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-semibold transition"
+            style={{ border: "1px solid #059669", background: "rgba(5,150,105,0.16)", color: "#047857" }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -2057,7 +2072,7 @@ export function CanvasScriptNodeContent({
             title={t("canvas.scriptNode.videoRatioHint", { ratio: videoRatio })}
         >
             <Ratio className="size-3.5" />
-            <span className="opacity-60">{t("canvas.scriptNode.videoRatioLabel")}</span>
+            <span className="opacity-80">{t("canvas.scriptNode.videoRatioLabel")}</span>
             <span className="font-medium">{videoRatio}</span>
         </button>
     );
@@ -2074,8 +2089,8 @@ export function CanvasScriptNodeContent({
     const characterLookSelector = (
         <button
             type="button"
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 transition"
-            style={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.67), color: theme.node.text }}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-semibold transition"
+            style={{ border: "1px solid #db2777", background: "rgba(219,39,119,0.16)", color: "#be185d" }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -2569,23 +2584,23 @@ export function CanvasScriptNodeContent({
     // 第三套 = 词库（火_X20_主图分镜图_简洁版）；第四套 = 词库（影视分镜导演）；第五套 = 词库（muse-长视频）。
     // —— **默认是第七套（魔漫 15 秒分镜）**（词库 / 技能里没那两段才退第四套、第二套），换哪套由用户自己点（其余各套只手点，不参与默认判定）。
     // 放在预设切换行**之前**——预设决定「出哪些列」，方案决定「用哪套提示词」，后者层次更高。
+    // 每套固定一色（用户 2026-12-09：方案胶囊要带颜色，别和灰底工具条糊成一片）。
     const schemeSelector = (
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[0.923em]" style={{ color: theme.node.text }}>
             <span className="opacity-60">{t("canvas.scriptNode.schemeLabel")}</span>
             {SCRIPT_SCHEME_IDS.map((id) => {
                 const active = id === schemeId;
+                const accent = SCRIPT_SCHEME_ACCENT[id];
                 return (
                     <button
                         key={id}
                         type="button"
-                        className="inline-flex h-6 items-center rounded-full border px-2.5 transition"
+                        className="inline-flex h-6 items-center rounded-full border px-2.5 font-medium transition"
                         style={{
-                            borderColor: active ? theme.toolbar.activeText : theme.node.stroke,
-                            // 选中态必须实心：`activeBg` 是浅米色，和未选中的半透明底几乎没差别，
-                            // 看起来像「没点上」（这坑在时长 pill 上踩过）。
-                            background: active ? theme.toolbar.activeText : withAlpha(theme.toolbar.panel, 0.67),
-                            color: active ? theme.node.panel : theme.node.text,
-                            opacity: active ? 1 : 0.7,
+                            borderColor: accent.border,
+                            background: active ? accent.solid : accent.soft,
+                            color: active ? "#fff" : accent.text,
+                            opacity: active ? 1 : 0.88,
                         }}
                         onMouseDown={(event) => event.stopPropagation()}
                         onPointerDown={(event) => event.stopPropagation()}
