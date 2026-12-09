@@ -298,15 +298,16 @@ export const STORY_SCRIPT_BLOCKING_REFERENCE_BULLETS = STORY_SCRIPT_BLOCKING_REF
  */
 /**
  * 同场景「轴线锁定 + 站位差分」硬规则（中文）。
- * 整表生成 / 单镜重生成 / 风格要点共用这一份，避免各处各写各的、强弱不一。
+ *
+ * 🔴 只用于**整段剧情 / 分镜表站位列**的生成与重写（整表、加剧情、风格要点），
+ * **不要**塞进单段视频提示词——每组成片提示词独立，模型看不到其它视频节点的「上一镜」。
  */
-export const STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH = `🔴 **同场景轴线锁定 + 站位差分（强制）**：
-1. **轴线锁定**：同一 \`scene\`（场景名）下的连续镜头，第一镜必须写死机位轴线「始终 谁在画面左 / 谁在画面右」；后续镜必须**原样复用**这句左右归属。景别、越肩、反打可以变，**左右归属禁止悄悄对调**。
+export const STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH = `🔴 **同场景轴线锁定 + 站位差分（强制；输出整段剧情站位时遵守）**：
+1. **轴线锁定**：同一 \`scene\`（场景名）下的连续镜头，第一镜必须写死机位轴线「始终 谁在画面左 / 谁在画面右」；后续镜必须**原样复用**这句左右归属。景别、越肩、反打可以变，**左右归属禁止悄悄对调**。画面左 / 画面右归属必须与「人物站位」描述以及相邻镜保持一致。
 2. **空间底子锁定**：同场景相邻镜，家具朝向、光源方向、门窗所在墙面必须与上一镜一致（可几乎原句复用）；只改人物的位置与动作。
-3. **\`blocking\` 差分写法**：相对上一镜写短句——无人移动则写「仍：…（左右归属与上一镜相同）」；有人移动则写「从…移到… / 起身走向…」，禁止只丢一个全新坐标却不交代怎么过去。
+3. **\`blocking\` 差分写法**：相对上一镜写短句——无人移动则写「仍：…（左右归属与上一镜相同）」；有人移动则写「从…移到… / 起身走向…」，禁止只丢一个全新坐标却不交代怎么过去。人物移动必须写清起点→终点。
 4. **\`blocking_detail\` 差分写法**：承接上一镜时，段首点明「承接上一镜，轴线仍为…」；未移动的人写「仍在画面左/右…」；移动的人写清起点→终点与朝向变化。同场景相邻镜禁止人物左右对调或瞬移。
 5. **换边例外**：只有剧情明确要求换边 / 换机位轴线时才改轴线，且必须在站位里写明换边原因；否则一律锁轴。`;
-
 /** 同场景轴线锁定 + 站位差分（英文，嵌进 classic system prompt）。 */
 export const STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_EN = `🔴 **Same-scene axis lock + differential blocking (mandatory)**:
 1. **Axis lock**: For consecutive shots sharing the same \`scene\` name, shot 1 of that scene must declare the camera axis as "always who is screen-left / who is screen-right"; later shots must **reuse that left/right ownership verbatim**. Shot size, OTS and reverse angles may change; **do not silently flip sides**.

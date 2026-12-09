@@ -2115,7 +2115,7 @@ export function CanvasScriptNodeContent({
             <span className="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[0.8em] opacity-80" style={{ borderColor: theme.node.stroke }} title={t(`canvas.scriptNode.preset_${presetId}_hint`)}>
                 {t(`canvas.scriptNode.preset_${presetId}`)}
             </span>
-            <div className="min-w-0 flex-1">{textModelPicker}</div>
+            <div className="min-w-0 flex-1" />
 
             {rows.length ? (
                 <>
@@ -2172,6 +2172,8 @@ export function CanvasScriptNodeContent({
                 </>
             ) : null}
 
+            {/* 对话模型紧挨视频画幅左侧（用户 2026-12-09）；定宽避免再拉成整行空长条。 */}
+            <div className="w-[220px] max-w-full shrink-0">{textModelPicker}</div>
             {/* 脚本生成器的风格模板：控件与可选项都和图片节点那套**完全一致**（用户 2026-11-08 第 04 条）。
                 选中的模板不会去改脚本正文，而是跟着「铺链路 / 一键直接生图 / 逐镜生成 / 按格生成」
                 落到**新建的图片节点**的 `metadata.styleTemplateId` 上 —— 生图链路读的就是节点自己这个字段。
