@@ -609,6 +609,79 @@ export function writeFamilyOrder(capability: ModelCapability, keys: string[]) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 右栏线路排序（价格 / 渠道）—— 默认价格从低到高，按 capability 分开记
+// ---------------------------------------------------------------------------
+
+/** 右栏线路排序：价格升序（默认）/ 价格降序 / 按渠道分组（组内仍价格升序）。 */
+export type ModelRouteSortMode = "price_asc" | "price_desc" | "channel";
+
+export const MODEL_ROUTE_SORT_KEY = "canvas-model-route-sort-v1";
+
+export const MODEL_ROUTE_SORT_MODES: readonly ModelRouteSortMode[] = ["price_asc", "price_desc", "channel"];
+
+export function isModelRouteSortMode(value: unknown): value is ModelRouteSortMode {
+    return value === "price_asc" || value === "price_desc" || value === "channel";
+}
+
+/** 没价格的垫底；同单位比金额，跨单位先比单位名再比金额（避免 ¥/次 与 ¥/秒 硬换算）。 */
+function compareRoutePriceAsc(a: ModelFamilyRoute, b: ModelFamilyRoute): number {
+    const ap = a.price && a.price.amount > 0 ? a.price : null;
+    const bp = b.price && b.price.amount > 0 ? b.price : null;
+    if (!ap && !bp) return a.label.localeCompare(b.label, "zh");
+    if (!ap) return 1;
+    if (!bp) return -1;
+    const unit = String(ap.unit || "").localeCompare(String(bp.unit || ""), "en");
+    if (unit !== 0) return unit;
+    if (ap.amount !== bp.amount) return ap.amount - bp.amount;
+    return a.label.localeCompare(b.label, "zh");
+}
+
+function compareRoutePriceDesc(a: ModelFamilyRoute, b: ModelFamilyRoute): number {
+    const ap = a.price && a.price.amount > 0 ? a.price : null;
+    const bp = b.price && b.price.amount > 0 ? b.price : null;
+    if (!ap && !bp) return a.label.localeCompare(b.label, "zh");
+    // 没价格的仍垫底（降序也不该把「未填」顶到最前）。
+    if (!ap) return 1;
+    if (!bp) return -1;
+    const unit = String(ap.unit || "").localeCompare(String(bp.unit || ""), "en");
+    if (unit !== 0) return unit;
+    if (ap.amount !== bp.amount) return bp.amount - ap.amount;
+    return a.label.localeCompare(b.label, "zh");
+}
+
+/** 右栏线路排序；默认价格从低到高（用户 2026-12-09）。 */
+export function sortModelRoutes(routes: readonly ModelFamilyRoute[], mode: ModelRouteSortMode = "price_asc"): ModelFamilyRoute[] {
+    const copy = [...routes];
+    if (mode === "channel") {
+        copy.sort((a, b) => {
+            const channel = a.channelName.localeCompare(b.channelName, "zh");
+            if (channel !== 0) return channel;
+            return compareRoutePriceAsc(a, b);
+        });
+        return copy;
+    }
+    copy.sort((a, b) => (mode === "price_desc" ? compareRoutePriceDesc(a, b) : compareRoutePriceAsc(a, b)));
+    return copy;
+}
+
+export function readRouteSortMode(capability: ModelCapability): ModelRouteSortMode {
+    try {
+        const raw = window.localStorage.getItem(`${MODEL_ROUTE_SORT_KEY}:${capability}`);
+        return isModelRouteSortMode(raw) ? raw : "price_asc";
+    } catch {
+        return "price_asc";
+    }
+}
+
+export function writeRouteSortMode(capability: ModelCapability, mode: ModelRouteSortMode) {
+    try {
+        window.localStorage.setItem(`${MODEL_ROUTE_SORT_KEY}:${capability}`, mode);
+    } catch {
+        // 隐私模式：记不住就算了，下次仍回默认价格升序
+    }
+}
+
 /** 当前值落在哪个族 / 哪条线路上；找不到返回 null（例如 `extraOptions` 的引擎哨兵）。 */
 export function locateModelFamily(families: ModelFamily[], value: string): { family: ModelFamily; route: ModelFamilyRoute } | null {
     if (!value) return null;

@@ -27,6 +27,7 @@ import { HealthDot } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
     MODEL_FAMILY_COLOR_PALETTE,
+    MODEL_ROUTE_SORT_MODES,
     applyFamilyOrder,
     cheapestRoute,
     formatModelPrice,
@@ -39,13 +40,17 @@ import {
     readFamilyColor,
     readFamilyOrder,
     readRouteColor,
+    readRouteSortMode,
     resolveModelColor,
     reorderFamilyKeys,
+    sortModelRoutes,
     writeFamilyOrder,
+    writeRouteSortMode,
     type ModelFamily,
     type ModelFamilyColors,
     type ModelFamilyRoute,
     type ModelRouteColors,
+    type ModelRouteSortMode,
 } from "@/lib/canvas/model-family";
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
@@ -336,6 +341,12 @@ function ModelChannelPickerPortal({
     const queryText = String(query || "").trim().toLowerCase();
     const visibleExtras = (extraOptions || []).filter((option) => !queryText || option.label.toLowerCase().includes(queryText));
     const [checking, setChecking] = useState(false);
+    /** 右栏线路排序：默认价格从低到高；可切降序 / 按渠道分组（用户 2026-12-09）。 */
+    const [routeSortMode, setRouteSortMode] = useState<ModelRouteSortMode>(() => readRouteSortMode(capability));
+    useEffect(() => {
+        setRouteSortMode(readRouteSortMode(capability));
+    }, [capability]);
+    const sortedRoutes = useMemo(() => (active ? sortModelRoutes(active.routes, routeSortMode) : []), [active, routeSortMode]);
     /** 当前展开了色板的族（同一时间只展开一个；点空白/再点图标收起）。 */
     const [colorOpenKey, setColorOpenKey] = useState("");
     /** 当前展开了色板的单条线路（用 `route.value` 做键；与族色板互斥）。 */
@@ -573,13 +584,40 @@ function ModelChannelPickerPortal({
                         })}
                         <div className="px-1 pb-1 pt-1 text-[10px] leading-4 opacity-45">{t("canvas.modelPicker.dragHint")}</div>
                     </div>
-                    {/* 右栏：该族的线路（点这里才生效） */}
+                    {/* 右栏：该族的线路（点这里才生效）；默认按价格从低到高，可切排序。 */}
                     <div className="thin-scrollbar min-w-0 flex-1 overflow-y-auto border-l border-stone-500/20 pl-2">
                         {active ? (
                             <>
                                 <div className="mb-0.5 truncate px-1 text-[11px] leading-5 opacity-70" style={{ color: readFamilyColor(familyColors, active.key) || undefined }}>{active.label}</div>
-                                <div className="mb-1 truncate px-1 text-[10px] leading-4 opacity-45">{t("canvas.modelPicker.pickRouteHint")}</div>
-                                {active.routes.map((route) => {
+                                <div className="mb-1 flex flex-wrap items-center gap-1 px-1">
+                                    <span className="text-[10px] leading-4 opacity-45">{t("canvas.modelPicker.pickRouteHint")}</span>
+                                    <span className="ml-auto inline-flex flex-wrap justify-end gap-0.5">
+                                        {MODEL_ROUTE_SORT_MODES.map((mode) => {
+                                            const on = routeSortMode === mode;
+                                            return (
+                                                <button
+                                                    key={mode}
+                                                    type="button"
+                                                    className={cn(
+                                                        "rounded-full border px-1.5 py-0.5 text-[10px] leading-4 transition-colors",
+                                                        on ? "border-sky-400/70 bg-sky-500/15 text-sky-600" : "border-transparent opacity-55 hover:opacity-90",
+                                                    )}
+                                                    style={on ? undefined : { color: theme.node.text }}
+                                                    aria-pressed={on}
+                                                    title={t(`canvas.modelPicker.sort_${mode}_hint`)}
+                                                    onClick={(event) => {
+                                                        event.stopPropagation();
+                                                        setRouteSortMode(mode);
+                                                        writeRouteSortMode(capability, mode);
+                                                    }}
+                                                >
+                                                    {t(`canvas.modelPicker.sort_${mode}`)}
+                                                </button>
+                                            );
+                                        })}
+                                    </span>
+                                </div>
+                                {sortedRoutes.map((route) => {
                                     const health = getModelHealth(modelHealthKey(config, route.value, capability));
                                     const lock = getQuotaLock(config, route.value);
                                     const selected = route.value === currentValue;

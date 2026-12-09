@@ -1529,14 +1529,20 @@ function AtelierCanvasPage() {
                 let changed = false;
                 const next = prev.map((node) => {
                     if (node.id !== nodeId) return node;
+                    // 付费生成中的 loading 槽 / 节点：只允许补 storageKey，绝不能把 status 抬成 success，
+                    // 否则同窗重生时上一段成片的自愈事件会把「正在生成」伪装成「已成功」，
+                    // 界面看起来像把第一个视频直接当成了第二个（用户 2026-12-09）。
+                    const imagesGenerating = (node.metadata?.images || []).some((image) => image.status === "loading" && !image.mediaRestoring);
+                    const nodeGenerating = node.metadata?.status === "loading" || imagesGenerating;
                     if (imageId && imageId !== "primary") {
                         const images = (node.metadata?.images || []).map((image) => {
                             if (image.id !== imageId) return image;
                             const sameKey = image.storageKey === detail.storageKey;
                             const nextContent = detail.content || image.content;
                             const contentChanged = Boolean(detail.content) && detail.content !== image.content;
-                            const clearingRestore = Boolean(image.mediaRestoring || image.status === "loading" || image.status === "error");
-                            if (sameKey && !contentChanged && !clearingRestore) return image;
+                            const generatingSlot = image.status === "loading" && !image.mediaRestoring;
+                            const clearingRestore = Boolean(image.mediaRestoring || image.status === "error");
+                            if (sameKey && !contentChanged && !clearingRestore && !generatingSlot) return image;
                             changed = true;
                             return {
                                 ...image,
@@ -1544,34 +1550,52 @@ function AtelierCanvasPage() {
                                 content: nextContent,
                                 bytes: detail.bytes || image.bytes,
                                 mimeType: detail.mimeType || image.mimeType,
-                                status: "success" as const,
-                                mediaRestoring: undefined,
-                                errorDetails: undefined,
+                                // 生成中的槽只补字节，成功态留给真正的生成回调写。
+                                status: generatingSlot ? image.status : ("success" as const),
+                                mediaRestoring: generatingSlot ? image.mediaRestoring : undefined,
+                                errorDetails: generatingSlot ? image.errorDetails : undefined,
                             };
                         });
-                        const nodeClearing = Boolean(node.metadata?.mediaRestoring || node.metadata?.status === "loading");
-                        if (!changed && !nodeClearing) return node;
+                        const nodeRestoring = Boolean(node.metadata?.mediaRestoring);
+                        const isPrimarySlot = !node.metadata?.primaryImageId || node.metadata.primaryImageId === imageId;
+                        if (!changed && !nodeRestoring) return node;
                         changed = true;
                         return {
                             ...node,
                             metadata: {
                                 ...node.metadata,
                                 images,
-                                ...(nodeClearing || detail.content
+                                // 仅当自愈的是当前主槽、且节点不在付费生成中，才回写顶层 content / success。
+                                ...(!nodeGenerating && isPrimarySlot && (nodeRestoring || detail.content)
                                     ? {
                                           content: detail.content || node.metadata?.content,
+                                          storageKey: detail.storageKey || node.metadata?.storageKey,
                                           status: "success" as const,
                                           mediaRestoring: undefined,
                                           errorDetails: undefined,
                                       }
-                                    : {}),
+                                    : nodeRestoring && !nodeGenerating
+                                      ? { mediaRestoring: undefined }
+                                      : {}),
+                            },
+                        };
+                    }
+                    if (nodeGenerating) {
+                        // 生成中：只补 storageKey，不改 content / status，避免旧成片自愈盖住新任务。
+                        if (node.metadata?.storageKey === detail.storageKey) return node;
+                        changed = true;
+                        return {
+                            ...node,
+                            metadata: {
+                                ...node.metadata,
+                                storageKey: detail.storageKey || node.metadata?.storageKey,
                             },
                         };
                     }
                     const sameKey = node.metadata?.storageKey === detail.storageKey;
                     const nextContent = detail.content || node.metadata?.content;
                     const contentChanged = Boolean(detail.content) && detail.content !== node.metadata?.content;
-                    const clearingRestore = Boolean(node.metadata?.mediaRestoring || node.metadata?.status === "loading" || node.metadata?.status === "error");
+                    const clearingRestore = Boolean(node.metadata?.mediaRestoring || node.metadata?.status === "error");
                     if (sameKey && !contentChanged && !clearingRestore) return node;
                     changed = true;
                     return {
@@ -7636,6 +7660,10 @@ function AtelierCanvasPage() {
                     const selfContent = sourceNode?.metadata?.content;
                     const generatedChildIds = new Set(connectionsRef.current.filter((connection) => connection.fromNodeId === nodeId).map((connection) => connection.toNodeId));
                     const referenceImages = generationContext.referenceImages.filter((ref) => ref.id !== nodeId && !generatedChildIds.has(ref.id) && ref.storageKey !== selfStorageKey && ref.dataUrl !== selfContent);
+                    // 同窗重生：本节点成片绝不能当参考视频塞回去（与 referenceImages 同口径）。
+                    const referenceVideos = (generationContext.referenceVideos || []).filter(
+                        (ref) => ref.id !== nodeId && !generatedChildIds.has(ref.id) && ref.storageKey !== selfStorageKey && ref.url !== selfContent,
+                    );
                     const videoId = writeVideoToSelf ? nodeId : nanoid();
                     const versionId = nanoid();
                     const historySource = writeVideoToSelf ? nodesRef.current.find((item) => item.id === nodeId) || sourceNode : undefined;
@@ -7647,6 +7675,8 @@ function AtelierCanvasPage() {
                     const retainedPrimaryId = appendVideoHistory ? sourceNode?.metadata?.primaryImageId || retainedVideos[0]?.id : undefined;
                     const retainedPrimary = retainedPrimaryId ? retainedVideos.find((image) => image.id === retainedPrimaryId) || retainedVideos[0] : undefined;
                     const parent = sourceNode?.position || { x: 0, y: 0 };
+                    // 🔴 同窗重生时主槽切到「正在生成」这一格，并清空顶层 content/storageKey：
+                    // 以前保留上一段成片当主画面，落库失败 / 自愈写回时会看起来像「第二个视频就是第一个」。
                     const videoNode: CanvasNodeData = {
                         id: videoId,
                         type: CanvasNodeType.Video,
@@ -7664,19 +7694,11 @@ function AtelierCanvasPage() {
                             vquality: generationConfig.vquality,
                             generateAudio: generationConfig.videoGenerateAudio,
                             watermark: generationConfig.videoWatermark,
-                            references: generationReferenceUrls({ ...generationContext, referenceImages }),
+                            references: generationReferenceUrls({ ...generationContext, referenceImages, referenceVideos }),
                             images: nextImages,
-                            ...(appendVideoHistory && retainedPrimary
-                                ? {
-                                      content: retainedPrimary.content,
-                                      storageKey: retainedPrimary.storageKey,
-                                      naturalWidth: retainedPrimary.naturalWidth,
-                                      naturalHeight: retainedPrimary.naturalHeight,
-                                      bytes: retainedPrimary.bytes,
-                                      mimeType: retainedPrimary.mimeType,
-                                      primaryImageId: retainedPrimary.id,
-                                  }
-                                : { content: undefined, storageKey: undefined, primaryImageId: undefined }),
+                            content: undefined,
+                            storageKey: undefined,
+                            primaryImageId: versionId,
                         },
                     };
                     pendingChildIds = [videoId];
@@ -7695,26 +7717,17 @@ function AtelierCanvasPage() {
                                       ? {
                                             ...node,
                                             ...videoNode,
-                                            metadata: appendVideoHistory
-                                                ? {
-                                                      ...node.metadata,
-                                                      ...videoNode.metadata,
-                                                      content: retainedPrimary?.content || node.metadata?.content,
-                                                      storageKey: retainedPrimary?.storageKey || node.metadata?.storageKey,
-                                                      primaryImageId: retainedPrimary?.id || node.metadata?.primaryImageId,
-                                                      images: nextImages,
-                                                      mediaRestoring: undefined,
-                                                      errorDetails: undefined,
-                                                  }
-                                                : {
-                                                      ...node.metadata,
-                                                      ...videoNode.metadata,
-                                                      content: undefined,
-                                                      storageKey: undefined,
-                                                      primaryImageId: undefined,
-                                                      mediaRestoring: undefined,
-                                                      errorDetails: undefined,
-                                                  },
+                                            metadata: {
+                                                ...node.metadata,
+                                                ...videoNode.metadata,
+                                                // 生成中主槽 = 新版本；顶层媒体清空，避免把上一段当成「正在出的成片」。
+                                                content: undefined,
+                                                storageKey: undefined,
+                                                primaryImageId: versionId,
+                                                images: nextImages,
+                                                mediaRestoring: undefined,
+                                                errorDetails: undefined,
+                                            },
                                         }
                                       : node,
                               )
@@ -7754,7 +7767,8 @@ function AtelierCanvasPage() {
                                 referenceAudios: generationContext.referenceAudios || [],
                                 // A clip wired into the video node is a real reference (not just a frame):
                                 // the RunningHub graph maps it onto `ref_videos.ref_video_0`.
-                                referenceVideos: generationContext.referenceVideos || [],
+                                // 已剔除本节点 / 下游成片，避免同窗重生把上一段塞进参考位。
+                                referenceVideos,
                                 onTaskCreated: (task) => {
                                     const stamp = {
                                         id: task.id,
@@ -7866,9 +7880,18 @@ function AtelierCanvasPage() {
                                               ...node,
                                               metadata: {
                                                   ...node.metadata,
-                                                  status: appendVideoHistory ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
-                                                  errorDetails: appendVideoHistory ? undefined : errorDetails,
-                                                  images: (node.metadata?.images || []).map((image) => (image.id === versionId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)),
+                                                  // 有历史时失败：退回上一段主成片，并保留 errorDetails，避免「看起来成功其实还是第一个视频」。
+                                                  status: appendVideoHistory && retainedPrimary ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                                                  errorDetails,
+                                                  content: appendVideoHistory && retainedPrimary ? retainedPrimary.content : undefined,
+                                                  storageKey: appendVideoHistory && retainedPrimary ? retainedPrimary.storageKey : undefined,
+                                                  primaryImageId: appendVideoHistory && retainedPrimary ? retainedPrimary.id : undefined,
+                                                  images: orderImagesPrimaryLast(
+                                                      (node.metadata?.images || []).map((image) =>
+                                                          image.id === versionId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image,
+                                                      ),
+                                                      appendVideoHistory && retainedPrimary ? retainedPrimary.id : versionId,
+                                                  ),
                                               },
                                           }
                                         : node,
