@@ -183,10 +183,12 @@ const TABLE_AUDIO_WIDTH = 210;
  * 二十镜以上的长表也能一次铺开。
  */
 /**
- * 宽度下限与节点默认宽对齐（`NODE_DEFAULT_SIZE.Script` = 1520，即原 760 的一倍）。
- * 生成后表格再窄也不缩回 760 —— 否则「点完生成窗口突然对折」，配置态刚看清的按钮位置全要重找。
+ * 宽度上下限都钉在 2200（= `NODE_DEFAULT_SIZE.Script` = 分镜表自动适配上限）。
+ *
+ * 配置态与生成后必须同宽：表列放大后 `tableWidth` 总会顶到上限，若配置态仍用 1520，
+ * 生成前后标题栏 / 方案行按钮会因换行位置「乱飞」（用户 2026-12-09）。
  */
-const AUTO_SIZE_MIN_WIDTH = 1520;
+const AUTO_SIZE_MIN_WIDTH = 2200;
 const AUTO_SIZE_MAX_WIDTH = 2200;
 const AUTO_SIZE_MIN_HEIGHT = 460;
 const AUTO_SIZE_MAX_HEIGHT = 3200;
@@ -1117,11 +1119,24 @@ export function CanvasScriptNodeContent({
         return () => el.removeEventListener("wheel", stop);
     }, [fullscreen, view, rows.length, isRunning]);
 
-    // 生成出分镜表之后，按「内容多少」自动适配节点窗口：高 = 全部行高（不用再隔着滚动条数行），
-    // 宽 = 表格宽度（封顶，见 AUTO_SIZE_MAX_WIDTH）。只在「内容签名」变化时算一次，
-    // 否则每次 setNodes 都会重跑，用户手动拉伸的宽度会被不停拽回去。
+    // 节点窗口自动适配：
+    //  - **宽**：配置态与有表态共用同一目标（`AUTO_SIZE_*`，当前钉死 2200），避免生成前后按钮换行乱跳；
+    //  - **高**：有表时按内容撑开；配置态只校正宽度、高度保持用户/默认值。
+    // 只在「内容签名」变化时算一次，否则每次 setNodes 都会重跑，用户手动拉伸会被不停拽回去。
     useEffect(() => {
-        if (!onNodeSizeChange || fullscreen || view !== "table" || !rows.length) return;
+        if (!onNodeSizeChange || fullscreen) return;
+        const width = Math.round(Math.min(AUTO_SIZE_MAX_WIDTH, Math.max(AUTO_SIZE_MIN_WIDTH, tableWidth + AUTO_SIZE_PADDING_X)));
+
+        // 还没分镜 / 停在剧本原文：只把宽度对齐到生成后口径，高度不动。
+        if (!rows.length || view !== "table") {
+            const signature = `source-width:v1:${width}`;
+            if (signature === lastAutoSizeKeyRef.current) return;
+            lastAutoSizeKeyRef.current = signature;
+            if (Math.abs(width - node.width) < 8) return;
+            onNodeSizeChange(node.id, width, node.height);
+            return;
+        }
+
         const shell = shellRef.current;
         if (!shell) return;
         /**
@@ -1129,6 +1144,7 @@ export function CanvasScriptNodeContent({
          *
          * 高度不用固定值：`提示条.offsetTop` 就是标题栏（+ 错误条）的高度（`shell` 是 relative，
          * 它就是 offsetParent），加自身高度即得目标值，所以字号档位不同也不会裁掉半行字。
+         * 宽度仍按目标宽写回：收起时若沿用旧的 1520，展开再顶到 2200 仍会跳。
          * 🔴 收完必须把签名清空：展开时若签名与上次相同，下面会直接 return，节点就永远停在 96px。
          */
         if (tableCollapsed) {
@@ -1136,8 +1152,8 @@ export function CanvasScriptNodeContent({
             if (!strip) return;
             lastAutoSizeKeyRef.current = "";
             const height = Math.round(Math.max(COLLAPSED_MIN_HEIGHT, strip.offsetTop + strip.offsetHeight + 4));
-            if (Math.abs(height - node.height) < 8) return;
-            onNodeSizeChange(node.id, node.width, height);
+            if (Math.abs(width - node.width) < 8 && Math.abs(height - node.height) < 8) return;
+            onNodeSizeChange(node.id, width, height);
             return;
         }
         const table = tableRef.current;
@@ -1150,16 +1166,16 @@ export function CanvasScriptNodeContent({
         // `v3`（第十五轮）：格内长文封顶 8 行 + 操作列吸附，行高整体变了，同样强制重适配一次。
         // `v4`（本轮）：新增「声音」列（+210px），宽度变了，老节点也要重算一次。
         // `v5`：列宽整体放大一倍 + 「简洁版」隐藏六列，表宽变化很大 → 老节点强制重适配一次。
-        const signature = `v5:${presetId}:${baseFontSize}:${showFullText ? "full" : "compact"}:${compactColumns ? "slim" : "wide"}:${displayColumns.length}:${tableWidth}:${showRowAudios ? 1 : 0}:${rows.length}:${rows.reduce((sum, row) => sum + columns.reduce((acc, column) => acc + String(row[column.key] ?? "").length, 0), 0)}`;
+        // `v6`：配置态与有表态同宽 2200，强制存量节点再适配一次。
+        const signature = `v6:${presetId}:${baseFontSize}:${showFullText ? "full" : "compact"}:${compactColumns ? "slim" : "wide"}:${displayColumns.length}:${tableWidth}:${showRowAudios ? 1 : 0}:${rows.length}:${rows.reduce((sum, row) => sum + columns.reduce((acc, column) => acc + String(row[column.key] ?? "").length, 0), 0)}`;
         if (signature === lastAutoSizeKeyRef.current) return;
         const chromeHeight = Math.max(0, shell.clientHeight - body.clientHeight);
-        const width = Math.round(Math.min(AUTO_SIZE_MAX_WIDTH, Math.max(AUTO_SIZE_MIN_WIDTH, tableWidth + AUTO_SIZE_PADDING_X)));
         const height = Math.round(Math.min(AUTO_SIZE_MAX_HEIGHT, Math.max(AUTO_SIZE_MIN_HEIGHT, chromeHeight + contentHeight + 2)));
         lastAutoSizeKeyRef.current = signature;
         onConfigChange(node.id, { scriptAutoSizeKey: signature });
         if (Math.abs(width - node.width) < 8 && Math.abs(height - node.height) < 8) return;
         onNodeSizeChange(node.id, width, height);
-    }, [baseFontSize, columns, compactColumns, displayColumns, fullscreen, isRunning, node.height, node.id, node.width, onConfigChange, onNodeSizeChange, presetId, rows, showFullText, tableCollapsed, tableWidth, view]);
+    }, [baseFontSize, columns, compactColumns, displayColumns, fullscreen, isRunning, node.height, node.id, node.width, onConfigChange, onNodeSizeChange, presetId, rows, showFullText, showRowAudios, tableCollapsed, tableWidth, view]);
 
     /**
      * 表体的滚动位置：卸载 / 重挂之后不许归位。

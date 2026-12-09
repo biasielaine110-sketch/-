@@ -1196,8 +1196,8 @@ function AtelierCanvasPage() {
         pauseCanvasStorePersist();
         const restore = async () => {
             // Fast hydrate: primary media only âdo not block first paint on every history blob.
-            // `widenLegacyScriptNodes`：老画布里的脚本节点还停在旧默认宽 760（配置态挤成三行），
-            // 一次性加宽到 1520；有下游紧贴右侧时不动，避免盖住铺链路出来的视频节点。
+            // `widenLegacyScriptNodes`：老画布里的脚本节点还停在 760 / 1520（配置态比生成后窄），
+            // 一次性加宽到 2200；有下游紧贴右侧时不动，避免盖住铺链路出来的视频节点。
             // 🔴 首屏**不等**全量媒体恢复：大项目那一步要十几秒以上，等它画布就一直空着（用户看到的是骨架屏）。
             // 也不能到点就把原始节点直接画出来 —— 里面的 `blob:` URL 刷新后已经死了，画出来就是满屏
             // `ERR_FILE_NOT_FOUND` + 破图。现在的口径：先画「死 blob 已清空、媒体标成恢复中」的节点，

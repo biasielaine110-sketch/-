@@ -708,7 +708,7 @@ export const EPISODE_LANE_ROW_GAP_Y = 72;
 /**
  * 脚本列预留宽度 = 脚本节点自适应宽度的上限（`canvas-script-node-content.tsx` 的
  * `AUTO_SIZE_MAX_WIDTH = 2200`）。按上限留，链路就永远不会压在本集脚本节点上；
- * 代价是脚本节点只有 1520 宽时会留出一段空白 —— 这段空白是「列线不漂移」的票价。
+ * 配置态默认宽也已对齐到 2200，列线与节点右缘一致。
  */
 export const EPISODE_SCRIPT_COLUMN_WIDTH = 2_200;
 /** 链路整体预留宽度（文本 340 + 48 + 图 340 + 48 + 视频 420，再给 Mochiani 的 560 留余量）。 */
