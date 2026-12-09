@@ -7808,41 +7808,47 @@ function AtelierCanvasPage() {
                             mimeType: meta.mimeType || "video/mp4",
                         };
                         // 与生图同口径：函数式合并，避免后台回来时与 onTaskCreated 等写回互踩留下 loading。
+                        // 若 images 里找不到本次 versionId（中途被 settle/heal 改过），upsert 新槽，禁止静默只改顶层 content。
                         setNodes((prev) => {
-                            const nextNodes = prev.map((node) =>
-                            node.id === videoId
-                                ? {
-                                      ...node,
-                                      width: videoSize.width,
-                                      height: videoSize.height,
-                                          position: {
-                                              x: node.position.x + node.width / 2 - videoSize.width / 2,
-                                              y: node.position.y + node.height / 2 - videoSize.height / 2,
-                                          },
-                                      metadata: {
-                                          ...node.metadata,
-                                          ...meta,
-                                          prompt: effectivePrompt,
-                                          model: generationConfig.model,
-                                          size: generationConfig.size,
-                                          seconds: generationConfig.videoSeconds,
-                                          vquality: generationConfig.vquality,
-                                          generateAudio: generationConfig.videoGenerateAudio,
-                                          watermark: generationConfig.videoWatermark,
-                                          references: generationReferenceUrls({ ...generationContext, referenceImages }),
-                                          images: orderImagesPrimaryLast(
-                                              (node.metadata?.images || []).map((image) => (image.id === versionId ? version : image)),
-                                              versionId,
+                            const nextNodes = prev.map((node) => {
+                                if (node.id !== videoId) return node;
+                                const listed = node.metadata?.images || [];
+                                const mergedImages = listed.some((image) => image.id === versionId)
+                                    ? listed.map((image) => (image.id === versionId ? version : image))
+                                    : [
+                                          ...listed.filter(
+                                              (image) => !(image.status === "loading" && !image.mediaRestoring && !image.content && !image.storageKey),
                                           ),
-                                          primaryImageId: versionId,
-                                              status: NODE_STATUS_SUCCESS,
-                                              mediaRestoring: undefined,
-                                          errorDetails: undefined,
-                                              videoTask: undefined,
-                                      },
-                                  }
-                                : node,
-                        );
+                                          version,
+                                      ];
+                                return {
+                                    ...node,
+                                    width: videoSize.width,
+                                    height: videoSize.height,
+                                    position: {
+                                        x: node.position.x + node.width / 2 - videoSize.width / 2,
+                                        y: node.position.y + node.height / 2 - videoSize.height / 2,
+                                    },
+                                    metadata: {
+                                        ...node.metadata,
+                                        ...meta,
+                                        prompt: effectivePrompt,
+                                        model: generationConfig.model,
+                                        size: generationConfig.size,
+                                        seconds: generationConfig.videoSeconds,
+                                        vquality: generationConfig.vquality,
+                                        generateAudio: generationConfig.videoGenerateAudio,
+                                        watermark: generationConfig.videoWatermark,
+                                        references: generationReferenceUrls({ ...generationContext, referenceImages, referenceVideos }),
+                                        images: orderImagesPrimaryLast(mergedImages, versionId),
+                                        primaryImageId: versionId,
+                                        status: NODE_STATUS_SUCCESS,
+                                        mediaRestoring: undefined,
+                                        errorDetails: undefined,
+                                        videoTask: undefined,
+                                    },
+                                };
+                            });
                             updateProject(projectId, {
                                 nodes: nextNodes,
                                 connections: connectionsRef.current,
@@ -9959,11 +9965,18 @@ function AtelierCanvasPage() {
             setNodes((prev) =>
                 prev.map((item) => {
                     if (item.id !== latest.id) return item;
-                    const images = item.metadata?.images?.length
-                        ? item.metadata.images.map((image, index) =>
-                              index === item.metadata!.images!.length - 1 || image.id === item.metadata?.primaryImageId
-                                  ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined }
-                                  : image,
+                    const listed = item.metadata?.images || [];
+                    // 优先标「空的 loading 槽 / 当前主槽若在等成片」；不要误把历史成功槽改成 loading。
+                    const pendingId =
+                        listed.find((image) => image.status === "loading" && !image.mediaRestoring && !image.content && !image.storageKey)?.id ||
+                        listed.find((image) => image.status === "loading" && !image.mediaRestoring)?.id ||
+                        (item.metadata?.primaryImageId && listed.some((image) => image.id === item.metadata?.primaryImageId && !(image.content || image.storageKey))
+                            ? item.metadata.primaryImageId
+                            : undefined) ||
+                        listed[listed.length - 1]?.id;
+                    const images = listed.length
+                        ? listed.map((image) =>
+                              image.id === pendingId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image,
                           )
                         : item.metadata?.images;
                     return {
@@ -9974,6 +9987,7 @@ function AtelierCanvasPage() {
                             errorDetails: undefined,
                             mediaRestoring: undefined,
                             images,
+                            primaryImageId: pendingId || item.metadata?.primaryImageId,
                             // 保留 videoTask，续查还要用
                             videoTask: item.metadata?.videoTask || taskMeta,
                         },
@@ -9995,10 +10009,12 @@ function AtelierCanvasPage() {
                 const video = await storeGeneratedVideo(videoResult);
                 const videoSize = fitNodeSize(video.width || latest.width, video.height || latest.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const meta = videoMetadata(video);
+                const live = nodesRef.current.find((item) => item.id === latest.id) || latest;
+                // 🔴 优先写进「正在等成片」的 loading 槽，绝不能用旧 primaryImageId（会盖掉历史成功片）。
                 const versionId =
-                    latest.metadata?.primaryImageId ||
-                    latest.metadata?.images?.find((image) => image.status === "loading")?.id ||
-                    nodesRef.current.find((item) => item.id === latest.id)?.metadata?.primaryImageId ||
+                    live.metadata?.images?.find((image) => image.status === "loading" && !image.mediaRestoring)?.id ||
+                    latest.metadata?.images?.find((image) => image.status === "loading" && !image.mediaRestoring)?.id ||
+                    live.metadata?.primaryImageId ||
                     nanoid();
                 const version: CanvasNodeImage = {
                     id: versionId,
@@ -10012,8 +10028,11 @@ function AtelierCanvasPage() {
                 };
                 const nextNodes = nodesRef.current.map((item) => {
                     if (item.id !== latest.id) return item;
-                    const images = item.metadata?.images?.length
-                        ? item.metadata.images.map((image) => (image.id === versionId || image.status === "loading" ? version : image))
+                    const listed = item.metadata?.images || [];
+                    const images = listed.length
+                        ? listed.some((image) => image.id === versionId)
+                          ? listed.map((image) => (image.id === versionId || (image.status === "loading" && !image.mediaRestoring) ? version : image))
+                          : orderImagesPrimaryLast([...listed.filter((image) => image.status !== "loading" || image.mediaRestoring), version], version.id)
                         : [version];
                     return {
                         ...item,
@@ -10026,7 +10045,7 @@ function AtelierCanvasPage() {
                         metadata: {
                             ...item.metadata,
                             ...meta,
-                            images,
+                            images: orderImagesPrimaryLast(images, version.id),
                             primaryImageId: version.id,
                             status: NODE_STATUS_SUCCESS,
                             errorDetails: undefined,

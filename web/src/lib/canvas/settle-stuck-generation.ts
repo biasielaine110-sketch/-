@@ -23,6 +23,14 @@ export function settleStuckGenerationNodes(
         const successImage = images.find((image) => image.status === "success" && (image.content || image.storageKey));
         if (!hasNodeMedia && !successImage) return node;
 
+        /**
+         * 空 loading 槽 = 还在等新成片（同窗重生会清空顶层 content、主槽指向新 versionId）。
+         * 若仍挂着 `videoTask`，绝不能用历史 success 槽伪装收口 —— 否则回到前台后
+         * 看起来像「第二轮结果还是第一个视频」，且 `listStuckVideoTaskNodes` 因已有 content 不再续查。
+         */
+        const emptyPendingSlots = loadingSlots.filter((image) => !image.content && !image.storageKey);
+        if (emptyPendingSlots.length && node.metadata?.videoTask?.id) return node;
+
         changed = true;
         const settledImages: CanvasNodeImage[] = images.map((image) => {
             if (image.status !== "loading" || image.mediaRestoring) return image;
