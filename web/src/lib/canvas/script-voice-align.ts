@@ -37,7 +37,13 @@ const DIALOGUE_SILENT_PATTERN = /^(无|空|无台词|没台词|无对白|没有�
  *     非候选 id（用户从别处塞进格子的）保留。解绑点 × 仍进 `scriptAssetAlignSkip`。
  *  ② **角色音色匹配不上 ≠ 每镜全挂**：标题像「张曼的音色」只按对白挂；BGM 才整表连。
  *  ③ **短名允许「标题带上说话人」**：`红月` ↔ `红月a` / `红月的音频`；仍挡 `张曼`↔`张曼丽`。
+ *  ④ **硬规则（用户 2026-12-09）**：对白列写了人物名，且该人物有连线音色参考 → **这一镜必须挂上**；
+ *     不能因为解析漏标点 / 造型后缀就空过。
  */
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 /** 一段连到脚本节点的音频（对齐的输入；标题就是用户改的那个「角色名 / 音色名」）。 */
 export type ScriptVoiceCandidate = { nodeId: string; title: string };
@@ -124,13 +130,35 @@ export function parseScriptDialogueSpeakers(text: unknown): string[] {
         seen.add(key);
         out.push(speaker);
     };
-    // 冒号前：不含空白与各类标点；冒号支持中英文。
-    const pattern = /([^\s：:，,。；;、！!？?“”"'‘’「」『』（）()\[\]【】《》<>~～]{1,12})\s*[：:]/g;
+    // 冒号前：不含空白与各类标点；冒号支持中英文。上限 24：造型后缀剥掉后仍可能偏长。
+    const pattern = /([^\s：:，,。；;、！!？?“”"'‘’「」『』（）()\[\]【】《》<>~～]{1,24})\s*[：:]/g;
     for (const match of cleaned.matchAll(pattern)) pushSpeaker(match[1]);
     // `【张曼】…` / `「李四」…`：部分方案把说话人写在书名号 / 方括号里、后面直接跟台词。
-    for (const match of cleaned.matchAll(/[【\[]([^】\]]{1,12})[】\]]/g)) pushSpeaker(match[1]);
-    for (const match of cleaned.matchAll(/[「『]([^」』]{1,12})[」』]/g)) pushSpeaker(match[1]);
+    for (const match of cleaned.matchAll(/[【\[]([^】\]]{1,24})[】\]]/g)) pushSpeaker(match[1]);
+    for (const match of cleaned.matchAll(/[「『]([^」』]{1,24})[」』]/g)) pushSpeaker(match[1]);
     return out;
+}
+
+/**
+ * 对白正文是否把 `name` 当成说话人点名（`红月：` / `红月（冷笑）：` / `红月说：` / `【红月】`）。
+ * 用已知角色名反查，补上「解析漏掉但名字明明写在对白里」的情况。
+ */
+export function dialogueMentionsSpeakerName(dialogue: unknown, name: unknown): boolean {
+    const raw = storyScriptCellText(dialogue);
+    const person = scriptNameLockName(name);
+    if (!raw || !person) return false;
+    const base = splitScriptAssetVariant(person).base || person;
+    if (!base) return false;
+    const escaped = escapeRegExp(base);
+    // 更长名字优先由调用方排序；这里只判「是否作为说话人出现」。
+    const patterns = [
+        new RegExp(`${escaped}\\s*[（(][^）)]*[）)]\\s*[：:]`),
+        new RegExp(`${escaped}\\s*[：:]`),
+        new RegExp(`${escaped}\\s*(?:说|道|讲)\\s*[：:]`),
+        new RegExp(`[【\\[]${escaped}[】\\]]`),
+        new RegExp(`[「『]${escaped}[」』]`),
+    ];
+    return patterns.some((pattern) => pattern.test(raw));
 }
 
 /**
@@ -161,21 +189,26 @@ export function parseScriptVoiceColumnSpeakers(text: unknown): string[] {
 /**
  * 这一镜该认谁用来挂角色音色。
  *
- * 顺序（防「每镜全挂」与「裸对白挂不上」两边踩坑）：
- *  1. 先解析对白列说话人（`红月：“…”`）；
- *  2. 代词 `他` / `她` → 换成角色列第一人（与第四套 `ensureDirectorDialogueSpeakers` 同口径）；
- *  3. 对白有正文但解析不到说话人（裸 `“台词”` / 第九套常见）→ **只**兜底角色列第一人，
- *     绝不把整列角色并进来（那是「每镜挂全部音色」的回归）。
+ * 顺序（防「每镜全挂」与「有名有音色却挂不上」两边踩坑）：
+ *  1. 解析对白列说话人（`红月：“…”`）；
+ *  2. 代词 `他` / `她` → 换成角色列第一人；
+ *  3. 用角色列 + 音色描述列里的**已知人名**反查对白：对白点了谁的名就收谁
+ *     （硬规则：对白有人名 + 该人有音色参考 → 必须能挂上）；
+ *  4. 对白有正文但仍无人名（裸 `“台词”`）→ **只**兜底角色列第一人，
+ *     绝不把整列角色并进来。
  */
 export function collectScriptShotVoiceSpeakers(
     row: StoryScriptRow | null | undefined,
     options?: {
         preset?: string | null;
         extras?: readonly StoryScriptExtraColumn[] | null;
+        /** 额外已知人名（通常是连线音色参考的归一名），用于对白反查。 */
+        knownVoiceNames?: readonly string[] | null;
     },
 ): string[] {
     if (!row) return [];
     const characterNames = scriptRowCharacterNames(row, options?.preset, options?.extras);
+    const voiceColumnNames = parseScriptVoiceColumnSpeakers(row.character_voice);
     const primary = characterNames[0] || "";
     const parsed = parseScriptDialogueSpeakers(row.dialogue).map((speaker) => {
         if (/^(他|她)$/.test(speaker) && primary) return primary;
@@ -183,13 +216,26 @@ export function collectScriptShotVoiceSpeakers(
     });
     const out: string[] = [];
     const seen = new Set<string>();
-    for (const speaker of parsed) {
-        const name = scriptNameLockName(speaker);
-        if (!name) continue;
+    const push = (value: unknown) => {
+        const name = scriptNameLockName(value);
+        if (!name) return;
         const key = name.toLowerCase();
-        if (seen.has(key)) continue;
+        if (seen.has(key)) return;
         seen.add(key);
         out.push(name);
+    };
+    for (const speaker of parsed) push(speaker);
+
+    // 已知人名反查对白：按名字长度降序，避免短名抢先吃掉长名的前缀。
+    const known = Array.from(
+        new Set(
+            [...characterNames, ...voiceColumnNames, ...(options?.knownVoiceNames || [])]
+                .map((name) => scriptNameLockName(name))
+                .filter(Boolean),
+        ),
+    ).sort((a, b) => Array.from(b).length - Array.from(a).length);
+    for (const name of known) {
+        if (dialogueMentionsSpeakerName(row.dialogue, name)) push(name);
     }
     if (out.length) return out;
 
@@ -285,6 +331,7 @@ export function planScriptVoiceAlignment(params: {
     if (!alive.length || !rows?.length) return empty;
 
     const aliveIds = new Set(alive.map((item) => item.nodeId));
+    const knownVoiceNames = alive.map((item) => scriptVoiceBaseName(item.title)).filter(Boolean);
     let nextAudios: StoryScriptRowAudioMap = { ...((scriptNode.metadata?.scriptRowAudios || {}) as StoryScriptRowAudioMap) };
     const matches: ScriptVoiceAlignMatch[] = [];
     const matchedIds = new Set<string>();
@@ -294,23 +341,27 @@ export function planScriptVoiceAlignment(params: {
 
     rows.forEach((row, index) => {
         const shotNo = Number(row?.shot_no) || index + 1;
-        // 对白优先；裸台词才兜底角色列第一人（见 collectScriptShotVoiceSpeakers）。
-        const speakers = collectScriptShotVoiceSpeakers(row, { preset, extras });
+        // 对白点名 + 已知音色人名反查；裸台词才兜底角色列第一人。
+        const speakers = collectScriptShotVoiceSpeakers(row, { preset, extras, knownVoiceNames });
         const current = scriptRowAudioIds(nextAudios, shotNo);
         // 非候选（用户从别处塞进格子、或已不在连线上的 id）原样保留；候选音色按对白重算。
         const preserved = current.filter((id) => !aliveIds.has(id));
         const desired: string[] = [];
         const desiredSpeakers = new Map<string, string>();
-        if (speakers.length) {
-            for (const candidate of alive) {
-                if (isScriptAssetAlignSkipped(skipNames, candidate.title)) continue;
-                const speaker = speakers.find((name) => isSameScriptVoiceByName(candidate.title, name));
-                if (!speaker) continue;
-                matchedIds.add(candidate.nodeId);
-                if (desired.includes(candidate.nodeId)) continue;
-                desired.push(candidate.nodeId);
-                desiredSpeakers.set(candidate.nodeId, speaker);
+        for (const candidate of alive) {
+            if (isScriptAssetAlignSkipped(skipNames, candidate.title)) continue;
+            // 硬规则：对白写了这个人的名，且候选就是 TA 的音色参考 → 本镜必须挂。
+            let speaker = speakers.find((name) => isSameScriptVoiceByName(candidate.title, name)) || "";
+            if (!speaker) {
+                const base = scriptVoiceBaseName(candidate.title);
+                const baseName = splitScriptAssetVariant(base).base || base;
+                if (baseName && dialogueMentionsSpeakerName(row.dialogue, baseName)) speaker = baseName;
             }
+            if (!speaker) continue;
+            matchedIds.add(candidate.nodeId);
+            if (desired.includes(candidate.nodeId)) continue;
+            desired.push(candidate.nodeId);
+            desiredSpeakers.set(candidate.nodeId, speaker);
         }
         const nextIds = [...preserved, ...desired];
         const currentKey = current.join("\0");
@@ -398,15 +449,23 @@ export function resolveScriptGroupVoiceAudioIds(params: {
         seen.add(id);
         out.push(id);
     };
+    const knownVoiceNames = (upstreamAudios || []).map((audio) => scriptVoiceBaseName(audio.title)).filter(Boolean);
     for (const member of members || []) {
         const shotNo = Number(member.row?.shot_no) || member.index + 1;
         for (const audioId of scriptRowAudioIds(scriptRowAudios, shotNo)) push(audioId);
-        const speakers = collectScriptShotVoiceSpeakers(member.row, { preset, extras });
-        if (!speakers.length) continue;
+        const speakers = collectScriptShotVoiceSpeakers(member.row, { preset, extras, knownVoiceNames });
         for (const audio of upstreamAudios || []) {
             if (!audio?.id) continue;
             if (isScriptAssetAlignSkipped(skipNames, audio.title)) continue;
-            if (speakers.some((name) => isSameScriptVoiceByName(audio.title, name))) push(audio.id);
+            const hitSpeaker = speakers.some((name) => isSameScriptVoiceByName(audio.title, name));
+            if (hitSpeaker) {
+                push(audio.id);
+                continue;
+            }
+            // 硬规则兜底：对白点了这个音色对应的人名 → 即使说话人列表漏了也要挂。
+            const base = scriptVoiceBaseName(audio.title);
+            const baseName = splitScriptAssetVariant(base).base || base;
+            if (baseName && dialogueMentionsSpeakerName(member.row?.dialogue, baseName)) push(audio.id);
         }
     }
     return out;
