@@ -576,18 +576,8 @@ export function CanvasChatContent({
             [
                 { key: "continue", label: t("canvas.chat.continueSuggestion"), hint: t("canvas.chat.continueSuggestionHint"), icon: Sparkles },
                 {
-                    // 「识别资产内容」排在「确认并生图」**左边**（用户 2026-12-06 第 02 轮）：
-                    // 顺序 识别资产 → 梳理资产提示词 → 确认并生图，正好是实际操作顺序；
-                    // 发出的是正文「识别我提供给你的资产和音频内容。」，不是按钮标签。
-                    key: "identifyAssets",
-                    label: t("canvas.chat.identifyAssets"),
-                    hint: t("canvas.chat.identifyAssetsHint"),
-                    text: t("canvas.chat.identifyAssetsMessage"),
-                    icon: ScanSearch,
-                },
-                {
-                    // 「梳理资产提示词」必须排在「确认并生图」**左边**（用户 2026-12-06 明确顺序）：
-                    // 先把资产提示词理清楚，再确认生图，符合实际操作顺序。
+                    // 「梳理资产提示词」排在「确认并生图」**左边**（用户 2026-12-06）：
+                    // 先把资产提示词理清楚，再确认生图。
                     key: "organizeAssets",
                     label: t("canvas.chat.organizeAssetPrompts"),
                     hint: t("canvas.chat.organizeAssetPromptsHint"),
@@ -601,6 +591,15 @@ export function CanvasChatContent({
                     // 发出的是正文，不是按钮标签：点「确认并生图」→ 发送「确认并生成相关资产图。」
                     text: t("canvas.chat.confirmGenerateImageMessage"),
                     icon: ImageIcon,
+                },
+                {
+                    // 「识别资产内容」排在「确认并生图」**右边**（用户 2026-12-09）：
+                    // 发出的是正文「识别我提供给你的资产和音频内容。」，不是按钮标签。
+                    key: "identifyAssets",
+                    label: t("canvas.chat.identifyAssets"),
+                    hint: t("canvas.chat.identifyAssetsHint"),
+                    text: t("canvas.chat.identifyAssetsMessage"),
+                    icon: ScanSearch,
                 },
                 { key: "organize15s", label: t("canvas.chat.organizeVideoPrompts15s"), hint: t("canvas.chat.organizeVideoPrompts15sHint"), icon: Pencil },
                 {

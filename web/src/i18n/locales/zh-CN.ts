@@ -1395,8 +1395,8 @@ export default {
             confirmGenerateImageHint: "一键确认方案并开始生图",
             // 实际发送的正文（按钮标签只用于显示）：用户要求点「确认并生图」发出的是这句话。
             confirmGenerateImageMessage: "确认并生成相关资产图。",
-            organizeVideoPrompts15s: "梳理成15秒一段的视频提示词内容",
-            organizeVideoPrompts15sHint: "一键请助手把内容整理成每段约15秒的视频提示词",
+            organizeVideoPrompts15s: "梳理成25秒一段的视频提示词内容",
+            organizeVideoPrompts15sHint: "一键请助手把内容整理成每段约25秒的视频提示词",
             confirmGenerateVideo: "确认并生视频",
             confirmGenerateVideoHint: "一键确认方案并开始生视频",
             confirmGenerateVideoMessage: "确认，并铺出视频节点及填入相关视频提示词内容，同时需要把每个镜头相关的资产图和音频链接进去。",
