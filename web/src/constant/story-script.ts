@@ -2408,18 +2408,22 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR = 2;
  * 点了哪颗就是那颗。6 镜一段是给「一句台词跨好几镜、想少建几个视频节点」的长镜头表用的
  * （镜头数多、每镜又短的表，2~4 镜一段会铺出一大堆节点）。
  *
- * 加这一档**只需要改三处**：这个常量、`SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS`、
- * `normalizeScriptShotsPerClip` 的白名单 —— 脚本节点（输入视图 + 表体）与反推视频节点
- * 都是遍历 OPTIONS 渲染的，按钮会自动多一颗「每 6 镜合一个视频」。
+ * 快捷按钮清单见 `SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS`；任意 `2~MAX` 也可手填
+ * （2026-12-09：用户要求「几」可手动写），不必再改白名单。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX = 6;
 
 /**
- * 开关的档位（从小到大）：`[2, 3, 4, 6]` —— 这是**按钮**清单，不含「关闭」档（哨兵 1）。
+ * 手填「每 N 镜」的上限（含）。低于 2 非法（1 是关闭哨兵）；超过就钳回这个值。
+ * 给「一句台词跨十几镜、只想少铺几个视频节点」留余量，又挡住误填成 1000。
+ */
+export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX = 99;
+
+/**
+ * 开关的**快捷档**（从小到大）：`[2, 3, 4, 6]` —— 按钮清单，不含「关闭」档（哨兵 1）与手填值。
  *
- * 🔴 UI 必须遍历这个数组渲染按钮，别再写死某一个档位常量：
- * 加档/删档时要改的地方是这里 + `normalizeScriptShotsPerClip` 的白名单。
- * 漏一处就会出现「按钮画出来了但点了不生效」这种最难查的漂移。
+ * 🔴 UI 必须遍历这个数组渲染快捷按钮，别再写死某一个档位常量。
+ * 手填任意 `2~MAX` 走同一套 `scriptShotsPerClip`，不在这个数组里也会生效并亮起自定义输入。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS: readonly number[] = [
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR,
@@ -2429,24 +2433,26 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS: readonly number[] = [
 ];
 
 /**
- * 把「每几镜合一个视频」收敛成允许的档位：
- * `-1`（全镜合一个）/ `1`（显式关闭）/ `2` / `3` / `4` / `6`；`0` = 没写过、脏值。
+ * 把「每几镜合一个视频」收敛成合法档位：
+ * `-1`（全镜合一个）/ `1`（显式关闭）/ `2~MAX`（含手填）；`0` = 没写过、脏值。
  *
- * 🔴 只认白名单：老节点、手改的脏值（比如 5、`"2镜"`）一律当「没写过」（返回 0），
- * 由 `readScriptShotsPerClip` 兜成脚本默认 3 镜。反推节点的 `reverseVideoTarget.shotsPerClip` 与
- * 脚本节点的 `metadata.scriptShotsPerClip` 走**同一个**函数归一，别在两处各写一份判断。
+ * 2026-12-09 起不再只认 2/3/4/6：用户可手填任意 N（如 5、8、12）。
+ * 反推节点的 `reverseVideoTarget.shotsPerClip` 与脚本节点的 `metadata.scriptShotsPerClip`
+ * 走**同一个**函数归一，别在两处各写一份判断。
  */
 export function normalizeScriptShotsPerClip(value: unknown): number {
-    const shots = Number(value);
-    const allowed = [
-        SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL,
-        SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF,
-        SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR,
-        SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT,
-        SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
-        SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX,
-    ];
-    return allowed.includes(shots) ? shots : 0;
+    const shots = Math.round(Number(value));
+    if (!Number.isFinite(shots)) return 0;
+    if (shots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL) return SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL;
+    if (shots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF) return SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF;
+    if (shots >= 2 && shots <= SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX) return shots;
+    return 0;
+}
+
+/** 当前档是不是「手填 / 非快捷按钮」的每 N 镜（≥2 且不在 OPTIONS 里）。 */
+export function isScriptShotsPerClipCustom(value: unknown): boolean {
+    const shots = normalizeScriptShotsPerClip(value);
+    return shots >= 2 && !SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.includes(shots);
 }
 
 /**
@@ -2481,7 +2487,7 @@ export function isScriptShotsPerClipAll(metadata: { scriptShotsPerClip?: unknown
  * 铺链路时真正用的 `mergeEvery`（0 = 交给「视频分段」档位）。
  *
  * 优先级：**第八套 `mashu` 的 1** > 全镜合一个（`-1` → `SCRIPT_PIPELINE_MERGE_ALL`）>
- * 开关的 2 / 3 / 4 / 6 > 开关显式关闭（哨兵 1）时交回调用方写死的 N > 默认 3。
+ * 开关的每 N 镜（`2~MAX`，含手填）> 开关显式关闭（哨兵 1）时交回调用方写死的 N > 默认 3。
  *
  * 🔴 第八套必须单独先判（用户 2026-11-11 第 02 条：「第八套因为是每个镜头直出的 15 秒，
  * 铺链路的时候直接一镜一视频，只针对第八套，其他方案仍按每 N 镜合」）：

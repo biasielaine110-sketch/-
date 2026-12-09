@@ -84,6 +84,7 @@ import {
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT,
+    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS,
     SCRIPT_TOTAL_SECONDS_MAX,
@@ -91,6 +92,7 @@ import {
     DEFAULT_SCRIPT_TOTAL_SECONDS,
     isScriptShotsPerClipAll,
     isScriptShotsPerClipOff,
+    normalizeScriptShotsPerClip,
     readScriptShotsPerClip,
     STORY_SCRIPT_PRESET_IDS,
     type ScriptAssetRole,
@@ -1435,6 +1437,31 @@ export function CanvasScriptNodeContent({
     const toggleShotsPerClip = (count: number) => {
         patchMetadata({ scriptShotsPerClip: compactShotsPerClip === count ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF : count });
     };
+
+    /**
+     * 手填「每 N 镜」草稿：与 `scriptShotsPerClip` 同步；≥2 时显示数字，全镜 / 关闭时清空。
+     * 失焦或回车时写入（钳到 2~MAX）；非法输入回滚显示，不改 metadata。
+     */
+    const [shotsPerClipDraft, setShotsPerClipDraft] = useState(() => (compactShotsPerClip >= 2 ? String(compactShotsPerClip) : ""));
+    useEffect(() => {
+        setShotsPerClipDraft(compactShotsPerClip >= 2 ? String(compactShotsPerClip) : "");
+    }, [compactShotsPerClip]);
+    const commitShotsPerClipDraft = () => {
+        const raw = Math.round(Number(String(shotsPerClipDraft).trim()));
+        if (!Number.isFinite(raw) || raw < 2) {
+            setShotsPerClipDraft(compactShotsPerClip >= 2 ? String(compactShotsPerClip) : "");
+            return;
+        }
+        const next = normalizeScriptShotsPerClip(Math.min(SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX, raw));
+        if (next < 2) {
+            setShotsPerClipDraft(compactShotsPerClip >= 2 ? String(compactShotsPerClip) : "");
+            return;
+        }
+        if (next !== compactShotsPerClip) patchMetadata({ scriptShotsPerClip: next });
+        setShotsPerClipDraft(String(next));
+    };
+    /** 手填框在「每 N 镜」开启时亮起（含点了快捷档 2/3/4/6，数字会同步进框里）。 */
+    const shotsPerClipInputActive = compactShotsPerClip >= 2;
 
     /**
      * 「第七套（魔漫 15 秒分镜）是默认方案」——用户 2026-11-17 的要求
@@ -2869,11 +2896,67 @@ export function CanvasScriptNodeContent({
         );
     };
 
+    const renderShotsPerClipCustomInput = (opts: { compact?: boolean } = {}) => {
+        const on = shotsPerClipInputActive;
+        const heightClass = opts.compact ? "h-6" : "h-7";
+        const inputWidth = opts.compact ? "w-8" : "w-9";
+        return (
+            <label
+                className={`inline-flex ${heightClass} items-center gap-1 rounded-full border px-2.5 transition`}
+                style={
+                    opts.compact
+                        ? {
+                              borderColor: on ? theme.node.activeStroke : theme.node.stroke,
+                              background: on ? `${theme.node.text}1a` : "transparent",
+                              color: theme.node.text,
+                              opacity: on ? 1 : 0.7,
+                          }
+                        : {
+                              borderColor: on ? theme.toolbar.activeText : theme.node.stroke,
+                              color: on ? theme.toolbar.activeText : theme.node.text,
+                              background: on ? `${theme.toolbar.activeText}14` : "transparent",
+                              opacity: on ? 1 : 0.7,
+                          }
+                }
+                title={t("canvas.scriptNode.shotsPerClipCustomHint", { max: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX })}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
+                <Layers className={opts.compact ? "size-3" : "size-3.5"} />
+                <span>{t("canvas.scriptNode.shotsPerClipCustomPrefix")}</span>
+                <input
+                    data-canvas-text-input
+                    data-canvas-no-zoom
+                    type="number"
+                    min={2}
+                    max={SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX}
+                    inputMode="numeric"
+                    className={`${inputWidth} rounded border-0 bg-transparent p-0 text-center text-[1em] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none`}
+                    style={{ color: "inherit" }}
+                    value={shotsPerClipDraft}
+                    aria-label={t("canvas.scriptNode.shotsPerClipCustomAria")}
+                    onChange={(event) => setShotsPerClipDraft(event.target.value)}
+                    onBlur={commitShotsPerClipDraft}
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            (event.currentTarget as HTMLInputElement).blur();
+                        }
+                    }}
+                    onClick={(event) => event.stopPropagation()}
+                />
+                <span>{t("canvas.scriptNode.shotsPerClipCustomSuffix")}</span>
+                {opts.compact && on ? <span className="opacity-80">{t("canvas.scriptNode.shotsPerClipOnSuffix")}</span> : null}
+            </label>
+        );
+    };
+
     const shotsPerClipSelector = (
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[0.923em]" style={{ color: theme.node.text }}>
             <span className="opacity-60">{t("canvas.scriptNode.shotsPerClipLabel")}</span>
             {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => renderShotsPerClipChip(count, { compact: true }))}
             {renderShotsPerClipChip(SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL, { compact: true })}
+            {renderShotsPerClipCustomInput({ compact: true })}
         </div>
     );
 
@@ -4218,6 +4301,7 @@ export function CanvasScriptNodeContent({
                                 各档同级互斥，靠 `scriptShotsPerClip` 只存一个数字天然实现。 */}
                             {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => renderShotsPerClipChip(count))}
                             {renderShotsPerClipChip(SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL)}
+                            {renderShotsPerClipCustomInput()}
                         </div>
                     ) : null}
                     {/* 「视频分段」：紧贴在「一键铺链路」下面（用户 2026-11-07 点名）。
