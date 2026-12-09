@@ -8981,14 +8981,14 @@ const STORY_SCRIPT_MASHU_VIDEO_SYSTEM_OVERRIDE = [
 
 /**
  * 第九套 · 不执行视频方案：任务书末尾提示 —— **不要**自创第四～八套视频格式；
- * `shot_prompt` / `video_motion_prompt` / `dialogue` 会由系统按链接文本**逐镜拆分**回填。
+ * 链接文本会按镜拆进提示词列，并把角色 / 道具 / 站位 / 音效 / 对白等字段抽进对应列。
  * （真正落列在 `applyNovideoVideoPromptOverlay`，这里只压住模型别另起炉灶。）
  */
 export const STORY_SCRIPT_NOVIDEO_VIDEO_FORMAT = [
-    "## 第九套 · 不执行视频方案（`shot_prompt` / `video_motion_prompt` / `dialogue`）",
+    "## 第九套 · 不执行视频方案（按镜回填提示词与分镜字段）",
     "本方案**不执行**第四～八套的视频格式硬约束：不要写八段标签块、`### 视频N（X秒）`、`———————————— 镜头N｜起—止秒`、`0.00—1.50：【景别，运镜】`、`### 【分镜组N】` 等形态。",
-    "`shot_prompt` 与 `video_motion_prompt` 两列由系统在生成后用**链接到本脚本生成器的文本节点正文**按镜拆分填入（第 N 镜对应第 N 段）；对白字段会抽到 `dialogue` 列。你可以在这几列留空或写占位，**不要**另编一套视频运动脚本去覆盖它们。",
-    "其它列（镜号、时长、场景、人物、资产、风格等）仍按任务书正常产出。",
+    "系统会在生成后把**链接到本脚本生成器的文本节点正文**按镜拆分：第 N 镜正文 → `shot_prompt` / `video_motion_prompt`；并从该镜抽出角色、道具、场景、人物站位、音效、对白、景别、运镜、光影等写入对应列。你可以在这些列留空或写占位，**不要**另编一套去覆盖它们。",
+    "镜号等无法从正文确定的列仍按任务书正常产出。",
 ].join("\n");
 
 /** 一行是不是「已经是八段标签块」（至少命中四个标签就算 —— 容忍模型少写一两行）。 */
@@ -9488,75 +9488,287 @@ export function buildStoryScriptSchemeFormatHint(scheme?: unknown): string {
     return "";
 }
 
-/** 第九套：链接文本拆出的一镜（视频正文 + 对白）。 */
-export type NovideoShotBlock = { shotNo: number; text: string; dialogue: string };
+/**
+ * 第九套：链接文本拆出的一镜。
+ * - `text`：整段正文（进分镜 / 视频运动提示词）；
+ * - `fields`：从正文标签抽到的分镜列（角色 / 道具 / 站位 / 音效 / 对白…）。
+ */
+export type NovideoShotBlock = { shotNo: number; text: string; fields: Partial<StoryScriptRow> };
 
 /** 「无对白」占位 —— 抽到这些就落成 `无`，不把「无对白」整句塞进对白列。 */
 const NOVIDEO_DIALOGUE_SILENT = /^(无|无台词|无对白|（无）|\(无\)|none|n\/a|na|\.|。)$/i;
 
 /**
- * 从一镜正文里抽出对白（给第九套对白列）。
- *
- * 认得的形态（按优先级）：
- *  - `- **对白：**` / `- **对白**：`（值可在下一行，直到下一个 `- **标签**` / `---` / 标题）；
- *  - `【原文台词】…`（第八套）；
- *  - 行首 `对白：` / `台词：` / `台词与声音：`；
- *  - 正文里成行的 `角色名：“台词”`（至少一行带中文/英文引号才认，避免误抓景别冒号）。
+ * 正文标签 → 分镜列。多个别名归一后共用同一 key；先写先得（同列不互相覆盖）。
+ * 资产名列（角色 / 场景 / 道具）同时认「出场人物」与「出场人物资产」。
  */
-export function extractNovideoDialogueFromBlock(blockText: string): string {
-    const raw = String(blockText || "").replace(/\r\n?/g, "\n");
-    if (!raw.trim()) return "";
+const NOVIDEO_LABEL_COLUMN_MAP: Array<{ labels: string[]; key: keyof StoryScriptRow | string }> = [
+    { labels: ["镜头时长", "时长", "持续时间"], key: "duration" },
+    { labels: ["所属场景", "场景", "场景名称", "调用场景资产", "场景资产", "使用场景资产", "调用场景"], key: "scene" },
+    { labels: ["场景描述"], key: "scene_description" },
+    { labels: ["出场人物资产", "出场人物资产1", "人物资产", "角色资产", "出场角色资产", "出场人物", "人物", "角色", "角色1"], key: "character_1" },
+    { labels: ["出场人物资产2", "出场人物2资产", "第二人物资产", "角色2", "人物2"], key: "character_2" },
+    { labels: ["角色描述1", "人物描述", "角色描述"], key: "character_description_1" },
+    { labels: ["角色描述2"], key: "character_description_2" },
+    { labels: ["角色音色描述", "角色音色", "音色描述"], key: "character_voice" },
+    { labels: ["调用道具资产", "道具资产", "使用道具资产", "调用道具", "道具"], key: "prop" },
+    { labels: ["道具描述"], key: "prop_description" },
+    { labels: ["景别", "景别／机位", "景别/机位", "景别与运镜"], key: "shot" },
+    { labels: ["画面内容", "画面描述", "核心静态画面", "场景状态"], key: "visual_description" },
+    { labels: ["人物动作与表演", "人物动作", "主体动作", "主体与动作", "画面动作", "角色动作", "表演要求"], key: "character_action" },
+    { labels: ["运镜方式", "镜头运动", "运镜", "机位"], key: "camera_movement" },
+    { labels: ["人物站位与构图", "人物站位", "站位"], key: "blocking" },
+    { labels: ["人物站位描述", "站位描述"], key: "blocking_detail" },
+    { labels: ["光影与色调", "光影氛围", "光影设定", "光影与空气"], key: "lighting_mood" },
+    { labels: ["转场方式", "转场", "转场建议"], key: "transition" },
+    { labels: ["声音", "音效", "环境音效", "音效配乐", "配乐"], key: "sound" },
+    { labels: ["对白", "台词与声音", "台词", "台词旁白", "原文台词"], key: "dialogue" },
+    { labels: ["情绪", "说话状态", "情绪关键词"], key: "emotion" },
+    { labels: ["场景标签"], key: "scene_tags" },
+    { labels: ["独立风格提示词", "风格提示词", "视觉风格", "画面风格", "影像风格", "风格"], key: "style_prompt" },
+];
 
-    const lines = raw.split("\n");
-    for (let index = 0; index < lines.length; index += 1) {
-        const match = lines[index].match(/^\s*(?:[-*•+]\s*)?(?:\*\*\s*)?对白(?:\s*\*\*)?\s*[：:]\s*(?:\*\*\s*)?(.*)$/);
-        if (!match) continue;
-        const collected = [match[1] ?? ""];
-        let cursor = index + 1;
-        while (cursor < lines.length) {
-            const next = lines[cursor];
-            if (/^\s*(?:[-*•+]\s*)?\*\*/.test(next)) break;
-            if (/^\s*#{1,6}\s+\S/.test(next)) break;
-            if (/^\s*[-*_]{3,}\s*$/.test(next)) break;
-            if (/^\s*人物站位[，,]/.test(next.trim())) break;
-            if (isStoryScriptDirectorSoundNoteLine(next)) break;
-            collected.push(next);
-            cursor += 1;
+const NOVIDEO_LABEL_TO_KEY = (() => {
+    const map = new Map<string, string>();
+    for (const entry of NOVIDEO_LABEL_COLUMN_MAP) {
+        for (const label of entry.labels) {
+            const key = normalizeTemplateLabel(label);
+            if (key && !map.has(key)) map.set(key, entry.key);
         }
-        while (collected.length > 1 && !collected[collected.length - 1].trim()) collected.pop();
-        const value = collected.join("\n").trim();
-        if (!value || NOVIDEO_DIALOGUE_SILENT.test(value)) return value && NOVIDEO_DIALOGUE_SILENT.test(value) ? "无" : "";
-        return value;
     }
+    return map;
+})();
 
-    const mashu = raw.match(/【\s*原文台词\s*】\s*([^\n【]*)/);
-    if (mashu) {
-        const value = museOneLine(mashu[1]);
-        if (!value || NOVIDEO_DIALOGUE_SILENT.test(value)) return value && NOVIDEO_DIALOGUE_SILENT.test(value) ? "无" : "";
-        return value;
-    }
+/** 已知标签集合（裸 `标签：值` 行只认这些，避免把正文冒号误切成字段）。 */
+const NOVIDEO_KNOWN_PLAIN_LABELS = new Set(NOVIDEO_LABEL_TO_KEY.keys());
+
+/**
+ * 从一镜正文收集「标签 → 原文值」（标签已归一）。
+ * 认得：`- **标签：**值`、`【标签】值`、行首 `标签：值`；空值标签收下续行。
+ */
+export function collectNovideoLabeledValues(blockText: string): Map<string, string> {
+    const values = new Map<string, string>();
+    const raw = String(blockText || "").replace(/\r\n?/g, "\n");
+    if (!raw.trim()) return values;
+    const lines = raw.split("\n");
+    let pendingKey = "";
+    let pendingParts: string[] = [];
+
+    const flushPending = () => {
+        if (!pendingKey) return;
+        while (pendingParts.length > 1 && !pendingParts[pendingParts.length - 1].trim()) pendingParts.pop();
+        const value = pendingParts.join("\n").trim();
+        if (value && !values.has(pendingKey)) values.set(pendingKey, value);
+        pendingKey = "";
+        pendingParts = [];
+    };
+
+    const startField = (label: string, inline: string) => {
+        const key = normalizeTemplateLabel(label);
+        if (!key || !NOVIDEO_LABEL_TO_KEY.has(key)) return false;
+        flushPending();
+        pendingKey = key;
+        pendingParts = [inline ?? ""];
+        return true;
+    };
 
     for (const line of lines) {
-        const match = line.match(/^\s*(?:对白|台词|台词与声音|台词旁白)\s*[：:]\s*(.+)\s*$/);
-        if (!match) continue;
-        const value = match[1].trim();
-        if (!value || NOVIDEO_DIALOGUE_SILENT.test(value)) return value && NOVIDEO_DIALOGUE_SILENT.test(value) ? "无" : "";
-        // 「无台词；鞋底轻擦声…」→ 对白列只留「无台词」。
-        if (/^无台词/.test(value)) return "无台词";
-        return value;
+        if (/^\s*[-*_]{3,}\s*$/.test(line)) {
+            flushPending();
+            continue;
+        }
+        if (isStoryScriptDirectorSoundNoteLine(line) && /【\s*(?:禁止项|强制声明)\s*】/.test(line)) {
+            flushPending();
+            continue;
+        }
+        // 方案04：`---` 后的 `人物站位，…` 段落不当普通续行（单独抽取）。
+        if (/^\s*人物站位[，,]/.test(line.trim())) {
+            flushPending();
+            continue;
+        }
+
+        const bold = line.match(/^\s*(?:[-*•+]\s*)?\*\*\s*([^*\n]{1,24}?)\s*\*\*\s*[：:]?\s*(.*)$/);
+        if (bold && startField(bold[1], bold[2] ?? "")) continue;
+
+        const bracket = line.match(/^\s*【\s*([^】\n]{1,24}?)\s*】\s*[：:]?\s*(.*)$/);
+        if (bracket && startField(bracket[1], bracket[2] ?? "")) continue;
+
+        const plain = line.match(/^\s*([^\s：:【】\-*#]{1,24}?)\s*[：:]\s*(.*)$/);
+        if (plain) {
+            const key = normalizeTemplateLabel(plain[1]);
+            if (key && NOVIDEO_KNOWN_PLAIN_LABELS.has(key) && startField(plain[1], plain[2] ?? "")) continue;
+        }
+
+        if (pendingKey) {
+            // 下一个标签行打断续行。
+            if (/^\s*(?:[-*•+]\s*)?\*\*/.test(line) || /^\s*【/.test(line) || /^\s*#{1,6}\s+\S/.test(line)) {
+                flushPending();
+                // 本行可能是新标签 —— 回退用同一套匹配再走一遍太绕，直接当新行处理：
+                // 这里已经决定 flush，把本行重新丢进循环等价于不 continue；简化：再匹配一次。
+                const boldAgain = line.match(/^\s*(?:[-*•+]\s*)?\*\*\s*([^*\n]{1,24}?)\s*\*\*\s*[：:]?\s*(.*)$/);
+                if (boldAgain && startField(boldAgain[1], boldAgain[2] ?? "")) continue;
+                const bracketAgain = line.match(/^\s*【\s*([^】\n]{1,24}?)\s*】\s*[：:]?\s*(.*)$/);
+                if (bracketAgain && startField(bracketAgain[1], bracketAgain[2] ?? "")) continue;
+                continue;
+            }
+            pendingParts.push(line);
+            continue;
+        }
+    }
+    flushPending();
+    return values;
+}
+
+/** 方案04 镜块末尾 `---` + `人物站位，` 整段 → 人物站位描述。 */
+function extractNovideoBlockingDetailParagraph(blockText: string): string {
+    const raw = String(blockText || "").replace(/\r\n?/g, "\n");
+    const match = raw.match(/(?:^|\n)\s*-{3,}\s*\n+\s*人物站位[，,]\s*([\s\S]*)$/);
+    if (!match) return "";
+    return match[1]
+        .split("\n")
+        .filter((line) => {
+            const trimmed = line.trim();
+            if (!trimmed) return true;
+            if (/^[-*_]{3,}$/.test(trimmed)) return false;
+            if (/^-\s*\*\*\s*第/.test(trimmed)) return false;
+            if (/【\s*(?:禁止项|强制声明)\s*】/.test(trimmed)) return false;
+            if (isStoryScriptDirectorSoundNoteLine(trimmed)) return false;
+            return true;
+        })
+        .join("\n")
+        .trim();
+}
+
+/** 出场人物「红月、凯哥」→ 角色1 / 角色2。 */
+function splitNovideoCharacterNames(value: string): { first: string; second: string } {
+    const cleaned = String(value || "")
+        .replace(/（\s*锁定\s*@[^）]*）/g, "")
+        .replace(/\(\s*锁定\s*@[^)]*\)/g, "")
+        .trim();
+    if (!cleaned) return { first: "", second: "" };
+    const parts = cleaned
+        .split(/[、，,/／|｜]+/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+    if (parts.length >= 2) return { first: parts[0], second: parts.slice(1).join("、") };
+    return { first: cleaned, second: "" };
+}
+
+/**
+ * 从一镜正文抽出要落进分镜表的字段（角色 / 道具 / 站位 / 音效 / 对白…）。
+ * 抽不到的 key 不出现在结果里（调用方不会用空串清掉模型已有内容）。
+ */
+export function extractNovideoFieldsFromBlock(blockText: string): Partial<StoryScriptRow> {
+    const labeled = collectNovideoLabeledValues(blockText);
+    const fields: Partial<StoryScriptRow> = {};
+    const pickLabeled = (...labels: string[]) => {
+        for (const label of labels) {
+            const hit = labeled.get(normalizeTemplateLabel(label));
+            if (hit) return hit;
+        }
+        return "";
+    };
+
+    for (const [norm, rawValue] of labeled) {
+        const columnKey = NOVIDEO_LABEL_TO_KEY.get(norm);
+        if (!columnKey || fields[columnKey] != null && fields[columnKey] !== "") continue;
+        let value = rawValue.trim();
+        if (!value) continue;
+
+        if (columnKey === "duration") {
+            const seconds = /^\d+/.exec(value)?.[0] ?? trailingChineseDurationSeconds(value);
+            if (seconds) fields.duration = Number(seconds);
+            continue;
+        }
+        if (columnKey === "dialogue") {
+            if (NOVIDEO_DIALOGUE_SILENT.test(value)) fields.dialogue = "无";
+            else if (/^无台词/.test(value)) fields.dialogue = "无台词";
+            else fields.dialogue = value;
+            continue;
+        }
+        if (columnKey === "character_1" || columnKey === "scene" || columnKey === "prop") {
+            const split = splitTemplateAssetValue(value);
+            value = split.name || value;
+            if (columnKey === "character_1") {
+                const names = splitNovideoCharacterNames(value);
+                if (names.first) fields.character_1 = names.first;
+                if (names.second && !fields.character_2) fields.character_2 = names.second;
+                if (split.description && !fields.character_description_1) fields.character_description_1 = split.description;
+                continue;
+            }
+            if (columnKey === "scene") {
+                fields.scene = value;
+                if (split.description && !fields.scene_description) fields.scene_description = split.description;
+                continue;
+            }
+            fields.prop = value;
+            if (split.description && !fields.prop_description) fields.prop_description = split.description;
+            continue;
+        }
+        if (columnKey === "character_2") {
+            const split = splitTemplateAssetValue(value);
+            fields.character_2 = split.name || value;
+            if (split.description && !fields.character_description_2) fields.character_description_2 = split.description;
+            continue;
+        }
+        if (columnKey === "emotion" && /^无/.test(value)) continue;
+        fields[columnKey] = value;
     }
 
-    // 行内夹着的 `对白：红月：“…”`（第五套时间轴常见）。
+    // 方案04 镜尾站位段。
+    const blockingDetail = extractNovideoBlockingDetailParagraph(blockText);
+    if (blockingDetail && !storyScriptCellText(fields.blocking_detail)) fields.blocking_detail = blockingDetail;
+    // 短站位空着时，站位描述首句也可顶上（没有独立「人物站位与构图」时）。
+    if (blockingDetail && !storyScriptCellText(fields.blocking)) {
+        const head = blockingDetail.split(/[。；;\n]/)[0]?.trim() || "";
+        if (head && head.length <= 40) fields.blocking = head;
+    }
+
+    // 对白兜底：标签没命中时再扫引号台词 / 行内 `对白：`。
+    if (!storyScriptCellText(fields.dialogue)) {
+        const dialogue = extractNovideoDialogueFallback(blockText);
+        if (dialogue) fields.dialogue = dialogue;
+    }
+
+    // 第八套 SFX 行。
+    if (!storyScriptCellText(fields.sound)) {
+        const sfx = mashuSfxLines(blockText);
+        if (sfx.length) fields.sound = sfx.join("；");
+    }
+
+    // 麻薯【原文台词】有时只在方括号通道；collect 已覆盖，这里再补一次 join。
+    if (!storyScriptCellText(fields.dialogue)) {
+        const parts = mashuCollect(blockText, "原文台词");
+        if (parts.length) fields.dialogue = parts.join("\n");
+    }
+
+    return fields;
+}
+
+/**
+ * 对白兜底（标签通道没抽到时）：行内 `对白：`、整行 `角色：“…”`。
+ * 保留旧导出函数名，方便探针 / 单测。
+ */
+export function extractNovideoDialogueFromBlock(blockText: string): string {
+    const fromFields = extractNovideoFieldsFromBlock(blockText).dialogue;
+    const text = storyScriptCellText(fromFields);
+    if (text) return text;
+    return extractNovideoDialogueFallback(blockText);
+}
+
+function extractNovideoDialogueFallback(blockText: string): string {
+    const raw = String(blockText || "").replace(/\r\n?/g, "\n");
+    if (!raw.trim()) return "";
+    const lines = raw.split("\n");
+
     const inlineHits: string[] = [];
     for (const match of raw.matchAll(/(?:^|[\s；;。])(?:对白|台词)\s*[：:]\s*([^\n]+)/g)) {
         const value = String(match[1] || "").trim().replace(/[；;]\s*$/, "");
-        if (!value || NOVIDEO_DIALOGUE_SILENT.test(value)) continue;
-        if (/^无台词/.test(value)) continue;
+        if (!value || NOVIDEO_DIALOGUE_SILENT.test(value) || /^无台词/.test(value)) continue;
         inlineHits.push(value);
     }
     if (inlineHits.length) return inlineHits.join("\n");
 
-    // 整行就是 `角色名：“台词”`（可带括号语气）；不要把时间轴散文整行吞进来。
     const spoken: string[] = [];
     const speakerLine = /^([^\s：:，,。；;、！!？?“”"'‘’「」『』]{1,12})(?:[（(][^）)]*[）)])?\s*[：:]\s*[“"「『].+[”"」』]\s*$/;
     for (const line of lines) {
@@ -9636,6 +9848,21 @@ function extractGenericShotMarkBlocks(sourceText: string): Array<{ shotNo: numbe
         .filter((block) => block.text);
 }
 
+/** 给一镜正文补上抽字段；`seed` 可预先带上对白等（魔漫 content / 模版行）。 */
+function toNovideoShotBlock(shotNo: number, text: string, seed?: Partial<StoryScriptRow>): NovideoShotBlock | null {
+    const body = String(text || "").trim();
+    if (!shotNo || !body) return null;
+    const extracted = extractNovideoFieldsFromBlock(body);
+    const fields: Partial<StoryScriptRow> = { ...extracted };
+    if (seed) {
+        for (const [key, value] of Object.entries(seed) as Array<[string, unknown]>) {
+            if (value == null || value === "") continue;
+            if (fields[key] == null || fields[key] === "") fields[key] = value as never;
+        }
+    }
+    return { shotNo, text: body, fields };
+}
+
 /**
  * 第九套：从链接文本里按镜切开（优先认各套已知标题，再退到通用「镜头 N」）。
  * 返回空数组 = 认不出多镜结构（调用方退回「整段灌每一行」）。
@@ -9644,22 +9871,23 @@ export function extractNovideoShotBlocks(sourceText: string): NovideoShotBlock[]
     const text = String(sourceText || "").trim();
     if (!text) return [];
 
-    const wrap = (blocks: Array<{ shotNo: number; text: string }>, dialogueOf?: (block: { shotNo: number; text: string }, index: number) => string): NovideoShotBlock[] =>
+    const wrap = (blocks: Array<{ shotNo: number; text: string }>, seedOf?: (block: { shotNo: number; text: string }, index: number) => Partial<StoryScriptRow> | undefined): NovideoShotBlock[] =>
         blocks
-            .filter((block) => block.shotNo > 0 && block.text.trim())
-            .map((block, index) => ({
-                shotNo: block.shotNo,
-                text: block.text.trim(),
-                dialogue: (dialogueOf ? dialogueOf(block, index) : extractNovideoDialogueFromBlock(block.text)).trim(),
-            }));
+            .map((block, index) => toNovideoShotBlock(block.shotNo, block.text, seedOf?.(block, index)))
+            .filter((block): block is NovideoShotBlock => Boolean(block));
 
     const candidates: Array<() => NovideoShotBlock[]> = [
         () => wrap(extractMuseVideoScriptBlocks(text)),
         () => wrap(extractGhostVideoScriptBlocks(text)),
         () =>
             wrap(extractMashuStoryboardBlocks(text), (block) => {
-                const parts = mashuCollect(block.text, "原文台词");
-                return parts.join("\n") || extractNovideoDialogueFromBlock(block.text);
+                const record = mashuRowRecord(block);
+                const seed: Partial<StoryScriptRow> = {};
+                for (const key of ["dialogue", "sound", "scene", "character_action", "blocking", "lighting_mood", "visual_description", "emotion", "shot", "duration"] as const) {
+                    const value = record[key];
+                    if (value != null && value !== "") seed[key] = value as never;
+                }
+                return seed;
             }),
         () => wrap(extractScheme04ShotBlocks(text)),
         () => {
@@ -9669,12 +9897,13 @@ export function extractNovideoShotBlocks(sourceText: string): NovideoShotBlock[]
                 .map((record, index) => {
                     const prompt = buildMomanVideoPrompt(record) || String(record.prompt ?? "").trim();
                     if (!prompt) return null;
-                    const { dialogue } = momanContentParts(record.content);
-                    return {
-                        shotNo: momanRecordShotNo(record) || index + 1,
-                        text: prompt,
-                        dialogue: dialogue || extractNovideoDialogueFromBlock(prompt),
-                    };
+                    const row = momanRowRecord(record);
+                    const seed: Partial<StoryScriptRow> = {};
+                    for (const key of ["dialogue", "emotion", "shot", "duration", "visual_description", "character_action", "blocking"] as const) {
+                        const value = row[key];
+                        if (value != null && value !== "") seed[key] = value as never;
+                    }
+                    return toNovideoShotBlock(momanRecordShotNo(record) || index + 1, prompt, seed);
                 })
                 .filter((block): block is NovideoShotBlock => Boolean(block));
         },
@@ -9684,10 +9913,13 @@ export function extractNovideoShotBlocks(sourceText: string): NovideoShotBlock[]
             if (rows.length < 2) return [];
             return rows
                 .map((row, index) => {
-                    const prompt = storyScriptCellText(row.video_motion_prompt) || storyScriptCellText(row.shot_prompt);
+                    const prompt = storyScriptCellText(row.video_motion_prompt) || storyScriptCellText(row.shot_prompt) || storyScriptCellText(row.visual_description);
                     if (!prompt) return null;
-                    const dialogue = storyScriptCellText(row.dialogue) || extractNovideoDialogueFromBlock(prompt);
-                    return { shotNo: Number(row.shot_no) || index + 1, text: prompt, dialogue };
+                    const seed: Partial<StoryScriptRow> = { ...row };
+                    delete seed.shot_no;
+                    delete seed.shot_prompt;
+                    delete seed.video_motion_prompt;
+                    return toNovideoShotBlock(Number(row.shot_no) || index + 1, prompt, seed);
                 })
                 .filter((block): block is NovideoShotBlock => Boolean(block));
         },
@@ -9703,12 +9935,42 @@ export function extractNovideoShotBlocks(sourceText: string): NovideoShotBlock[]
     return best;
 }
 
+/** 把抽到的字段盖进一行：只动当前预设里存在的列；有值才覆盖；不动镜号。 */
+function applyNovideoFieldsToRow(row: StoryScriptRow, fields: Partial<StoryScriptRow>, columns: StoryScriptColumn[]): StoryScriptRow {
+    if (!fields || !Object.keys(fields).length) return row;
+    const allowed = new Set(columns.map((column) => column.key));
+    const patch: StoryScriptRow = { ...row };
+    let changed = false;
+    for (const column of columns) {
+        const key = column.key;
+        if (key === "shot_no") continue;
+        if (!allowed.has(key)) continue;
+        if (!(key in fields)) continue;
+        const nextValue = fields[key];
+        if (nextValue == null || nextValue === "") continue;
+        if (column.numeric) {
+            const numeric = Number(nextValue);
+            if (!Number.isFinite(numeric) || numeric <= 0) continue;
+            if (Number(row[key]) === numeric) continue;
+            patch[key] = numeric;
+            changed = true;
+            continue;
+        }
+        const text = storyScriptCellText(nextValue);
+        if (!text) continue;
+        if (storyScriptCellText(row[key]) === text) continue;
+        patch[key] = text;
+        changed = true;
+    }
+    return changed ? patch : row;
+}
+
 /**
  * 第九套：把链接到脚本生成器的文本节点正文写进分镜表对应列。
  *
- * - 能按镜切开（≥2 段）→ 第 N 镜的正文进该行的 `shot_prompt` / `video_motion_prompt`，
- *   抽到的对白进 `dialogue`；
- * - 认不出多镜结构 → 退回旧口径：整段原文灌每一行的提示词列（对白不动）；
+ * - 能按镜切开（≥2 段）→ 第 N 镜正文进 `shot_prompt` / `video_motion_prompt`，
+ *   并从该镜抽出角色 / 道具 / 场景 / 人物站位 / 音效 / 对白 / 景别 / 运镜等写入对应列；
+ * - 认不出多镜结构 → 退回旧口径：整段原文灌每一行的提示词列（字段只在单行表时落）；
  * - 正文为空则原样返回（不拿空串清掉模型刚写好的内容）。
  * 幂等：已经等于目标值的字段一个字节都不动。
  */
@@ -9722,8 +9984,7 @@ export function applyNovideoVideoPromptOverlay(
     const columns = getStoryScriptColumns(preset);
     const hasShot = columns.some((column) => column.key === "shot_prompt");
     const hasVideo = columns.some((column) => column.key === "video_motion_prompt");
-    const hasDialogue = columns.some((column) => column.key === "dialogue");
-    if (!hasShot && !hasVideo && !hasDialogue) return rows as StoryScriptRow[];
+    if (!columns.length) return rows as StoryScriptRow[];
 
     const blocks = extractNovideoShotBlocks(text);
     if (blocks.length >= 2) {
@@ -9736,50 +9997,21 @@ export function applyNovideoVideoPromptOverlay(
             const shotNo = Number(row.shot_no) || index + 1;
             const block = anyShotMatch ? byShot.get(shotNo) : blocks[index];
             if (!block) return row;
-            const patch: StoryScriptRow = { ...row };
-            let changed = false;
-            if (hasShot && String(row.shot_prompt ?? "").trim() !== block.text) {
-                patch.shot_prompt = block.text;
-                changed = true;
-            }
-            if (hasVideo && String(row.video_motion_prompt ?? "").trim() !== block.text) {
-                patch.video_motion_prompt = block.text;
-                changed = true;
-            }
-            if (hasDialogue && block.dialogue) {
-                const nextDialogue = NOVIDEO_DIALOGUE_SILENT.test(block.dialogue) ? "无" : block.dialogue;
-                if (String(row.dialogue ?? "").trim() !== nextDialogue) {
-                    patch.dialogue = nextDialogue;
-                    changed = true;
-                }
-            }
-            return changed ? patch : row;
+            const promptFields: Partial<StoryScriptRow> = { ...block.fields };
+            if (hasShot) promptFields.shot_prompt = block.text;
+            if (hasVideo) promptFields.video_motion_prompt = block.text;
+            return applyNovideoFieldsToRow(row, promptFields, columns);
         });
     }
 
-    // 单段 / 认不出结构 → 整段灌提示词列（兼容「就贴了一段视频提示词」）。
-    if (!hasShot && !hasVideo) return rows as StoryScriptRow[];
-    const singleDialogue = blocks.length === 1 ? blocks[0].dialogue : extractNovideoDialogueFromBlock(text);
+    // 单段 / 认不出结构 → 整段灌提示词列；单行表时把抽到的字段也落进去。
+    const singleFields = blocks.length === 1 ? blocks[0].fields : rows.length === 1 ? extractNovideoFieldsFromBlock(text) : {};
+    const singleText = blocks.length === 1 ? blocks[0].text : text;
     return rows.map((row) => {
-        const patch: StoryScriptRow = { ...row };
-        let changed = false;
-        if (hasShot && String(row.shot_prompt ?? "").trim() !== text) {
-            patch.shot_prompt = text;
-            changed = true;
-        }
-        if (hasVideo && String(row.video_motion_prompt ?? "").trim() !== text) {
-            patch.video_motion_prompt = text;
-            changed = true;
-        }
-        // 只有一行表、且正文里能抽出对白时才落列（多行整段灌时对白无法对齐，别误写）。
-        if (hasDialogue && rows.length === 1 && singleDialogue) {
-            const nextDialogue = NOVIDEO_DIALOGUE_SILENT.test(singleDialogue) ? "无" : singleDialogue;
-            if (String(row.dialogue ?? "").trim() !== nextDialogue) {
-                patch.dialogue = nextDialogue;
-                changed = true;
-            }
-        }
-        return changed ? patch : row;
+        const promptFields: Partial<StoryScriptRow> = rows.length === 1 ? { ...singleFields } : {};
+        if (hasShot) promptFields.shot_prompt = singleText;
+        if (hasVideo) promptFields.video_motion_prompt = singleText;
+        return applyNovideoFieldsToRow(row, promptFields, columns);
     });
 }
 
