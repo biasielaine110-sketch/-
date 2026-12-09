@@ -937,7 +937,12 @@ const STORY_SCRIPT_TEMPLATE_HINT = [
  * 让「输出 9 行、镜号 1..9」变成可核对的事实而不是模型的自觉。没有模版时返回空串。
  */
 function buildTemplateShotPlanHint(sourceText: string, onlyShotNo?: number): string {
-    const blocks = splitStoryScriptTemplateBlocks(String(sourceText || ""));
+    /**
+     * ⚠️ 必须与 `hasStoryScriptShotTemplate` / `countStoryScriptTemplateShots` 同一判据：
+     * 只数「像模版」的块。以前用全部 `splitStoryScriptTemplateBlocks` 结果 —— 普通分场剧本里
+     * 零星 `景别：/画面内容：` 也会进清单，任务书硬写「必须正好 N 行」→ 模型反问、生成失败。
+     */
+    const blocks = splitStoryScriptTemplateBlocks(String(sourceText || "")).filter(isTemplateLikeBlock);
     if (!blocks.length) return "";
     const shotNos = blocks.map((block, index) => {
         const shotField = block.fields.find((field) => /^(镜头编号|镜号)$/.test(normalizeTemplateLabel(field.label)));
@@ -1481,20 +1486,23 @@ export function resolveScriptSystemPrompt(
     // 模型对 system prompt 的服从度高于任务书末段的「以上不适用」，只改任务书压不住。
     const extra: string[] = [];
     /**
-     * 第五 / 第六套都是「整段长视频脚本」，共用同一套冲突规避：
+     * 第五 / 第六 / 七 / 八套都是「整段长视频脚本」，共用同一套冲突规避：
      * 模板 override 里「逐行抄标签块」那一条要换掉（见 buildTemplateSystemOverride 注释）。
      */
     const longVideoScheme = Boolean(options?.museScheme || options?.ghostScheme || options?.momanScheme || options?.mashuScheme);
     if (options?.verbatimTemplate) extra.push(buildTemplateSystemOverride(options?.singleShot, longVideoScheme));
     /**
-     * ⚠️ 长视频方案（第五 / 第六套）**不挂** `STORY_SCRIPT_CUSTOM_SHOT_SYSTEM_OVERRIDE`。
+     * ⚠️ 第四套 + 长视频方案（第五～八套）**不挂** `STORY_SCRIPT_CUSTOM_SHOT_SYSTEM_OVERRIDE`。
      * 那段的 routing 规则写着「未标注的字段清单（景别 / 摄影机参数 / 构图方式 / 画面内容 /
      * 人物动作与表演 / 运镜方式 / 台词与声音 / 负面）属于 `video_motion_prompt`，一行一个
-     * `label: value`」—— 这两套的「分镜提示词」非空（词库 / 技能正文）→ 这段 override 必挂
-     * → 模型照着 routing 把整段脚本拆成八行标签块塞进视频列（用户 2026-11-05 实样）。
-     * 合法形态由各自的 `*_VIDEO_FORMAT` 一家说了算，两者冲突时它优先。
+     * `label: value`」—— 这些方案的「分镜提示词」非空（词库 / 技能正文）→ 这段 override 必挂
+     * → 模型照着 routing 把视频列写成 `景别: …` 字段清单或与本套合法形态打架的混合体
+     * （第四套要的是 `- **景别／机位：**…` 八段块；长视频套要整段脚本；用户 2026-11-05 / 2026-12-09 实样）。
+     * 合法形态由各自的 `*_VIDEO_FORMAT` 一家说了算，不能再挂这段互相顶的 routing。
+     * 第四套词库正文本身已规定图像段标签；括号链式在 `buildClassicStoryScriptTask` 里已按
+     * `customShotPrompt` 从任务书 COMMON_RULES 剔除，不必再靠 CUSTOM_SHOT 作废。
      */
-    if (options?.customShotFormat && !longVideoScheme) extra.push(STORY_SCRIPT_CUSTOM_SHOT_SYSTEM_OVERRIDE);
+    if (options?.customShotFormat && !longVideoScheme && !options?.directorScheme) extra.push(STORY_SCRIPT_CUSTOM_SHOT_SYSTEM_OVERRIDE);
     // 第四套的八段格式排在自定义分镜要求之后：用户词库那段只说「图像段用什么标签」，
     // 没说 video_motion_prompt 放什么，这句要最后压上。
     if (options?.directorScheme) extra.push(STORY_SCRIPT_DIRECTOR_VIDEO_SYSTEM_OVERRIDE);
@@ -8805,7 +8813,7 @@ export const STORY_SCRIPT_DIRECTOR_VIDEO_FORMAT = [
 
 /** system 侧的挂载形态：先声明「本节压过上文」，再给格式。 */
 const STORY_SCRIPT_DIRECTOR_VIDEO_SYSTEM_OVERRIDE = [
-    "本节优先级高于上文所有关于 `video_motion_prompt` 的写法说明（含 6 段链式、`[a] + [b]` 括号连接、`[时长：Xs]`），也高于上文任何要求你在 `shot_prompt` / 主体与动作提示词里描写角色长相与服装的说法。",
+    "本节优先级高于上文所有关于 `video_motion_prompt` 的写法说明（含 6 段链式、`[a] + [b]` 括号连接、`[时长：Xs]`、以及任何「一行一个 `label: value` / 字段清单归视频列」的 routing），也高于上文任何要求你在 `shot_prompt` / 主体与动作提示词里描写角色长相与服装的说法。",
     STORY_SCRIPT_DIRECTOR_VIDEO_FORMAT,
 ].join("\n");
 
