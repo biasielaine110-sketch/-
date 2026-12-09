@@ -1085,6 +1085,7 @@ export default {
             pipelineMochianiBuilt: "Built {{count}} MochiAni video nodes (one per segment, all wired into the video-merge node). MochiAni is not batch-run: press \"Check → Confirm\" inside each node window.",
             pipelineVideoRetry: "Clip {{shot}} failed — retrying once with {{model}}…",
             pipelineVideoPaused: "Clip {{shot}} still failed after the retry (tried {{models}}): {{error}}. Generation of the remaining clips is paused.",
+            pipelineVideoFailedManual: "Clip {{shot}} failed: {{error}}. Click regenerate manually — no automatic retry.",
             pipelineVideoGroupTitle: "Video chain ({{count}} clips)",
             pipelineVideoGroupHint: "Also grouped those {{count}} video nodes",
             pipelineConfirmTitle: "Build the full storyboard → image → video chain",

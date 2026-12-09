@@ -261,7 +261,7 @@ import {
 } from "@/lib/canvas/script-voice-align";
 import { listStuckVideoTaskNodes, settleStuckGenerationNodes } from "@/lib/canvas/settle-stuck-generation";
 import { stripScriptAssetReferences } from "@/lib/canvas/script-asset-detach";
-import { planScriptPipelineGenerateOrder, readScriptPipelineVideoOutcome, resolveScriptPipelineRetryModel, SCRIPT_PIPELINE_GENERATE_INTERVAL_MS, waitScriptPipelineGenerateSlot } from "@/lib/canvas/script-pipeline-run";
+import { planScriptPipelineGenerateOrder, readScriptPipelineVideoOutcome, SCRIPT_PIPELINE_GENERATE_INTERVAL_MS, waitScriptPipelineGenerateSlot } from "@/lib/canvas/script-pipeline-run";
 import {
     ONE_CLICK_IMAGE_FALLBACK_CHANNEL_HINTS,
     ONE_CLICK_IMAGE_FALLBACK_MODEL_NAMES,
@@ -13818,8 +13818,7 @@ function AtelierCanvasPage() {
          * @param options.skipConfirm 不弹确认窗、直接铺（只给「一键视频」用：那条流程已经有总确认）。
          * @param options.mergeEvery 强制「每 N 镜合并成 1 段」，**无视**「视频分段」档位与手动合并组。
          *                   只给「一键铺视频链路」用（用户 2026-11-09 第 02 条：固定每 4 镜合并为 1 镜）。
-         * @param options.onVideoPause 某段视频「换模型再生成一次」仍失败 → 判定暂停时回调（带原因文案）。
-         *                   只给「一键视频」用：那条流程要把暂停原因写到脚本节点的运行态上。
+         * @param options.onVideoPause 保留给「一键视频」的暂停回调位（2026-12-09 起视频失败不再自动重试/判停，此回调通常不会因视频失败触发）。
          * @param options.shouldStop 用户点了「暂停」（2026-11-18）→ 返回 true 就**不再点下一段**。
          *                   不传 = 读本节点 `video` 槽的暂停令牌（手动点「一键铺视频链路并生成」走这条）。
          *                   「一键视频」传自己的 `oneClick` 槽，两条流程互不干扰。
@@ -14575,7 +14574,7 @@ function AtelierCanvasPage() {
                                 }),
                             );
                             /**
-                             * **某段视频生成失败 → 换模型再生成一次；仍失败 → 暂停后续**（用户 2026-11-10 第 01 条）。
+                             * **某段视频生成失败 → 停在报错态，不自动再生成（需手动点再生）**（用户 2026-11-10 第 01 条）。
                              *
                              * 用户原话：「生成失败的视频再次使用偏好或者上一次设定选择的生视频模型生成一次，
                              * 若还是失败即暂停。」→ 候选模型只有两个：偏好里的视频模型、上一次「生成设置」里
@@ -14588,56 +14587,25 @@ function AtelierCanvasPage() {
                              * 所以「发射」与「监督」拆开：for 循环保持 10 秒节奏只负责点生成，
                              * 每一发的等待 / 重试 / 暂停判定放在 `supervise()` 里并行跑。
                              */
-                            const preferredVideoModel = resolveModelForCapability(effectiveConfig, undefined, "video");
-                            const settingsVideoModel = scriptVideoModel;
-                            // 一旦判定「暂停」，后面还没点的段就不再点了（已经在跑的等它自己落定）。
-                            let pipelinePaused = false;
-                            /** 换模型只能走 `metadata.model`（`buildGenerationConfig` 只认它），顺带把状态复位成 idle。 */
-                            const patchVideoNodeModel = (targetNodeId: string, model: string) => {
-                                const patch = (item: CanvasNodeData): CanvasNodeData =>
-                                    item.id === targetNodeId
-                                        ? { ...item, metadata: { ...item.metadata, ...(model ? { model } : {}), status: NODE_STATUS_IDLE, errorDetails: undefined } }
-                                        : item;
-                                nodesRef.current = nodesRef.current.map(patch);
-                                setNodes((prev) => prev.map(patch));
-                            };
+                            // 报错后不自动再生成（用户 2026-12-09）：失败节点停在 error，等用户手动点再生。
+                            // 其它段照常按节拍点生成；整条链路不再因「换模型重试仍失败」而暂停。
                             const fireVideoGenerate = (target: { nodeId: string; prompt: string }) =>
                                 Promise.resolve(generateNodeRef.current?.(target.nodeId, "video", target.prompt)).catch(() => undefined);
                             const videoNodeOf = (targetNodeId: string) => nodesRef.current.find((item) => item.id === targetNodeId);
-                            const pauseVideoPipeline = (target: { nodeId: string; index: number }, triedLabels: string) => {
-                                pipelinePaused = true;
-                                const detail = t("canvas.scriptNode.pipelineVideoPaused", {
-                                    shot: target.index + 1,
-                                    models: triedLabels,
-                                    error: videoNodeOf(target.nodeId)?.metadata?.errorDetails || t("canvas.projectPage.generationFailed"),
-                                });
-                                message.error(detail);
-                                options?.onVideoPause?.(detail);
-                            };
-                            /** 用户主动暂停 + 失败判停，统一一个判据（循环里两处判定都读它）。 */
-                            const stopNow = () => pipelinePaused || shouldStop();
+                            const stopNow = () => shouldStop();
                             const superviseVideo = async (target: { nodeId: string; prompt: string; index: number }) => {
                                 await fireVideoGenerate(target);
                                 if (readScriptPipelineVideoOutcome(videoNodeOf(target.nodeId)) !== "error") return;
-                                // 用户已经点暂停 → 不再换模型重打一发（重试也是钱）。
-                                if (stopNow()) return;
-                                const failedModel = String(videoNodeOf(target.nodeId)?.metadata?.model || "");
-                                const retryModel = resolveScriptPipelineRetryModel({ preferred: preferredVideoModel, settingsSelected: settingsVideoModel, failed: failedModel });
-                                const triedLabels = [failedModel, retryModel].filter(Boolean).map((model) => modelOptionLabel(effectiveConfig, model));
-                                message.warning(
-                                    t("canvas.scriptNode.pipelineVideoRetry", {
+                                message.error(
+                                    t("canvas.scriptNode.pipelineVideoFailedManual", {
                                         shot: target.index + 1,
-                                        model: retryModel ? modelOptionLabel(effectiveConfig, retryModel) : t("canvas.scriptNode.oneClickScriptModelUnknown"),
+                                        error: videoNodeOf(target.nodeId)?.metadata?.errorDetails || t("canvas.projectPage.generationFailed"),
                                     }),
                                 );
-                                patchVideoNodeModel(target.nodeId, retryModel || failedModel);
-                                await fireVideoGenerate(target);
-                                if (readScriptPipelineVideoOutcome(videoNodeOf(target.nodeId)) !== "error") return;
-                                pauseVideoPipeline(target, triedLabels.join(" → "));
                             };
                             /**
-                             * 开跑前先抢运行态（用户在生成过程中再点一次那颗按钮 = 暂停）。
-                             * 抢不到 = 上一次那一趟还在收尾（最多一个 10 秒节拍）→ 这一趟不发。
+                             * ????????????????????????? = ????
+                             * ??? = ??????????????? 10 ????? ??????
                              */
                             if (trackPipelineRun && !beginScriptTask(nodeId, "video")) {
                                 message.info(t("canvas.scriptNode.taskStopping"));
@@ -14646,20 +14614,20 @@ function AtelierCanvasPage() {
                                     const jobs: Promise<void>[] = [];
                                     try {
                                         for (const target of targets) {
-                                            // 判定放两次：进循环先看一眼（别白等 10 秒），等完再看一眼
-                                            // —— 这 10 秒里前一段可能刚好被判成暂停 / 用户点了暂停。
+                                            // ????????????????? 10 ?????????
+                                            // ?? ? 10 ?????????????????
                                             if (stopNow()) break;
-                                            // 全局节拍（跨集共享）：每个视频之间隔 10 秒左右，不是每集各起一个节拍。
+                                            // ?????????????????? 10 ???????????????
                                             await waitScriptPipelineGenerateSlot();
                                             if (stopNow()) break;
                                             jobs.push(superviseVideo(target));
                                         }
                                         await Promise.all(jobs);
                                     } finally {
-                                        // 同上：运行态卡住的后果是按钮永远显示「暂停」，必须放 finally。
+                                        // ??????????????????????? finally?
                                         if (trackPipelineRun) {
                                             const userPaused = shouldStop();
-                                            finishScriptTask(nodeId, "video", pipelinePaused || userPaused, userPaused ? t("canvas.scriptNode.taskPaused") : undefined);
+                                            finishScriptTask(nodeId, "video", userPaused, userPaused ? t("canvas.scriptNode.taskPaused") : undefined);
                                         }
                                     }
                                 })();

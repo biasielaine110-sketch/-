@@ -1091,6 +1091,7 @@ export default {
             pipelineMochianiBuilt: "已铺出 {{count}} 个 MochiAni 生视频节点（每段一个，输出已接进视频合并节点）。MochiAni 不批量代跑：在节点窗口里点「预检 → 确认」逐段执行。",
             pipelineVideoRetry: "第 {{shot}} 段视频生成失败，改用 {{model}} 再生成一次…",
             pipelineVideoPaused: "第 {{shot}} 段视频换模型重试仍失败（已试过 {{models}}）：{{error}}。后面的视频已暂停生成。",
+            pipelineVideoFailedManual: "第 {{shot}} 段视频生成失败：{{error}}。请手动点再生，不会自动再试。",
             pipelineVideoGroupTitle: "视频链路（{{count}} 段）",
             pipelineVideoGroupHint: "另外把这 {{count}} 个视频节点打成了一个组",
             pipelineConfirmTitle: "铺整条分镜 → 图 → 视频链路",
