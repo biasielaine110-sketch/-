@@ -91,6 +91,7 @@ import {
     SCRIPT_TOTAL_SECONDS_MIN,
     DEFAULT_SCRIPT_TOTAL_SECONDS,
     isScriptShotsPerClipAll,
+    isScriptShotsPerClipCustom,
     isScriptShotsPerClipOff,
     normalizeScriptShotsPerClip,
     readScriptShotsPerClip,
@@ -1492,8 +1493,8 @@ export function CanvasScriptNodeContent({
         if (next !== compactShotsPerClip) patchMetadata({ scriptShotsPerClip: next });
         setShotsPerClipDraft(String(next));
     };
-    /** 手填框在「每 N 镜」开启时亮起（含点了快捷档 2/3/4/6，数字会同步进框里）。 */
-    const shotsPerClipInputActive = compactShotsPerClip >= 2;
+    /** 手填框只在「非快捷档」时算开启；否则和「每 3 镜」快捷钮会并排双亮（用户 2026-12-09）。 */
+    const shotsPerClipInputActive = isScriptShotsPerClipCustom(compactShotsPerClip);
 
     /**
      * 「第七套（魔漫 15 秒分镜）是默认方案」——用户 2026-11-17 的要求
@@ -2118,7 +2119,9 @@ export function CanvasScriptNodeContent({
 
             {rows.length ? (
                 <>
-                    {onBuildPipeline ? (
+                    {/* 展开分镜表时右下角已有「一键铺链路」，标题栏不再重复一颗（用户 2026-12-09）。
+                        收起态 / 剧本原文视图仍靠标题栏这颗，否则找不到完整铺链路入口。 */}
+                    {onBuildPipeline && (tableCollapsed || view !== "table") ? (
                         <button
                             type="button"
                             className={chromeButtonClass}
@@ -3480,28 +3483,11 @@ export function CanvasScriptNodeContent({
                 {tableDisplayControl}
             </div>
 
-            {/* 「用哪套提示词」比「出什么画幅」更上位，排第一行（与输入视图同序）。 */}
+            {/* 「用哪套提示词」比「出什么画幅」更上位，排第一行（与输入视图同序）。
+                画幅 / 风格 / 对话模型 / 视频模型只留标题栏一份，收起条不再重复（用户 2026-12-09）。 */}
             {schemeSelector}
 
-            {/* 生成口径：风格模板 / 对话模型 / 生视频模型 —— 与标题栏那三个是同一份控件。
-                ① 整行**靠右**（用户 2026-11-14：「这三个也移动到最右边去」，与下面动作行同一侧）；
-                ② 模型**定宽 220px**：`textModelPicker` 内部是 `w-full`（2026-12-07 起与图片/视频节点同一套
-                   `ModelChannelPicker`），不定宽就会拉出一条横跨节点的空长条（用户：「模型的选择条也太长了把？这么不合理啊」）。
-                限宽只加在这个包裹层上 —— `textModelPicker` 是和标题栏共用的变量，别在变量里改。 */}
-            <div className="flex flex-wrap items-center justify-end gap-1.5">
-                {videoRatioSelector}
-                {styleTemplatePicker}
-                {/* 定宽 220px，不用 `flex-1`：整行靠右时 `flex-1` 会把空白全吃掉、把左边三个控件顶回去。
-                    `max-w-full shrink` 保证窄节点里还能压下去。 */}
-                <div className="w-[220px] max-w-full shrink">{textModelPicker}</div>
-                {videoModelPicker}
-            </div>
-
-            {/* 铺链路口径（每 N 镜合一视频）+ 三个批量动作 —— 同一行、整体贴右。
-                「生图比例」已按用户要求从节点上移除（2026-11-12），改比例去「AI 生成」弹窗里选。
-                🔴 靠右（`justify-end`）：用户 2026-11-14「缩放时这几个按钮在最左侧不好选，要放最右侧」
-                +「每 3 镜合一个这个也要放右面去」。并成一行是因为两者都是「动作」，
-                靠右叠成两行反而把节点右下角堆满了；窄节点换行时每一行仍然贴右边。 */}
+            {/* 铺链路口径（每 N 镜合一视频）+ 批量动作 —— 同一行、整体贴右。 */}
             <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
                 {assetMountControl}
                 {scheme04FormatPromptControl}
