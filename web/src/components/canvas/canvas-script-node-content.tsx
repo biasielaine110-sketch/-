@@ -550,7 +550,7 @@ export function CanvasScriptNodeContent({
     /**
      * 「五套执行方案」：`builtin` = 预设自带的内置提示词；`library` = 词库（分镜表 · 首帧图和视频提示词）；
      * `x20` = 词库（火_X20_主图分镜图_简洁版）；`director` = 词库（影视分镜导演）；`muse` = 词库（muse-长视频）
-     * —— **默认是第七套（魔漫 15 秒分镜）**，见 `resolveAutoApplyScriptScheme`（词库 / 技能里没那两段才退第四套、第二套）；其余各套只手动选。
+     * —— **默认是第四套（境界原版）**，见 `resolveAutoApplyScriptScheme`（词库里没「影视分镜导演」才退第七套、第二套）；其余各套只手动选。
      *
      * 为什么只预填、不另开注入通道：三个字段本来就是节点级覆盖入口，预填完用户还能照常点开改；
      * 而且切换方案**绝不碰 `scriptSource`** —— 用户单独设定的分镜表识别内容（第四套那套
@@ -1456,7 +1456,7 @@ export function CanvasScriptNodeContent({
      *
      * 值是 `-1` / `2` / `3` / `4` / `1`：`-1` = 全镜合一个，`2` / `3` / `4` = 点开了对应那颗档位，
      * `1` = 显式关闭（哨兵）。
-     * **没写过 = 单独新建脚本默认 3 镜**；从反推创建的脚本会写死反推侧档位（默认 4）。
+     * **没写过 = 单独新建脚本默认 4 镜**；从反推创建的脚本会写死反推侧档位（默认也是 4）。
      * `readScriptShotsPerClip` 返回档位（含关闭 / 全镜哨兵），铺链路一律走
      * `resolveScriptPipelineMergeEvery`，别拿这个值直接当 mergeEvery。
      * `shotsPerClipForPipeline` 同时喂「一键铺视频链路」按钮的 `mergeEvery` 与提示文案，
@@ -1481,7 +1481,7 @@ export function CanvasScriptNodeContent({
      * 各档按钮的互斥不用额外状态位：`scriptShotsPerClip` 只存**一个**数字，
      * 点 2 就覆盖成 2、点 3 就覆盖成 3、点 4 就覆盖成 4、点全镜就覆盖成 `-1`。
      * 🔴 在已选档上**再点一次 = 写关闭哨兵 `1`**（显式关闭），不是删键 —— 删键会回到
-     * 「默认 3 镜开启」，用户点一下看着完全没反应。
+     * 「默认 4 镜开启」，用户点一下看着完全没反应。
      */
     const toggleShotsPerClip = (count: number) => {
         patchMetadata({ scriptShotsPerClip: compactShotsPerClip === count ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF : count });
@@ -1513,16 +1513,16 @@ export function CanvasScriptNodeContent({
     const shotsPerClipInputActive = isScriptShotsPerClipCustom(compactShotsPerClip);
 
     /**
-     * 「第七套（魔漫 15 秒分镜）是默认方案」——用户 2026-11-17 的要求
-     * （词库 / 技能里没有那两段时回落第四套「影视分镜导演」、再退第二套「分镜表」；都没有就停在内置）。
+     * 「第四套（境界原版）是默认方案」——用户 2026-12-10 的要求
+     * （词库里没有「影视分镜导演」时回落第七套「魔漫」、再退第二套「分镜表」；都没有就停在内置）。
      *
      * 为什么靠挂载后**自动预填一次**，而不是把 `resolveScriptSchemeId` 的默认值改掉：
-     * 那个函数只做归一化。默认值一改，按钮会亮成第四套、可三个输入框还是空的，生成时照样走
-     * 内置提示词 —— 界面与行为对不上，比不默认更糟。唯一正确的落点是「挂载后真的把三段填进去」。
+     * 那个函数只做归一化。默认值一改、三段却没填，生成时照样走内置提示词 —— 界面与行为对不上，
+     * 比不默认更糟。唯一正确的落点是「挂载后真的把三段填进去」。
      *
      * 判断条件（已选方案 / 手填过 / 词库里取不到 / prefill 未就绪 → 不动）收在
      * `buildScriptSchemeSeed`（内部走 `resolveAutoApplyScriptScheme`）里，探针能钉住；这里只管落库。
-     * 老节点不再迁移：已写进 metadata 的方案（含 10-19 那版的 `library`）一律尊重。
+     * 老节点不再迁移：已写进 metadata 的方案（含曾默认的第七套）一律尊重。
      */
     const schemeAutoAppliedRef = useRef(false);
     useEffect(() => {
@@ -2598,7 +2598,7 @@ export function CanvasScriptNodeContent({
 
     // 「执行方案」总开关：第一套 = 预设自带的内置提示词；第二套 = 词库（分镜表 · 首帧图和视频提示词）；
     // 第三套 = 词库（火_X20_主图分镜图_简洁版）；第四套 = 词库（影视分镜导演）；第五套 = 词库（muse-长视频）。
-    // —— **默认是第七套（魔漫 15 秒分镜）**（词库 / 技能里没那两段才退第四套、第二套），换哪套由用户自己点（其余各套只手点，不参与默认判定）。
+    // —— **默认是第四套（境界原版）**（词库里没「影视分镜导演」才退第七套、第二套），换哪套由用户自己点（其余各套只手点，不参与默认判定）。
     // 放在预设切换行**之前**——预设决定「出哪些列」，方案决定「用哪套提示词」，后者层次更高。
     // 仅第九套上色（用户 2026-12-09：只要「不执行视频方案」醒目，其它套保持原灰胶囊）。
     const schemeSelector = (
@@ -2647,7 +2647,7 @@ export function CanvasScriptNodeContent({
                     {t("canvas.scriptNode.schemeLibraryMissing", { count: schemePrefill.missing.length })}
                 </span>
             ) : null}
-            {/* 默认是第七套；各套都取不到「自定义 / 分镜」那一段时自动切不动，必须说清楚
+            {/* 默认是第四套；各套都取不到「自定义 / 分镜」那一段时自动切不动，必须说清楚
                 「为什么还亮着第一套」，否则看着像功能失效。判据只认那一段 —— 资产段几套共用，
                 只有资产词条时切过去也等于没切（见 `resolveAutoApplyScriptScheme`）。
                 第五 / 第六套只手动选、不参与默认判定，但要一起数进来判断「到底有没有词可用」；

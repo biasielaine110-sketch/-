@@ -51,12 +51,11 @@ import type { TextPromptEntry } from "@/constant/text-prompt-library";
  *   生成后把这段链接文本**按镜拆分**写进 `分镜提示词` / `视频运动提示词`，并把角色、道具、
  *   场景、人物站位、音效、对白等字段抽进对应列 —— 见 `applyNovideoVideoPromptOverlay`。
  *
- * ⚠️ 默认是 **`moman`（第七套 · 魔漫 15 秒分镜）**（2026-11-17 用户要求：02 脚本生成器默认选择第 7 套；
- * 词库 / 技能里没有魔漫那两段时依次回落第四套 `director`、第二套 `library`；都没有则停在内置）。`resolveScriptSchemeId`
+ * ⚠️ 默认是 **`director`（第四套 · 境界原版）**（2026-12-10 用户要求：脚本生成器默认选第 4 套；
+ * 词库里没有「影视分镜导演」时依次回落第七套 `moman`、第二套 `library`；都没有则停在内置）。`resolveScriptSchemeId`
  * **只做归一化**，不承担默认值 —— 默认行为由 `resolveAutoApplyScriptScheme` 判定（默认值唯一出口是
- * `DEFAULT_SCRIPT_SCHEME`），组件在挂载后真的把三段预填进去。若把这里的默认值改成 `moman`，
- * 按钮会亮成第七套、而三个输入框还是空的，生成时照样走内置提示词，界面与行为对不上（这个坑第一版就踩过）。
- * 其它几套同样只在被点名时才用，不会自己跳出来。
+ * `DEFAULT_SCRIPT_SCHEME`），组件在挂载后真的把三段预填进去。若只改按钮默认、不预填三段，
+ * 界面与行为对不上（这个坑第一版就踩过）。其它几套同样只在被点名时才用，不会自己跳出来。
  *
  * 为什么是「预填进那三个输入框」而不是另开一条注入通道：那三个字段本来就是这个节点的
  * 覆盖入口（`resolveScriptSystemPrompt` / `buildScriptGenerationPromptSections` 都读它们），
@@ -68,14 +67,13 @@ export type ScriptSchemeId = "builtin" | "library" | "x20" | "director" | "muse"
 export const SCRIPT_SCHEME_IDS = ["builtin", "library", "x20", "director", "muse", "ghost", "moman", "mashu", "novideo"] as const satisfies readonly ScriptSchemeId[];
 
 /**
- * 新建脚本节点（含 03 反推建节点）默认套用的方案 —— 用户 2026-11-17：「02 脚本生成器默认选择在第7套方案」。
+ * 新建脚本节点（含 03 反推建节点）默认套用的方案 —— 用户 2026-12-10：「脚本生成器默认选择第4套方案」。
  *
  * 只影响「节点上还没选过方案」的自动预填（见 `resolveAutoApplyScriptScheme`）：
- * 用户点过任何一套（包括第一套）就一律尊重；之前默认落成 `director` 的老节点也不会被改写。
- * 依赖词库「剧本转分镜15秒（不固定为15秒镜头时长）-魔漫」+ 技能库里同名 doc 技能 ——
- * 两段都取不到时自动沿 `director → library → 内置` 回落，不会亮着一个空方案。
+ * 用户点过任何一套（包括第一套）就一律尊重；已写进 metadata 的第七套 / 其它套老节点也不会被改写。
+ * 依赖词库「影视分镜导演」—— 取不到时自动沿 `moman → library → 内置` 回落，不会亮着一个空方案。
  */
-export const DEFAULT_SCRIPT_SCHEME: ScriptLibrarySchemeId = "moman";
+export const DEFAULT_SCRIPT_SCHEME: ScriptLibrarySchemeId = "director";
 
 /** 读方案：认不出 / 没设过一律按 `builtin` 渲染，默认值交给自动预填。 */
 export function resolveScriptSchemeId(value: unknown): ScriptSchemeId {
@@ -598,11 +596,11 @@ function hasSchemePrompt(prefill?: ScriptSchemePrefill | null): boolean {
 /**
  * 节点建好（或老节点第一次打开）时该**自动**套用哪套方案。
  *
- * 默认优先级：**第七套 `moman` → 第四套 `director` → 第二套 `library` → 不预填（留在第一套内置）**。
+ * 默认优先级：**第四套 `director` → 第七套 `moman` → 第二套 `library` → 不预填（留在第一套内置）**。
  *
- * 第七套排最前是用户 2026-11-17 点名的默认（「02 脚本生成器默认选择在第7套方案」）：
- * 新建脚本节点 / 03 反推建节点都直接亮第七套 · 魔漫 15 秒分镜，要换由用户自己点。
- * 回落链保留原来的第四套 → 第二套，只发生在「词库 / 技能里没有魔漫那两段」时 —— 那不是
+ * 第四套排最前是用户 2026-12-10 点名的默认（「脚本生成器默认选择第4套方案」）：
+ * 新建脚本节点 / 03 反推建节点都直接亮第四套 · 境界原版，要换由用户自己点。
+ * 回落链保留第七套 → 第二套，只发生在「词库里没有影视分镜导演」时 —— 那不是
  * 「换了方案」，而是「这套根本没有词可用」，停在第一套会让明明能用词库的用户白白退回内置提示词。
  *
  * ⚠️ **选定的方案内部不做跨方案回落**（2026-10-23 用户追加口径）：某一套在词库里缺内容时
@@ -619,9 +617,8 @@ function hasSchemePrompt(prefill?: ScriptSchemePrefill | null): boolean {
  *     留在第一套（界面另提示去补词库）；
  *  4. prefill 还没就绪（词库尚未从 store 拿到）—— 先不动，等它到了再判断。
  *
- * 注意：**没有「老节点迁移」**。10-19 那版把 `library` 写进 metadata 的节点，仍是合法的第二套，
- * 不必也不能再迁到别的方案（那会把用户看到/用着的方案偷偷换掉）；同理，之前默认落成 `director`
- * 的老节点也不会被改成第七套 —— 那条只影响「新建 / 没选过」的节点。
+ * 注意：**没有「老节点迁移」**。已写进 metadata 的方案（含曾默认的第七套）仍是合法选择，
+ * 不会被悄悄改成第四套 —— 这条只影响「新建 / 没选过」的节点。
  */
 export function resolveAutoApplyScriptScheme(options: {
     scheme?: unknown;
@@ -636,10 +633,10 @@ export function resolveAutoApplyScriptScheme(options: {
 }): ScriptLibrarySchemeId | null {
     if (hasText(options.scheme)) return null;
     if (hasText(options.customSystemPrompt) || hasText(options.customAssetPrompt) || hasText(options.customShotPrompt)) return null;
-    // 第七套（魔漫 15 秒分镜）是当前默认；词库 / 技能里没那两段才依次退第四套、第二套。
+    // 第四套（境界原版）是当前默认；词库里没「影视分镜导演」才依次退第七套、第二套。
     // 第五 / 六 / 八套只手动选，不参与默认判定。
-    if (hasSchemePrompt(options.momanPrefill)) return DEFAULT_SCRIPT_SCHEME;
-    if (hasSchemePrompt(options.directorPrefill)) return "director";
+    if (hasSchemePrompt(options.directorPrefill)) return DEFAULT_SCRIPT_SCHEME;
+    if (hasSchemePrompt(options.momanPrefill)) return "moman";
     if (hasSchemePrompt(options.libraryPrefill)) return "library";
     return null;
 }
@@ -706,9 +703,8 @@ export function buildScriptSchemeSeed(options: {
             // 脏值（`"whatever"` / 空串）**不能**当「用户选过了」交给默认判定 —— 那会让自动预填永远退让，
             // 界面亮着第一套、词库明明有第四套也不用。归一成「没选」再判。
             scheme: asScriptSchemeId(options.scheme) ?? undefined,
-            // 第七套是默认（用户 2026-11-17）：它两段来源分别在**词库**与**技能库**，
-            // 所以要连 `skills` 一起交给预填 —— 少了这个参数，默认判定永远看不到技能正文，
-            // 第七套会被判成「没词可用」，默认就退成第四套了。
+            // 第七套回落时两段来源分别在**词库**与**技能库**，所以要连 `skills` 一起交给预填 ——
+            // 少了这个参数，回落判定永远看不到技能正文，第七套会被判成「没词可用」。
             momanPrefill: buildScriptMomanPrefill(options.textPrompts, options.skills),
             directorPrefill: buildScriptSchemePrefill(options.textPrompts, "director"),
             x20Prefill: buildScriptSchemePrefill(options.textPrompts, "x20"),
