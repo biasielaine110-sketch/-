@@ -282,7 +282,7 @@ ${STORY_SCRIPT_VOICE_REFERENCE_BULLETS}
  * 🔴 与音色那份同理：骨架管「怎么写」，范例只示范「写到多细」，**禁止照抄范例里的人和场地**。
  */
 export const STORY_SCRIPT_BLOCKING_FORMAT_SKELETON =
-    "`<场景类型>，<日/夜>，<主要家具与朝向、贴哪面墙>；<光源从哪来、落在哪>。<人物A>：画面<左/右/中>、<前/中/后景>，<身体朝向>，<脸朝哪>，<手里的东西或正在做的动作>。<人物B>：同上。<机位轴线方向>，始终 <谁在画面左 / 谁在画面右>；<越肩/反打方向>；<门、窗在哪面墙>。`（写成一整段连贯文字，不要拆成 5 行清单。🔴 全程不写长相与穿着 —— 角色长相和这套衣服已由资产图锁定）";
+    "`<场景类型>，<日/夜>，<主要家具与朝向、贴哪面墙>；<光源从哪来、落在哪>。<人物A>：画面<左/右/中>、<前/中/后景>，<身体朝向>，<脸朝哪>，<手里的东西或正在做的动作>。<人物B>：同上。<机位轴线方向>，始终 <谁在画面左 / 谁在画面右>；<越肩/反打方向>；<门、窗在哪面墙>。`（写成一整段连贯文字，不要拆成 5 行清单。同场景承接上一镜时：段首写「承接上一镜，轴线仍为…」；未移动的人写「仍在…」；移动的人写「从…移到…」。🔴 全程不写长相与穿着 —— 角色长相和这套衣服已由资产图锁定）";
 
 /** 一条**写法**范例（用户 2026-11-23 原话）。🔴 只示范颗粒度，禁止照抄其中的人名 / 场地。 */
 export const STORY_SCRIPT_BLOCKING_REFERENCE_EXAMPLES = [
@@ -296,10 +296,30 @@ export const STORY_SCRIPT_BLOCKING_REFERENCE_BULLETS = STORY_SCRIPT_BLOCKING_REF
  *
  * 🔴 结尾那句同样不能省：只写开头时模型会把范例当候选文案整段搬走（音色那份踩过同一个坑）。
  */
+/**
+ * 同场景「轴线锁定 + 站位差分」硬规则（中文）。
+ * 整表生成 / 单镜重生成 / 风格要点共用这一份，避免各处各写各的、强弱不一。
+ */
+export const STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH = `🔴 **同场景轴线锁定 + 站位差分（强制）**：
+1. **轴线锁定**：同一 \`scene\`（场景名）下的连续镜头，第一镜必须写死机位轴线「始终 谁在画面左 / 谁在画面右」；后续镜必须**原样复用**这句左右归属。景别、越肩、反打可以变，**左右归属禁止悄悄对调**。
+2. **空间底子锁定**：同场景相邻镜，家具朝向、光源方向、门窗所在墙面必须与上一镜一致（可几乎原句复用）；只改人物的位置与动作。
+3. **\`blocking\` 差分写法**：相对上一镜写短句——无人移动则写「仍：…（左右归属与上一镜相同）」；有人移动则写「从…移到… / 起身走向…」，禁止只丢一个全新坐标却不交代怎么过去。
+4. **\`blocking_detail\` 差分写法**：承接上一镜时，段首点明「承接上一镜，轴线仍为…」；未移动的人写「仍在画面左/右…」；移动的人写清起点→终点与朝向变化。同场景相邻镜禁止人物左右对调或瞬移。
+5. **换边例外**：只有剧情明确要求换边 / 换机位轴线时才改轴线，且必须在站位里写明换边原因；否则一律锁轴。`;
+
+/** 同场景轴线锁定 + 站位差分（英文，嵌进 classic system prompt）。 */
+export const STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_EN = `🔴 **Same-scene axis lock + differential blocking (mandatory)**:
+1. **Axis lock**: For consecutive shots sharing the same \`scene\` name, shot 1 of that scene must declare the camera axis as "always who is screen-left / who is screen-right"; later shots must **reuse that left/right ownership verbatim**. Shot size, OTS and reverse angles may change; **do not silently flip sides**.
+2. **Spatial base lock**: Furniture orientation, light direction, and which wall holds doors/windows stay identical to the previous shot in the same scene (near-verbatim reuse is fine); only character positions and actions change.
+3. **Differential \`blocking\`**: Write relative to the previous shot — if nobody moves, write "仍：…" keeping the same left/right ownership; if someone moves, write "从…移到… / 起身走向…". Never drop a brand-new coordinate without saying how they got there.
+4. **Differential \`blocking_detail\`**: Open with "承接上一镜，轴线仍为…"; unmoved people stay "仍在画面左/右…"; movers get start→end + facing change. No silent side-swaps or teleports between adjacent same-scene shots.
+5. **Axis-change exception**: Only change the axis when the plot explicitly requires a side switch / new camera axis, and state the reason in the blocking text; otherwise keep the lock.`;
+
 export const STORY_SCRIPT_BLOCKING_REFERENCE_BLOCK = `格式骨架：${STORY_SCRIPT_BLOCKING_FORMAT_SKELETON}
 下面是一条**写法范例**（🔴 只示范颗粒度与信息量，**禁止照抄原句**；场景、家具、人物一律换成本镜自己的）：
 ${STORY_SCRIPT_BLOCKING_REFERENCE_BULLETS}
-🔴 严禁把范例里的「病房 / 病床 / 姜稚雅 / 约翰医生」等具体内容搬进无关镜头；范例只用来看「要写到多细」。同一个场景在相邻几镜里，空间底子（家具朝向、光源、门窗、机位轴线）要重复写、保持一致，变化的只是人物的位置与动作。`;
+🔴 严禁把范例里的「病房 / 病床 / 姜稚雅 / 约翰医生」等具体内容搬进无关镜头；范例只用来看「要写到多细」。同一个场景在相邻几镜里，空间底子（家具朝向、光源、门窗、机位轴线）要重复写、保持一致，变化的只是人物的位置与动作。
+${STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH}`;
 
 /**
  * 表格横向宽度的放大倍数（用户 2026-10-19 要求「分镜表的横向宽度增宽 1 倍」）。
@@ -448,7 +468,8 @@ Example style for \`video_motion_prompt\`:
 - \`blocking_detail\` (人物站位描述) is the long-form version of \`blocking\`, used as the video prompt's staging block: room type + day/night + main furniture and which wall it hugs + where the light falls; then **each character**: frame side / depth (foreground-midground-background) / body facing / face direction / what they hold or are doing; then the **camera axis** (who always stays screen-left vs screen-right), over-the-shoulder and reverse angles, and where the doors and windows are. One flowing paragraph of ~150-260 Chinese characters, **not** a bullet list. 🔴 Never describe face, hair, skin, build or clothing here: the character assets already lock the look and the outfit, and repeating them makes the model fight its own reference images. Skeleton: ${STORY_SCRIPT_BLOCKING_FORMAT_SKELETON}
   The line below is a **style sample**: 🔴 learn only its granularity, **never copy its room, furniture or names** — write this shot's own staging at the same level of detail:
 ${STORY_SCRIPT_BLOCKING_REFERENCE_BULLETS}
-  🔴 Keep the spatial base (furniture orientation, light, doors/windows, camera axis) identical across shots of the same scene; only the characters' positions and actions change.`;
+  🔴 Keep the spatial base (furniture orientation, light, doors/windows, camera axis) identical across shots of the same scene; only the characters' positions and actions change.
+${STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_EN}`;
 
 /** JSON 输出契约（本仓无 pydantic 结构化输出，改用显式 JSON 约定 + 客户端解析）。 */
 export const STORY_SCRIPT_JSON_CONTRACT = `## Output format (strict)
@@ -537,6 +558,7 @@ const STORY_SCRIPT_STYLE_HINT_ASSET = [
     "- 只有**真的换了地点**（换住宅、换街区、室内转室外、换城市）才另起场景名。例外：同一地点里空间尺度明显不同的两处（一层大堂 vs 顶层天台、庄园室内 vs 花园），一张图交代不清时才分开命名。",
     "- 人物站位要写清谁在画面左侧 / 右侧 / 前景 / 后景、朝向、彼此的远近；除非这一镜人物确实移动，否则保持与上一镜一致",
     "- 人物移动时写清从上一位置到新位置的移动过程，不要让角色在两镜之间凭空换位",
+    "- 🔴 同场景强制「轴线锁定 + 站位差分」：左右归属与上一镜一致；移动必须写「从…到…」；细则见上文「人物站位描述」硬规则",
 ];
 
 const STORY_SCRIPT_STYLE_HINT = ["参考风格要点：", ...STORY_SCRIPT_STYLE_HINT_COMMON, ...STORY_SCRIPT_STYLE_HINT_SHOT, ...STORY_SCRIPT_STYLE_HINT_ASSET].join("\n");
@@ -1160,7 +1182,12 @@ function buildClassicRowTask({ sourceText, prompt, row, prev, next, characterRef
         parts.push(
             keepBlocking === false
                 ? `上一镜（第 ${prev?.shot_no} 镜，剧情要能接上，但**人物站位可以重新安排**，不必与它保持一致）：\n${prevText}`
-                : `上一镜（第 ${prev?.shot_no} 镜，人物站位 / 场景 / 道具必须与它衔接）：\n${prevText}`,
+                : `上一镜（第 ${prev?.shot_no} 镜，人物站位 / 场景 / 道具必须与它衔接；同场景时强制轴线锁定 + 站位差分）：\n${prevText}`,
+        );
+        parts.push(
+            keepBlocking === false
+                ? "站位说明：允许重新安排人物站位与机位轴线，但必须在「人物站位描述」里写清**新的轴线**（始终谁在画面左 / 谁在画面右）以及换边原因；剧情仍要能接上上一镜。"
+                : `${STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH}\n若这一镜与上一镜场景名相同：直接锁定上一镜的左右归属，\`blocking\` / \`blocking_detail\` 用相对上一镜的差分写法。`,
         );
     }
     const nextText = describeRowForContext(next, columns);
@@ -1207,7 +1234,12 @@ function buildStoryboardRowTask({ sourceText, prompt, row, prev, next, character
         parts.push(
             keepBlocking === false
                 ? `上一镜（第 ${prev?.shot_no} 镜，剧情要能接上，但**人物站位可以重新安排**，不必与它保持一致）：\n${prevText}`
-                : `上一镜（第 ${prev?.shot_no} 镜，场景 / 道具 / 人物站位必须与它衔接）：\n${prevText}`,
+                : `上一镜（第 ${prev?.shot_no} 镜，场景 / 道具 / 人物站位必须与它衔接；同场景时强制轴线锁定 + 站位差分）：\n${prevText}`,
+        );
+        parts.push(
+            keepBlocking === false
+                ? "站位说明：允许重新安排人物站位与机位轴线，但必须在「人物站位描述」里写清**新的轴线**（始终谁在画面左 / 谁在画面右）以及换边原因；剧情仍要能接上上一镜。"
+                : `${STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH}\n若这一镜与上一镜场景名相同：直接锁定上一镜的左右归属，\`blocking\` / \`blocking_detail\` 用相对上一镜的差分写法。`,
         );
     }
     const nextText = describeRowForContext(next, columns);
