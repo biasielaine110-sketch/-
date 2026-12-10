@@ -122,6 +122,22 @@ export function saveJianyingRootPath(path: string) {
     }
 }
 
+/**
+ * 清掉直写配置（路径字符串 + 目录句柄）。
+ * 写错路径 / 换了剪映草稿位置时，在配置里清掉，下次导出会重新弹出设置框。
+ */
+export async function clearJianyingDirectWriteConfig() {
+    saveJianyingRootPath("");
+    await storeJianyingRoot(null);
+}
+
+/** 配置页展示用：当前记住的绝对路径 +（若有）已授权文件夹名。 */
+export async function readJianyingDirectWriteStatus(): Promise<{ path: string; folderName: string }> {
+    const path = loadJianyingRootPath();
+    const handle = await readStoredJianyingRoot();
+    return { path, folderName: handle?.name || "" };
+}
+
 /** 拼 Windows 绝对路径：`C:\a\b` + `c` → `C:\a\b\c`（末尾多余分隔符先削掉）。 */
 export function joinDraftPath(rootPath: string, ...segments: string[]) {
     const base = String(rootPath || "")

@@ -30,6 +30,16 @@ import {
     type LocalMediaLibraryMeta,
     type LocalMediaMigrateProgress,
 } from "@/services/local-media-library";
+import {
+    clearJianyingDirectWriteConfig,
+    JIANYING_DRAFT_ROOT_HINT,
+    looksLikeAbsoluteDraftRoot,
+    pickJianyingDraftRoot,
+    readJianyingDirectWriteStatus,
+    saveJianyingRootPath,
+    storeJianyingRoot,
+    supportsJianyingDirectWrite,
+} from "@/lib/canvas/jianying-direct";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { parseCanvasAgentSources } from "@/constant/canvas-agents";
 import { localSkillPackDisplayName, parseSkillSources } from "@/lib/chat-skill-pack";
@@ -1159,8 +1169,115 @@ function ConfigBackupTab() {
                 </div>
                 <input ref={inputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void handleImport(event.target.files?.[0])} />
             </section>
+            <JianyingExportPathSection />
             <LocalMediaLibrarySection />
         </div>
+    );
+}
+
+function JianyingExportPathSection() {
+    const { message, modal } = App.useApp();
+    const { t } = useTranslation();
+    const supported = supportsJianyingDirectWrite();
+    const [pathDraft, setPathDraft] = useState("");
+    const [folderName, setFolderName] = useState("");
+    const [loading, setLoading] = useState(false);
+    const [saving, setSaving] = useState(false);
+
+    const refresh = async () => {
+        const status = await readJianyingDirectWriteStatus();
+        setPathDraft(status.path);
+        setFolderName(status.folderName);
+    };
+
+    useEffect(() => {
+        void refresh();
+    }, []);
+
+    const handleSavePath = () => {
+        const trimmed = pathDraft.trim().replace(/[\\/]+$/, "");
+        if (trimmed && !looksLikeAbsoluteDraftRoot(trimmed)) {
+            message.error(t("config.jianyingExport.pathInvalid"));
+            return;
+        }
+        setSaving(true);
+        try {
+            saveJianyingRootPath(trimmed);
+            setPathDraft(trimmed);
+            message.success(t("config.jianyingExport.pathSaved"));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handlePickFolder = async () => {
+        if (!supported) {
+            message.warning(t("config.jianyingExport.unsupported"));
+            return;
+        }
+        setLoading(true);
+        try {
+            const handle = await pickJianyingDraftRoot();
+            if (!handle) return;
+            await storeJianyingRoot(handle);
+            setFolderName(handle.name);
+            message.success(t("config.jianyingExport.pickFolderDone", { name: handle.name }));
+            if (handle.name !== "com.lveditor.draft") {
+                message.warning(t("config.jianyingExport.folderMismatch"));
+            }
+        } catch (error) {
+            const aborted = error instanceof DOMException && error.name === "AbortError";
+            if (!aborted) message.error(error instanceof Error ? error.message : t("config.jianyingExport.pickFailed"));
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleClear = () => {
+        modal.confirm({
+            title: t("config.jianyingExport.clearTitle"),
+            content: t("config.jianyingExport.clearDescription"),
+            okText: t("config.jianyingExport.clear"),
+            cancelText: t("common.cancel"),
+            onOk: async () => {
+                await clearJianyingDirectWriteConfig();
+                setPathDraft("");
+                setFolderName("");
+                message.success(t("config.jianyingExport.cleared"));
+            },
+        });
+    };
+
+    return (
+        <section className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
+            <div className="mb-1 text-sm font-semibold">{t("config.jianyingExport.title")}</div>
+            <div className="mb-3 text-xs text-stone-500">{t("config.jianyingExport.description")}</div>
+            {!supported ? <div className="mb-3 text-xs text-amber-600">{t("config.jianyingExport.unsupported")}</div> : null}
+            <Form.Item label={t("config.jianyingExport.pathLabel")} className="mb-2" extra={t("config.jianyingExport.pathHint", { hint: JIANYING_DRAFT_ROOT_HINT })}>
+                <Input
+                    value={pathDraft}
+                    spellCheck={false}
+                    placeholder={JIANYING_DRAFT_ROOT_HINT}
+                    onChange={(event) => setPathDraft(event.target.value)}
+                    onPressEnter={handleSavePath}
+                />
+            </Form.Item>
+            <div className="mb-3 text-xs text-stone-500">
+                {folderName ? t("config.jianyingExport.folderBound", { name: folderName }) : t("config.jianyingExport.folderUnset")}
+                {!pathDraft.trim() ? ` · ${t("config.jianyingExport.pathUnset")}` : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+                <Button type="primary" loading={saving} onClick={handleSavePath}>
+                    {t("config.jianyingExport.savePath")}
+                </Button>
+                <Button icon={<FolderOpen className="size-4" />} loading={loading} disabled={!supported} onClick={() => void handlePickFolder()}>
+                    {t("config.jianyingExport.pickFolder")}
+                </Button>
+                <Button danger disabled={!pathDraft.trim() && !folderName} onClick={handleClear}>
+                    {t("config.jianyingExport.clear")}
+                </Button>
+            </div>
+        </section>
     );
 }
 
