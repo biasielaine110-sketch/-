@@ -1390,7 +1390,7 @@ export default {
             organizeAssetPrompts: "梳理资产提示词",
             organizeAssetPromptsHint: "一键请助手把各资产（角色/场景/道具）的提示词梳理清楚",
             // 实际发送的正文（按钮标签只用于显示）。
-            organizeAssetPromptsMessage: "梳理资产提示词",
+            organizeAssetPromptsMessage: "梳理资产提示词，需要包括角色，场景和主要道具。",
             confirmGenerateImage: "确认并生图",
             confirmGenerateImageHint: "一键确认方案并开始生图",
             // 实际发送的正文（按钮标签只用于显示）：用户要求点「确认并生图」发出的是这句话。

@@ -1382,7 +1382,7 @@ export default {
             identifyAssetsMessage: "识别我提供给你的资产和音频内容。",
             organizeAssetPrompts: "Organize asset prompts",
             organizeAssetPromptsHint: "Ask the assistant to clean up the prompts for each asset (character / scene / prop)",
-            organizeAssetPromptsMessage: "梳理资产提示词",
+            organizeAssetPromptsMessage: "梳理资产提示词，需要包括角色，场景和主要道具。",
             confirmGenerateImage: "Confirm and generate images",
             confirmGenerateImageHint: "Confirm the plan and start image generation",
             confirmGenerateImageMessage: "Confirm and generate the related asset images.",
