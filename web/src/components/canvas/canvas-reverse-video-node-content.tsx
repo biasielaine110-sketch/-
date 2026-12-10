@@ -258,15 +258,15 @@ export function CanvasReverseVideoNodeContent({
         [node.id, onConfigChange, target],
     );
     /**
-     * 「每 2 / 3 / 4 个镜头合一个视频」（用户 2026-11-11 第 01 条；2026-11-14 加 2 镜档；2026-11-19 加 4 镜档）。
-     * 存在 `reverseVideoTarget.shotsPerClip`（`2` / `3` / `4` / 关闭哨兵 `1`），02 / 03 建脚本节点时搬进
+     * 「每 2 / 3 / 4 / 6 个镜头合一个视频」（用户 2026-11-11 第 01 条；2026-11-14 加 2 镜档；2026-11-19 加 4 镜档；2026-12-07 加 6 镜档）。
+     * 存在 `reverseVideoTarget.shotsPerClip`（`2` / `3` / `4` / `6` / 关闭哨兵 `1`），02 / 03 建脚本节点时搬进
      * `scriptShotsPerClip`，之后铺链路按这颗的镜数切片。
      *
-     * 亮灯口径：反推默认每 4 镜（与单独新建脚本的默认 3 镜分开）。
-     * 没写过 = 「每 4 镜」亮着；别把默认冻进 metadata，老节点升级后自动跟新默认。
+     * 亮灯口径：反推默认每 6 镜（与单独新建脚本同口径）。
+     * 没写过 = 「每 6 镜」亮着；别把默认冻进 metadata，老节点升级后自动跟新默认。
      */
     const shotsChoice = resolveReverseVideoShotsPerClip(target);
-    /** 02 / 03 摘要与提示文案用的档位：默认态就是 4，与亮灯一致。 */
+    /** 02 / 03 摘要与提示文案用的档位：默认态就是 6，与亮灯一致。 */
     const compactShots = shotsChoice;
     /**
      * 「转格式04提示词 / 人物站位 / 移除人物站位与构图」：与脚本生成器同键、同默认
@@ -317,7 +317,7 @@ export function CanvasReverseVideoNodeContent({
         return `${effectiveSize} · ${qualityLabel(effectiveQuality)} · 风格：${style} · ${clip}${engine ? ` · ${engine}` : ""}`;
     }, [compactShots, effectiveQuality, effectiveSize, effectiveStyleTemplateId, target.videoEngine]);
     /**
-     * 04 的「每几镜合一镜」：与 02 / 03 同一套反推默认（每 4 镜），点了哪颗就按哪颗。
+     * 04 的「每几镜合一镜」：与 02 / 03 同一套反推默认（每 6 镜），点了哪颗就按哪颗。
      * 确认窗里写的数必须等于铺出来的数。
      */
     const episodeClipShots = shotsChoice;
@@ -926,8 +926,8 @@ export function CanvasReverseVideoNodeContent({
                     <div className="mt-1 text-[10px] leading-relaxed opacity-45">
                         秒数 = 成片总时长：02 / 03 写剧本按它规划镜头数与台词量（默认 {DEFAULT_REVERSE_VIDEO_SECONDS} 秒），04 则是「每集时长」（默认 {DEFAULT_EPISODE_SECONDS} 秒）—— <span className="opacity-90">两个位置写的是同一个值，改哪边都一样</span>；生视频用这里的模型 / 比例 / 分辨率 / 风格（默认 16:9 · 720p · 冷暖对比；模型优先 minimax_h3_adl_int8 / zm_u30 / zm_nono · auto）。
                     </div>
-                    {/* 第三行：「每 2 / 3 / 4 个镜头 / 全镜合一个视频」。
-                        单选：默认每 4 镜亮着；点哪颗就按哪颗（02 / 03 / 04 同一套）。 */}
+                    {/* 第三行：「每 2 / 3 / 4 / 6 个镜头 / 全镜合一个视频」。
+                        单选：默认每 6 镜亮着；点哪颗就按哪颗（02 / 03 / 04 同一套）。 */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => {
                             const on = shotsChoice === count;

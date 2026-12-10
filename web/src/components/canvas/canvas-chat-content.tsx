@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
-import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, ListEnd, MessageSquareText, Minus, Music, Pencil, Plus, ScanSearch, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
+import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, ListEnd, MessageSquareText, Minus, Music, Pencil, Plus, ScanSearch, ScrollText, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -575,6 +575,14 @@ export function CanvasChatContent({
         () =>
             [
                 { key: "continue", label: t("canvas.chat.continueSuggestion"), hint: t("canvas.chat.continueSuggestionHint"), icon: Sparkles },
+                {
+                    // 「转为剧本格式」：点按钮发出带范例的格式说明正文，不是按钮标签。
+                    key: "toScriptFormat",
+                    label: t("canvas.chat.toScriptFormat"),
+                    hint: t("canvas.chat.toScriptFormatHint"),
+                    text: t("canvas.chat.toScriptFormatMessage"),
+                    icon: ScrollText,
+                },
                 {
                     // 「梳理资产提示词」排在「确认并生图」**左边**（用户 2026-12-06）：
                     // 先把资产提示词理清楚，再确认生图。

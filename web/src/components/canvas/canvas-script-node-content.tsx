@@ -81,7 +81,6 @@ import {
     storyScriptToTsv,
     STORY_SCRIPT_MERGE_MODES,
     SCRIPT_PIPELINE_MERGE_ALL,
-    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX,
@@ -1454,19 +1453,19 @@ export function CanvasScriptNodeContent({
      * 铺链路「每几镜合一个视频节点」（用户 2026-11-11 第 01 条，2026-11-14 加 2 镜档 + 默认开启；
      * 2026-04-05 加「全镜合一个视频」）。
      *
-     * 值是 `-1` / `2` / `3` / `4` / `1`：`-1` = 全镜合一个，`2` / `3` / `4` = 点开了对应那颗档位，
+     * 值是 `-1` / `2` / `3` / `4` / `6` / `1`：`-1` = 全镜合一个，`2` / `3` / `4` / `6` = 点开了对应那颗档位，
      * `1` = 显式关闭（哨兵）。
-     * **没写过 = 单独新建脚本默认 4 镜**；从反推创建的脚本会写死反推侧档位（默认也是 4）。
+     * **没写过 = 单独新建脚本默认 6 镜**；从反推创建的脚本会写死反推侧档位（默认也是 6）。
      * `readScriptShotsPerClip` 返回档位（含关闭 / 全镜哨兵），铺链路一律走
      * `resolveScriptPipelineMergeEvery`，别拿这个值直接当 mergeEvery。
      * `shotsPerClipForPipeline` 同时喂「一键铺视频链路」按钮的 `mergeEvery` 与提示文案，
-     * 保证按钮上写的数 = 实际铺法：显式关闭时回退 `SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP`（4）；
+     * 保证按钮上写的数 = 实际铺法：显式关闭时回退 `SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT`（6）；
      * 全镜时回退 `SCRIPT_PIPELINE_MERGE_ALL`。
      */
     const compactShotsPerClip = readScriptShotsPerClip(node.metadata);
     const mergeAllShots = isScriptShotsPerClipAll(node.metadata);
     const shotsPerClipForPipeline = isScriptShotsPerClipOff(node.metadata)
-        ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP
+        ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT
         : mergeAllShots
           ? SCRIPT_PIPELINE_MERGE_ALL
           : compactShotsPerClip || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
@@ -1479,9 +1478,9 @@ export function CanvasScriptNodeContent({
      * 另一边忘了，用户点了没反应还以为坏了）。
      *
      * 各档按钮的互斥不用额外状态位：`scriptShotsPerClip` 只存**一个**数字，
-     * 点 2 就覆盖成 2、点 3 就覆盖成 3、点 4 就覆盖成 4、点全镜就覆盖成 `-1`。
+     * 点 2 就覆盖成 2、点 3 就覆盖成 3、点 4 就覆盖成 4、点 6 就覆盖成 6、点全镜就覆盖成 `-1`。
      * 🔴 在已选档上**再点一次 = 写关闭哨兵 `1`**（显式关闭），不是删键 —— 删键会回到
-     * 「默认 4 镜开启」，用户点一下看着完全没反应。
+     * 「默认 6 镜开启」，用户点一下看着完全没反应。
      */
     const toggleShotsPerClip = (count: number) => {
         patchMetadata({ scriptShotsPerClip: compactShotsPerClip === count ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF : count });
@@ -1554,7 +1553,7 @@ export function CanvasScriptNodeContent({
 
     /**
      * 老节点补默认档位：`scriptMergeMode` **没设过**（= 用户从没点过「视频分段」，一直是归一化出来的
-     * 「单镜」）而方案已经落在第 1~6 套上的，挂载时补一次 `每 4 镜一段`。
+     * 「单镜」）而方案已经落在第 1~6 套上的，挂载时补一次 `每 6 镜一段`。
      *
      * 为什么需要这条：上面那条自动预填只在「方案为空」时才跑，而改造前建好的节点早就写死了
      * `scriptScheme = director` —— 不补的话用户会看到「改了代码但旧脚本还是单镜」，以为没生效。
@@ -1864,7 +1863,7 @@ export function CanvasScriptNodeContent({
      *   后者是已有结果 —— 换方案只影响下一次生成，没必要清空。
      */
     const applyScheme = (next: ScriptSchemeId) => {
-        // 第 1~6 套统一默认「每 4 镜一分段」（用户 2026-11-07）；第 7 / 8 套返回 null = 不动用户的档位。
+        // 第 1~6 套统一默认「每 6 镜一分段」（与脚本生成器默认档对齐）；第 7 / 8 套返回 null = 不动用户的档位。
         const defaultMergeMode = resolveSchemeDefaultMergeMode(next);
         if (next === "builtin") {
             const backup = node.metadata?.scriptLibraryBackup;
@@ -1886,7 +1885,7 @@ export function CanvasScriptNodeContent({
         patchMetadata({
             scriptScheme: next,
             /**
-             * 第 1~6 套：**切过去就默认「每 4 镜一分段」**（用户 2026-11-07 明确要求）——
+             * 第 1~6 套：**切过去就默认「每 6 镜一分段」**（与脚本生成器默认档对齐）——
              * 这几套的输出本来就是「一段 = 连续几镜凑满一个成片时长」，单镜一分段会让每一行
              * 只出几秒的碎片。第 7 / 8 套不动（`resolveSchemeDefaultMergeMode` 返回 null）。
              */
@@ -1896,7 +1895,7 @@ export function CanvasScriptNodeContent({
              * 这套的 `video_motion_prompt` 一行就是一个 15 秒分镜组（组内 3+5+2+5 这类组合），
              * 时长停在默认 5 秒会让每一行只出 5 秒成片，整组表演被砍掉三分之二。
              * ⚠️ 第八套**只**动「每镜时长」：它自己一行就是一段，所以上面 `defaultMergeMode` 对它是 null，
-             * 铺链时仍按用户原来选的档位走（不会被外面的「每 4 镜」顶掉）。
+             * 铺链时仍按用户原来选的档位走（不会被外面的「每 6 镜」顶掉）。
              */
             ...(next === "mashu" ? { scriptSegmentSeconds: "15" as const } : {}),
             /**
@@ -2949,11 +2948,11 @@ export function CanvasScriptNodeContent({
                 title={
                     all
                         ? t(on ? "canvas.scriptNode.shotsPerClipAllOnHint" : "canvas.scriptNode.shotsPerClipAllOffHint", {
-                              fallback: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
+                              fallback: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT,
                           })
                         : t(on ? "canvas.scriptNode.shotsPerClipOnHint" : "canvas.scriptNode.shotsPerClipOffHint", {
                               count,
-                              fallback: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
+                              fallback: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT,
                           })
                 }
             >

@@ -2375,8 +2375,8 @@ export function nextStoryScriptVideoRatio(value: unknown): StoryScriptVideoRatio
 }
 
 /** 铺链路时的视频分段方式：单镜 / 每 N 镜合并（2~5）/ 按每段时长自动合并。 */
-export type StoryScriptMergeMode = "shot" | "2" | "3" | "4" | "5" | "duration";
-export const STORY_SCRIPT_MERGE_MODES: StoryScriptMergeMode[] = ["shot", "2", "3", "4", "5", "duration"];
+export type StoryScriptMergeMode = "shot" | "2" | "3" | "4" | "5" | "6" | "duration";
+export const STORY_SCRIPT_MERGE_MODES: StoryScriptMergeMode[] = ["shot", "2", "3", "4", "5", "6", "duration"];
 
 /**
  * 「每 N 镜合一个视频」**显式关闭**时的哨兵值 = `1`（2026-11-22 起）。
@@ -2410,7 +2410,7 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL = -1;
 export const SCRIPT_PIPELINE_MERGE_ALL = 1_000_000;
 
 /**
- * 「每 4 镜合一个视频」档位，同时是**反推视频节点**「每几镜合一镜」的默认口径。
+ * 「每 4 镜合一个视频」档位（快捷钮之一；不再是脚本 / 反推默认）。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP = 4;
 
@@ -2420,30 +2420,7 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP = 4;
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT = 3;
 
 /**
- * 脚本生成器开关**默认档**（单独新建 / 没写过 `scriptShotsPerClip`）：每 4 镜。
- *
- * 与反推视频节点 `REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT` 同口径；从反推创建脚本时仍应
- * **显式写入**反推侧生效档（用户在反推窗改过别的档时不能被脚本默认盖回去）。
- */
-export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP;
-
-/**
- * 反推视频节点「每几镜合一个视频」默认档：每 4 镜。
- * 没写过 `reverseVideoTarget.shotsPerClip` = 按这一档亮灯 / 创建脚本时带过去。
- */
-export const REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP;
-
-/**
- * 「每 2 镜合一个视频」开关打开时的镜数（用户 2026-11-14）。
- *
- * 与 `..._COMPACT`（3）、`..._SHOTS_PER_CLIP`（4）**完全同级**：同一个
- * `scriptShotsPerClip` / `reverseVideoTarget.shotsPerClip` 键，点了哪颗就是那颗；
- * 都没点 = 脚本 / 反推都默认 4；显式关闭存 `..._OFF`（1）。
- */
-export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR = 2;
-
-/**
- * 「每 6 镜合一个视频」档位（用户 2026-12-07）。
+ * 「每 6 镜合一个视频」档位（用户 2026-12-07；2026-12-10 起同时是脚本 / 反推默认）。
  *
  * 与 2 / 3 / 4 **完全同级**：同一个 `scriptShotsPerClip` / `reverseVideoTarget.shotsPerClip` 键，
  * 点了哪颗就是那颗。6 镜一段是给「一句台词跨好几镜、想少建几个视频节点」的长镜头表用的
@@ -2453,6 +2430,29 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR = 2;
  * （2026-12-09：用户要求「几」可手动写），不必再改白名单。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX = 6;
+
+/**
+ * 脚本生成器开关**默认档**（单独新建 / 没写过 `scriptShotsPerClip`）：每 6 镜。
+ *
+ * 与反推视频节点 `REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT` 同口径；从反推创建脚本时仍应
+ * **显式写入**反推侧生效档（用户在反推窗改过别的档时不能被脚本默认盖回去）。
+ */
+export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX;
+
+/**
+ * 反推视频节点「每几镜合一个视频」默认档：每 6 镜。
+ * 没写过 `reverseVideoTarget.shotsPerClip` = 按这一档亮灯 / 创建脚本时带过去。
+ */
+export const REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX;
+
+/**
+ * 「每 2 镜合一个视频」开关打开时的镜数（用户 2026-11-14）。
+ *
+ * 与 `..._COMPACT`（3）、`..._SHOTS_PER_CLIP`（4）、`..._SIX`（6）**完全同级**：同一个
+ * `scriptShotsPerClip` / `reverseVideoTarget.shotsPerClip` 键，点了哪颗就是那颗；
+ * 都没点 = 脚本 / 反推都默认 6；显式关闭存 `..._OFF`（1）。
+ */
+export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR = 2;
 
 /**
  * 手填「每 N 镜」的上限（含）。低于 2 非法（1 是关闭哨兵）；超过就钳回这个值。
@@ -2499,7 +2499,7 @@ export function isScriptShotsPerClipCustom(value: unknown): boolean {
 /**
  * 读脚本节点「每几镜合一个视频」的**原始档位**（含关闭哨兵 `1`、全镜哨兵 `-1`，铺链路别直接用它）。
  *
- * 没写过 = 默认 4 镜（单独新建脚本生成器）；显式关闭 = `1`（铺链路走
+ * 没写过 = 默认 6 镜（单独新建脚本生成器）；显式关闭 = `1`（铺链路走
  * `resolveScriptPipelineMergeEvery` 交回视频分段档位；UI 用它点亮「关闭」态）。
  * 反推创建出来的脚本必须在建节点时写死反推侧档位，不能依赖这里的默认兜底。
  *
@@ -2512,7 +2512,7 @@ export function readScriptShotsPerClip(metadata: { scriptShotsPerClip?: unknown 
 /**
  * 开关是否被**显式关掉**（= 存了关闭哨兵 `1`）。
  *
- * 只给 UI 用：默认 4 镜是「开启」，所以不能拿「键存不存在」当开关状态 —— 用户在已选档上再点一次
+ * 只给 UI 用：默认 6 镜是「开启」，所以不能拿「键存不存在」当开关状态 —— 用户在已选档上再点一次
  * 想关闭时，必须写进去一个 `1` 才能和默认态区分开。
  */
 export function isScriptShotsPerClipOff(metadata: { scriptShotsPerClip?: unknown } | null | undefined): boolean {
@@ -2528,7 +2528,7 @@ export function isScriptShotsPerClipAll(metadata: { scriptShotsPerClip?: unknown
  * 铺链路时真正用的 `mergeEvery`（0 = 交给「视频分段」档位）。
  *
  * 优先级：**第八套 `mashu` 的 1** > 全镜合一个（`-1` → `SCRIPT_PIPELINE_MERGE_ALL`）>
- * 开关的每 N 镜（`2~MAX`，含手填）> 开关显式关闭（哨兵 1）时交回调用方写死的 N > 默认 4。
+ * 开关的每 N 镜（`2~MAX`，含手填）> 开关显式关闭（哨兵 1）时交回调用方写死的 N > 默认 6。
  *
  * 🔴 第八套必须单独先判（用户 2026-11-11 第 02 条：「第八套因为是每个镜头直出的 15 秒，
  * 铺链路的时候直接一镜一视频，只针对第八套，其他方案仍按每 N 镜合」）：
@@ -2545,7 +2545,7 @@ export function resolveScriptPipelineMergeEvery(
     const explicit = normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip);
     // 全镜合一个 → 远大于镜数的 mergeEvery，切片自然得到一段。
     if (explicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL) return SCRIPT_PIPELINE_MERGE_ALL;
-    // 显式关闭（哨兵 1）→ 不强制切片：交回调用方写死的值（「一键铺视频链路」传 4）或「视频分段」档位。
+    // 显式关闭（哨兵 1）→ 不强制切片：交回调用方写死的值（「一键铺视频链路」传默认档）或「视频分段」档位。
     if (explicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF) {
         const rawRequested = Math.round(Number(requested) || 0);
         // 调用方也可能直接传「全镜」哨兵 / MERGE_ALL（例如按钮把 ALL 当 mergeEvery 传进来）。
@@ -2555,7 +2555,7 @@ export function resolveScriptPipelineMergeEvery(
         }
         return Math.max(0, rawRequested);
     }
-    // 其余（含「没写过」）都是「每 N 镜」开启：脚本默认 4。
+    // 其余（含「没写过」）都是「每 N 镜」开启：脚本默认 6。
     return explicit || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
 }
 

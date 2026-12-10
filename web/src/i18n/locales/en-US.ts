@@ -1219,6 +1219,7 @@ export default {
             merge_3: "Every 3",
             merge_4: "Every 4",
             merge_5: "Every 5",
+            merge_6: "Every 6",
             merge_duration: "By segment length",
             mergeHint: "Merge consecutive shots into one video node: their shot prompts are combined into a single video prompt; image nodes stay per shot",
             mergeDurationDisabled: "\"No limit\" has no target to reach — pick 5s / 10s / 15s first",
@@ -1377,6 +1378,27 @@ export default {
             stop: "Cancel",
             continueSuggestion: "Continue with your suggestion",
             continueSuggestionHint: "Send this phrase into the current chat in one click",
+            toScriptFormat: "Convert to script format",
+            toScriptFormatHint: "Ask the assistant to rewrite content into a scene / cast / shot script format",
+            // Keep the Chinese format example — that is the template the product expects to send.
+            toScriptFormatMessage:
+                "将内容转成如下剧本格式，\n" +
+                "## 《北平·反东洋会锄奸队》对峙场 —— 剧本（照分镜表转录）\n" +
+                "\n" +
+                "**场景**：室内，六人对峙，日军士兵破门而入\n" +
+                "**人物**：红月、老八、陶乐俭、建宜、小黄、凯哥、金铭、三名日军装束士兵\n" +
+                "\n" +
+                "---\n" +
+                "\n" +
+                "**镜1｜0:00–0:12｜近景快切**\n" +
+                "老八用手掐着红月的脖子，匕首抵在她颈侧。全员紧绷戒备，身体微僵，对峙氛围拉满。\n" +
+                "**老八**（咬牙暴怒）：你们少跟我打哑谜绕弯子，你们几个是红月的人，红月是干娘的人，干娘又是谁的人？凭什么管我们的事？\n" +
+                "〔音效：急促呼吸声、室内死寂底噪〕\n" +
+                "\n" +
+                "**镜2｜0:12–0:20｜特写定格**\n" +
+                "红月神色冷静沉稳，毫无惧色。\n" +
+                "**红月**（坚定有力）：干娘不是谁的人，干娘是中国人！\n" +
+                "〔音效：静音留白〕",
             identifyAssets: "Identify assets",
             identifyAssetsHint: "Ask the assistant to identify the asset images and audio you connected (no generation)",
             identifyAssetsMessage: "识别我提供给你的资产和音频内容。",

@@ -106,6 +106,7 @@ import {
     resolveScriptPipelineMergeEvery,
     SCRIPT_PIPELINE_MERGE_ALL,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
+    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX,
     isScriptShotsPerClipAll,
     withScriptVariantNamesInVideoPrompt,
     resolveStoryScriptPresetId,
@@ -14148,9 +14149,9 @@ function AtelierCanvasPage() {
             const autoGenerate = Boolean(options?.autoGenerate);
             /**
              * 「每几镜合一个视频节点」：
-             *  - 脚本节点点了 2 / 3 / 4 → 一律按那颗切片，优先于分段档位、手动合并组、以及「一键铺视频链路」写死的 4；
-             *  - 没写过 → **单独新建默认 4 镜**（反推创建的脚本会写死反推侧档位，默认也是 4）；
-             *  - 显式关闭（哨兵 1）→ 交回 `options.mergeEvery`（= 视频链那 4）或「视频分段」档位。
+             *  - 脚本节点点了 2 / 3 / 4 / 6 → 一律按那颗切片，优先于分段档位、手动合并组、以及「一键铺视频链路」写死的默认档；
+             *  - 没写过 → **单独新建默认 6 镜**（反推创建的脚本会写死反推侧档位，默认也是 6）；
+             *  - 显式关闭（哨兵 1）→ 交回 `options.mergeEvery`（= 视频链默认档）或「视频分段」档位。
              * （读的是下面那个 `source`，所以这段必须放在它之后。）
              */
             // 铺链路前先把「连进来、名字对上」的图锁进表里（同 `handleDirectGenerateScriptAssets`
@@ -15871,8 +15872,8 @@ function AtelierCanvasPage() {
             /**
              * 「每几镜合一个视频」+ 风格：按反推节点生效值**恒写**进脚本节点。
              * 取 `input.*` 优先：开关刚点完 metadata 还没提交时也能生效。
-             * 反推默认 4 镜 / 冷暖对比；脚本单独新建也默认 4 镜 —— 这里仍要写死反推侧生效档，
-             * 用户在反推窗改过 2/3/6 时不能被 NODE_SPECS 的默认盖回去。
+             * 反推默认 6 镜 / 冷暖对比；脚本单独新建也默认 6 镜 —— 这里仍要写死反推侧生效档，
+             * 用户在反推窗改过 2/3/4 时不能被 NODE_SPECS 的默认盖回去。
              */
             const targetShotsPerClip = resolveReverseVideoShotsPerClip({
                 shotsPerClip: input.shotsPerClip ?? target.shotsPerClip,
@@ -16186,8 +16187,8 @@ function AtelierCanvasPage() {
             const chosenScheme = asScriptSchemeId(input.scriptScheme) ?? asScriptSchemeId(target.scriptScheme);
             const scriptSchemeSeed = buildScriptSchemeSeed({ scheme: chosenScheme || undefined, explicit: Boolean(chosenScheme), textPrompts: effectiveConfig.textPrompts, skills: chatSkillPacks }) || {};
             /**
-             * 04 跟反推节点的生效档走：显式点了 2 / 3 / 4 就用那颗，没写过 → 默认 4。
-             * 风格同理：没选过 → 默认冷暖对比。两者都必须写进每集脚本节点，不能靠脚本自己的 3 镜 / NODE_SPECS 兜底。
+             * 04 跟反推节点的生效档走：显式点了 2 / 3 / 4 / 6 就用那颗，没写过 → 默认 6。
+             * 风格同理：没选过 → 默认冷暖对比。两者都必须写进每集脚本节点，不能靠脚本自己的默认档 / NODE_SPECS 兜底。
              */
             const episodeShotsPerClip = resolveReverseVideoShotsPerClip({
                 shotsPerClip: input.shotsPerClip ?? target.shotsPerClip,
@@ -16266,12 +16267,16 @@ function AtelierCanvasPage() {
                 // 「转格式04提示词 / 人物站位」：跟反推节点窗口里的勾选一起搬过来。
                 ...episodePromptFlags,
                 /**
-                 * 默认 / 选了 4 镜时，把「视频分段」档位也钉成每 4 镜：
-                 * 铺链路读的两条路（镜数开关、分段档位）于是都指向 4 —— 这样**手动**点这一集的
+                 * 默认 / 选了 4 或 6 镜时，把「视频分段」档位也钉成同档：
+                 * 铺链路读的两条路（镜数开关、分段档位）于是都指向同一 N —— 这样**手动**点这一集的
                  * 「一键视频」也不会掉回单镜（那条路不传 `mergeEvery`，`resolveScriptPipelineMergeEvery`
                  * 在「显式关闭」时会把决定权交回档位）。
                  */
-                ...(episodeShotsPerClip === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP ? { scriptMergeMode: "4" as const } : {}),
+                ...(episodeShotsPerClip === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP
+                    ? { scriptMergeMode: "4" as const }
+                    : episodeShotsPerClip === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX
+                      ? { scriptMergeMode: "6" as const }
+                      : {}),
             });
             const textNodes: CanvasNodeData[] = [];
             const scriptNodes: CanvasNodeData[] = [];
