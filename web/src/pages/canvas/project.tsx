@@ -850,6 +850,12 @@ function AtelierCanvasPage() {
     const selectConnectionIds = useCallback((ids: Iterable<string>) => {
         const next = new Set(Array.from(ids).filter(Boolean));
         setSelectedConnectionIds(next);
+        // 选连线时必须卸掉图片悬浮栏，否则仍挂在上一张图上：看起来像「选不中 / 锁死无法操作」。
+        if (next.size) {
+            setToolbarNodeId(null);
+            setDialogNodeId(null);
+            setHoveredNodeId(null);
+        }
     }, []);
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
     const [connectingParams, setConnectingParams] = useState<ConnectionHandle | null>(null);
@@ -2167,8 +2173,11 @@ function AtelierCanvasPage() {
     }, [nodes, connections, paintLiveNodeDrag]);
     // The toolbar follows a single selected node selected by click, creation, marquee, or keyboard.
     // It stays hidden for multi-selection and while isNodeDragging is true.
+    // 选中连线时绝不挂图片工具栏（含锁定比例按钮），避免「节点没选中却像锁死」。
     const singleSelectedNodeId = selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null;
-    const toolbarNode = (toolbarNodeId ? nodeById.get(toolbarNodeId) || null : null) || (singleSelectedNodeId ? nodeById.get(singleSelectedNodeId) || null : null);
+    const toolbarNode = selectedConnectionIds.size
+        ? null
+        : (toolbarNodeId ? nodeById.get(toolbarNodeId) || null : null) || (singleSelectedNodeId ? nodeById.get(singleSelectedNodeId) || null : null);
     const infoNode = infoNodeId ? nodeById.get(infoNodeId) || null : null;
     const cropNode = cropNodeId ? nodeById.get(cropNodeId) || null : null;
     const maskEditNode = maskEditNodeId ? nodeById.get(maskEditNodeId) || null : null;
@@ -9109,7 +9118,13 @@ function AtelierCanvasPage() {
                     return additions.length;
                 };
                 const commitChatCreatedNodes = (created: CanvasNodeData[], reveal = true) => {
-                    if (!created.length) return;
+                    if (!created.length) {
+                        // 空批次也要释放 historyPaused，否则后续改图 / 解锁比例会像被锁死。
+                        chatUiFlushScheduled = false;
+                        chatLayoutSession = null;
+                        historyPausedRef.current = false;
+                        return;
+                    }
                     nodesRef.current = nodesRef.current.concat(created);
                     flushChatCanvasUi();
                     if (reveal) revealNodes(created, "center");
@@ -9357,17 +9372,22 @@ function AtelierCanvasPage() {
                                       },
                                       createImageNodesBatch: (items) => {
                                           historyPausedRef.current = true;
-                                          const created: CanvasNodeData[] = [];
-                                          const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
-                                          for (const item of items) {
-                                              const staged = stageChatImageNode(item);
-                                              if (!staged) continue;
-                                              created.push(staged.node);
-                                              linkPairs.push(...staged.linkPairs);
+                                          try {
+                                              const created: CanvasNodeData[] = [];
+                                              const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
+                                              for (const item of items) {
+                                                  const staged = stageChatImageNode(item);
+                                                  if (!staged) continue;
+                                                  created.push(staged.node);
+                                                  linkPairs.push(...staged.linkPairs);
+                                              }
+                                              appendChatConnections(linkPairs);
+                                              commitChatCreatedNodes(created, true);
+                                              return created.map((item) => item.id);
+                                          } finally {
+                                              // flush 成功时已解开；失败 / 空批也必须解开，避免画布交互像锁定。
+                                              historyPausedRef.current = false;
                                           }
-                                          appendChatConnections(linkPairs);
-                                          commitChatCreatedNodes(created, true);
-                                          return created.map((item) => item.id);
                                       },
                                       createVideoNode: (input) => {
                                           const staged = stageChatVideoNode(input);
@@ -9379,17 +9399,21 @@ function AtelierCanvasPage() {
                                       },
                                       createVideoNodesBatch: (items) => {
                                           historyPausedRef.current = true;
-                                          const created: CanvasNodeData[] = [];
-                                          const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
-                                          for (const item of items) {
-                                              const staged = stageChatVideoNode(item);
-                                              if (!staged) continue;
-                                              created.push(staged.node);
-                                              linkPairs.push(...staged.linkPairs);
+                                          try {
+                                              const created: CanvasNodeData[] = [];
+                                              const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
+                                              for (const item of items) {
+                                                  const staged = stageChatVideoNode(item);
+                                                  if (!staged) continue;
+                                                  created.push(staged.node);
+                                                  linkPairs.push(...staged.linkPairs);
+                                              }
+                                              appendChatConnections(linkPairs);
+                                              commitChatCreatedNodes(created, true);
+                                              return created.map((item) => item.id);
+                                          } finally {
+                                              historyPausedRef.current = false;
                                           }
-                                          appendChatConnections(linkPairs);
-                                          commitChatCreatedNodes(created, true);
-                                          return created.map((item) => item.id);
                                       },
                                       createVideoMergeNode: ({ title, videoNodeIds }) => {
                                           const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
