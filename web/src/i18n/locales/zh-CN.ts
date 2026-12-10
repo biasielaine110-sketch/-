@@ -677,6 +677,8 @@ export default {
             pause: "暂停",
             removeClip: "移出这一段（同时断开它的连线）",
             playAllHint: "整条 · 一条时间线连播",
+            fullscreen: "全屏查看",
+            exitFullscreen: "退出全屏",
         },
         mergeNode: {
             empty: "将图片节点连到左侧圆点",

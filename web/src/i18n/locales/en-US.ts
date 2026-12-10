@@ -677,6 +677,8 @@ export default {
             pause: "Pause",
             removeClip: "Remove this clip (also unlinks it)",
             playAllHint: "One continuous timeline",
+            fullscreen: "Fullscreen",
+            exitFullscreen: "Exit fullscreen",
         },
         mergeNode: {
             empty: "Connect image nodes to the left handle",
