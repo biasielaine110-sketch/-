@@ -108,6 +108,105 @@ export function buildConnectionPathD(
     return `M ${startX} ${startY} C ${startX + curvature} ${startY}, ${endX - curvature} ${endY}, ${endX} ${endY}`;
 }
 
+/** 与 `buildConnectionPathD` 同一套三次贝塞尔控制点。 */
+export function connectionBezierPoints(
+    from: { x: number; y: number; width: number; height: number },
+    to: { x: number; y: number; width: number; height: number },
+) {
+    const startX = from.x + from.width;
+    const startY = from.y + from.height / 2;
+    const endX = to.x;
+    const endY = to.y + to.height / 2;
+    const dx = Math.abs(endX - startX);
+    const curvature = Math.max(dx * 0.5, 50);
+    return {
+        x0: startX,
+        y0: startY,
+        x1: startX + curvature,
+        y1: startY,
+        x2: endX - curvature,
+        y2: endY,
+        x3: endX,
+        y3: endY,
+    };
+}
+
+function pointInExpandedRect(x: number, y: number, rect: { x: number; y: number; width: number; height: number }, pad: number) {
+    return x >= rect.x - pad && x <= rect.x + rect.width + pad && y >= rect.y - pad && y <= rect.y + rect.height + pad;
+}
+
+/** 线段与轴对齐矩形是否相交（含端点在矩形内）。 */
+function segmentIntersectsAabb(
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    rect: { x: number; y: number; width: number; height: number },
+    pad: number,
+) {
+    const left = rect.x - pad;
+    const right = rect.x + rect.width + pad;
+    const top = rect.y - pad;
+    const bottom = rect.y + rect.height + pad;
+    if (pointInExpandedRect(ax, ay, rect, pad) || pointInExpandedRect(bx, by, rect, pad)) return true;
+    // Liang–Barsky
+    let t0 = 0;
+    let t1 = 1;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const clips: Array<[number, number]> = [
+        [-dx, ax - left],
+        [dx, right - ax],
+        [-dy, ay - top],
+        [dy, bottom - ay],
+    ];
+    for (const [p, q] of clips) {
+        if (Math.abs(p) < 1e-12) {
+            if (q < 0) return false;
+            continue;
+        }
+        const r = q / p;
+        if (p < 0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+    }
+    return t0 <= t1;
+}
+
+/**
+ * 框选连线：采样贝塞尔曲线，采样点落在选区内，或相邻采样段穿过选区即命中。
+ * 用于「只框到线、没框到窗口节点」时选中连线。
+ */
+export function connectionIntersectsWorldRect(
+    from: { x: number; y: number; width: number; height: number },
+    to: { x: number; y: number; width: number; height: number },
+    rect: { x: number; y: number; width: number; height: number },
+    options?: { samples?: number; pad?: number },
+) {
+    if (rect.width <= 0 && rect.height <= 0) return false;
+    const samples = Math.max(8, Math.min(48, options?.samples ?? 24));
+    const pad = Math.max(0, options?.pad ?? 8);
+    const { x0, y0, x1, y1, x2, y2, x3, y3 } = connectionBezierPoints(from, to);
+    let prevX = x0;
+    let prevY = y0;
+    if (pointInExpandedRect(prevX, prevY, rect, pad)) return true;
+    for (let i = 1; i <= samples; i += 1) {
+        const t = i / samples;
+        const u = 1 - t;
+        const x = u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3;
+        const y = u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3;
+        if (pointInExpandedRect(x, y, rect, pad)) return true;
+        if (segmentIntersectsAabb(prevX, prevY, x, y, rect, pad)) return true;
+        prevX = x;
+        prevY = y;
+    }
+    return false;
+}
+
 /** Non-group nodes that belong to a group frame. */
 export function getGroupMemberNodes(groupId: string, nodes: CanvasNodeData[]) {
     return nodes.filter((node) => node.type !== CanvasNodeType.Group && node.metadata?.groupId === groupId);

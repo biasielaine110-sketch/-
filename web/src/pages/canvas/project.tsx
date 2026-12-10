@@ -328,7 +328,7 @@ import { CanvasVideoBatchDialog } from "@/components/canvas/canvas-video-batch-d
 import { CanvasImageBatchDialog } from "@/components/canvas/canvas-image-batch-dialog";
 import { attachNodesToGroup, collectGroupMembers, isGroupableNode, resolveGroupFrame } from "@/lib/canvas/canvas-grouping";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, canvasNodeImageFromUpload, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
-import { findContainingGroupId, findGroupDropTarget, findGroupDropTargetOffset, getConnectionTargetAnchor, getGroupMemberNodes, normalizeConnection, resolveConnectionPairs, canConnectNodes, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
+import { connectionIntersectsWorldRect, findContainingGroupId, findGroupDropTarget, findGroupDropTargetOffset, getConnectionTargetAnchor, getGroupMemberNodes, normalizeConnection, resolveConnectionPairs, canConnectNodes, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
 import {
     buildDragBaseMap,
     clearNodeDragPaintSession,
@@ -834,7 +834,23 @@ function AtelierCanvasPage() {
     const [canvasTool, setCanvasTool] = useState<"select" | "pan">("pan");
     const [size, setSize] = useState({ width: 1200, height: 720 });
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
-    const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
+    /** 连线多选（框选多条）；单点连线时 size=1。与节点选中互斥。 */
+    const [selectedConnectionIds, setSelectedConnectionIds] = useState<Set<string>>(new Set());
+    const selectedConnectionId = selectedConnectionIds.size ? Array.from(selectedConnectionIds)[0] : null;
+    const setSelectedConnectionId = useCallback((value: string | null | ((current: string | null) => string | null)) => {
+        setSelectedConnectionIds((prev) => {
+            const current = prev.size ? Array.from(prev)[0] : null;
+            const nextId = typeof value === "function" ? value(current) : value;
+            if (!nextId) return new Set();
+            if (prev.size === 1 && prev.has(nextId)) return prev;
+            return new Set([nextId]);
+        });
+    }, []);
+    const clearSelectedConnections = useCallback(() => setSelectedConnectionIds(new Set()), []);
+    const selectConnectionIds = useCallback((ids: Iterable<string>) => {
+        const next = new Set(Array.from(ids).filter(Boolean));
+        setSelectedConnectionIds(next);
+    }, []);
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
     const [connectingParams, setConnectingParams] = useState<ConnectionHandle | null>(null);
     const [connectionTargetNodeId, setConnectionTargetNodeId] = useState<string | null>(null);
@@ -944,6 +960,7 @@ function AtelierCanvasPage() {
      */
     const episodeBandsRef = useRef<Map<string, { baseX: number; top: number; height: number; textId?: string; label?: string }>>(new Map());
     const selectedNodeIdsRef = useRef(selectedNodeIds);
+    const selectedConnectionIdsRef = useRef(selectedConnectionIds);
     const hoveredNodeIdRef = useRef(hoveredNodeId);
     const toolbarNodeIdRef = useRef(toolbarNodeId);
     const viewportRef = useRef(viewport);
@@ -1733,13 +1750,14 @@ function AtelierCanvasPage() {
         chatSessionsRef.current = chatSessions;
         connectionsRef.current = connections;
         selectedNodeIdsRef.current = selectedNodeIds;
+        selectedConnectionIdsRef.current = selectedConnectionIds;
         hoveredNodeIdRef.current = hoveredNodeId;
         toolbarNodeIdRef.current = toolbarNodeId;
         viewportRef.current = viewport;
         connectingParamsRef.current = connectingParams;
         connectionTargetNodeIdRef.current = connectionTargetNodeId;
         pendingConnectionCreateRef.current = pendingConnectionCreate;
-    }, [nodes, chatSessions, connections, selectedNodeIds, hoveredNodeId, toolbarNodeId, viewport, connectingParams, connectionTargetNodeId, pendingConnectionCreate]);
+    }, [nodes, chatSessions, connections, selectedNodeIds, selectedConnectionIds, hoveredNodeId, toolbarNodeId, viewport, connectingParams, connectionTargetNodeId, pendingConnectionCreate]);
 
     useLayoutEffect(() => {
         selectionBoxRef.current = selectionBox;
@@ -2671,7 +2689,12 @@ function AtelierCanvasPage() {
             );
         }
         setConnections((prev) => prev.filter((conn) => conn.id !== connectionId));
-        setSelectedConnectionId((current) => (current === connectionId ? null : current));
+        setSelectedConnectionIds((prev) => {
+            if (!prev.has(connectionId)) return prev;
+            const next = new Set(prev);
+            next.delete(connectionId);
+            return next;
+        });
         setContextMenu((current) => (current?.type === "connection" && current.connectionId === connectionId ? null : current));
     }, []);
 
@@ -3539,10 +3562,12 @@ function AtelierCanvasPage() {
             nextSelected.add(nodeId);
         }
         setSelectedNodeIds(nextSelected);
+        // 选窗口节点时不选连线。
+        clearSelectedConnections();
         const soloId = nextSelected.size === 1 && nextSelected.has(nodeId) ? nodeId : null;
         setToolbarNodeId(soloId);
         return { nextSelected, soloId };
-    }, []);
+    }, [clearSelectedConnections]);
 
     // Capture-phase selection lets any inner element, including textarea or iframe, select the node and show its toolbar.
     // It only selects; body onMouseDown still starts dragging, so text selection inside editors does not drag the node.
@@ -4372,6 +4397,7 @@ function AtelierCanvasPage() {
             const rectY = Math.min(currentSelection.startWorldY, world.y);
             const rectW = Math.abs(world.x - currentSelection.startWorldX);
             const rectH = Math.abs(world.y - currentSelection.startWorldY);
+            const worldRect = { x: rectX, y: rectY, width: rectW, height: rectH };
             const nextSelected = new Set<string>(currentSelection.additive ? currentSelection.initialSelectedNodeIds : []);
 
             nodesRef.current.forEach((node) => {
@@ -4386,10 +4412,43 @@ function AtelierCanvasPage() {
             // Only update selection when the set actually changed; a marquee that slides over the
             // same nodes would otherwise re-render every node on each pointermove.
             const prevSelected = selectedNodeIdsRef.current;
-            const changed = nextSelected.size !== prevSelected.size || Array.from(nextSelected).some((id) => !prevSelected.has(id));
-            if (changed) setSelectedNodeIds(nextSelected);
+            const nodesChanged = nextSelected.size !== prevSelected.size || Array.from(nextSelected).some((id) => !prevSelected.has(id));
+            if (nodesChanged) setSelectedNodeIds(nextSelected);
+
+            /**
+             * 框选规则：
+             *  - 框到窗口节点 → 只选节点，清空连线；
+             *  - 只框到连线、没命中节点 → 选中这些连线。
+             */
+            if (nextSelected.size > 0) {
+                if (selectedConnectionIdsRef.current.size) clearSelectedConnections();
+            } else if (rectW > 2 || rectH > 2) {
+                const nodeByIdLocal = new Map(nodesRef.current.map((node) => [node.id, node]));
+                const hitConnections = new Set<string>();
+                for (const connection of connectionsRef.current) {
+                    const from = nodeByIdLocal.get(connection.fromNodeId);
+                    const to = nodeByIdLocal.get(connection.toNodeId);
+                    if (!from || !to) continue;
+                    if (
+                        connectionIntersectsWorldRect(
+                            { x: from.position.x, y: from.position.y, width: from.width, height: from.height },
+                            { x: to.position.x, y: to.position.y, width: to.width, height: to.height },
+                            worldRect,
+                            { pad: 8 },
+                        )
+                    ) {
+                        hitConnections.add(connection.id);
+                    }
+                }
+                const prevConnections = selectedConnectionIdsRef.current;
+                const connectionsChanged =
+                    hitConnections.size !== prevConnections.size || Array.from(hitConnections).some((id) => !prevConnections.has(id));
+                if (connectionsChanged) selectConnectionIds(hitConnections);
+            } else if (selectedConnectionIdsRef.current.size) {
+                clearSelectedConnections();
+            }
         },
-        [screenToCanvas],
+        [clearSelectedConnections, screenToCanvas, selectConnectionIds],
     );
 
     const handleGlobalMouseUp = useCallback(
@@ -4951,7 +5010,9 @@ function AtelierCanvasPage() {
             if (event.altKey && !isModifierShortcut && !event.shiftKey && key === "q") {
                 event.preventDefault();
                 if (selectedNodeIdsRef.current.size) deleteNodes(new Set(selectedNodeIdsRef.current));
-                else if (selectedConnectionId) deleteConnection(selectedConnectionId);
+                else if (selectedConnectionIdsRef.current.size) {
+                    Array.from(selectedConnectionIdsRef.current).forEach((id) => deleteConnection(id));
+                }
                 return;
             }
 
@@ -5101,8 +5162,8 @@ function AtelierCanvasPage() {
                 event.preventDefault();
                 if (selectedNodeIdsRef.current.size) {
                     deleteNodes(new Set(selectedNodeIdsRef.current));
-                } else if (selectedConnectionId) {
-                    deleteConnection(selectedConnectionId);
+                } else if (selectedConnectionIdsRef.current.size) {
+                    Array.from(selectedConnectionIdsRef.current).forEach((id) => deleteConnection(id));
                 }
             }
 
@@ -17184,15 +17245,15 @@ function AtelierCanvasPage() {
                                     connection={connection}
                                     from={from}
                                     to={to}
-                                    active={selectedConnectionId === connection.id || relatedHighlight.connectionIds.has(connection.id)}
-                                    selected={selectedConnectionId === connection.id}
+                                    active={selectedConnectionIds.has(connection.id) || relatedHighlight.connectionIds.has(connection.id)}
+                                    selected={selectedConnectionIds.has(connection.id)}
                                     onSelect={() => {
-                                        setSelectedConnectionId(connection.id);
+                                        selectConnectionIds([connection.id]);
                                         setSelectedNodeIds(new Set());
                                         setContextMenu(null);
                                     }}
                                     onContextMenu={(event) => {
-                                        setSelectedConnectionId(connection.id);
+                                        selectConnectionIds([connection.id]);
                                         setSelectedNodeIds(new Set());
                                         setContextMenu({ type: "connection", x: event.clientX, y: event.clientY, connectionId: connection.id });
                                     }}
