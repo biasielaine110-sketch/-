@@ -619,6 +619,8 @@ return await poll(
 const headers = { "Content-Type": "application/json", Authorization: \`Bearer \${apiKey}\` };
 const ratio = params.ratio || "16:9";
 const seconds = String(params.seconds || "5");
+// New API Go：Alias.duration 是 int；seconds 仍可用字符串枚举。
+const duration = Math.max(1, Math.floor(Number(seconds) || 5));
 const task = await request({
   method: "post",
   url: \`\${baseUrl}/v1/videos\`,
@@ -627,7 +629,7 @@ const task = await request({
     model,
     prompt,
     seconds,
-    duration: seconds,
+    duration,
     ratio,
     aspect_ratio: ratio,
     size: ratio,

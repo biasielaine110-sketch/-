@@ -2700,6 +2700,9 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     const ratio = normalizeVideoRatio(config.size);
     const seedance = isSeedanceVideoModel(model);
     const seconds = seedance ? normalizeSeedanceSeconds(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds);
+    // New API Go：`Alias.duration` 是 int（manjuapi 等）；`seconds` 仍可是字符串枚举。
+    // 以前 `duration: seconds`（字符串）会炸：cannot unmarshal string into Go struct field .Alias.duration of type int。
+    const durationNum = Math.max(1, Math.floor(Number(seconds) || 5));
     const resolution = normalizeVideoResolution(config.vquality);
     const modelName = modelOptionName(model);
     const generateAudio = boolConfig(config.videoGenerateAudio, true);
@@ -2713,7 +2716,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
             prompt,
             // OpenAI / New API Go bindings expect seconds as a string enum (e.g. "5").
             seconds,
-            duration: seconds,
+            duration: durationNum,
             ratio,
             aspect_ratio: ratio,
             size: seedance ? ratio : normalizeVideoSize(config.size) || ratio,
@@ -2738,7 +2741,8 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     body.append("model", modelName);
     body.append("prompt", prompt);
     body.append("seconds", seconds);
-    body.append("duration", seconds);
+    // FormData 只能是字符串；Go 若把表单再 JSON 反序列化进 int，会走下面的类型错误兜底。
+    body.append("duration", String(durationNum));
     body.append("ratio", ratio);
     body.append("aspect_ratio", ratio);
     body.append("resolution", resolution);
@@ -2771,9 +2775,9 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     } catch (error) {
         const mapped = mapOversizeUploadError(error, bypass);
         // 部分 New API 系（Go）中转把 multipart 字段一律当字符串再反序列化进结构体：
-        // `json: cannot unmarshal string into Go struct field .Alias.generate_audio of type bool`
+        // `…generate_audio of type bool` / `…duration of type int`
         // → 挂了参考图必 400（文生视频走 JSON 反而正常）。这类渠道只能换 JSON + `images[]` 再试。
-        if (isGoFormBoolUnmarshalError(mapped)) {
+        if (isGoFormTypeUnmarshalError(mapped)) {
             try {
                 return await createJsonReferenceVideoTask(config, model, prompt, references, options);
             } catch (fallbackError) {
@@ -2803,6 +2807,8 @@ export type JsonVideoRequestBody = {
     model: string;
     prompt: string;
     seconds: number;
+    /** New API `Alias.duration` 要 int；与 seconds 同值发给认 duration 的中转。 */
+    duration?: number;
     aspect_ratio: string;
     resolution: string;
     images?: string[];
@@ -3016,12 +3022,15 @@ export function buildJsonVideoRequestBody(
     const maxImages = catalog?.maxImages ?? 7;
     const maxVideos = catalog?.maxVideos ?? 0;
     const maxAudios = catalog?.maxAudios ?? 0;
+    const secondsNum = catalog
+        ? clampCatalogDuration(catalog, config.videoSeconds || "")
+        : Math.max(4, Math.min(15, Math.floor(Number(config.videoSeconds) || 5)));
     const body: JsonVideoRequestBody = {
         model: name,
         prompt,
-        seconds: catalog
-            ? clampCatalogDuration(catalog, config.videoSeconds || "")
-            : Math.max(4, Math.min(15, Math.floor(Number(config.videoSeconds) || 5))),
+        seconds: secondsNum,
+        // New API Alias.duration 是 int；与 seconds 同值，避免只发 seconds 的渠道仍读 duration。
+        duration: secondsNum,
         aspect_ratio: catalog ? pickCatalogRatio(catalog, config.size || "") : normalizeVideoRatio(config.size),
         resolution: catalog
             ? pickCatalogResolution(catalog, name, config.vquality || "")
@@ -3214,11 +3223,17 @@ async function resolveAicostJsonReferenceMediaUrls(
 }
 
 /** 识别「multipart 表单值被字符串化后再反序列化进 bool 字段」这一类 Go 中转错误。 */
-function isGoFormBoolUnmarshalError(error: unknown) {
+function isGoFormTypeUnmarshalError(error: unknown) {
     if (!axios.isAxiosError(error)) return false;
     const data = error.response?.data;
     const text = typeof data === "string" ? data : data ? JSON.stringify(data) : String(error.message || "");
-    return /cannot unmarshal .* into Go struct field .* of type bool/i.test(text);
+    // bool（generate_audio）/ int（duration）都会被 multipart 字符串化后炸。
+    return /cannot unmarshal .* into Go struct field .* of type (bool|int|float64|float32)/i.test(text);
+}
+
+/** @deprecated 用 isGoFormTypeUnmarshalError；保留别名以免漏改调用点。 */
+function isGoFormBoolUnmarshalError(error: unknown) {
+    return isGoFormTypeUnmarshalError(error);
 }
 
 /**
