@@ -32,6 +32,7 @@ import { isJusuanhubUpscaleTarget, requestVideoGeneration, requestVideoUpscale, 
 import { defaultConfig, encodeChannelModel, isCursorAgentModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
 import { autodlH3DurationSeconds, isAutodlH3ComfyVideoModel, normalizeAutodlH3Resolution, resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
+import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl, refreshImageUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
 import { isDeadBlobUrl, isUsableMediaUrl } from "@/lib/object-url";
@@ -5709,13 +5710,17 @@ function AtelierCanvasPage() {
                         if (mode === "video" || node.type === CanvasNodeType.Video) {
                             const nativeDefaults = resolveNativeH3VideoSettingDefaults(basePatch.model, resolveModelScript(effectiveConfig, basePatch.model));
                             const autodlDefaults = resolveAutodlH3VideoSettingDefaults(basePatch.model);
-                            // AutoDL 族默认优先（如 adl_int8 → 768p横 · 15s）；同 patch 里显式带的值不覆盖。
-                            const vquality = basePatch.vquality ?? autodlDefaults.vquality ?? nativeDefaults.vquality;
-                            const seconds = basePatch.seconds ?? autodlDefaults.videoSeconds;
+                            const huimiaoDefaults = resolveHuimiaoVideoSettingDefaults(basePatch.model);
+                            // 族默认：灰苗 HappyWan deal-n → 9:16 · 20s · 480p；AutoDL 族 → 768p横 · 15s 等。
+                            // 同 patch 里显式带的值不覆盖。
+                            const vquality = basePatch.vquality ?? huimiaoDefaults.vquality ?? autodlDefaults.vquality ?? nativeDefaults.vquality;
+                            const seconds = basePatch.seconds ?? huimiaoDefaults.videoSeconds ?? autodlDefaults.videoSeconds;
+                            const size = basePatch.size ?? huimiaoDefaults.size;
                             nextPatch = {
                                 ...basePatch,
                                 ...(vquality !== undefined ? { vquality } : {}),
                                 ...(seconds !== undefined ? { seconds } : {}),
+                                ...(size !== undefined ? { size } : {}),
                                 ...(nativeDefaults.videoAudioMode && basePatch.audioMode === undefined ? { audioMode: nativeDefaults.videoAudioMode } : {}),
                             };
                         }

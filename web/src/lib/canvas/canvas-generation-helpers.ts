@@ -2,6 +2,7 @@ import { defaultConfig, resolveModelForCapability, resolveModelScript, type AiCo
 import i18n from "@/i18n";
 import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
+import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
 import { ensureImageThumbnail, refreshImageUrl, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { refreshMediaUrl, resolveMediaUrl } from "@/services/file-storage";
 import { isLocalMediaLibraryPermissionLost } from "@/services/local-media-library";
@@ -855,16 +856,17 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
     const nativeVideoDefaults =
         mode === "video" ? resolveNativeH3VideoSettingDefaults(model, resolveModelScript(config, model)) : {};
     const autodlVideoDefaults = mode === "video" ? resolveAutodlH3VideoSettingDefaults(model) : {};
+    const huimiaoVideoDefaults = mode === "video" ? resolveHuimiaoVideoSettingDefaults(model) : {};
     return {
         ...config,
         model,
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
-        size: node?.metadata?.size || config.size || defaultConfig.size,
+        size: node?.metadata?.size || huimiaoVideoDefaults.size || config.size || defaultConfig.size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
-        videoSeconds: node?.metadata?.seconds || autodlVideoDefaults.videoSeconds || config.videoSeconds || defaultConfig.videoSeconds,
+        videoSeconds: node?.metadata?.seconds || huimiaoVideoDefaults.videoSeconds || autodlVideoDefaults.videoSeconds || config.videoSeconds || defaultConfig.videoSeconds,
         videoResolution: node?.metadata?.videoResolution || config.videoResolution || "",
-        vquality: node?.metadata?.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || config.vquality || defaultConfig.vquality,
+        vquality: node?.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || config.vquality || defaultConfig.vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
         videoCropSubtitles: node?.metadata?.cropSubtitles || config.videoCropSubtitles || defaultConfig.videoCropSubtitles,

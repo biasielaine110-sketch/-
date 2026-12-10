@@ -199,6 +199,28 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxVideos: 5,
         maxPromptChars: 20000,
     },
+    /**
+     * `hm-video-happywan-deal-n`（2026-12-10 用户：480p / 4–20s；选中时默认竖屏 9:16、20 秒）。
+     *
+     * 画幅白名单仍是五档，但把 `9:16` 放首位：空 / 未识别 size 吸附到竖屏。
+     * `durationFallback: 20`：秒数空着时面板与提交都落到 20s。选模型时还会由
+     * `resolveHuimiaoVideoSettingDefaults` 把 size / seconds / vquality 写进节点。
+     */
+    "hm-video-happywan-deal-n": {
+        submitModel: "hm-video-happywan-deal-n",
+        resolution: "480p",
+        resolutions: ["480p"],
+        durationMin: 4,
+        durationMax: 20,
+        durations: durationRange(4, 20),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20],
+        durationFallback: 20,
+        ratios: ["9:16", "16:9", "4:3", "3:4", "1:1"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 0,
+        maxPromptChars: 20000,
+    },
 };
 
 /** 中文展示名 → id（用户在渠道里往往直接选「特价N-wan3.0-480p-支持真人-最多20s」）。 */
@@ -237,6 +259,24 @@ function resolutionFromName(name: string): string {
 function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
     const id = huimiaoModelId(model);
     const name = id.toLowerCase();
+    // HappyWan 特价 N：名字里不一定写 4-20 / 480p，静态表没命中时也别落到通用 15s 兜底。
+    if (/happywan[-_]?deal[-_]?n\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "480p",
+            resolutions: ["480p"],
+            durationMin: 4,
+            durationMax: 20,
+            durations: durationRange(4, 20),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20],
+            durationFallback: 20,
+            ratios: ["9:16", "16:9", "4:3", "3:4", "1:1"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 0,
+            maxPromptChars: 20000,
+        };
+    }
     const resolution = resolutionFromName(name);
     // 「最多20s」「4-30」「15s」这三种写法都能读到上界。
     const maxMatch = name.match(/(?:最多|max)[-_ ]*(\d{1,2})\s*s?/) || name.match(/[-_](\d{1,2})[-_ ]?s\b/);
@@ -507,6 +547,20 @@ export function huimiaoSecondOptions(model: string): number[] {
 export function huimiaoSecondsMax(model: string): number {
     const spec = huimiaoVideoSpec(model);
     return spec.durations?.length ? Math.max(...spec.durations) : spec.durationMax || 30;
+}
+
+/**
+ * 选中某灰苗型号时要落到节点上的默认画幅 / 时长 / 清晰度。
+ * 与 AutoDL 的 `resolveAutodlH3VideoSettingDefaults` 同口径：只在「换模型」时写入，
+ * 同一次 patch 里用户显式带的值优先。
+ */
+export function resolveHuimiaoVideoSettingDefaults(model = ""): { size?: string; videoSeconds?: string; vquality?: string } {
+    const id = huimiaoModelId(model).toLowerCase();
+    // HappyWan 特价 N：用户 2026-12-10 明确「选择时默认竖屏、20 秒」。
+    if (id === "hm-video-happywan-deal-n" || /happywan[-_]?deal[-_]?n\b/i.test(id)) {
+        return { size: "9:16", videoSeconds: "20", vquality: "480p" };
+    }
+    return {};
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════
