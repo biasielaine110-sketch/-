@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { Button, Segmented, Tooltip } from "antd";
 import { Combine, Download, Film, ImagePlus, LoaderCircle, Maximize2, Minimize2, Pause, Play, Scissors, Trash2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -120,12 +119,14 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
     const [playheadSec, setPlayheadSec] = useState(0);
     const [playPaused, setPlayPaused] = useState(false);
     /**
-     * 全屏查看（用户 2026-12-10）：把预览 + 时间线 portal 到视口，
-     * 单条 / 整条显示都能放大看；Esc / 再点按钮退出。
+     * 整条显示的最大化（用户 2026-12-10）：单条靠原生 `<video controls>` 右下角全屏；
+     * 整条关掉了原生控件，所以在预览右下角补同款按钮，对「画面 + 贯通进度条」容器
+     * `requestFullscreen`（切段不退出，进度条仍可用）。
      */
-    const [fullscreen, setFullscreen] = useState(false);
+    const [stageFullscreen, setStageFullscreen] = useState(false);
     const playheadRef = useRef(0);
     const playStageRef = useRef<HTMLVideoElement | null>(null);
+    const stageShellRef = useRef<HTMLDivElement | null>(null);
     /**
      * 换段时要把新媒体元素 seek 到「段内偏移」而不是入点 —— 点了进度条中间就必须从那儿接。
      * 用 nodeId 认领，避免 key 重挂后把上一条的值用到新段上。
@@ -305,17 +306,31 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
         }
     }, [safeIndex, selected, playAll]);
 
-    // 全屏时 Esc 退出（与脚本节点同口径）。
+    // 整条最大化状态跟浏览器 Fullscreen API 对齐（Esc / 系统退出都会刷到这里）。
     useEffect(() => {
-        if (!fullscreen) return;
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key !== "Escape") return;
-            event.preventDefault();
-            setFullscreen(false);
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [fullscreen]);
+        const sync = () => setStageFullscreen(document.fullscreenElement === stageShellRef.current);
+        document.addEventListener("fullscreenchange", sync);
+        return () => document.removeEventListener("fullscreenchange", sync);
+    }, []);
+
+    /** 整条显示右下角最大化：进 / 出浏览器全屏（对预览壳，不是 portal）。 */
+    const toggleStageFullscreen = useCallback((event?: React.MouseEvent) => {
+        event?.stopPropagation();
+        event?.preventDefault();
+        const shell = stageShellRef.current;
+        if (!shell) return;
+        if (document.fullscreenElement === shell) {
+            void document.exitFullscreen().catch(() => undefined);
+            return;
+        }
+        if (typeof shell.requestFullscreen === "function") {
+            void shell.requestFullscreen().catch(() => undefined);
+            return;
+        }
+        // Safari 老路径：只能对 video 本身进全屏（切段会退出，总比没有强）。
+        const video = playStageRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+        if (video && typeof video.webkitEnterFullscreen === "function") video.webkitEnterFullscreen();
+    }, []);
 
     // 整条播放里的图片段没有 ended 事件：按「段内剩余停留时长」走，顺便把播放头匀速推出去。
     useEffect(() => {
@@ -439,44 +454,16 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
     const canvasSize = resolveMergeCanvasSize(node.metadata?.videoMergeAspect, clips.map((item) => ({ width: item.width, height: item.height })));
     const canExport = clips.some((item) => !item.missing);
 
-    const fullscreenButton = (
-        <Tooltip title={fullscreen ? t("canvas.videoMerge.exitFullscreen") : t("canvas.videoMerge.fullscreen")}>
-            <button
-                type="button"
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border transition"
-                style={{ borderColor: theme.node.stroke, background: fullscreen ? "rgba(14,165,233,0.16)" : "transparent", color: theme.node.text }}
-                onPointerDown={(event) => event.stopPropagation()}
-                onMouseDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    setFullscreen((current) => !current);
-                }}
-                title={fullscreen ? t("canvas.videoMerge.exitFullscreen") : t("canvas.videoMerge.fullscreen")}
-                aria-label={fullscreen ? t("canvas.videoMerge.exitFullscreen") : t("canvas.videoMerge.fullscreen")}
-            >
-                {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-            </button>
-        </Tooltip>
-    );
-
-    const shell = (
-        <div
-            className={`flex h-full w-full flex-col gap-2 px-3 pb-3 text-sm ${fullscreen ? "pt-3" : "cursor-move pt-7"}`}
-            style={{ color: theme.node.text }}
-            data-canvas-no-zoom
-            onWheel={(event) => event.stopPropagation()}
-        >
+    return (
+        <div className="flex h-full w-full cursor-move flex-col gap-2 px-3 pb-3 pt-7 text-sm" style={{ color: theme.node.text }} data-canvas-no-zoom onWheel={(event) => event.stopPropagation()}>
             <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5 font-semibold">
                     <Combine className="size-3.5 shrink-0 opacity-70" />
                     <span className="truncate">{t("canvas.nodeTypes.videoMerge")}</span>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="text-[11px] opacity-50">
-                        {t("canvas.videoMerge.summary", { count: clips.length, duration: formatMergeClock(totalSeconds) })}
-                    </span>
-                    {fullscreenButton}
-                </div>
+                <span className="shrink-0 text-[11px] opacity-50">
+                    {t("canvas.videoMerge.summary", { count: clips.length, duration: formatMergeClock(totalSeconds) })}
+                </span>
             </div>
 
             <div className="flex min-h-0 flex-1 cursor-default flex-col gap-2" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
@@ -566,7 +553,12 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                                     </div>
                                 </div>
 
-                                <div className={`relative min-h-0 flex-1 overflow-hidden rounded-md bg-black/25 ${fullscreen ? "min-h-[52vh]" : ""}`}>
+                                {/* 整条最大化对这个壳 `requestFullscreen`：画面 + 贯通条一起进全屏，切段不退出。 */}
+                                <div
+                                    ref={stageShellRef}
+                                    className={`relative flex min-h-0 flex-1 flex-col gap-1.5 ${stageFullscreen ? "bg-black p-3 text-white" : ""}`}
+                                >
+                                <div className={`relative min-h-0 flex-1 overflow-hidden rounded-md bg-black/25 ${stageFullscreen ? "min-h-0" : ""}`}>
                                     {playAll ? (
                                         playClip?.url ? (
                                             playClip.clip.kind === "video" ? (
@@ -622,6 +614,20 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                                             {t("canvas.videoMerge.missingSource")}
                                         </div>
                                     )}
+                                    {/* 整条显示：补原生控件同位置的最大化（单条已有 controls 自带全屏）。 */}
+                                    {playAll && playClip?.url ? (
+                                        <button
+                                            type="button"
+                                            className="absolute bottom-2 right-2 z-10 flex size-8 items-center justify-center rounded-md bg-black/55 text-white shadow-sm transition hover:bg-black/75"
+                                            title={stageFullscreen ? t("canvas.videoMerge.exitFullscreen") : t("canvas.videoMerge.fullscreen")}
+                                            aria-label={stageFullscreen ? t("canvas.videoMerge.exitFullscreen") : t("canvas.videoMerge.fullscreen")}
+                                            onPointerDown={(event) => event.stopPropagation()}
+                                            onMouseDown={(event) => event.stopPropagation()}
+                                            onClick={toggleStageFullscreen}
+                                        >
+                                            {stageFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                                        </button>
+                                    ) : null}
                                 </div>
 
                                 {playAll ? (
@@ -686,7 +692,10 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                                             />
                                         </div>
                                     </div>
-                                ) : selected.clip.kind === "video" ? (
+                                ) : null}
+                                </div>
+
+                                {!playAll && selected.clip.kind === "video" ? (
                                     <div className="flex flex-wrap items-center gap-1 text-[11px]">
                                         {/* 手动改入 / 出点一律打 `autoDuration: false`（用户 2026-11-14：段长默认跟随源片，
                                             但用户裁过的不能被下一次探测回写拉回整段）。「整段」按钮反过来恢复跟随。 */}
@@ -718,7 +727,7 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                                             {t("canvas.videoMerge.fullClip")}
                                         </Button>
                                     </div>
-                                ) : (
+                                ) : !playAll ? (
                                     <div className="flex items-center gap-1 text-[11px]">
                                         <TimeField label={t("canvas.videoMerge.hold")} value={selected.clip.outSec} onCommit={(value) => updateSelected((clip) => ({ ...clip, inSec: 0, outSec: value }))} />
                                         {[2, 3, 5].map((seconds) => (
@@ -727,7 +736,7 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                                             </Button>
                                         ))}
                                     </div>
-                                )}
+                                ) : null}
                             </div>
                         ) : null}
                     </>
@@ -776,25 +785,6 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
             </div>
         </div>
     );
-
-    // 全屏：portal 到 body，压在画布浮层之上、antd Modal 之下（与脚本节点同 z 档）。
-    if (fullscreen) {
-        return createPortal(
-            <div className="fixed inset-0 z-[500] flex items-center justify-center p-3" style={{ background: "rgba(0, 0, 0, 0.55)" }}>
-                <div
-                    className="flex h-full w-full max-w-[1600px] flex-col overflow-hidden rounded-2xl border shadow-2xl"
-                    style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onMouseDown={(event) => event.stopPropagation()}
-                >
-                    {shell}
-                </div>
-            </div>,
-            document.body,
-        );
-    }
-
-    return shell;
 }
 
 function TimeField({ label, value, onCommit }: { label: string; value: number; onCommit: (value: number) => void }) {
