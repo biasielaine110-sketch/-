@@ -8974,7 +8974,7 @@ function AtelierCanvasPage() {
                 const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
                 const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
                 const hasCanvasGenTools = skillTools.some((tool) =>
-                    /^(create_image_nodes?|create_video_nodes?|create_video_merge_node|generate_nodes?)$/.test(tool.function.name),
+                    /^(create_image_nodes?|create_video_nodes?|create_video_merge_node|connect_nodes_batch|generate_nodes?)$/.test(tool.function.name),
                 );
                 const toolRoundBudget = Math.max(agent?.maxToolRounds ?? 6, hasCanvasGenTools ? 12 : 6);
                 /**
@@ -8982,33 +8982,43 @@ function AtelierCanvasPage() {
                  * ① 角色/场景/道具资产图；② 镜头关键帧；③ 对应镜头视频（有关键帧时贴在同号关键帧右侧）。
                  */
                 /**
-                 * 铺图 / 铺视频 / 连资产对齐脚本生成器：一批变更只 flush 一次 React state，
-                 * 占位矩形增量维护，避免每个节点都 collectOccupied + setNodes/setConnections。
+                 * 铺图 / 铺视频 / 连资产对齐脚本生成器：
+                 *  - 批量路径：先建齐节点与连线，再一次 setNodes/setConnections（+ revealNodes）；
+                 *  - 占位 / 连线键增量 push，避免每节点 spread 全数组、重建 Set。
                  */
-                type ChatLayoutSession = { occupied: ReturnType<typeof collectCanvasOccupied>; nodes: CanvasNodeData[] };
+                type ChatLayoutSession = {
+                    occupied: ReturnType<typeof collectCanvasOccupied>;
+                    nodes: CanvasNodeData[];
+                    connectionKeys: Set<string>;
+                };
                 let chatLayoutSession: ChatLayoutSession | null = null;
                 let chatUiFlushScheduled = false;
+                let cachedImageStampBase: { model: string; quality: string; styleTemplateId: string } | null = null;
+                let cachedVideoStamp: {
+                    model: string;
+                    size: string;
+                    vquality: string;
+                    styleTemplateId: string;
+                } | null = null;
                 const ensureChatLayoutSession = (): ChatLayoutSession => {
                     if (!chatLayoutSession) {
                         chatLayoutSession = {
                             occupied: collectCanvasOccupied(nodesRef.current),
-                            nodes: nodesRef.current,
+                            nodes: nodesRef.current.slice(),
+                            connectionKeys: new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`)),
                         };
                     }
                     return chatLayoutSession;
                 };
                 const rememberChatLayoutNode = (created: CanvasNodeData) => {
                     const session = ensureChatLayoutSession();
-                    session.nodes = [...session.nodes, created];
-                    session.occupied = [
-                        ...session.occupied,
-                        {
-                            x: created.position.x,
-                            y: created.position.y,
-                            width: Math.max(1, created.width),
-                            height: Math.max(1, created.height),
-                        },
-                    ];
+                    session.nodes.push(created);
+                    session.occupied.push({
+                        x: created.position.x,
+                        y: created.position.y,
+                        width: Math.max(1, created.width),
+                        height: Math.max(1, created.height),
+                    });
                 };
                 const flushChatCanvasUi = () => {
                     chatUiFlushScheduled = false;
@@ -9025,13 +9035,23 @@ function AtelierCanvasPage() {
                 };
                 const appendChatConnections = (pairs: Array<{ fromNodeId: string; toNodeId: string }>) => {
                     if (!pairs.length) return 0;
-                    const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
-                    const additions = pairs
-                        .filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`))
-                        .map((pair) => ({ id: nanoid(), ...pair }));
+                    const session = ensureChatLayoutSession();
+                    const additions = [];
+                    for (const pair of pairs) {
+                        const key = `${pair.fromNodeId}->${pair.toNodeId}`;
+                        if (session.connectionKeys.has(key)) continue;
+                        session.connectionKeys.add(key);
+                        additions.push({ id: nanoid(), ...pair });
+                    }
                     if (!additions.length) return 0;
-                    connectionsRef.current = [...connectionsRef.current, ...additions];
+                    connectionsRef.current = connectionsRef.current.concat(additions);
                     return additions.length;
+                };
+                const commitChatCreatedNodes = (created: CanvasNodeData[], reveal = true) => {
+                    if (!created.length) return;
+                    nodesRef.current = nodesRef.current.concat(created);
+                    flushChatCanvasUi();
+                    if (reveal) revealNodes(created, "center");
                 };
                 const placeChatGenNode = (input: {
                     media: "image" | "video";
@@ -9063,6 +9083,157 @@ function AtelierCanvasPage() {
                         gap: CANVAS_FREE_SPACE_GAP,
                     });
                     return { slot, placement };
+                };
+                const getChatImageStampBase = () => {
+                    if (cachedImageStampBase) return cachedImageStampBase;
+                    const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                    cachedImageStampBase = {
+                        // 齿轮可为空；真正选用时再套「齿轮 → 合法工具参数 → 偏好」。
+                        model: String(chat.metadata?.chatCanvasImageModel || "").trim(),
+                        quality: String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high",
+                        styleTemplateId: String(chat.metadata?.chatCanvasStyleTemplateId || "").trim(),
+                    };
+                    return cachedImageStampBase;
+                };
+                const getChatVideoStamp = () => {
+                    if (cachedVideoStamp) return cachedVideoStamp;
+                    const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                    const gearVideoModel = String(chat.metadata?.chatCanvasVideoModel || "").trim();
+                    const stampModel = gearVideoModel || resolveModelForCapability(effectiveConfig, undefined, "video");
+                    const stampSize = resolveChatCanvasVideoSize(chat.metadata);
+                    const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
+                    const rawVquality = resolveChatCanvasVideoVquality(chat.metadata, stampModel);
+                    const videoChoiceConfig = { ...effectiveConfig, model: stampModel };
+                    const resolutionChoices = videoResolutionChoicesFor(videoChoiceConfig);
+                    const sizeChoices = videoSizeChoicesFor(videoChoiceConfig);
+                    const resolvedSize = sizeChoices.some((item) => item.value === stampSize)
+                        ? stampSize
+                        : sizeChoices.find((item) => item.value === CHAT_CANVAS_DEFAULT_VIDEO_SIZE)?.value || sizeChoices[0]?.value || stampSize;
+                    let stampVquality = rawVquality;
+                    if (!resolutionChoices.some((item) => item.value === stampVquality)) {
+                        const normalized = normalizeAutodlH3Resolution(rawVquality, stampModel, resolvedSize);
+                        stampVquality = resolutionChoices.some((item) => item.value === normalized)
+                            ? normalized
+                            : resolutionChoices.find((item) => /768p横|^720$|^720p$/i.test(item.value))?.value || resolutionChoices[0]?.value || rawVquality;
+                    }
+                    cachedVideoStamp = {
+                        model: stampModel,
+                        size: resolvedSize,
+                        vquality: stampVquality,
+                        styleTemplateId: stampStyleTemplateId,
+                    };
+                    return cachedVideoStamp;
+                };
+                /** 只建节点 + 记布局，不写 nodesRef / 不 flush（批量末端一次 commit）。 */
+                const stageChatImageNode = (input: {
+                    title?: string;
+                    prompt: string;
+                    size?: string;
+                    model?: string;
+                    assetRole?: string;
+                    imageKind?: string;
+                    shotNo?: number;
+                    referenceNodeIds?: string[];
+                }): { node: CanvasNodeData; linkPairs: Array<{ fromNodeId: string; toNodeId: string }> } | null => {
+                    const written = (input.prompt || "").trim();
+                    if (!written) return null;
+                    agentWrittenPrompt = written;
+                    const stampBase = getChatImageStampBase();
+                    const argImageModel = String(input.model || "").trim();
+                    const validArgImageModel =
+                        argImageModel && selectableModelsByCapability(effectiveConfig, "image").includes(argImageModel) ? argImageModel : "";
+                    const stampModel =
+                        stampBase.model || validArgImageModel || resolveModelForCapability(effectiveConfig, undefined, "image");
+                    const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                    const assetKind = resolveChatCanvasImageAssetKind({ assetRole: input.assetRole, title: input.title, prompt: written });
+                    const stampSize = resolveChatCanvasImageSizeForAsset(assetKind, chat.metadata, input.size);
+                    const imageSpec = getNodeSpec(CanvasNodeType.Image);
+                    const { slot, placement } = placeChatGenNode({
+                        media: "image",
+                        assetRole: input.assetRole,
+                        imageKind: input.imageKind,
+                        shotNo: input.shotNo,
+                        title: input.title,
+                        prompt: written,
+                        size: { width: imageSpec.width, height: imageSpec.height },
+                    });
+                    const created = {
+                        ...applyNodeConfigPatch(
+                            createCanvasNode(CanvasNodeType.Image, slot, {
+                                prompt: written,
+                                composerContent: written,
+                                promptSyncAt: Date.now(),
+                                status: NODE_STATUS_IDLE,
+                                chatLayoutColumn: placement.column,
+                                ...(placement.shotNo ? { chatShotNo: placement.shotNo } : {}),
+                                ...(stampBase.quality ? { quality: stampBase.quality } : {}),
+                                ...(stampModel ? { model: stampModel } : {}),
+                                ...(stampBase.styleTemplateId ? { styleTemplateId: stampBase.styleTemplateId } : {}),
+                            }),
+                            { size: stampSize },
+                        ),
+                        ...(input.title ? { title: input.title } : {}),
+                    };
+                    rememberChatLayoutNode(created);
+                    const session = ensureChatLayoutSession();
+                    const linkIds = [...(input.referenceNodeIds || []), nodeId];
+                    const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
+                    for (const fromId of linkIds) {
+                        linkPairs.push(...resolveConnectionPairs(fromId, created.id, session.nodes, "source"));
+                    }
+                    return { node: created, linkPairs };
+                };
+                const stageChatVideoNode = (input: {
+                    title?: string;
+                    prompt: string;
+                    model?: string;
+                    seconds?: string;
+                    shotNo?: number;
+                    referenceNodeIds?: string[];
+                }): { node: CanvasNodeData; linkPairs: Array<{ fromNodeId: string; toNodeId: string }> } | null => {
+                    const written = (input.prompt || "").trim();
+                    if (!written) return null;
+                    agentWrittenPrompt = written;
+                    const stamp = getChatVideoStamp();
+                    const argVideoModel = String(input.model || "").trim();
+                    const validArgVideoModel =
+                        argVideoModel && selectableModelsByCapability(effectiveConfig, "video").includes(argVideoModel) ? argVideoModel : "";
+                    // 齿轮（已打进 stamp.model）优先；仅无合法工具参数覆盖空齿轮场景由 getChatVideoStamp 处理。
+                    const stampModel = stamp.model || validArgVideoModel;
+                    const videoSpec = getNodeSpec(CanvasNodeType.Video);
+                    const { slot, placement } = placeChatGenNode({
+                        media: "video",
+                        shotNo: input.shotNo,
+                        title: input.title,
+                        prompt: written,
+                        size: { width: videoSpec.width, height: videoSpec.height },
+                    });
+                    const created = {
+                        ...applyNodeConfigPatch(
+                            createCanvasNode(CanvasNodeType.Video, slot, {
+                                prompt: written,
+                                composerContent: written,
+                                promptSyncAt: Date.now(),
+                                status: NODE_STATUS_IDLE,
+                                chatLayoutColumn: placement.column,
+                                ...(placement.shotNo ? { chatShotNo: placement.shotNo } : {}),
+                                ...(stampModel ? { model: stampModel } : {}),
+                                ...(input.seconds ? { seconds: input.seconds } : {}),
+                                ...(stamp.vquality ? { vquality: stamp.vquality } : {}),
+                                ...(stamp.styleTemplateId ? { styleTemplateId: stamp.styleTemplateId } : {}),
+                            }),
+                            { size: stamp.size },
+                        ),
+                        ...(input.title ? { title: input.title } : {}),
+                    };
+                    rememberChatLayoutNode(created);
+                    const session = ensureChatLayoutSession();
+                    const linkIds = [...(input.referenceNodeIds || []), nodeId];
+                    const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
+                    for (const fromId of linkIds) {
+                        linkPairs.push(...resolveConnectionPairs(fromId, created.id, session.nodes, "source"));
+                    }
+                    return { node: created, linkPairs };
                 };
                 /**
                  * 本轮对话的「生成闸门」：同一个 node_id 只允许真正跑一次。
@@ -9115,140 +9286,49 @@ function AtelierCanvasPage() {
                                        * 这里**不能**用上面的 `createNode`：它只 setNodes 不同步 nodesRef，
                                        * 同一轮里紧接着的 connect_nodes 会找不到刚建的节点。
                                        */
-                                      createImageNode: ({ title, prompt, size, model, assetRole, imageKind, shotNo, referenceNodeIds }) => {
-                                          const written = (prompt || "").trim();
-                                          if (!written) return null;
-                                          agentWrittenPrompt = written;
-                                          const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
-                                          /**
-                                           * 模型优先级：齿轮配置 → 工具参数里**合法的生图模型** → 偏好。
-                                           * 对话模型常把顶部「对话模型」名塞进 model，绝不能盖过齿轮/偏好里的生图模型。
-                                           */
-                                          const gearImageModel = String(chat.metadata?.chatCanvasImageModel || "").trim();
-                                          const argImageModel = String(model || "").trim();
-                                          const validArgImageModel = argImageModel && selectableModelsByCapability(effectiveConfig, "image").includes(argImageModel) ? argImageModel : "";
-                                          const stampModel =
-                                              gearImageModel || validArgImageModel || resolveModelForCapability(effectiveConfig, undefined, "image");
-                                          /** 角色 9:16、场景/道具 16:9；其它才跟齿轮 / 参数。 */
-                                          const assetKind = resolveChatCanvasImageAssetKind({ assetRole, title, prompt: written });
-                                          const stampSize = resolveChatCanvasImageSizeForAsset(assetKind, chat.metadata, size);
-                                          const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
-                                          const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
-                                          const imageSpec = getNodeSpec(CanvasNodeType.Image);
-                                          const { slot, placement } = placeChatGenNode({
-                                              media: "image",
-                                              assetRole,
-                                              imageKind,
-                                              shotNo,
-                                              title,
-                                              prompt: written,
-                                              size: { width: imageSpec.width, height: imageSpec.height },
-                                          });
-                                          const created = {
-                                              ...applyNodeConfigPatch(
-                                                  createCanvasNode(
-                                                      CanvasNodeType.Image,
-                                                      slot,
-                                                      {
-                                                          prompt: written,
-                                                          composerContent: written,
-                                                          promptSyncAt: Date.now(),
-                                                          status: NODE_STATUS_IDLE,
-                                                          chatLayoutColumn: placement.column,
-                                                          ...(placement.shotNo ? { chatShotNo: placement.shotNo } : {}),
-                                                          ...(stampQuality ? { quality: stampQuality } : {}),
-                                                          ...(stampModel ? { model: stampModel } : {}),
-                                                          ...(stampStyleTemplateId ? { styleTemplateId: stampStyleTemplateId } : {}),
-                                                      },
-                                                  ),
-                                                  { size: stampSize },
-                                              ),
-                                              ...(title ? { title } : {}),
-                                          };
-                                          nodesRef.current = [...nodesRef.current, created];
-                                          rememberChatLayoutNode(created);
-                                          const linkIds = [...(referenceNodeIds || []), nodeId];
-                                          const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
-                                          for (const fromId of linkIds) {
-                                              linkPairs.push(...resolveConnectionPairs(fromId, created.id, nodesRef.current, "source"));
-                                          }
-                                          appendChatConnections(linkPairs);
+                                      createImageNode: (input) => {
+                                          const staged = stageChatImageNode(input);
+                                          if (!staged) return null;
+                                          nodesRef.current = nodesRef.current.concat(staged.node);
+                                          appendChatConnections(staged.linkPairs);
                                           scheduleChatCanvasUiFlush();
-                                          return created.id;
+                                          return staged.node.id;
                                       },
-                                      createVideoNode: ({ title, prompt, model, seconds, shotNo, referenceNodeIds }) => {
-                                          const written = (prompt || "").trim();
-                                          if (!written) return null;
-                                          agentWrittenPrompt = written;
-                                          const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
-                                          /** 同生图：齿轮优先；工具参数仅在其为合法视频模型时才采纳，避免对话模型名污染。 */
-                                          const gearVideoModel = String(chat.metadata?.chatCanvasVideoModel || "").trim();
-                                          const argVideoModel = String(model || "").trim();
-                                          const validArgVideoModel = argVideoModel && selectableModelsByCapability(effectiveConfig, "video").includes(argVideoModel) ? argVideoModel : "";
-                                          const stampModel =
-                                              gearVideoModel || validArgVideoModel || resolveModelForCapability(effectiveConfig, undefined, "video");
-                                          /** 视频画幅 / 分辨率只跟齿轮配置（含默认），不吃工具参数里的 size/vquality。 */
-                                          const stampSize = resolveChatCanvasVideoSize(chat.metadata);
-                                          const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
-                                          const rawVquality = resolveChatCanvasVideoVquality(chat.metadata, stampModel);
-                                          // 分辨率按当前模型白名单吸附（H3 → 768p横/竖；其它族保留 720/480…）。
-                                          const videoChoiceConfig = { ...effectiveConfig, model: stampModel };
-                                          const resolutionChoices = videoResolutionChoicesFor(videoChoiceConfig);
-                                          const sizeChoices = videoSizeChoicesFor(videoChoiceConfig);
-                                          const resolvedSize = sizeChoices.some((item) => item.value === stampSize)
-                                              ? stampSize
-                                              : sizeChoices.find((item) => item.value === CHAT_CANVAS_DEFAULT_VIDEO_SIZE)?.value ||
-                                                sizeChoices[0]?.value ||
-                                                stampSize;
-                                          let stampVquality = rawVquality;
-                                          if (!resolutionChoices.some((item) => item.value === stampVquality)) {
-                                              const normalized = normalizeAutodlH3Resolution(rawVquality, stampModel, resolvedSize);
-                                              stampVquality = resolutionChoices.some((item) => item.value === normalized)
-                                                  ? normalized
-                                                  : resolutionChoices.find((item) => /768p横|^720$|^720p$/i.test(item.value))?.value ||
-                                                    resolutionChoices[0]?.value ||
-                                                    rawVquality;
-                                          }
-                                          const videoSpec = getNodeSpec(CanvasNodeType.Video);
-                                          const { slot, placement } = placeChatGenNode({
-                                              media: "video",
-                                              shotNo,
-                                              title,
-                                              prompt: written,
-                                              size: { width: videoSpec.width, height: videoSpec.height },
-                                          });
-                                          const created = {
-                                              ...applyNodeConfigPatch(
-                                                  createCanvasNode(
-                                                      CanvasNodeType.Video,
-                                                      slot,
-                                                      {
-                                                          prompt: written,
-                                                          composerContent: written,
-                                                          promptSyncAt: Date.now(),
-                                                          status: NODE_STATUS_IDLE,
-                                                          chatLayoutColumn: placement.column,
-                                                          ...(placement.shotNo ? { chatShotNo: placement.shotNo } : {}),
-                                                          ...(stampModel ? { model: stampModel } : {}),
-                                                          ...(seconds ? { seconds } : {}),
-                                                          ...(stampVquality ? { vquality: stampVquality } : {}),
-                                                          ...(stampStyleTemplateId ? { styleTemplateId: stampStyleTemplateId } : {}),
-                                                      },
-                                                  ),
-                                                  { size: resolvedSize },
-                                              ),
-                                              ...(title ? { title } : {}),
-                                          };
-                                          nodesRef.current = [...nodesRef.current, created];
-                                          rememberChatLayoutNode(created);
-                                          const linkIds = [...(referenceNodeIds || []), nodeId];
+                                      createImageNodesBatch: (items) => {
+                                          historyPausedRef.current = true;
+                                          const created: CanvasNodeData[] = [];
                                           const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
-                                          for (const fromId of linkIds) {
-                                              linkPairs.push(...resolveConnectionPairs(fromId, created.id, nodesRef.current, "source"));
+                                          for (const item of items) {
+                                              const staged = stageChatImageNode(item);
+                                              if (!staged) continue;
+                                              created.push(staged.node);
+                                              linkPairs.push(...staged.linkPairs);
                                           }
                                           appendChatConnections(linkPairs);
+                                          commitChatCreatedNodes(created, true);
+                                          return created.map((item) => item.id);
+                                      },
+                                      createVideoNode: (input) => {
+                                          const staged = stageChatVideoNode(input);
+                                          if (!staged) return null;
+                                          nodesRef.current = nodesRef.current.concat(staged.node);
+                                          appendChatConnections(staged.linkPairs);
                                           scheduleChatCanvasUiFlush();
-                                          return created.id;
+                                          return staged.node.id;
+                                      },
+                                      createVideoNodesBatch: (items) => {
+                                          historyPausedRef.current = true;
+                                          const created: CanvasNodeData[] = [];
+                                          const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
+                                          for (const item of items) {
+                                              const staged = stageChatVideoNode(item);
+                                              if (!staged) continue;
+                                              created.push(staged.node);
+                                              linkPairs.push(...staged.linkPairs);
+                                          }
+                                          appendChatConnections(linkPairs);
+                                          commitChatCreatedNodes(created, true);
+                                          return created.map((item) => item.id);
                                       },
                                       createVideoMergeNode: ({ title, videoNodeIds }) => {
                                           const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
@@ -9428,13 +9508,31 @@ function AtelierCanvasPage() {
                                           if (added) scheduleChatCanvasUiFlush();
                                           return true;
                                       },
+                                      connectNodesBatch: (edges) => {
+                                          historyPausedRef.current = true;
+                                          const pairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
+                                          for (const edge of edges) {
+                                              pairs.push(...resolveConnectionPairs(edge.fromNodeId, edge.toNodeId, nodesRef.current, "source"));
+                                          }
+                                          const added = appendChatConnections(pairs);
+                                          if (added) {
+                                              flushChatCanvasUi();
+                                          } else {
+                                              historyPausedRef.current = false;
+                                          }
+                                          return added;
+                                      },
                                       /** 批量建节点后立刻落盘 UI（生成前必须可见），取消已排队的 microtask 重复 flush。 */
                                       flushCanvasMutations: () => {
                                           if (!chatUiFlushScheduled && !chatLayoutSession) return;
                                           flushChatCanvasUi();
                                       },
                                   }),
-                              onToolStart: (name) => updateAssistantMessage({ text: t("canvas.chat.skillsUsing", { name }) }),
+                              onToolStart: (name) => {
+                                  // 铺节点 / 连线期间别每 tool 刷一次气泡，否则又触发全画布 setNodes。
+                                  if (/^(create_image_nodes?|create_video_nodes?|create_video_merge_node|connect_nodes(_batch)?)$/.test(name)) return;
+                                  updateAssistantMessage({ text: t("canvas.chat.skillsUsing", { name }) });
+                              },
                           }
                         : {}),
                 });

@@ -81,6 +81,19 @@ export type ChatSkillCanvasContext = {
         shotNo?: number;
         referenceNodeIds?: string[];
     }) => string | null;
+    /** 批量建图：一次落盘，对齐脚本生成器。优先于循环 createImageNode。 */
+    createImageNodesBatch?: (
+        items: Array<{
+            title?: string;
+            prompt: string;
+            size?: string;
+            model?: string;
+            assetRole?: string;
+            imageKind?: string;
+            shotNo?: number;
+            referenceNodeIds?: string[];
+        }>,
+    ) => string[];
     /** 建空白视频节点（带提示词），用于对话驱动画布生视频。 */
     createVideoNode?: (input: {
         title?: string;
@@ -93,6 +106,17 @@ export type ChatSkillCanvasContext = {
         shotNo?: number;
         referenceNodeIds?: string[];
     }) => string | null;
+    /** 批量建视频：一次落盘。 */
+    createVideoNodesBatch?: (
+        items: Array<{
+            title?: string;
+            prompt: string;
+            model?: string;
+            seconds?: string;
+            shotNo?: number;
+            referenceNodeIds?: string[];
+        }>,
+    ) => string[];
     /**
      * 建「视频合并」节点，并把若干视频/MochiAni 节点按顺序写入时间线并连线。
      * `videoNodeIds` 为空时由实现侧按本对话关联镜头自动收集。
@@ -105,6 +129,8 @@ export type ChatSkillCanvasContext = {
     generateNode?: (input: { nodeId: string; mode?: "image" | "video"; prompt?: string }) => Promise<ChatSkillGenerateResult>;
     /** 把 A 连到 B（A 的输出 → B 的输入）；返回 false 表示这对节点不允许连 / 节点不存在。 */
     connectNodes?: (fromNodeId: string, toNodeId: string) => boolean;
+    /** 批量连线：一次落盘。多条资产连线时优先用这个。 */
+    connectNodesBatch?: (edges: Array<{ fromNodeId: string; toNodeId: string }>) => number;
     /**
      * 把本轮已写入 nodesRef/connectionsRef 的画布变更立刻刷进 React state。
      * 批量建节点后、触发生成前调用，避免逐节点 setState，并对齐脚本生成器「一次落盘」。
@@ -214,7 +240,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "connect_nodes",
                     description:
-                        "Connect one node's output into another node's input (from → to). Use after create_image_node / create_video_node when you need an extra wiring beyond the default chat link.",
+                        "Connect one node's output into another node's input (from → to). For MULTIPLE links prefer connect_nodes_batch. Use after create_* when you need wiring beyond the default chat link.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -222,6 +248,34 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                             to_node_id: { type: "string", description: "Downstream node id" },
                         },
                         required: ["from_node_id", "to_node_id"],
+                        additionalProperties: false,
+                    },
+                },
+            },
+            {
+                type: "function",
+                function: {
+                    name: "connect_nodes_batch",
+                    description:
+                        "PREFERRED for multiple wirings. Connect many from→to pairs in one call (one canvas flush). Use when linking several assets/images/videos at once.",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            edges: {
+                                type: "array",
+                                description: "Connection pairs",
+                                items: {
+                                    type: "object",
+                                    properties: {
+                                        from_node_id: { type: "string" },
+                                        to_node_id: { type: "string" },
+                                    },
+                                    required: ["from_node_id", "to_node_id"],
+                                    additionalProperties: false,
+                                },
+                            },
+                        },
+                        required: ["edges"],
                         additionalProperties: false,
                     },
                 },
@@ -808,6 +862,8 @@ async function executeBuiltinTool(name: string, args: Record<string, unknown>, c
             return jsonResult(createTextNode(context, args));
         case "connect_nodes":
             return jsonResult(connectNodes(context, String(args.from_node_id || ""), String(args.to_node_id || "")));
+        case "connect_nodes_batch":
+            return jsonResult(connectNodesBatch(context, args));
         case "create_image_nodes":
             return jsonResult(await createImageNodes(context, args));
         case "create_image_node":
@@ -995,6 +1051,31 @@ function connectNodes(context: ChatSkillCanvasContext, fromNodeId: string, toNod
         : { error: chatText("skillsConnectFailed", { from: fromNodeId, to: toNodeId }) };
 }
 
+function connectNodesBatch(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
+    const raw = args.edges;
+    const edges = Array.isArray(raw)
+        ? raw
+              .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+              .map((item) => ({
+                  fromNodeId: String(item.from_node_id || "").trim(),
+                  toNodeId: String(item.to_node_id || "").trim(),
+              }))
+              .filter((item) => item.fromNodeId && item.toNodeId)
+        : [];
+    if (!edges.length) return { error: chatText("skillsConnectFailed", { from: "?", to: "?" }) };
+    if (context.connectNodesBatch) {
+        const added = context.connectNodesBatch(edges);
+        return { ok: true, count: edges.length, added, edges };
+    }
+    if (!context.connectNodes) return { error: chatText("skillsWriteUnavailable") };
+    let okCount = 0;
+    for (const edge of edges) {
+        if (context.connectNodes(edge.fromNodeId, edge.toNodeId)) okCount += 1;
+    }
+    context.flushCanvasMutations?.();
+    return { ok: true, count: edges.length, added: okCount, edges };
+}
+
 function readReferenceNodeIds(args: Record<string, unknown>) {
     const raw = args.reference_node_ids;
     if (!Array.isArray(raw)) return [] as string[];
@@ -1041,31 +1122,45 @@ function readWantGenerate(args: Record<string, unknown>, fallback = false): bool
  * 多张图：一次建齐节点写词；仅当 generate=true 时在这些节点上并行生成并等待。
  */
 async function createImageNodes(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
-    if (!context.createImageNode) return { error: chatText("skillsWriteUnavailable") };
+    if (!context.createImageNode && !context.createImageNodesBatch) return { error: chatText("skillsWriteUnavailable") };
     const items = readImageBatchItems(args);
     if (!items.length) return { error: chatText("skillsEmptyPrompt") };
     const wantGenerate = readWantGenerate(args, false);
+    const prepared = items
+        .map((item) => {
+            const prompt = String(item.prompt ?? "").trim();
+            if (!prompt) return null;
+            return {
+                title: String(item.title ?? "").trim() || undefined,
+                prompt,
+                size: String(item.size ?? "").trim() || undefined,
+                model: String(item.model ?? "").trim() || undefined,
+                assetRole: String(item.asset_role ?? "").trim() || undefined,
+                imageKind: String(item.image_kind ?? "").trim() || undefined,
+                shotNo: readShotNo(item),
+                referenceNodeIds: readReferenceNodeIds(item),
+            };
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    if (!prepared.length) return { error: chatText("skillsEmptyPrompt") };
     const created: { nodeId: string; prompt: string; title?: string }[] = [];
-    for (const item of items) {
-        const prompt = String(item.prompt ?? "").trim();
-        if (!prompt) continue;
-        const title = String(item.title ?? "").trim() || undefined;
-        const nodeId = context.createImageNode({
-            title,
-            prompt,
-            size: String(item.size ?? "").trim() || undefined,
-            model: String(item.model ?? "").trim() || undefined,
-            assetRole: String(item.asset_role ?? "").trim() || undefined,
-            imageKind: String(item.image_kind ?? "").trim() || undefined,
-            shotNo: readShotNo(item),
-            referenceNodeIds: readReferenceNodeIds(item),
+    if (context.createImageNodesBatch) {
+        // 真批量：一次落盘，对齐脚本生成器。
+        const nodeIds = context.createImageNodesBatch(prepared);
+        nodeIds.forEach((nodeId, index) => {
+            const item = prepared[index];
+            if (!nodeId || !item) return;
+            created.push({ nodeId, prompt: item.prompt, title: item.title });
         });
-        if (!nodeId) continue;
-        created.push({ nodeId, prompt, title });
+    } else {
+        for (const item of prepared) {
+            const nodeId = context.createImageNode!(item);
+            if (!nodeId) continue;
+            created.push({ nodeId, prompt: item.prompt, title: item.title });
+        }
+        context.flushCanvasMutations?.();
     }
     if (!created.length) return { error: chatText("skillsWriteUnavailable") };
-    // 一批建完立刻一次落盘（脚本生成器同口径），再选中 / 生成。
-    context.flushCanvasMutations?.();
     if (created.length === 1) context.selectNode?.(created[0].nodeId);
     const base = {
         ok: true,
@@ -1154,28 +1249,42 @@ async function createImageNode(context: ChatSkillCanvasContext, args: Record<str
 
 /** 多段视频：一次建齐写词；仅 generate=true 时在这些节点上并行生成并等待。 */
 async function createVideoNodes(context: ChatSkillCanvasContext, args: Record<string, unknown>) {
-    if (!context.createVideoNode) return { error: chatText("skillsWriteUnavailable") };
+    if (!context.createVideoNode && !context.createVideoNodesBatch) return { error: chatText("skillsWriteUnavailable") };
     const items = readVideoBatchItems(args);
     if (!items.length) return { error: chatText("skillsEmptyPrompt") };
     const wantGenerate = readWantGenerate(args, false);
+    const prepared = items
+        .map((item) => {
+            const prompt = String(item.prompt ?? "").trim();
+            if (!prompt) return null;
+            return {
+                title: String(item.title ?? "").trim() || undefined,
+                prompt,
+                model: String(item.model ?? "").trim() || undefined,
+                seconds: String(item.seconds ?? "").trim() || undefined,
+                shotNo: readShotNo(item),
+                referenceNodeIds: readReferenceNodeIds(item),
+            };
+        })
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    if (!prepared.length) return { error: chatText("skillsEmptyPrompt") };
     const created: { nodeId: string; prompt: string; title?: string }[] = [];
-    for (const item of items) {
-        const prompt = String(item.prompt ?? "").trim();
-        if (!prompt) continue;
-        const title = String(item.title ?? "").trim() || undefined;
-        const nodeId = context.createVideoNode({
-            title,
-            prompt,
-            model: String(item.model ?? "").trim() || undefined,
-            seconds: String(item.seconds ?? "").trim() || undefined,
-            shotNo: readShotNo(item),
-            referenceNodeIds: readReferenceNodeIds(item),
+    if (context.createVideoNodesBatch) {
+        const nodeIds = context.createVideoNodesBatch(prepared);
+        nodeIds.forEach((nodeId, index) => {
+            const item = prepared[index];
+            if (!nodeId || !item) return;
+            created.push({ nodeId, prompt: item.prompt, title: item.title });
         });
-        if (!nodeId) continue;
-        created.push({ nodeId, prompt, title });
+    } else {
+        for (const item of prepared) {
+            const nodeId = context.createVideoNode!(item);
+            if (!nodeId) continue;
+            created.push({ nodeId, prompt: item.prompt, title: item.title });
+        }
+        context.flushCanvasMutations?.();
     }
     if (!created.length) return { error: chatText("skillsWriteUnavailable") };
-    context.flushCanvasMutations?.();
     if (created.length === 1) context.selectNode?.(created[0].nodeId);
     const base = {
         ok: true,
