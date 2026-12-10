@@ -1525,66 +1525,86 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
     // 画质数字档（720）要连同节点 `size`（16:9）一起归一，否则会默认竖屏、上游报参数错误。
     const resolution = normalizeAutodlH3Resolution(config.vquality, workflowId, config.size);
     const maxImages = autodlH3MaxRefImages(workflowId);
-    // AutoDL 多数 H3 工作流强制 ref_image_0 为可拉取的 https；本地 data:/blob: 会被上游当成「缺参」。
-    const refs = (
-        await Promise.all(
-            references.slice(0, maxImages).map((image) => resolveAutodlComfyReferenceUrl(image, Math.min(maxImages, references.length || 1), options?.signal)),
-        )
-    )
-        .map((item) => String(item || "").trim())
-        .filter((url) => /^https?:\/\//i.test(url));
-    if (!refs.length) {
-        throw new Error(apiText(references.length ? "metasoH3PublicImageRequired" : "autodlRefImageRequired"));
-    }
     const audioUrls = await resolveAutodlComfyAudioUrls(options?.referenceAudios || [], options?.signal);
-    // AutoDL body: duration must be an integer (seconds), see https://autodl.art/docs/comfyui_api/
-    // ⚠️ 只提交工作流 input_rules 里声明过的键。多传 `image` / `image_url` 等别名会被上游直接打回
-    // 「存在未定义的参数」（2026-12-05：minimax_h3_zm_nono 等严校验工作流）。
-    const body: Record<string, unknown> = { prompt, duration, resolution };
-    refs.forEach((url, index) => {
-        body[`ref_image_${index}`] = url;
-    });
     const supportsAudio = autodlH3SupportsRefAudio(workflowId);
     const requiresAudio = autodlH3RequiresRefAudio(workflowId);
-    // Audio-capable workflows send connected ref_audio_0…; required ones always fill slot 0.
-    // Do NOT send ref_audio to lightx2v-style workflows — they have no such input.
-    // adl_int8 accepts audio optionally — never force blank.wav when none is connected.
-    if (supportsAudio || audioUrls.length) {
-        const slots = [audioUrls[0], audioUrls[1], audioUrls[2]];
-        if (requiresAudio && !slots[0]) slots[0] = AUTODL_H3_BLANK_AUDIO_URL;
-        slots.forEach((url, index) => {
-            const value = String(url || "").trim();
-            if (!value) return;
-            body[`ref_audio_${index}`] = value;
-        });
-    }
-    const { url: submitUrl, bypass: submitBypass } = aiUrlForBody(config, `/comfyui/comfyui_workflow/${encodeURIComponent(workflowId)}`, body);
 
-    try {
-        const submit = (
-            await axios.post<ApiEnvelope<{ task_id?: string; status?: string; message?: string }>>(
-                submitUrl,
-                body,
-                { headers, signal: options?.signal },
+    const buildAutodlBody = async (forceRehost: boolean) => {
+        // AutoDL 多数 H3 工作流强制 ref_image_0 为可拉取的 https；本地 data:/blob: 会被上游当成「缺参」。
+        // 旧公网链常已 404（尤其 ref_image_5 一类靠后槽），forceRehost 时强制重新托管。
+        const refs = (
+            await Promise.all(
+                references
+                    .slice(0, maxImages)
+                    .map((image) => resolveAutodlComfyReferenceUrl(image, Math.min(maxImages, references.length || 1), options?.signal, forceRehost)),
             )
-        ).data;
-        const submitCode = submit && typeof submit === "object" && "code" in submit ? String((submit as { code?: unknown }).code || "") : "";
-        if (submitCode && !/^success$/i.test(submitCode)) {
-            throw new Error(readApiErrorMessage(submit) || apiText("videoTaskCreateFailed"));
+        )
+            .map((item) => String(item || "").trim())
+            .filter((url) => /^https?:\/\//i.test(url));
+        if (!refs.length) {
+            throw new Error(apiText(references.length ? "metasoH3PublicImageRequired" : "autodlRefImageRequired"));
         }
-        const taskId =
-            (submit && typeof submit === "object" && "data" in submit ? (submit as { data?: { task_id?: string } }).data?.task_id : undefined) ||
-            (submit && typeof submit === "object" && "task_id" in submit ? (submit as { task_id?: string }).task_id : undefined);
-        if (!taskId) throw new Error(readApiErrorMessage(submit) || apiText("autodlNoTaskId"));
-        // 提交成功立刻回 task：外层 requestVideoGeneration 会 onTaskCreated + 轮询；
-        // 前台卡死时也能用同一 task_id「重新取回成片」，不必再扣一次。
-        return { id: String(taskId), provider: "autodl", model: workflowId };
+        // AutoDL body: duration must be an integer (seconds), see https://autodl.art/docs/comfyui_api/
+        // ⚠️ 只提交工作流 input_rules 里声明过的键。多传 `image` / `image_url` 等别名会被上游直接打回
+        // 「存在未定义的参数」（2026-12-05：minimax_h3_zm_nono 等严校验工作流）。
+        const body: Record<string, unknown> = { prompt, duration, resolution };
+        refs.forEach((url, index) => {
+            body[`ref_image_${index}`] = url;
+        });
+        // Audio-capable workflows send connected ref_audio_0…; required ones always fill slot 0.
+        // Do NOT send ref_audio to lightx2v-style workflows — they have no such input.
+        // adl_int8 accepts audio optionally — never force blank.wav when none is connected.
+        if (supportsAudio || audioUrls.length) {
+            const slots = [audioUrls[0], audioUrls[1], audioUrls[2]];
+            if (requiresAudio && !slots[0]) slots[0] = AUTODL_H3_BLANK_AUDIO_URL;
+            slots.forEach((url, index) => {
+                const value = String(url || "").trim();
+                if (!value) return;
+                body[`ref_audio_${index}`] = value;
+            });
+        }
+        return body;
+    };
+
+    const submitAutodlBody = async (body: Record<string, unknown>) => {
+        const { url: submitUrl, bypass: submitBypass } = aiUrlForBody(config, `/comfyui/comfyui_workflow/${encodeURIComponent(workflowId)}`, body);
+        try {
+            const submit = (
+                await axios.post<ApiEnvelope<{ task_id?: string; status?: string; message?: string }>>(submitUrl, body, {
+                    headers,
+                    signal: options?.signal,
+                })
+            ).data;
+            const submitCode = submit && typeof submit === "object" && "code" in submit ? String((submit as { code?: unknown }).code || "") : "";
+            if (submitCode && !/^success$/i.test(submitCode)) {
+                throw new Error(readApiErrorMessage(submit) || apiText("videoTaskCreateFailed"));
+            }
+            const taskId =
+                (submit && typeof submit === "object" && "data" in submit ? (submit as { data?: { task_id?: string } }).data?.task_id : undefined) ||
+                (submit && typeof submit === "object" && "task_id" in submit ? (submit as { task_id?: string }).task_id : undefined);
+            if (!taskId) throw new Error(readApiErrorMessage(submit) || apiText("autodlNoTaskId"));
+            // 提交成功立刻回 task：外层 requestVideoGeneration 会 onTaskCreated + 轮询；
+            // 前台卡死时也能用同一 task_id「重新取回成片」，不必再扣一次。
+            return { id: String(taskId), provider: "autodl" as const, model: workflowId };
+        } catch (error) {
+            if (error instanceof DOMException && error.name === "AbortError") throw error;
+            if (axios.isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403)) {
+                throw new Error(apiText("autodlComfyAuthFailed"));
+            }
+            throw new Error(readAxiosError(mapOversizeUploadError(error, submitBypass), apiText("videoTaskCreateFailed")));
+        }
+    };
+
+    const firstBody = await buildAutodlBody(false);
+    try {
+        return await submitAutodlBody(firstBody);
     } catch (error) {
-        if (error instanceof DOMException && error.name === "AbortError") throw error;
-        if (axios.isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403)) {
-            throw new Error(apiText("autodlComfyAuthFailed"));
-        }
-        throw new Error(readAxiosError(mapOversizeUploadError(error, submitBypass), apiText("videoTaskCreateFailed")));
+        const message = error instanceof Error ? error.message : String(error || "");
+        // 上游「参数 ref_image_N URL地址不合法/不存在: status=404」→ 整批强制重新托管再试一次。
+        if (!/ref_image_\d+/i.test(message) || !/404|不合法|不存在|invalid|not\s*found/i.test(message)) throw error;
+        console.warn("[autodl] ref_image URL 404，强制重新托管参考图后重试", message);
+        const retryBody = await buildAutodlBody(true);
+        return await submitAutodlBody(retryBody);
     }
 }
 
@@ -6559,20 +6579,51 @@ function publicImageFilename(blob: Blob) {
     return "reference.jpg";
 }
 
+/** AutoDL 机房会自己拉参考图；提交前用 GET 确认链还能下到字节，避免 ref_image_N 报 404。 */
+async function assertAutodlPublicImageReachable(url: string, signal?: AbortSignal) {
+    const response = await axios.get<Blob>(url, { responseType: "blob", signal, timeout: 60_000, validateStatus: () => true });
+    if (response.status >= 200 && response.status < 300 && response.data?.size > 0) return;
+    throw new Error(`autodl ref image unreachable: status=${response.status}`);
+}
+
 /**
  * AutoDL ComfyUI 参考图：必须是服务端可拉的 **https 直链**。
  * 官方 input_rules 写的是 URL；提交 data:image 时常被校验成「缺少必填参数:ref_image_0」。
  * 本地 / IndexedDB 图 → 压缩 → 本站 `/api/temp-media`（优先）→ 临时图床兜底。
+ *
+ * ⚠️ 画布上残留的旧 https（签链 / 过期临时床 / 已删 temp-media）绝不能原样塞进 ref_image_N，
+ * 否则上游报「参数 ref_image_5 URL地址不合法/不存在: status=404」。
  */
-async function resolveAutodlComfyReferenceUrl(image: ReferenceImage, referenceCount = 1, signal?: AbortSignal) {
-    const existing = [image.url, image.dataUrl]
-        .map((value) => String(value || "").trim())
-        .find((value) => isPublicHttpUrl(value) && !value.startsWith("data:") && !/^blob:/i.test(value));
-    if (existing) return existing;
+async function resolveAutodlComfyReferenceUrl(image: ReferenceImage, referenceCount = 1, signal?: AbortSignal, forceRehost = false) {
+    if (!forceRehost) {
+        const existing = [image.url, image.dataUrl]
+            .map((value) => String(value || "").trim())
+            .find((value) => isPublicHttpUrl(value) && !value.startsWith("data:") && !/^blob:/i.test(value) && !isExpiringSignedMediaUrl(value));
+        if (existing) {
+            try {
+                await assertAutodlPublicImageReachable(existing, signal);
+                return existing;
+            } catch {
+                // 404 / 空体 → 走下面重新托管
+            }
+        }
+    }
 
-    const dataUrl = await imageToDataUrl(image);
+    const dataUrl = await imageToDataUrl({
+        ...image,
+        nodeId: image.id,
+        urls: image.fallbackUrls,
+        storageKeys: image.storageKeys,
+    });
     if (!dataUrl) throw new Error(apiText("metasoH3ImageUnreadable"));
-    if (isPublicHttpUrl(dataUrl) && !dataUrl.startsWith("data:")) return dataUrl.trim();
+    if (isPublicHttpUrl(dataUrl) && !dataUrl.startsWith("data:") && !isExpiringSignedMediaUrl(dataUrl)) {
+        try {
+            await assertAutodlPublicImageReachable(dataUrl.trim(), signal);
+            return dataUrl.trim();
+        } catch {
+            // continue rehost
+        }
+    }
 
     let compressed = dataUrl;
     try {
@@ -6589,12 +6640,17 @@ async function resolveAutodlComfyReferenceUrl(image: ReferenceImage, referenceCo
     try {
         const hosted = await uploadSiteTempMedia(blob, filename, signal);
         const siteUrl = String(hosted.url || "").trim();
-        if (/^https?:\/\//i.test(siteUrl) && hosted.storage !== "cache") return siteUrl;
+        if (/^https?:\/\//i.test(siteUrl) && hosted.storage !== "cache") {
+            await assertAutodlPublicImageReachable(siteUrl, signal);
+            return siteUrl;
+        }
     } catch (error) {
         if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
     }
     try {
-        return await uploadTemporaryPublicImage(blob, filename, signal);
+        const uploaded = await uploadTemporaryPublicImage(blob, filename, signal);
+        await assertAutodlPublicImageReachable(uploaded, signal);
+        return uploaded;
     } catch (error) {
         if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
         throw new Error(apiText("metasoH3PublicImageRequired"));
