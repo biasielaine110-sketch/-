@@ -258,14 +258,6 @@ const SCRIPT_ACTIONS: Array<{ key: ScriptGenAction; labelKey: string; Icon: type
     { key: "fromCharacter", labelKey: "canvas.scriptNode.actionFromCharacter", Icon: User },
 ];
 
-/** 仅第九套（不执行视频方案）上色：和其它灰胶囊区分开，避免误选。 */
-const SCRIPT_SCHEME_NOVIDEO_ACCENT = {
-    border: "#f43f5e",
-    soft: "rgba(244,63,94,0.18)",
-    solid: "#e11d48",
-    text: "#fb7185",
-} as const;
-
 type CanvasScriptNodeContentProps = {
     node: CanvasNodeData;
     theme: CanvasTheme;
@@ -2024,6 +2016,7 @@ export function CanvasScriptNodeContent({
             capability="text"
             onMissingConfig={() => openConfigDialog(true)}
             className="w-full"
+            buttonClassName="!h-9 !px-3.5 !text-[1.05em] !font-semibold"
             placement="bottomLeft"
             placeholder={t("canvas.chat.selectTextModel")}
             buttonStyle={{ border: "1px solid #0284c7", background: "rgba(2,132,199,0.16)", color: "#0369a1" }}
@@ -2041,7 +2034,8 @@ export function CanvasScriptNodeContent({
             }}
             capability="video"
             onMissingConfig={() => openConfigDialog(true)}
-            className="max-w-[158px]"
+            className="max-w-[190px]"
+            buttonClassName="!h-9 !px-3.5 !text-[1.05em] !font-semibold"
             placement="bottomLeft"
             placeholder={t("canvas.scriptNode.videoModelFollow")}
             buttonStyle={{ border: "1px solid #d97706", background: "rgba(217,119,6,0.18)", color: "#b45309" }}
@@ -2054,7 +2048,7 @@ export function CanvasScriptNodeContent({
         <CanvasStylePicker
             value={node.metadata?.styleTemplateId}
             onChange={(styleTemplateId) => patchMetadata({ styleTemplateId })}
-            buttonClassName="!h-8 !max-w-[128px] !shrink-0 !justify-start !rounded-full !px-2.5 !font-semibold"
+            buttonClassName="!h-9 !max-w-[160px] !shrink-0 !justify-start !rounded-full !px-3.5 !text-[1.05em] !font-semibold"
             buttonStyle={{ border: "1px solid #7c3aed", background: "rgba(124,58,237,0.16)", color: "#6d28d9" }}
             placement="bottomLeft"
         />
@@ -2100,7 +2094,7 @@ export function CanvasScriptNodeContent({
     const characterLookSelector = (
         <button
             type="button"
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-semibold transition"
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[0.85em] font-medium transition"
             style={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.67), color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
@@ -2110,7 +2104,7 @@ export function CanvasScriptNodeContent({
             }}
             title={t("canvas.scriptNode.characterLookHint", { level: t(`canvas.scriptNode.characterLook_${scriptCharacterLookLevel}`) })}
         >
-            <User className="size-3.5" />
+            <User className="size-3" />
             <span className="opacity-60">{t("canvas.scriptNode.characterLookLabel")}</span>
             <span className="font-medium">{t(`canvas.scriptNode.characterLook_${scriptCharacterLookLevel}`)}</span>
         </button>
@@ -2188,7 +2182,7 @@ export function CanvasScriptNodeContent({
             ) : null}
 
             {/* 对话模型紧挨视频画幅左侧（用户 2026-12-09）；定宽避免再拉成整行空长条。 */}
-            <div className="w-[220px] max-w-full shrink-0">{textModelPicker}</div>
+            <div className="w-[260px] max-w-full shrink-0">{textModelPicker}</div>
             {/* 脚本生成器的风格模板：控件与可选项都和图片节点那套**完全一致**（用户 2026-11-08 第 04 条）。
                 选中的模板不会去改脚本正文，而是跟着「铺链路 / 一键直接生图 / 逐镜生成 / 按格生成」
                 落到**新建的图片节点**的 `metadata.styleTemplateId` 上 —— 生图链路读的就是节点自己这个字段。
@@ -2599,35 +2593,25 @@ export function CanvasScriptNodeContent({
     // 第三套 = 词库（火_X20_主图分镜图_简洁版）；第四套 = 词库（影视分镜导演）；第五套 = 词库（muse-长视频）。
     // —— **默认是第四套（境界原版）**（词库里没「影视分镜导演」才退第七套、第二套），换哪套由用户自己点（其余各套只手点，不参与默认判定）。
     // 放在预设切换行**之前**——预设决定「出哪些列」，方案决定「用哪套提示词」，后者层次更高。
-    // 仅第九套上色（用户 2026-12-09：只要「不执行视频方案」醒目，其它套保持原灰胶囊）。
+    // 九套统一灰胶囊（用户 2026-12-10：第九套「不执行视频方案」取消专属上色）。
     const schemeSelector = (
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[0.923em]" style={{ color: theme.node.text }}>
             <span className="opacity-60">{t("canvas.scriptNode.schemeLabel")}</span>
             {SCRIPT_SCHEME_IDS.map((id) => {
                 const active = id === schemeId;
-                const novideo = id === "novideo";
                 return (
                     <button
                         key={id}
                         type="button"
-                        className={`inline-flex h-6 items-center rounded-full border px-2.5 transition${novideo ? " font-medium" : ""}`}
-                        style={
-                            novideo
-                                ? {
-                                      borderColor: SCRIPT_SCHEME_NOVIDEO_ACCENT.border,
-                                      background: active ? SCRIPT_SCHEME_NOVIDEO_ACCENT.solid : SCRIPT_SCHEME_NOVIDEO_ACCENT.soft,
-                                      color: active ? "#fff" : SCRIPT_SCHEME_NOVIDEO_ACCENT.text,
-                                      opacity: active ? 1 : 0.92,
-                                  }
-                                : {
-                                      borderColor: active ? theme.toolbar.activeText : theme.node.stroke,
-                                      // 选中态必须实心：`activeBg` 是浅米色，和未选中的半透明底几乎没差别，
-                                      // 看起来像「没点上」（这坑在时长 pill 上踩过）。
-                                      background: active ? theme.toolbar.activeText : withAlpha(theme.toolbar.panel, 0.67),
-                                      color: active ? theme.node.panel : theme.node.text,
-                                      opacity: active ? 1 : 0.7,
-                                  }
-                        }
+                        className="inline-flex h-6 items-center rounded-full border px-2.5 transition"
+                        style={{
+                            borderColor: active ? theme.toolbar.activeText : theme.node.stroke,
+                            // 选中态必须实心：`activeBg` 是浅米色，和未选中的半透明底几乎没差别，
+                            // 看起来像「没点上」（这坑在时长 pill 上踩过）。
+                            background: active ? theme.toolbar.activeText : withAlpha(theme.toolbar.panel, 0.67),
+                            color: active ? theme.node.panel : theme.node.text,
+                            opacity: active ? 1 : 0.7,
+                        }}
                         onMouseDown={(event) => event.stopPropagation()}
                         onPointerDown={(event) => event.stopPropagation()}
                         onClick={(event) => {
