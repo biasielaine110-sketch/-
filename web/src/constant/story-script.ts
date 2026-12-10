@@ -1663,7 +1663,8 @@ export function resolveScriptAssetRole(value: unknown): ScriptAssetRole {
  *
  *  - `strict`（默认）：**只挂这一镜文字里真的写到的资产**。
  *      ① 某一类在预设里没有对应列时，不再「这一类全挂」，改为拿整行文字扫资产名，扫不到就不挂；
- *      ② 名字 / 描述都对不上时**不再**「只有一张候选就兜底挂上」；
+ *      ② 名字 / 描述都对不上时，角色 / 道具 / 站位**不再**「只有一张候选就兜底挂上」；
+ *         **场景例外**：上游只链了一张场景图时仍兜底挂上（名字差再大也直接用；多张场景图仍只按名匹配）；
  *      ③ 每一类最多挂 `SCRIPT_ASSET_MOUNT_LIMITS` 张（场景 2 / 角色 6 / 道具 3 / 站位 1）。
  *  - `auto`：老口径（信息不足时宁可多挂），给「就是想让整类素材全连」的老表用。
  *
@@ -4554,9 +4555,11 @@ function hasScriptAssetTitleMention(haystack: string, assetTitle: unknown): bool
  *  - 这一类列这一镜**整片为空** → 这一镜不涉及这类资产 → 一张都不连；
  *  - 这一类只有**一张**候选、而这一镜确实写了这类资产、却又没匹配上（模型改写 / 图标题被手改）
  *    → 连它（唯一解不会连错，避免「明明用了场景却一张没连」）；
+ *  - **场景例外**（用户 2026-12-10）：上游**只链了一张场景图**、且表里场景名跟图名差很多时，
+ *    即使 `strict` 也直接用这张场景图（名字相近 / 多张场景图仍只走相似名匹配，避免乱挂）；
  *  - 预设里压根没有这一类列 → `auto` 全部连（没有信息可判，维持老行为）；`strict` 改为整行文字扫名字；
- *  - `strict`（默认，用户 2026-11-19）：**不许「只有一张候选就兜底挂」**，且每类有张数上限，
- *    只挂这一镜文字里真的写到的，见 `ScriptAssetMountMode`；
+ *  - `strict`（默认，用户 2026-11-19）：角色 / 道具 / 站位**不许「只有一张候选就兜底挂」**，且每类有张数上限，
+ *    只挂这一镜文字里真的写到的，见 `ScriptAssetMountMode`；场景见上条例外；
  *  - 已经被图位 / 资产锁精准指定过的列（`coveredColumns`）→ 不再参与，精准优先。
  */
 export function matchScriptRowAssetsByRole(
@@ -4568,7 +4571,8 @@ export function matchScriptRowAssetsByRole(
         coveredColumns?: ReadonlySet<string>;
         /**
          * 严格挂载（默认 false = 老口径，保持老调用点逐字不变）。
-         * 传 true 时：没有专属列不再「整类全挂」而是扫整行文字；取消「唯一候选兜底」；每类限量。
+         * 传 true 时：没有专属列不再「整类全挂」而是扫整行文字；角色 / 道具 / 站位取消「唯一候选兜底」；每类限量。
+         * 场景：仅一张上游场景图时仍允许唯一候选兜底（名字差再大也直接用）。
          */
         strict?: boolean;
     },
@@ -4621,9 +4625,12 @@ export function matchScriptRowAssetsByRole(
             return hasScriptAssetTitleMention(haystack, asset.title);
         });
         if (matched.length) out.push(...matched.slice(0, limit));
-        // 「只有一张候选就兜底挂上」只在 auto 保留：strict 下这一镜写了这类资产却没匹配上，
-        // 要么是模型改写了名字、要么是那一张根本不是这一镜的 —— 宁可不挂，也不要把不相干的图塞进去。
-        else if (!strict && list.length === 1) out.push(list[0]);
+        // 「只有一张候选就兜底挂上」：
+        //  - auto：所有分类都保留（老口径）；
+        //  - strict：只给**场景**留 —— 用户 2026-12-10：链了一张场景图、表里场景名跟图名差很多时，
+        //    直接用这张场景图；多张场景图 / 名字相近仍只走上面的相似名匹配。
+        // 角色 / 道具 / 站位在 strict 下仍不兜底：宁可不挂，也不把不相干的图塞进去。
+        else if (list.length === 1 && (!strict || role === "scene")) out.push(list[0]);
     }
     return out;
 }

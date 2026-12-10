@@ -14556,7 +14556,8 @@ function AtelierCanvasPage() {
                         preset: presetId,
                         extras: scriptExtras,
                         coveredColumns: new Set(preciseRefs.map((ref) => ref.columnKey)),
-                        // 严格挂载（缺省）：没有专属列的类别不再「整类全挂」，也取消「唯一候选兜底」。
+                        // 严格挂载（缺省）：没有专属列的类别不再「整类全挂」；角色/道具/站位取消「唯一候选兜底」；
+                        // 场景在只链一张场景图时仍可兜底（名字差再大也直接用）。
                         strict: assetMountStrict,
                     });
                     for (const asset of barAssets) {

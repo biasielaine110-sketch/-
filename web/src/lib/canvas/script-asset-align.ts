@@ -268,7 +268,8 @@ export function planScriptAssetAlignment(params: {
      * ⑤ 名字对不上时的主资产兜底（用户 2026-12-04）：
      *  - 角色图 → **仅当标题带男主/女主倾向**才挂对应侧（不再按频次乱塞）；
      *  - 道具图 → 挂出现最多的主要道具；
-     *  - 场景图 → 挂出现最多的主场景。
+     *  - 场景图 → **仅当整批只链了一张场景图**时挂出现最多的主场景
+     *    （多张场景图只按相似名，用户 2026-12-10）。
      * 只对**用户声明过分类**的图做（引用条胶囊点过）；没分类的仍留给名字匹配，避免一张随手拍的图误锁男主。
      */
     if (unmatched.length) {
@@ -280,6 +281,11 @@ export function planScriptAssetAlignment(params: {
             else frequency.set(key, { role: slot.role, hits: 1, order: slot.order });
         }
         const lockedNames = new Set(Object.keys(nextLocks).filter((name) => (nextLocks[name] || []).length));
+        /** 本次对齐候选里、已点成「场景」的图有几张；>1 时场景不做主场景兜底。 */
+        const linkedSceneCount = alive.reduce((count, item) => {
+            const role = roleMap[item.nodeId] ? resolveScriptAssetRole(roleMap[item.nodeId]) : null;
+            return count + (role === "scene" ? 1 : 0);
+        }, 0);
         const pickLeadKind = (value: unknown): "male" | "female" | null => {
             const text = String(value ?? "");
             if (/女主|女一号|女主角|女主人公|女一/.test(text)) return "female";
@@ -291,6 +297,11 @@ export function planScriptAssetAlignment(params: {
         for (const item of leftovers) {
             const declared = roleMap[item.nodeId] ? resolveScriptAssetRole(roleMap[item.nodeId]) : null;
             if (!declared || declared === "audio") {
+                unmatched.push(item);
+                continue;
+            }
+            // 多张场景图 → 名字对不上就保持未匹配，交给用户改名或手动挂（与参考图挂载同口径）。
+            if (declared === "scene" && linkedSceneCount > 1) {
                 unmatched.push(item);
                 continue;
             }

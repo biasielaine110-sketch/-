@@ -650,7 +650,8 @@ export function mountScriptAssetToCells(input: {
  * 参与「参考图直接挂载」的分类（用户 2026-12-04 口径）：
  *  - **角色**：资产名相近 → 挂到该角色；对不上且标题带男主/女主倾向 → 挂对应侧；
  *  - **道具**：相近名优先；对不上 → 挂出现最多的主要道具，并作为剧本「主要产品展示主题」；
- *  - **场景**：相近名 → 挂；对不上 → 挂出现最多的主场景。
+ *  - **场景**：相近名 → 挂；对不上且**只链了一张场景图** → 挂出现最多的主场景
+ *    （用户 2026-12-10：名字差再大也直接用；多张场景图则只按相似名，不再主场景兜底）。
  *
  * 以前只认道具（2026-11-09 产品图口径）；现在三类一起认，匹配 / 挂载 / 跳过生成三条路共用这份名单。
  */
@@ -728,7 +729,7 @@ export type ScriptAssetReferenceMatchOptions = {
      * 名字对不上时，是否按分类做「主资产」兜底（默认 **开**）：
      *  - 道具 → 出现镜数最多的主要道具（兼剧本产品主题）；
      *  - 角色 → 男主 / 女主（标题带性别倾向时对上对应侧，否则按出现频次）；
-     *  - 场景 → 出现镜数最多的主场景。
+     *  - 场景 → 仅当整批只链了一张场景图时，挂出现镜数最多的主场景（多张场景图只按相似名）。
      * 关掉 = 回到「名字对不上就什么都不做」（探针用）。
      */
     heroPropFallback?: boolean;
@@ -772,7 +773,8 @@ function isDuplicateOfClaimedReference(reference: ScriptAssetReference, claimedN
  *     用户声明过分类时只跟同类格比；一张资产只认第一张参考图（先连的优先）。
  *  ② **主资产兜底**（默认开）：名字完全对不上时 ——
  *     角色 → **仅当标题带男主/女主倾向**才挂对应侧（不再按「出现最多」乱塞，避免老板图挂进男主）；
- *     道具 → 出现最多的主要道具；场景 → 出现最多的主场景。
+ *     道具 → 出现最多的主要道具；
+ *     场景 → **仅当整批只链了一张场景图**时挂出现最多的主场景（多张场景图只按相似名，用户 2026-12-10）。
  *     未声明分类的图：先从标题推断；仍猜不出 → 只走道具兜底（兼容 2026-11-09 产品图口径）。
  *
  * @returns `matches`：带 `mounts` 与 `via`（`name` / `hero` / `lead`）；
@@ -814,6 +816,8 @@ export function matchScriptAssetReferences(
     const claimedNorms: string[] = [];
     const matches: ScriptAssetReferenceMatch[] = [];
     const unmatched: ScriptAssetReference[] = [];
+    /** 整批链接里有几张「场景图」：>1 时场景不做主场景兜底，只走相似名（用户 2026-12-10）。 */
+    const linkedSceneRefCount = refs.reduce((count, reference) => count + (inferScriptAssetReferenceRole(reference) === "scene" ? 1 : 0), 0);
 
     for (const reference of refs) {
         const texts = scriptAssetReferenceTexts(reference);
@@ -884,6 +888,14 @@ export function matchScriptAssetReferences(
         }
         const declared = inferScriptAssetReferenceRole(reference);
         const fallbackRole: ScriptAssetRole = declared || "prop";
+        /**
+         * 多张场景图 → 只按相似名；名字对不上也不做「主场景」兜底，避免 A 图误挂到 B 场景
+         *（用户 2026-12-10）。只链一张场景图时，名字差再大也直接挂主场景。
+         */
+        if (fallbackRole === "scene" && linkedSceneRefCount > 1) {
+            unmatched.push(reference);
+            continue;
+        }
         const ranked = rankReferenceCandidates(candidates, mountsByKey, fallbackRole, claimed);
         if (!ranked.length) {
             unmatched.push(reference);

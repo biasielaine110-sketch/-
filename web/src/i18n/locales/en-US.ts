@@ -1151,7 +1151,7 @@ export default {
             assetMountStrict: "Lean assets",
             assetMountAuto: "All assets",
             assetMountStrictHint:
-                "Current: each shot only mounts the assets its own text actually names (recommended). When a role has no dedicated column the whole row text is scanned instead of linking every asset of that role; no single-candidate fallback; per-role caps (character 6 / scene 2 / prop 3 / blocking 1). Storyboard generation also gets a prompt telling the model not to list extras, background props or alternate scenes. Click to switch to All assets",
+                "Current: each shot only mounts the assets its own text actually names (recommended). When a role has no dedicated column the whole row text is scanned instead of linking every asset of that role; no single-candidate fallback for character / prop / blocking (a single linked scene image is still used even when names differ a lot; multiple scene images still match by similar name); per-role caps (character 6 / scene 2 / prop 3 / blocking 1). Storyboard generation also gets a prompt telling the model not to list extras, background props or alternate scenes. Click to switch to All assets",
             assetMountAutoHint:
                 "Current: legacy behaviour (mount more when in doubt) — if a role has no dedicated column, every upstream asset of that role is linked to every shot; a single candidate is mounted even when the name does not match. Expect over-mounting; switch back to Lean assets",
             scheme04FormatPrompt: "Scheme 04 prompts",
