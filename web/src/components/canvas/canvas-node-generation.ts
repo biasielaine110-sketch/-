@@ -4,6 +4,7 @@ import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
+import { resolvePrimaryMediaSlot } from "@/lib/canvas/canvas-primary-media";
 import { getGenerationResourceNodes } from "@/lib/canvas/canvas-resource-references";
 
 export type NodeGenerationContext = {
@@ -181,10 +182,9 @@ function generationLabel(type: NodeGenerationInput["type"], index: number) {
 
 function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
     if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Annotate) return null;
-    const images = node.metadata?.images || [];
-    const primaryId = node.metadata?.primaryImageId || images[0]?.id;
-    const primary = images.find((image) => image.id === primaryId) || images[0];
-    const slots = [primary, node.metadata, ...images.filter((image) => image !== primary)].filter((slot): slot is NonNullable<typeof slot> => Boolean(slot));
+    // 只认折叠外最上层主图；历史版本（images 里非主槽）一律不进对话识别。
+    const slot = resolvePrimaryMediaSlot(node);
+    if (!slot) return null;
     const storageKeys: string[] = [];
     const urls: string[] = [];
     const pushKey = (value?: string) => {
@@ -200,18 +200,16 @@ function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
         }
         if (!urls.includes(text)) urls.push(text);
     };
-    for (const slot of slots) {
-        pushKey("storageKey" in slot ? slot.storageKey : undefined);
-        pushKey("thumbnailStorageKey" in slot ? slot.thumbnailStorageKey : undefined);
-        pushUrl("content" in slot ? slot.content : undefined);
-        pushUrl("thumbnailContent" in slot ? slot.thumbnailContent : undefined);
-    }
+    pushKey(slot.storageKey);
+    pushKey(slot.thumbnailStorageKey);
+    pushUrl(slot.content);
+    pushUrl(slot.thumbnailContent);
     if (!storageKeys.length && !urls.length) return null;
     const preview = urls.find((url) => url.startsWith("data:image/") || /^https?:\/\//i.test(url)) || urls[0] || "";
     return {
         id: node.id,
         name: `${node.title || node.id}.png`,
-        type: primary?.mimeType || node.metadata?.mimeType || "image/png",
+        type: slot.mimeType || node.metadata?.mimeType || "image/png",
         dataUrl: preview,
         url: /^https?:\/\//i.test(preview) ? preview : undefined,
         storageKey: storageKeys[0],
@@ -223,19 +221,22 @@ function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
 
 function readReferenceVideo(node: CanvasNodeData): ReferenceVideo | null {
     if (node.type !== CanvasNodeType.Video) return null;
-    const url = String(node.metadata?.content || "").trim();
-    const storageKey = String(node.metadata?.storageKey || "").trim();
+    // 多版本视频与图片同结构：只取最上层主片，折叠历史不进对话。
+    // 有 images[] 主槽时禁止回落顶层 metadata.content（同窗重生时空主槽会误读成片）。
+    const slot = resolvePrimaryMediaSlot(node);
+    const url = String((slot?.fromImagesList ? slot.content : slot?.content || node.metadata?.content) || "").trim();
+    const storageKey = String((slot?.fromImagesList ? slot.storageKey : slot?.storageKey || node.metadata?.storageKey) || "").trim();
     // 远程成片签名常会过期；只要本地库还有 storageKey，对话侧仍应能抽帧 / 内联。
     if (!url && !storageKey) return null;
     return {
         id: node.id,
         name: `${node.title || node.id}.mp4`,
-        type: node.metadata?.mimeType || "video/mp4",
+        type: slot?.mimeType || node.metadata?.mimeType || "video/mp4",
         url: url || storageKey,
         storageKey: storageKey || undefined,
-        bytes: node.metadata?.bytes,
-        width: node.metadata?.naturalWidth,
-        height: node.metadata?.naturalHeight,
+        bytes: slot?.bytes || node.metadata?.bytes,
+        width: slot?.naturalWidth || node.metadata?.naturalWidth,
+        height: slot?.naturalHeight || node.metadata?.naturalHeight,
         durationMs: node.metadata?.durationMs,
     };
 }

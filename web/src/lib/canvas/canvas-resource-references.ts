@@ -4,6 +4,7 @@ import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { isUsableMediaUrl } from "@/lib/object-url";
 import { imageToDataUrl } from "@/services/image-storage";
+import { resolvePrimaryMediaSlot } from "@/lib/canvas/canvas-primary-media";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 export type CanvasResourceKind = "image" | "video" | "audio" | "text";
@@ -101,24 +102,38 @@ export async function resolveCanvasReferenceImages(references: CanvasResourceRef
     return Promise.all(references.filter((reference) => reference.kind === "image").map(async (reference) => {
         const node = nodesById.get(reference.nodeId);
         if (!node) throw new Error(i18n.t("agent.composer.mentions.resourceMissing", { title: reference.title }));
+        // 只读折叠外最上层主图；不要把 images[] 历史版本塞进 imageToDataUrl 候选。
+        const slot = resolvePrimaryMediaSlot(node);
         const metadata = node.metadata;
+        const useLegacyTop = !slot?.fromImagesList;
         const dataUrl = await imageToDataUrl({
-            storageKey: metadata?.storageKey,
-            thumbnailStorageKey: metadata?.thumbnailStorageKey,
-            storageKeys: [metadata?.storageKey, metadata?.thumbnailStorageKey, ...(metadata?.images || []).flatMap((image) => [image.storageKey, image.thumbnailStorageKey])],
+            storageKey: slot?.storageKey || (useLegacyTop ? metadata?.storageKey : undefined),
+            thumbnailStorageKey: slot?.thumbnailStorageKey || (useLegacyTop ? metadata?.thumbnailStorageKey : undefined),
+            storageKeys: [
+                slot?.storageKey,
+                slot?.thumbnailStorageKey,
+                ...(useLegacyTop ? [metadata?.storageKey, metadata?.thumbnailStorageKey] : []),
+            ],
             url: reference.previewUrl,
-            urls: [reference.previewUrl, metadata?.content, metadata?.thumbnailContent, ...(metadata?.images || []).flatMap((image) => [image.content, image.thumbnailContent])],
+            urls: [
+                reference.previewUrl,
+                slot?.content,
+                slot?.thumbnailContent,
+                ...(useLegacyTop ? [metadata?.content, metadata?.thumbnailContent] : []),
+            ],
             nodeId: node.id,
         });
         if (!dataUrl.startsWith("data:image/")) throw new Error(i18n.t("agent.composer.mentions.imageReadFailed", { title: reference.title }));
-        const meta = metadata?.naturalWidth && metadata.naturalHeight
-            ? { width: metadata.naturalWidth, height: metadata.naturalHeight, mimeType: metadata.mimeType || dataUrl.match(/^data:([^;]+)/)?.[1] || "image/png" }
+        const width = slot?.naturalWidth || (useLegacyTop ? metadata?.naturalWidth : undefined);
+        const height = slot?.naturalHeight || (useLegacyTop ? metadata?.naturalHeight : undefined);
+        const meta = width && height
+            ? { width, height, mimeType: slot?.mimeType || metadata?.mimeType || dataUrl.match(/^data:([^;]+)/)?.[1] || "image/png" }
             : await readImageMeta(dataUrl);
         return {
             id: `canvas:${node.id}`,
             name: reference.title,
-            type: metadata?.mimeType || meta.mimeType,
-            size: metadata?.bytes || getDataUrlByteSize(dataUrl),
+            type: slot?.mimeType || metadata?.mimeType || meta.mimeType,
+            size: slot?.bytes || metadata?.bytes || getDataUrlByteSize(dataUrl),
             width: meta.width,
             height: meta.height,
             url: reference.previewUrl || dataUrl,
@@ -193,14 +208,10 @@ function getConnectedConfigResourceNodes(nodeId: string, nodes: CanvasNodeData[]
 }
 
 function pickResourcePreviewStorageKey(node: CanvasNodeData): string | undefined {
+    const slot = resolvePrimaryMediaSlot(node);
     const meta = node.metadata;
-    if (!meta) return undefined;
-    const listed = meta.images || [];
-    const primaryId =
-        (meta.primaryImageId && listed.some((image) => image.id === meta.primaryImageId) ? meta.primaryImageId : undefined) ||
-        listed[listed.length - 1]?.id;
-    const primary = listed.find((image) => image.id === primaryId) || listed[listed.length - 1];
-    for (const candidate of [meta.thumbnailStorageKey, primary?.thumbnailStorageKey, meta.storageKey, primary?.storageKey, ...listed.flatMap((image) => [image.thumbnailStorageKey, image.storageKey])]) {
+    // 只认主槽；不要扫 images[] 历史版本当 chip 预览源。
+    for (const candidate of [slot?.thumbnailStorageKey, meta?.thumbnailStorageKey, slot?.storageKey, meta?.storageKey]) {
         const value = String(candidate || "").trim();
         if (value) return value;
     }
@@ -237,16 +248,17 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
  * 优先 thumbnail；没有缩略图时才用小体积 https 原图；超大 data: / 视频本体一律不挂预览（退回图标）。
  */
 function pickResourcePreviewUrl(node: CanvasNodeData): string | undefined {
+    const slot = resolvePrimaryMediaSlot(node);
     const meta = node.metadata;
-    const listed = meta?.images || [];
-    const primaryId =
-        (meta?.primaryImageId && listed.some((image) => image.id === meta.primaryImageId) ? meta.primaryImageId : undefined) ||
-        listed[listed.length - 1]?.id;
-    const primary = listed.find((image) => image.id === primaryId) || listed[listed.length - 1];
-    for (const candidate of [meta?.thumbnailContent, primary?.thumbnailContent, ...listed.map((image) => image.thumbnailContent)]) {
+    // 只认主槽缩略图 / 内容；折叠历史不参与 chip 预览。
+    for (const candidate of [slot?.thumbnailContent, meta?.thumbnailContent, slot?.content]) {
         const value = String(candidate || "").trim();
         // 跳过刷新残留 / 已 revoke 的 blob，避免 chip <img> 刷 ERR_FILE_NOT_FOUND。
-        if (value && isUsableMediaUrl(value)) return value;
+        if (value && isUsableMediaUrl(value)) {
+            if (/^data:video\//i.test(value)) continue;
+            if (/^data:image\//i.test(value) && value.length > 48_000) continue;
+            return value;
+        }
     }
 
     // 视频成片不能当 chip 的 <video src>：选中节点时会同时拉多段片头解码。

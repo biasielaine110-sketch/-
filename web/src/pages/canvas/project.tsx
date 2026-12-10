@@ -211,6 +211,7 @@ import { DirectorPanel } from "@/components/canvas/director-panel";
 import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
+import { resolvePrimaryMediaSlot } from "@/lib/canvas/canvas-primary-media";
 import { buildNodeMentionReferences, collectMentionedReferences, resolveCanvasReferenceImages, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CANVAS_FREE_SPACE_GAP, collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
 import { findChatCanvasLayoutSlot, resolveChatCanvasPlacement } from "@/lib/canvas/canvas-chat-layout";
@@ -8863,8 +8864,10 @@ function AtelierCanvasPage() {
                     ...mentionedVideos
                         .map((reference) => {
                             const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
-                            const content = String(videoNode?.metadata?.content || "").trim();
-                            const storageKey = String(videoNode?.metadata?.storageKey || "").trim();
+                            // @视频N 只取折叠外最上层主片，不读历史版本。
+                            const slot = videoNode ? resolvePrimaryMediaSlot(videoNode) : null;
+                            const content = String((slot?.fromImagesList ? slot.content : slot?.content || videoNode?.metadata?.content) || "").trim();
+                            const storageKey = String((slot?.fromImagesList ? slot.storageKey : slot?.storageKey || videoNode?.metadata?.storageKey) || "").trim();
                             return content || storageKey
                                 ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
                                 : null;
@@ -9461,8 +9464,9 @@ function AtelierCanvasPage() {
                     ...mentionedVideos
                         .map((reference) => {
                             const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
-                            const content = String(videoNode?.metadata?.content || "").trim();
-                            const storageKey = String(videoNode?.metadata?.storageKey || "").trim();
+                            const slot = videoNode ? resolvePrimaryMediaSlot(videoNode) : null;
+                            const content = String((slot?.fromImagesList ? slot.content : slot?.content || videoNode?.metadata?.content) || "").trim();
+                            const storageKey = String((slot?.fromImagesList ? slot.storageKey : slot?.storageKey || videoNode?.metadata?.storageKey) || "").trim();
                             return content || storageKey
                                 ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
                                 : null;
