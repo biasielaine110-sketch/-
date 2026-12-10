@@ -5915,7 +5915,19 @@ export type StoryScriptParseResult =
            * 生成侧据此自动重试一次「不要反问、直接出表」，而不是直接把这句话拍给用户。
            */
           needsClarification?: boolean;
+          /**
+           * 返回**看起来像在写 JSON**（以 `{` / `[` 开头），但宽松修复后仍解不出表。
+           * 常见于字符串里裸换行、被截断、或 `{` 后直接跟中文正文。生成侧据此再压一次「只出合法 JSON」。
+           */
+          needsFormatRetry?: boolean;
       };
+
+/** 模型是不是「开了头写 JSON、却没写成」——给生成侧决定要不要格式重试。 */
+export function isStoryScriptBrokenJsonAttempt(text: string): boolean {
+    const raw = stripCodeFence(String(text || "")).replace(/^\uFEFF/, "").trim();
+    if (!raw) return false;
+    return raw.startsWith("{") || raw.startsWith("[");
+}
 
 /**
  * 从上往下扫一遍，取出所有「顶层完整 JSON 值」（对象 / 数组）。
@@ -5954,7 +5966,9 @@ function extractTopLevelJsonValues(text: string): unknown[] {
                 try {
                     values.push(JSON.parse(slice));
                 } catch {
-                    // 片段本身不合法（夹了注释 / 被截断）就丢掉，继续往后扫
+                    // 片段夹了裸换行 / 尾逗号 / 半截括号时，走与 overlay 同一套宽松修复。
+                    const lenient = parseJsonLenient(slice);
+                    if (lenient !== undefined) values.push(lenient);
                 }
             }
         }
@@ -7497,24 +7511,36 @@ export function parseStoryScriptOutput(text: string, preset?: StoryScriptPresetI
 
     // 从模型返回里抠 JSON：先按整段解析（纯 JSON、或根为数组），失败再退到「第一个 { 到最后一个 }」
     // 的区间切片（应对前后裹了说明文字的常见情形）。
+    // 🔴 一律走 `parseJsonLenient`（修裸换行 / 尾逗号 / 补括号），别再只 `JSON.parse`：
+    // 用户 2026-12-10 实样「模型返回开头：{ 磨得发亮的青砖…」就是字符串里换行被还原后严格解析全军覆没，
+    // 而 overlay 侧早就有这套宽松修复 —— 主解析漏接才会误报「既不是 JSON」。
     const jsonCandidates = [raw];
     const objStart = raw.indexOf("{");
     const objEnd = raw.lastIndexOf("}");
-    if (objStart >= 0 && objEnd > objStart) jsonCandidates.push(raw.slice(objStart, objEnd + 1));
+    // 有 `{` 就切：哪怕右括号缺失 / 错位，后面 `parseJsonLenient` → `closeUnbalancedJson` 还能补。
+    if (objStart >= 0) jsonCandidates.push(raw.slice(objStart, objEnd > objStart ? objEnd + 1 : undefined));
+    const arrStart = raw.indexOf("[");
+    const arrEnd = raw.lastIndexOf("]");
+    if (arrStart >= 0) jsonCandidates.push(raw.slice(arrStart, arrEnd > arrStart ? arrEnd + 1 : undefined));
+    for (const slice of splitTopLevelJsonSlices(raw)) {
+        if (!jsonCandidates.includes(slice)) jsonCandidates.push(slice);
+    }
     /** 契约形状但 `rows` 为空时，把模型写在里面的疑问原样留一份（后面报错用它，而不是「不是 JSON」）。 */
     let clarificationNote = "";
     for (const candidate of jsonCandidates) {
-        try {
-            const parsed: unknown = JSON.parse(candidate);
-            if (!parsed || typeof parsed !== "object") continue;
-            const record = parsed as Record<string, unknown>;
-            const list = Array.isArray(record.rows) ? record.rows : Array.isArray(parsed) ? (parsed as unknown[]) : [];
-            const rows = list.map((item, index) => normalizeStoryScriptRow(item, index, columns));
-            if (rows.length) return { ok: true, title: toText(record.title), rows };
-            if (!clarificationNote) clarificationNote = readStoryScriptClarification(record);
-        } catch {
-            // 试下一个候选；都失败就落到下面的表格兜底
-        }
+        const parsed = parseJsonLenient(candidate);
+        if (!parsed || typeof parsed !== "object") continue;
+        const record = parsed as Record<string, unknown>;
+        const list = Array.isArray(record.rows)
+            ? record.rows
+            : Array.isArray(record.shots)
+              ? record.shots
+              : Array.isArray(parsed)
+                ? (parsed as unknown[])
+                : [];
+        const rows = list.map((item, index) => normalizeStoryScriptRow(item, index, columns));
+        if (rows.length) return { ok: true, title: toText(record.title), rows };
+        if (!clarificationNote) clarificationNote = readStoryScriptClarification(record);
     }
 
     // 结构性兜底：模型常按「一行一个 JSON 对象」逐行输出，或干脆只吐一个裸对象（单镜重生成）。
@@ -7564,6 +7590,7 @@ export function parseStoryScriptOutput(text: string, preset?: StoryScriptPresetI
     const preview = raw.replace(/\s+/g, " ").trim().slice(0, 160);
     return {
         ok: false,
+        needsFormatRetry: isStoryScriptBrokenJsonAttempt(raw),
         error: `无法解析为分镜表结构（既不是 JSON，也不是 Markdown 表格）。模型返回开头：${preview || "（空）"}`,
     };
 }

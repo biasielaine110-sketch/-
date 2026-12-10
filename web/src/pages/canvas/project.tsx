@@ -11793,6 +11793,29 @@ function AtelierCanvasPage() {
                     lastAnswer = retried;
                     parsed = parseStoryScriptOutput(retried, presetId);
                 }
+                /**
+                 * 半残 JSON（以 `{` / `[` 开头却解不出表）自动再压一次格式。
+                 * 2026-12-10 实样：返回开头 `{ 磨得发亮的青砖…` —— 像在写 JSON，实际走形 / 截断，
+                 * 宽松修复仍失败时，别直接甩「既不是 JSON」给用户，再命令一次「只出合法 JSON」。
+                 */
+                if (!parsed.ok && parsed.needsFormatRetry) {
+                    const retryTask = `${scriptTask}\n\n⚠️ 上一轮返回无法解析为分镜表（JSON 走形或被截断）。请**只**输出一个合法 JSON 对象，形状为 \`{"title":"…","rows":[{...},...]}\`：\`rows\` 是数组，每行含 \`shot_no\`（从 1 连续递增）及各列字段；字符串内换行必须写成 \`\\n\`，禁止 Markdown 表格、禁止 JSON 前后加说明文字、禁止代码围栏。`;
+                    const retryContent: AiTextMessage["content"] = hydrated.referenceImages.length
+                        ? [{ type: "text" as const, text: retryTask }, ...hydrated.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } }))]
+                        : retryTask;
+                    const retried = await requestImageQuestion(
+                        textConfig,
+                        [
+                            { role: "system", content: scriptSystemPrompt },
+                            { role: "user", content: retryContent },
+                        ],
+                        (streamed) => setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptRaw: streamed } } : node))),
+                        { signal: controller.signal },
+                    );
+                    if (controller.signal.aborted) return { ok: false, cancelled: true };
+                    lastAnswer = retried;
+                    parsed = parseStoryScriptOutput(retried, presetId);
+                }
                 if (!parsed.ok) {
                     /**
                      * 空正文单独报一句：`parsed.error` 的写法（「无法解析为分镜表结构…模型返回开头：没有返回内容」）
@@ -12194,6 +12217,24 @@ function AtelierCanvasPage() {
                     // 模型反问而不是出表 → 压死一次「直接按内容写这一镜」，与整表路径同口径。
                     if (!parsed.ok && parsed.needsClarification) {
                         const retryTask = `${rowTask}\n\n⚠️ 不要再反问、不要再要求确认：直接按下面的内容写这一镜（JSON \`rows\` 里只放 1 个元素）。`;
+                        const retryContent: AiTextMessage["content"] = hydrated.referenceImages.length
+                            ? [{ type: "text" as const, text: retryTask }, ...hydrated.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } }))]
+                            : retryTask;
+                        answer = await requestImageQuestion(
+                            textConfig,
+                            [
+                                { role: "system", content: systemPrompt },
+                                { role: "user", content: retryContent },
+                            ],
+                            () => {},
+                            { signal: controller.signal },
+                        );
+                        if (controller.signal.aborted) return;
+                        parsed = parseStoryScriptOutput(answer, presetId);
+                    }
+                    // 半残 JSON → 再压一次「只出合法单行 JSON」，与整表路径同口径。
+                    if (!parsed.ok && parsed.needsFormatRetry) {
+                        const retryTask = `${rowTask}\n\n⚠️ 上一轮返回无法解析（JSON 走形或被截断）。请**只**输出一个合法 JSON 对象：\`{"rows":[{...}]}\`，\`rows\` 里只放 1 个元素；字符串内换行写成 \`\\n\`，禁止 Markdown、说明文字、代码围栏。`;
                         const retryContent: AiTextMessage["content"] = hydrated.referenceImages.length
                             ? [{ type: "text" as const, text: retryTask }, ...hydrated.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } }))]
                             : retryTask;
