@@ -6,6 +6,10 @@ const PLAIN_TEXT_EXTENSIONS = /\.(txt|md|markdown|mdx|csv|tsv|json|jsonl|log|htm
 const DOCX_EXTENSION = /\.docx$/i;
 const PDF_EXTENSION = /\.pdf$/i;
 const DOC_EXTENSION = /\.docx?$/i;
+const XLSX_EXTENSION = /\.xlsx$/i;
+const XLSM_EXTENSION = /\.xlsm$/i;
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const XLSM_MIME = "application/vnd.ms-excel.sheet.macroenabled.12";
 
 /** True for files that should become canvas text nodes when dropped/imported. */
 export function isDocumentFile(file: File) {
@@ -14,6 +18,9 @@ export function isDocumentFile(file: File) {
     if (DOCX_EXTENSION.test(name) || type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") return true;
     if (PDF_EXTENSION.test(name) || type === "application/pdf") return true;
     if (/\.doc$/i.test(name) || type === "application/msword") return true;
+    if (XLSX_EXTENSION.test(name) || XLSM_EXTENSION.test(name) || type === XLSX_MIME || type === XLSM_MIME) return true;
+    // 旧版 .xls：仍算「文档」以便导入时给出明确提示，而不是被当成未知二进制丢掉。
+    if (/\.xls$/i.test(name) || type === "application/vnd.ms-excel") return true;
     if (type.startsWith("text/")) return true;
     if (type === "application/json" || type === "application/xml" || type === "application/rtf") return true;
     return PLAIN_TEXT_EXTENSIONS.test(name);
@@ -24,6 +31,7 @@ export function isPlainTextDocumentFile(file: File) {
     const name = file.name || "";
     const type = (file.type || "").toLowerCase();
     if (DOC_EXTENSION.test(name) || type.includes("word") || type === "application/pdf" || PDF_EXTENSION.test(name)) return false;
+    if (XLSX_EXTENSION.test(name) || XLSM_EXTENSION.test(name) || /\.xls$/i.test(name) || type.includes("excel") || type.includes("spreadsheet")) return false;
     return true;
 }
 
@@ -36,8 +44,17 @@ export async function readDocumentAsText(file: File): Promise<string> {
         throw new Error(i18n.t("canvas.projectPage.documentDocUnsupported"));
     }
 
+    // 旧版二进制 .xls 不是 OOXML ZIP，不能走下面的 xlsx 解析。
+    if (/\.xls$/i.test(name) && !XLSX_EXTENSION.test(name) && !XLSM_EXTENSION.test(name)) {
+        throw new Error(i18n.t("canvas.projectPage.documentXlsUnsupported"));
+    }
+
     if (DOCX_EXTENSION.test(name) || type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
         return readDocxAsText(await file.arrayBuffer());
+    }
+
+    if (XLSX_EXTENSION.test(name) || XLSM_EXTENSION.test(name) || type === XLSX_MIME || type === XLSM_MIME) {
+        return readXlsxAsText(await file.arrayBuffer(), name);
     }
 
     if (PDF_EXTENSION.test(name) || type === "application/pdf") {
@@ -82,6 +99,187 @@ function readDocxAsText(buffer: ArrayBuffer) {
         .trim();
     if (!text) throw new Error(i18n.t("canvas.projectPage.documentEmpty", { name: "document.docx" }));
     return text;
+}
+
+/**
+ * .xlsx / .xlsm 与 .docx 一样是 OOXML ZIP。用已有的 fflate 拆包，读 sharedStrings + 各 sheet，
+ * 拼成「表名标题 + Tab 分隔行列」的纯文本，拖进画布就变成文本节点。
+ */
+function readXlsxAsText(buffer: ArrayBuffer, fileName: string) {
+    let entries: Record<string, Uint8Array>;
+    try {
+        entries = unzipSync(new Uint8Array(buffer));
+    } catch {
+        throw new Error(i18n.t("canvas.projectPage.documentReadFailed"));
+    }
+
+    const byLower = new Map<string, Uint8Array>();
+    for (const [path, bytes] of Object.entries(entries)) {
+        byLower.set(path.replace(/\\/g, "/").toLowerCase(), bytes);
+    }
+
+    const readXml = (path: string) => {
+        const bytes = byLower.get(path.toLowerCase());
+        return bytes ? strFromU8(bytes) : "";
+    };
+
+    const sharedStrings = parseXlsxSharedStrings(readXml("xl/sharedStrings.xml"));
+    const sheets = listXlsxSheets(readXml("xl/workbook.xml"), readXml("xl/_rels/workbook.xml.rels"));
+    if (!sheets.length) {
+        // 有的导出只塞一张默认表、rels 又不规范：兜底扫 worksheets 目录。
+        for (const path of byLower.keys()) {
+            const match = /^xl\/worksheets\/(sheet\d+)\.xml$/i.exec(path);
+            if (match) sheets.push({ name: match[1], path: match[0] });
+        }
+        sheets.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+    }
+
+    const blocks: string[] = [];
+    for (const sheet of sheets) {
+        const xml = readXml(sheet.path);
+        if (!xml) continue;
+        const table = sheetXmlToTsv(xml, sharedStrings);
+        if (!table) continue;
+        blocks.push(sheets.length > 1 ? `# ${sheet.name}\n${table}` : table);
+    }
+
+    const text = blocks.join("\n\n").trim();
+    if (!text) throw new Error(i18n.t("canvas.projectPage.documentEmpty", { name: fileName || "document.xlsx" }));
+    return text;
+}
+
+function decodeXmlEntities(value: string) {
+    return value
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+        .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCharCode(Number.parseInt(code, 16)));
+}
+
+function parseXlsxSharedStrings(xml: string): string[] {
+    if (!xml) return [];
+    const out: string[] = [];
+    const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = siRe.exec(xml))) {
+        const parts: string[] = [];
+        const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/gi;
+        let tMatch: RegExpExecArray | null;
+        while ((tMatch = tRe.exec(match[1]))) {
+            parts.push(decodeXmlEntities(tMatch[1]));
+        }
+        out.push(parts.join(""));
+    }
+    return out;
+}
+
+function listXlsxSheets(workbookXml: string, relsXml: string): Array<{ name: string; path: string }> {
+    const relTarget = new Map<string, string>();
+    const relRe = /<Relationship\b[^>]*>/gi;
+    let relMatch: RegExpExecArray | null;
+    while ((relMatch = relRe.exec(relsXml))) {
+        const tag = relMatch[0];
+        const id = /\bId="([^"]+)"/i.exec(tag)?.[1];
+        const target = /\bTarget="([^"]+)"/i.exec(tag)?.[1];
+        if (!id || !target) continue;
+        const normalized = target.replace(/^\.\//, "").replace(/\\/g, "/");
+        relTarget.set(id, normalized.startsWith("xl/") ? normalized : `xl/${normalized}`);
+    }
+
+    const sheets: Array<{ name: string; path: string }> = [];
+    const sheetRe = /<sheet\b[^>]*>/gi;
+    let sheetMatch: RegExpExecArray | null;
+    while ((sheetMatch = sheetRe.exec(workbookXml))) {
+        const tag = sheetMatch[0];
+        const name = /\bname="([^"]*)"/i.exec(tag)?.[1] || `Sheet${sheets.length + 1}`;
+        const rId = /\br:id="([^"]+)"/i.exec(tag)?.[1] || /\bId="([^"]+)"/i.exec(tag)?.[1];
+        const path = (rId && relTarget.get(rId)) || `xl/worksheets/sheet${sheets.length + 1}.xml`;
+        sheets.push({ name: decodeXmlEntities(name), path });
+    }
+    return sheets;
+}
+
+function xlsxColIndex(ref: string) {
+    const letters = /^([A-Za-z]+)/.exec(ref)?.[1];
+    if (!letters) return 0;
+    let index = 0;
+    for (const ch of letters.toUpperCase()) {
+        index = index * 26 + (ch.charCodeAt(0) - 64);
+    }
+    return Math.max(0, index - 1);
+}
+
+function xlsxRowIndex(ref: string) {
+    return Math.max(0, Number(/(\d+)$/.exec(ref)?.[1] || "1") - 1);
+}
+
+function xlsxCellDisplay(attrs: string, body: string, sharedStrings: string[]) {
+    const cellType = /\bt="([^"]*)"/i.exec(attrs)?.[1] || "";
+    if (cellType === "s") {
+        const raw = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(body)?.[1]?.trim();
+        const index = Number(raw);
+        return Number.isFinite(index) ? sharedStrings[index] ?? "" : "";
+    }
+    if (cellType === "inlineStr" || cellType === "str") {
+        const parts: string[] = [];
+        const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/gi;
+        let tMatch: RegExpExecArray | null;
+        while ((tMatch = tRe.exec(body))) {
+            parts.push(decodeXmlEntities(tMatch[1]));
+        }
+        if (parts.length) return parts.join("");
+    }
+    if (cellType === "b") {
+        const raw = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(body)?.[1]?.trim();
+        return raw === "1" || raw?.toLowerCase() === "true" ? "TRUE" : "FALSE";
+    }
+    const value = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(body)?.[1];
+    return value == null ? "" : decodeXmlEntities(value.trim());
+}
+
+function sheetXmlToTsv(xml: string, sharedStrings: string[]) {
+    const grid = new Map<number, Map<number, string>>();
+    let maxRow = -1;
+    let maxCol = -1;
+
+    const cellRe = /<c\b([^>]*)\/>|<c\b([^>]*)>([\s\S]*?)<\/c>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = cellRe.exec(xml))) {
+        const attrs = match[1] ?? match[2] ?? "";
+        const body = match[3] ?? "";
+        const ref = /\br="([^"]+)"/i.exec(attrs)?.[1];
+        if (!ref) continue;
+        const row = xlsxRowIndex(ref);
+        const col = xlsxColIndex(ref);
+        const value = xlsxCellDisplay(attrs, body, sharedStrings);
+        if (!value) continue;
+        let rowMap = grid.get(row);
+        if (!rowMap) {
+            rowMap = new Map();
+            grid.set(row, rowMap);
+        }
+        rowMap.set(col, value.replace(/\t/g, " ").replace(/\r?\n/g, " "));
+        if (row > maxRow) maxRow = row;
+        if (col > maxCol) maxCol = col;
+    }
+
+    if (maxRow < 0 || maxCol < 0) return "";
+
+    const lines: string[] = [];
+    for (let row = 0; row <= maxRow; row += 1) {
+        const rowMap = grid.get(row);
+        const cells: string[] = [];
+        for (let col = 0; col <= maxCol; col += 1) {
+            cells.push(rowMap?.get(col) ?? "");
+        }
+        // 整行空着的跳过，避免稀疏表拖出大片空白。
+        if (cells.every((cell) => !cell)) continue;
+        lines.push(cells.join("\t"));
+    }
+    return lines.join("\n").trim();
 }
 
 async function readPdfAsText(buffer: ArrayBuffer) {

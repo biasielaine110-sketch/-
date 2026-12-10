@@ -17607,7 +17607,7 @@ function AtelierCanvasPage() {
                     ref={imageInputRef}
                     type="file"
                     multiple
-                    accept="image/*,video/*,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav,text/*,.txt,.md,.markdown,.csv,.json,.docx,.pdf,.rtf,.html,.xml,.yaml,.yml"
+                    accept="image/*,video/*,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav,text/*,.txt,.md,.markdown,.csv,.json,.docx,.xlsx,.xlsm,.pdf,.rtf,.html,.xml,.yaml,.yml"
                     className="hidden"
                     onChange={handleImageInputChange}
                 />

@@ -1818,6 +1818,7 @@ export default {
             documentReadFailed: "Failed to read the document",
             documentEmpty: "Document \"{{name}}\" has no extractable text",
             documentDocUnsupported: "Legacy .doc is not supported. Save as .docx and try again.",
+            documentXlsUnsupported: "Legacy .xls is not supported. Save as .xlsx and try again.",
             documentPdfNoText: "No extractable text found in this PDF (it may be a scan)",
             noTextToSave: "No text to save",
             canvasText: "Canvas text",

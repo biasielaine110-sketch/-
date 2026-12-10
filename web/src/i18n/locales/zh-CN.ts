@@ -1826,6 +1826,7 @@ export default {
             documentReadFailed: "文档读取失败",
             documentEmpty: "文档「{{name}}」没有可提取的文本",
             documentDocUnsupported: "暂不支持旧版 .doc，请另存为 .docx 后再导入",
+            documentXlsUnsupported: "暂不支持旧版 .xls，请另存为 .xlsx 后再导入",
             documentPdfNoText: "该 PDF 未检测到可提取文本（可能是扫描件）",
             noTextToSave: "没有可保存的文本",
             canvasText: "画布文本",
