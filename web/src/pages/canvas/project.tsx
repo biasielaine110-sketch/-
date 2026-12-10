@@ -8978,6 +8978,58 @@ function AtelierCanvasPage() {
                  * 对话画布三列排布：
                  * ① 角色/场景/道具资产图；② 镜头关键帧；③ 对应镜头视频（有关键帧时贴在同号关键帧右侧）。
                  */
+                /**
+                 * 铺图 / 铺视频 / 连资产对齐脚本生成器：一批变更只 flush 一次 React state，
+                 * 占位矩形增量维护，避免每个节点都 collectOccupied + setNodes/setConnections。
+                 */
+                type ChatLayoutSession = { occupied: ReturnType<typeof collectCanvasOccupied>; nodes: CanvasNodeData[] };
+                let chatLayoutSession: ChatLayoutSession | null = null;
+                let chatUiFlushScheduled = false;
+                const ensureChatLayoutSession = (): ChatLayoutSession => {
+                    if (!chatLayoutSession) {
+                        chatLayoutSession = {
+                            occupied: collectCanvasOccupied(nodesRef.current),
+                            nodes: nodesRef.current,
+                        };
+                    }
+                    return chatLayoutSession;
+                };
+                const rememberChatLayoutNode = (created: CanvasNodeData) => {
+                    const session = ensureChatLayoutSession();
+                    session.nodes = [...session.nodes, created];
+                    session.occupied = [
+                        ...session.occupied,
+                        {
+                            x: created.position.x,
+                            y: created.position.y,
+                            width: Math.max(1, created.width),
+                            height: Math.max(1, created.height),
+                        },
+                    ];
+                };
+                const flushChatCanvasUi = () => {
+                    chatUiFlushScheduled = false;
+                    chatLayoutSession = null;
+                    setNodes(nodesRef.current);
+                    setConnections(connectionsRef.current);
+                    historyPausedRef.current = false;
+                };
+                const scheduleChatCanvasUiFlush = () => {
+                    historyPausedRef.current = true;
+                    if (chatUiFlushScheduled) return;
+                    chatUiFlushScheduled = true;
+                    queueMicrotask(flushChatCanvasUi);
+                };
+                const appendChatConnections = (pairs: Array<{ fromNodeId: string; toNodeId: string }>) => {
+                    if (!pairs.length) return 0;
+                    const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
+                    const additions = pairs
+                        .filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`))
+                        .map((pair) => ({ id: nanoid(), ...pair }));
+                    if (!additions.length) return 0;
+                    connectionsRef.current = [...connectionsRef.current, ...additions];
+                    return additions.length;
+                };
                 const placeChatGenNode = (input: {
                     media: "image" | "video";
                     assetRole?: string;
@@ -8987,7 +9039,8 @@ function AtelierCanvasPage() {
                     prompt?: string;
                     size?: { width: number; height: number };
                 }) => {
-                    const chat = nodesRef.current.find((item) => item.id === nodeId) || sourceNode;
+                    const session = ensureChatLayoutSession();
+                    const chat = session.nodes.find((item) => item.id === nodeId) || sourceNode;
                     const placement = resolveChatCanvasPlacement({
                         media: input.media,
                         assetRole: input.assetRole,
@@ -9002,8 +9055,8 @@ function AtelierCanvasPage() {
                         media: input.media,
                         size: input.size || { width: spec.width, height: spec.height },
                         placement,
-                        nodes: nodesRef.current,
-                        occupied: collectCanvasOccupied(nodesRef.current),
+                        nodes: session.nodes,
+                        occupied: session.occupied,
                         gap: CANVAS_FREE_SPACE_GAP,
                     });
                     return { slot, placement };
@@ -9078,6 +9131,7 @@ function AtelierCanvasPage() {
                                           const stampSize = resolveChatCanvasImageSizeForAsset(assetKind, chat.metadata, size);
                                           const stampQuality = String(chat.metadata?.chatCanvasImageQuality || "").trim() || "high";
                                           const stampStyleTemplateId = String(chat.metadata?.chatCanvasStyleTemplateId || "").trim();
+                                          const imageSpec = getNodeSpec(CanvasNodeType.Image);
                                           const { slot, placement } = placeChatGenNode({
                                               media: "image",
                                               assetRole,
@@ -9085,6 +9139,7 @@ function AtelierCanvasPage() {
                                               shotNo,
                                               title,
                                               prompt: written,
+                                              size: { width: imageSpec.width, height: imageSpec.height },
                                           });
                                           const created = {
                                               ...applyNodeConfigPatch(
@@ -9108,17 +9163,14 @@ function AtelierCanvasPage() {
                                               ...(title ? { title } : {}),
                                           };
                                           nodesRef.current = [...nodesRef.current, created];
-                                          setNodes(nodesRef.current);
+                                          rememberChatLayoutNode(created);
                                           const linkIds = [...(referenceNodeIds || []), nodeId];
+                                          const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
                                           for (const fromId of linkIds) {
-                                              const pairs = resolveConnectionPairs(fromId, created.id, nodesRef.current, "source");
-                                              if (!pairs.length) continue;
-                                              const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
-                                              const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
-                                              if (!additions.length) continue;
-                                              connectionsRef.current = [...connectionsRef.current, ...additions];
+                                              linkPairs.push(...resolveConnectionPairs(fromId, created.id, nodesRef.current, "source"));
                                           }
-                                          setConnections(connectionsRef.current);
+                                          appendChatConnections(linkPairs);
+                                          scheduleChatCanvasUiFlush();
                                           return created.id;
                                       },
                                       createVideoNode: ({ title, prompt, model, seconds, shotNo, referenceNodeIds }) => {
@@ -9154,11 +9206,13 @@ function AtelierCanvasPage() {
                                                     resolutionChoices[0]?.value ||
                                                     rawVquality;
                                           }
+                                          const videoSpec = getNodeSpec(CanvasNodeType.Video);
                                           const { slot, placement } = placeChatGenNode({
                                               media: "video",
                                               shotNo,
                                               title,
                                               prompt: written,
+                                              size: { width: videoSpec.width, height: videoSpec.height },
                                           });
                                           const created = {
                                               ...applyNodeConfigPatch(
@@ -9183,17 +9237,14 @@ function AtelierCanvasPage() {
                                               ...(title ? { title } : {}),
                                           };
                                           nodesRef.current = [...nodesRef.current, created];
-                                          setNodes(nodesRef.current);
+                                          rememberChatLayoutNode(created);
                                           const linkIds = [...(referenceNodeIds || []), nodeId];
+                                          const linkPairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
                                           for (const fromId of linkIds) {
-                                              const pairs = resolveConnectionPairs(fromId, created.id, nodesRef.current, "source");
-                                              if (!pairs.length) continue;
-                                              const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
-                                              const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
-                                              if (!additions.length) continue;
-                                              connectionsRef.current = [...connectionsRef.current, ...additions];
+                                              linkPairs.push(...resolveConnectionPairs(fromId, created.id, nodesRef.current, "source"));
                                           }
-                                          setConnections(connectionsRef.current);
+                                          appendChatConnections(linkPairs);
+                                          scheduleChatCanvasUiFlush();
                                           return created.id;
                                       },
                                       createVideoMergeNode: ({ title, videoNodeIds }) => {
@@ -9262,19 +9313,12 @@ function AtelierCanvasPage() {
                                               height: mergeSpec.height,
                                           };
                                           nodesRef.current = [...nodesRef.current, created];
-                                          setNodes(nodesRef.current);
-                                          const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
-                                          const additions = clipSources
-                                              .map((item) => ({ id: nanoid(), fromNodeId: item.id, toNodeId: created.id }))
-                                              .filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`));
+                                          rememberChatLayoutNode(created);
+                                          const mergePairs = clipSources.map((item) => ({ fromNodeId: item.id, toNodeId: created.id }));
                                           // 也把合并节点挂回对话，方便后续 @ / 关联。
-                                          if (!existing.has(`${created.id}->${nodeId}`)) {
-                                              additions.push({ id: nanoid(), fromNodeId: created.id, toNodeId: nodeId });
-                                          }
-                                          if (additions.length) {
-                                              connectionsRef.current = [...connectionsRef.current, ...additions];
-                                              setConnections(connectionsRef.current);
-                                          }
+                                          mergePairs.push({ fromNodeId: created.id, toNodeId: nodeId });
+                                          appendChatConnections(mergePairs);
+                                          scheduleChatCanvasUiFlush();
                                           return { nodeId: created.id, clipNodeIds: clipSources.map((item) => item.id) };
                                       },
                                       generateNode: async ({ nodeId: targetId, mode, prompt }) => {
@@ -9331,13 +9375,8 @@ function AtelierCanvasPage() {
                                            */
                                           if (ok && hasMedia) {
                                               const pairs = resolveConnectionPairs(targetId, nodeId, nodesRef.current, "source");
-                                              if (pairs.length) {
-                                                  const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
-                                                  const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
-                                                  if (additions.length) {
-                                                      connectionsRef.current = [...connectionsRef.current, ...additions];
-                                                      setConnections(connectionsRef.current);
-                                                  }
+                                              if (pairs.length && appendChatConnections(pairs)) {
+                                                  scheduleChatCanvasUiFlush();
                                               }
                                               const kind = done.type === CanvasNodeType.Video || resolvedMode === "video" ? ("video" as const) : ("image" as const);
                                               const chatImage: CanvasAssistantImage = {
@@ -9382,13 +9421,14 @@ function AtelierCanvasPage() {
                                       connectNodes: (fromNodeId, toNodeId) => {
                                           const pairs = resolveConnectionPairs(fromNodeId, toNodeId, nodesRef.current, "source");
                                           if (!pairs.length) return false;
-                                          const existing = new Set(connectionsRef.current.map((conn) => `${conn.fromNodeId}->${conn.toNodeId}`));
-                                          const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
-                                          if (!additions.length) return true;
-                                          const next = [...connectionsRef.current, ...additions];
-                                          connectionsRef.current = next;
-                                          setConnections(next);
+                                          const added = appendChatConnections(pairs);
+                                          if (added) scheduleChatCanvasUiFlush();
                                           return true;
+                                      },
+                                      /** 批量建节点后立刻落盘 UI（生成前必须可见），取消已排队的 microtask 重复 flush。 */
+                                      flushCanvasMutations: () => {
+                                          if (!chatUiFlushScheduled && !chatLayoutSession) return;
+                                          flushChatCanvasUi();
                                       },
                                   }),
                               onToolStart: (name) => updateAssistantMessage({ text: t("canvas.chat.skillsUsing", { name }) }),

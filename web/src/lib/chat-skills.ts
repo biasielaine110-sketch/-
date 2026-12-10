@@ -105,6 +105,11 @@ export type ChatSkillCanvasContext = {
     generateNode?: (input: { nodeId: string; mode?: "image" | "video"; prompt?: string }) => Promise<ChatSkillGenerateResult>;
     /** 把 A 连到 B（A 的输出 → B 的输入）；返回 false 表示这对节点不允许连 / 节点不存在。 */
     connectNodes?: (fromNodeId: string, toNodeId: string) => boolean;
+    /**
+     * 把本轮已写入 nodesRef/connectionsRef 的画布变更立刻刷进 React state。
+     * 批量建节点后、触发生成前调用，避免逐节点 setState，并对齐脚本生成器「一次落盘」。
+     */
+    flushCanvasMutations?: () => void;
 };
 
 const chatText = (key: string, options?: Record<string, unknown>) => i18n.t(`canvas.chat.${key}`, options);
@@ -984,6 +989,7 @@ function connectNodes(context: ChatSkillCanvasContext, fromNodeId: string, toNod
     if (!context.connectNodes) return { error: chatText("skillsWriteUnavailable") };
     if (!fromNodeId || !toNodeId) return { error: chatText("skillsConnectFailed", { from: fromNodeId || "?", to: toNodeId || "?" }) };
     const ok = context.connectNodes(fromNodeId, toNodeId);
+    // 不在这里强制 flush：同轮并行多条 connect_nodes 靠 microtask 合并成一次 setConnections。
     return ok
         ? { ok: true, from: fromNodeId, to: toNodeId }
         : { error: chatText("skillsConnectFailed", { from: fromNodeId, to: toNodeId }) };
@@ -1058,6 +1064,8 @@ async function createImageNodes(context: ChatSkillCanvasContext, args: Record<st
         created.push({ nodeId, prompt, title });
     }
     if (!created.length) return { error: chatText("skillsWriteUnavailable") };
+    // 一批建完立刻一次落盘（脚本生成器同口径），再选中 / 生成。
+    context.flushCanvasMutations?.();
     if (created.length === 1) context.selectNode?.(created[0].nodeId);
     const base = {
         ok: true,
@@ -1118,6 +1126,8 @@ async function createImageNode(context: ChatSkillCanvasContext, args: Record<str
         referenceNodeIds: readReferenceNodeIds(args),
     });
     if (!nodeId) return { error: chatText("skillsWriteUnavailable") };
+    // 仅生成前强制落盘；纯建节点靠 microtask 合并，避免同轮并行 create_image_node 反复 setState。
+    if (wantGenerate) context.flushCanvasMutations?.();
     context.selectNode?.(nodeId);
     const base = {
         ok: true,
@@ -1165,6 +1175,7 @@ async function createVideoNodes(context: ChatSkillCanvasContext, args: Record<st
         created.push({ nodeId, prompt, title });
     }
     if (!created.length) return { error: chatText("skillsWriteUnavailable") };
+    context.flushCanvasMutations?.();
     if (created.length === 1) context.selectNode?.(created[0].nodeId);
     const base = {
         ok: true,
@@ -1223,6 +1234,7 @@ async function createVideoNode(context: ChatSkillCanvasContext, args: Record<str
         referenceNodeIds: readReferenceNodeIds(args),
     });
     if (!nodeId) return { error: chatText("skillsWriteUnavailable") };
+    if (wantGenerate) context.flushCanvasMutations?.();
     context.selectNode?.(nodeId);
     const base = {
         ok: true,
