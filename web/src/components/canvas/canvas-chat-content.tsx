@@ -574,15 +574,16 @@ export function CanvasChatContent({
     const quickReplies = useMemo(
         () =>
             [
-                { key: "continue", label: t("canvas.chat.continueSuggestion"), hint: t("canvas.chat.continueSuggestionHint"), icon: Sparkles },
                 {
-                    // 「转为剧本格式」：点按钮发出带范例的格式说明正文，不是按钮标签。
+                    // 「转为剧本格式」排在「按照你的建议继续」上面（用户 2026-12-10）：
+                    // 点按钮发出带范例的格式说明正文，不是按钮标签。
                     key: "toScriptFormat",
                     label: t("canvas.chat.toScriptFormat"),
                     hint: t("canvas.chat.toScriptFormatHint"),
                     text: t("canvas.chat.toScriptFormatMessage"),
                     icon: ScrollText,
                 },
+                { key: "continue", label: t("canvas.chat.continueSuggestion"), hint: t("canvas.chat.continueSuggestionHint"), icon: Sparkles },
                 {
                     // 「梳理资产提示词」排在「确认并生图」**左边**（用户 2026-12-06）：
                     // 先把资产提示词理清楚，再确认生图。
