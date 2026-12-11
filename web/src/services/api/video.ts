@@ -4119,6 +4119,14 @@ export type ScenoraCatalogVideoSpec = {
  *    静态表带上 `durations` 后，面板档位、秒数上限、提交前的吸附三处同源。
  */
 const SCENORA_SEEDANCE20_DURATIONS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+/** HappyWan 720p：3–15 逐秒（面板胶囊与提交吸附同源）。 */
+const SCENORA_HAPPYWAN_720P_DURATIONS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+/** Seedance 2.5 Max：4–30 逐秒。 */
+const SCENORA_SEEDANCE25_MAX_DURATIONS = (() => {
+    const out: number[] = [];
+    for (let value = 4; value <= 30; value += 1) out.push(value);
+    return out;
+})();
 
 const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
     /**
@@ -4303,6 +4311,59 @@ const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
         maxAudios: 5,
         submitModel: "magi-2.0-1080p",
     },
+    /**
+     * `happywan-720p`（2026-12-11 用户：修复适配 scenora.ink）。
+     *
+     * 分辨率 **720p**；时长 **3–15 秒**；画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     * 🔴 名字推导原先会落到通用 2–30s，3 秒胶囊也出不来 —— 必须显式登记。
+     */
+    "happywan-720p": {
+        durationMin: 3,
+        durationMax: 15,
+        durationFallback: 5,
+        durations: SCENORA_HAPPYWAN_720P_DURATIONS,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        resolution: "720p",
+        resolutions: ["720p"],
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+        submitModel: "happywan-720p",
+    },
+    /**
+     * `seedance-2.5-max-720p`（2026-12-11 用户：修复适配 scenora.ink）。
+     *
+     * 分辨率 **720p / 1080p**（默认 720p）；时长 **4–30 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     * 🔴 普通 `seedance-2.5-720p` 名字推导把 720p 封顶在 15s；`max` 档是 4–30，必须单独登记。
+     */
+    "seedance-2.5-max-720p": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 5,
+        durations: SCENORA_SEEDANCE25_MAX_DURATIONS,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        resolution: "720p",
+        resolutions: ["720p", "1080p"],
+        maxImages: 10,
+        maxVideos: 1,
+        maxAudios: 1,
+        submitModel: "seedance-2.5-max-720p",
+    },
+    /** 只填基座名时落到 max 720p 分档。 */
+    "seedance-2.5-max": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 5,
+        durations: SCENORA_SEEDANCE25_MAX_DURATIONS,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        resolution: "720p",
+        resolutions: ["720p", "1080p"],
+        maxImages: 10,
+        maxVideos: 1,
+        maxAudios: 1,
+        submitModel: "seedance-2.5-max-720p",
+    },
 };
 
 /** 映流 scenora.ink（含子域）。 */
@@ -4331,7 +4392,9 @@ function scenoraResolutionFromName(name: string) {
 function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVideoSpec {
     const resolution = scenoraResolutionFromName(name);
     const isSeedance25 = /seedance[-_ ]?2\.5/.test(name);
+    const isSeedance25Max = isSeedance25 && /\bmax\b/.test(name);
     const isSeedance20 = !isSeedance25 && /seedance[-_ ]?2\.0/.test(name);
+    const isHappyWan = /happywan/.test(name);
     const isMagi = /magi/.test(name);
     // wan3-B 全系：目录原文「16:9 / 9:16 / 4:3 / 3:4 共 4 种标准画幅（不支持 1:1、21:9 与 adaptive）」。
     const isWan3B = /wan3[-_ ]?b/.test(name);
@@ -4353,9 +4416,24 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
     let durationMin = 2;
     let durationMax = 30;
     let durationFallback = 5;
-    if (isSeedance20) {
+    let durations: number[] | undefined;
+    let resolutions = [resolution];
+    if (isHappyWan) {
+        // HappyWan 720p（用户 2026-12-11）：3–15s，六档画幅。
+        durationMin = 3;
+        durationMax = 15;
+        durationFallback = 5;
+        durations = SCENORA_HAPPYWAN_720P_DURATIONS;
+        resolutions = ["720p"];
+    } else if (isSeedance20) {
         durationMin = 4;
         durationMax = 15;
+    } else if (isSeedance25Max) {
+        // Max 档：4–30s，可选 720p / 1080p（不要落到普通 2.5-720p 的 15s 封顶）。
+        durationMin = 4;
+        durationMax = 30;
+        durations = SCENORA_SEEDANCE25_MAX_DURATIONS;
+        resolutions = ["720p", "1080p"];
     } else if (isSeedance25) {
         durationMin = 4;
         durationMax = resolution === "1080p" ? 6 : resolution === "720p" ? 15 : 30;
@@ -4370,11 +4448,12 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
         durationMin,
         durationMax,
         durationFallback: Math.max(durationMin, Math.min(durationMax, durationFallback)),
+        ...(durations ? { durations } : {}),
         ratios,
-        resolution,
+        resolution: resolutions.includes(resolution) ? resolution : resolutions[0],
         ...SCENORA_REF_LIMITS,
         submitModel: raw,
-        resolutions: [resolution],
+        resolutions,
     };
 }
 
@@ -4472,8 +4551,9 @@ export function scenoraCatalogRatioValue(model: string, size: string) {
     return scenoraSnapRatio(scenoraVideoSpec(model), size);
 }
 
-export function scenoraCatalogResolutionValue(model: string) {
-    return scenoraVideoSpec(model).resolution;
+/** 选定分辨率：多档型号（如 seedance-2.5-max）按用户画质偏好吸附，否则回默认档。 */
+export function scenoraCatalogResolutionValue(model: string, preferred = "") {
+    return scenoraPickResolution(scenoraVideoSpec(model), preferred);
 }
 
 export function scenoraCatalogSecondOptions(model: string) {

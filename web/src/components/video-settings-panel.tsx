@@ -503,10 +503,14 @@ export function resolutionChoicesForFlags(flags: VideoSettingFlags, model = ""):
             label: /^4k$/i.test(value) ? "4K" : /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value,
         }));
     }
-    // 映流分档 SKU 分辨率写死在模型名里（720p / 1080p），面板只露实际提交档。
+    // 映流：多数分档 SKU 分辨率写死在模型名；`seedance-2.5-max` 等可多档（720p / 1080p）。
     if (flags.scenoraCatalog) {
-        const resolution = scenoraCatalogResolutionValue(model);
-        return [{ value: resolution, label: /^1080p$/i.test(resolution) ? "1080p" : /^720p$/i.test(resolution) ? "720p" : resolution }];
+        const spec = scenoraVideoSpec(model);
+        const list = spec.resolutions?.length ? spec.resolutions : [spec.resolution];
+        return list.map((value) => ({
+            value,
+            label: /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value,
+        }));
     }
     // 灰苗：分辨率按模型目录（480p / 720p / 1080p / 768p / 2k），面板只露实际提交档。
     if (flags.huimiaoCatalog) {
@@ -982,7 +986,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const resolution = apipathH3
         ? apipathH3Resolution(model)
         : scenoraCatalog
-          ? scenoraCatalogResolutionValue(model)
+          ? scenoraCatalogResolutionValue(model, config.vquality)
           : huimiaoCatalog
             ? huimiaoResolutionValue(model, config.vquality)
             : aimaskerCatalog
@@ -1456,7 +1460,7 @@ export function videoSettingsSummary(config: AiConfig) {
     }
     // 映流 scenora：按分档 SKU 实际提交值。
     if (isScenoraVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isScenoraCatalogVideoModel(model)) {
-        return `${scenoraCatalogResolutionValue(model)} · ${videoSizeLabel(scenoraCatalogRatioValue(model, config.size))} · ${scenoraCatalogDurationValue(model, config.videoSeconds)}s`;
+        return `${scenoraCatalogResolutionValue(model, config.vquality)} · ${videoSizeLabel(scenoraCatalogRatioValue(model, config.size))} · ${scenoraCatalogDurationValue(model, config.videoSeconds)}s`;
     }
     // 灰苗 huimiao：按模型目录实际提交值（分辨率由型号定，画幅/时长按白名单收敛）。
     if (isHuimiaovipVideoHost(resolveModelRequestConfig(config, model).baseUrl || "")) {
