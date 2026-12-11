@@ -266,7 +266,9 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
         const controller = new AbortController();
         abortRef.current = controller;
         try {
+            // 父级一点就开始建 loading 节点并转后台；这里很快返回，对话框可关，读秒挂在新节点上。
             await onUpscale({ model: upscaleModel, resolution }, controller.signal);
+            if (!controller.signal.aborted) onClose();
         } catch (error) {
             if (!(error instanceof DOMException && error.name === "AbortError")) {
                 message.error(error instanceof Error ? error.message : t("canvas.videoTools.upscaleFailed"));

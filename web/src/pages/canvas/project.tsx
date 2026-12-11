@@ -6417,23 +6417,158 @@ function AtelierCanvasPage() {
 
     const handleVideoUpscale = useCallback(
         async (result: VideoToolsUpscaleResult, signal?: AbortSignal) => {
+            /**
+             * 🔴 2026-12-12：超分与「点生成」同口径 ——
+             *   ① 一点「开始超分」立刻在源节点旁建 loading 视频节点（可读秒 / 可取消）；
+             *   ② 真正的上传+轮询在后台跑，关视频工具窗不打断；
+             *   ③ 成片回来写进这个新节点，失败则标 error。
+             * 以前要等整段超分结束才建节点，画布上看不到进度，也不像视频生成。
+             */
             const source = videoToolsNode;
             if (!source?.metadata?.content && !source?.metadata?.storageKey) return;
-            const blob = await loadVideoBlob(source.metadata.content || "", source.metadata.storageKey);
-            const upscaleConfig = { ...effectiveConfig, model: result.model, videoModel: result.model };
-            // hfsyapi video-upscale：公网链路径必须带 .mp4 等后缀；本地 / 无后缀 / 过期链一律重传成 source.mp4。
-            // 🔴 聚算 Hub 的 seedvr2-7b 例外：门户不提供素材上传（/v1/assets/input 明确回不可用），
-            //    源片统一交给 requestVideoUpscale 内部挂本站 /api/temp-media，这里别先去 provider 白撞。
-            const sourceUrl = source.metadata.content || "";
-            const publicUrl = isJusuanhubUpscaleTarget(upscaleConfig, result.model)
-                ? sourceUrl || "source.mp4"
-                : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl || "source.mp4", { signal, blob });
-            const generated = await requestVideoUpscale(upscaleConfig, { videoUrl: publicUrl, resolution: result.resolution, signal, blob });
-            const stored = await storeGeneratedVideo(generated);
-            await createAdjacentVideoNode(source, stored, t("canvas.videoTools.upscaleSuccess"));
-            message.success(t("canvas.videoTools.upscaleSuccess"));
+            if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+            const sourceSnapshot = source;
+            const sourceUrl = sourceSnapshot.metadata?.content || "";
+            const sourceKey = sourceSnapshot.metadata?.storageKey;
+            const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+            const childId = nanoid();
+            const versionId = nanoid();
+            const title = `${t("canvas.videoTools.tabs.upscale")} ${result.resolution}`;
+            const loadingSlot: CanvasNodeImage = {
+                id: versionId,
+                status: NODE_STATUS_LOADING,
+                content: "",
+                storageKey: "",
+                naturalWidth: 0,
+                naturalHeight: 0,
+                bytes: 0,
+                mimeType: "",
+            };
+            const child: CanvasNodeData = {
+                id: childId,
+                type: CanvasNodeType.Video,
+                title,
+                position: { x: sourceSnapshot.position.x + sourceSnapshot.width + 96, y: sourceSnapshot.position.y },
+                width: Math.min(Math.max(spec.width, sourceSnapshot.width), VIDEO_NODE_MAX_WIDTH),
+                height: spec.height,
+                metadata: {
+                    prompt: sourceSnapshot.metadata?.prompt,
+                    status: NODE_STATUS_LOADING,
+                    model: result.model,
+                    vquality: result.resolution,
+                    images: [loadingSlot],
+                    primaryImageId: versionId,
+                    mediaRestoring: undefined,
+                    errorDetails: undefined,
+                },
+            };
+            setNodes((prev) => [...prev, child]);
+            setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: sourceSnapshot.id, toNodeId: childId }]);
+            setSelectedNodeIds(new Set([childId]));
+            setVideoToolsNodeId(null);
+
+            // 读秒 / 取消挂在新节点上；不用对话框 AbortSignal —— 关窗绝不能掐任务。
+            const controller = startGenerationRequest(childId, sourceSnapshot.id, childId);
+            message.info(t("canvas.videoTools.upscaleRunningInBackground"));
+
+            void (async () => {
+                try {
+                    const blob = await loadVideoBlob(sourceUrl, sourceKey);
+                    if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+                    const upscaleConfig = { ...effectiveConfig, model: result.model, videoModel: result.model };
+                    // hfsyapi video-upscale：公网链路径必须带 .mp4 等后缀；本地 / 无后缀 / 过期链一律重传成 source.mp4。
+                    // 🔴 聚算 Hub 的 seedvr2-7b 例外：门户不提供素材上传（/v1/assets/input 明确回不可用），
+                    //    源片统一交给 requestVideoUpscale 内部挂本站 /api/temp-media，这里别先去 provider 白撞。
+                    const publicUrl = isJusuanhubUpscaleTarget(upscaleConfig, result.model)
+                        ? sourceUrl || "source.mp4"
+                        : await resolveUpscaleSourceVideoUrl(upscaleConfig, sourceUrl || "source.mp4", { signal: controller.signal, blob });
+                    const generated = await requestVideoUpscale(upscaleConfig, {
+                        videoUrl: publicUrl,
+                        resolution: result.resolution,
+                        signal: controller.signal,
+                        blob,
+                    });
+                    if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+                    const stored = await storeGeneratedVideo(generated);
+                    const meta = videoMetadata(stored);
+                    const videoSize = fitNodeSize(stored.width || spec.width, stored.height || spec.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
+                    const version: CanvasNodeImage = {
+                        id: versionId,
+                        status: NODE_STATUS_SUCCESS,
+                        content: meta.content || "",
+                        storageKey: meta.storageKey || "",
+                        naturalWidth: meta.naturalWidth || 0,
+                        naturalHeight: meta.naturalHeight || 0,
+                        bytes: meta.bytes || 0,
+                        mimeType: meta.mimeType || "video/mp4",
+                    };
+                    setNodes((prev) => {
+                        const nextNodes = prev.map((item) => {
+                            if (item.id !== childId) return item;
+                            const listed = item.metadata?.images || [];
+                            const mergedImages = listed.some((image) => image.id === versionId)
+                                ? listed.map((image) => (image.id === versionId ? version : image))
+                                : [...listed.filter((image) => !(image.status === "loading" && !image.mediaRestoring && !image.content && !image.storageKey)), version];
+                            return {
+                                ...item,
+                                width: videoSize.width,
+                                height: videoSize.height,
+                                position: {
+                                    x: item.position.x + item.width / 2 - videoSize.width / 2,
+                                    y: item.position.y + item.height / 2 - videoSize.height / 2,
+                                },
+                                metadata: {
+                                    ...item.metadata,
+                                    ...meta,
+                                    prompt: item.metadata?.prompt || sourceSnapshot.metadata?.prompt,
+                                    model: result.model,
+                                    vquality: result.resolution,
+                                    images: orderImagesPrimaryLast(mergedImages, versionId),
+                                    primaryImageId: versionId,
+                                    status: NODE_STATUS_SUCCESS,
+                                    mediaRestoring: undefined,
+                                    errorDetails: undefined,
+                                    videoTask: undefined,
+                                },
+                            };
+                        });
+                        updateProject(projectId, {
+                            nodes: nextNodes,
+                            connections: connectionsRef.current,
+                            chatSessions: chatSessionsRef.current,
+                        });
+                        void flushCanvasStorePersist({ urgent: true });
+                        return nextNodes;
+                    });
+                    message.success(t("canvas.videoTools.upscaleSuccess"));
+                } catch (error) {
+                    if (isGenerationCanceled(error)) return;
+                    const errorDetails = error instanceof Error ? error.message : t("canvas.videoTools.upscaleFailed");
+                    setNodes((prev) =>
+                        prev.map((item) =>
+                            item.id === childId
+                                ? {
+                                      ...item,
+                                      metadata: {
+                                          ...item.metadata,
+                                          status: NODE_STATUS_ERROR,
+                                          errorDetails,
+                                          images: (item.metadata?.images || []).map((image) =>
+                                              image.id === versionId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image,
+                                          ),
+                                      },
+                                  }
+                                : item,
+                        ),
+                    );
+                    message.error(errorDetails);
+                } finally {
+                    finishGenerationRequest(childId, controller);
+                }
+            })();
         },
-        [createAdjacentVideoNode, effectiveConfig, message, t, videoToolsNode],
+        [effectiveConfig, finishGenerationRequest, message, projectId, startGenerationRequest, t, updateProject, videoToolsNode],
     );
 
     const splitImageNode = useCallback(
