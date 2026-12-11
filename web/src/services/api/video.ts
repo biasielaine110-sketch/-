@@ -2821,7 +2821,7 @@ export type JsonVideoRequestBody = {
  * - `seedance2.5-af-720p`：4–30s · 固定 720p · 30 图 / 10 视频 / 10 音频
  * - `seedance2.5-mm-720p`：5–30s · 固定 720p · 30 图 / 10 视频 / 10 音频
  * - `seedance2.5-aa-720p`：5–30s · 固定 720p · 30 图 / 10 视频 / 10 音频（2026-12-07 用户报障补登）
- * - `VT-Happywan-Prime-480p-2`：4–45s · 固定 480p（2026-12-12 用户报障补登）
+ * - `VT-Happywan-Prime-480p` / `VT-Happywan-Prime-480p-2`：4–45s · 固定 480p（2026-12-12 用户报障补登）
  */
 export type AicostSeedance25Spec = {
     durationMin: number;
@@ -2906,7 +2906,7 @@ const AICOST_SPEC_SEEDANCE25_QQ_720P: AicostSeedance25Spec = {
 };
 
 /**
- * `VT-Happywan-Prime-480p-2`（2026-12-12 用户：修复适配 aicost.me）。
+ * `VT-Happywan-Prime-480p` / `VT-Happywan-Prime-480p-2`（2026-12-12 用户：修复适配 aicost.me）。
  *
  * 分辨率固定 **480p**；时长 **4–45 秒**。
  * 画幅沿用 aicost JSON 视频白名单（含 `auto` / 21:9）。
@@ -2928,6 +2928,8 @@ const AICOST_SEEDANCE25_SPECS: Record<string, AicostSeedance25Spec> = {
     "seedance2.5-mm-720p": AICOST_SPEC_SEEDANCE25_MM_720P,
     "seedance2.5-aa-720p": AICOST_SPEC_SEEDANCE25_AA_720P,
     "seedance2.5-qq-720p": AICOST_SPEC_SEEDANCE25_QQ_720P,
+    "VT-Happywan-Prime-480p": AICOST_SPEC_HAPPYWAN_PRIME_480P,
+    "vt-happywan-prime-480p": AICOST_SPEC_HAPPYWAN_PRIME_480P,
     "VT-Happywan-Prime-480p-2": AICOST_SPEC_HAPPYWAN_PRIME_480P,
     "vt-happywan-prime-480p-2": AICOST_SPEC_HAPPYWAN_PRIME_480P,
 };
@@ -2966,7 +2968,7 @@ export function aicostSeedance25VideoSpec(model: string): AicostSeedance25Spec |
     for (const [key, spec] of Object.entries(AICOST_SEEDANCE25_SPECS)) {
         if (key.toLowerCase() === lower) return spec;
     }
-    // HappyWan Prime 480p（`VT-Happywan-Prime-480p-2` 及同名变体）：别落到 Seedance2.5 的 5–30 / 720p。
+    // HappyWan Prime 480p（`VT-Happywan-Prime-480p` / `-480p-2` 及同名变体）：别落到 Seedance2.5 的 5–30 / 720p。
     if (/happywan[-_]?prime[-_]?480p/i.test(name)) {
         return AICOST_SPEC_HAPPYWAN_PRIME_480P;
     }
