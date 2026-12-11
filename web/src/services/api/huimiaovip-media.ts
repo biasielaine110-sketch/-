@@ -243,6 +243,91 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxVideos: 5,
         maxPromptChars: 20000,
     },
+    /**
+     * `hm-video-sd-2.5-flash-deal-gz`（2026-12-11 用户：修复适配）。
+     *
+     * 分辨率 **720p**；时长 **4–30 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     * 真档位仍可由 `GET /v1/models` 实时覆盖。
+     */
+    "hm-video-sd-2.5-flash-deal-gz": {
+        submitModel: "hm-video-sd-2.5-flash-deal-gz",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
+    /**
+     * `hm-sd-2.0-fast-gz-a`（2026-12-11 用户：修复适配）。
+     *
+     * 分辨率 **480p**；时长 **4–15 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     */
+    "hm-sd-2.0-fast-gz-a": {
+        submitModel: "hm-sd-2.0-fast-gz-a",
+        resolution: "480p",
+        resolutions: ["480p"],
+        durationMin: 4,
+        durationMax: 15,
+        durations: durationRange(4, 15),
+        durationPills: [4, 5, 6, 8, 10, 12, 15],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 0,
+        maxPromptChars: 20000,
+    },
+    /**
+     * `hm-video-sd-2.0-fast-deal-gz`（2026-12-11 用户：修复适配）。
+     *
+     * 分辨率 **720p**；时长 **4–15 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     */
+    "hm-video-sd-2.0-fast-deal-gz": {
+        submitModel: "hm-video-sd-2.0-fast-deal-gz",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 15,
+        durations: durationRange(4, 15),
+        durationPills: [4, 5, 6, 8, 10, 12, 15],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
+    /**
+     * `hm-video-sd-2.0-fast-deal-m`（2026-12-11 用户：修复适配）。
+     *
+     * 分辨率 **720p**；时长 **4–15 秒**；
+     * 画幅 **16:9 / 4:3 / 1:1 / 3:4 / 9:16**（无 21:9）。
+     */
+    "hm-video-sd-2.0-fast-deal-m": {
+        submitModel: "hm-video-sd-2.0-fast-deal-m",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 15,
+        durations: durationRange(4, 15),
+        durationPills: [4, 5, 6, 8, 10, 12, 15],
+        durationFallback: 5,
+        ratios: ["16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
 };
 
 /** 中文展示名 → id（用户在渠道里往往直接选「特价N-wan3.0-480p-支持真人-最多20s」）。 */
@@ -314,6 +399,78 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             maxImages: 10,
             maxAudios: 5,
             maxVideos: 5,
+            maxPromptChars: 20000,
+        };
+    }
+    // Seedance 2.5 Flash deal-gz：720p · 4–30s · 六档画幅（含 21:9）。
+    if (/sd[-_]?2\.5[-_]?flash[-_]?deal[-_]?gz\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "720p",
+            resolutions: ["720p"],
+            durationMin: 4,
+            durationMax: 30,
+            durations: durationRange(4, 30),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 5,
+            maxPromptChars: 20000,
+        };
+    }
+    // Seedance 2.0 Fast deal-gz：720p · 4–15s · 六档画幅（含 21:9）。须先于 deal-m / gz-a。
+    if (/sd[-_]?2\.0[-_]?fast[-_]?deal[-_]?gz\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "720p",
+            resolutions: ["720p"],
+            durationMin: 4,
+            durationMax: 15,
+            durations: durationRange(4, 15),
+            durationPills: [4, 5, 6, 8, 10, 12, 15],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 5,
+            maxPromptChars: 20000,
+        };
+    }
+    // Seedance 2.0 Fast deal-m：720p · 4–15s · 五档画幅（无 21:9）。`deal-m` 不吃 `deal-mm`。
+    if (/sd[-_]?2\.0[-_]?fast[-_]?deal[-_]?m\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "720p",
+            resolutions: ["720p"],
+            durationMin: 4,
+            durationMax: 15,
+            durations: durationRange(4, 15),
+            durationPills: [4, 5, 6, 8, 10, 12, 15],
+            durationFallback: 5,
+            ratios: ["16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 5,
+            maxPromptChars: 20000,
+        };
+    }
+    // Seedance 2.0 Fast gz-a（`hm-sd-2.0-fast-gz-a`）：480p · 4–15s · 六档画幅。
+    if (/sd[-_]?2\.0[-_]?fast[-_]?gz[-_]?a\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "480p",
+            resolutions: ["480p"],
+            durationMin: 4,
+            durationMax: 15,
+            durations: durationRange(4, 15),
+            durationPills: [4, 5, 6, 8, 10, 12, 15],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 0,
             maxPromptChars: 20000,
         };
     }
