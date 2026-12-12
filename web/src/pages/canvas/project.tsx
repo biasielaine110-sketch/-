@@ -4134,16 +4134,24 @@ function AtelierCanvasPage() {
              * 已经有文字选区时让位给「扩选」（2026-12-07）：
              * 在可选中文字的区块里（文本节点 / 脚本单元格）双击选了词、再 Shift+拖想扩选，
              * 若这里还启动节点拖拽，节点一移动选区就没了 —— 用户看到的是「选不住、复制不上」。
-             * 全新的一次按下（没有选区）仍然按原样拖节点，手感不变。
+             *
+             * 🔴 2026-12-12：以前用「选区锚点 **或** 点击目标」落在 selectable-text 就 return。
+             *    对话/脚本里残留一段选中文字时，锚点仍在 selectable-text，之后点图片/视频节点拖
+             *    也会被拦 —— 表现为「选中了但时不时拖不动」。只在**本次按下落在可选文字里**
+             *    才让位；点到节点外壳 / 其它节点时清掉残留选区并照常开拖。
              */
+            const clickInSelectableText = event.target instanceof Element ? event.target.closest("[data-canvas-selectable-text]") : null;
             const activeSelection = window.getSelection();
-            if (activeSelection && !activeSelection.isCollapsed && activeSelection.toString().trim()) {
-                const anchor = activeSelection.anchorNode;
-                const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement || null;
-                const inSelectableText = anchorElement?.closest("[data-canvas-selectable-text]") || (event.target instanceof Element ? event.target.closest("[data-canvas-selectable-text]") : null);
-                if (inSelectableText) {
-                    pendingSelectionRef.current = null;
-                    return;
+            const hasTextSelection = Boolean(activeSelection && !activeSelection.isCollapsed && activeSelection.toString().trim());
+            if (hasTextSelection && clickInSelectableText) {
+                pendingSelectionRef.current = null;
+                return;
+            }
+            if (hasTextSelection && activeSelection) {
+                try {
+                    activeSelection.removeAllRanges();
+                } catch {
+                    // ignore
                 }
             }
             // 弹窗 / 浮层内的按下不能开始拖节点：portal 事件沿组件树冒泡，弹窗挂在节点子树里时会误触。
