@@ -2568,12 +2568,17 @@ function VideoNodeContent({ node, theme, onDeleteBatchImage, onTranscodeVideoNod
     );
 }
 
-function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
+function AudioNodeContent({ node, theme, generationActive = false, onCancelGeneration }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const audioRef = useRef<HTMLAudioElement>(null);
     const content = String(node.metadata?.content || "").trim();
     const storageKey = String(node.metadata?.storageKey || "").trim();
     const [playableSrc, setPlayableSrc] = useState(content);
+    // NodeContent 在 generationActive 时会跳过 LoadingContent 进本组件，必须自己挂读秒（与视频左上角同口径）。
+    const restoring = Boolean(node.metadata?.mediaRestoring) && !generationActive && node.metadata?.status !== "loading";
+    const isGenerating = generationActive || node.metadata?.status === "loading";
+    const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
+    const elapsed = useElapsedSeconds(isGenerating && !restoring, `${node.id}:media`);
 
     // Register for the global Space shortcut keyed by node id. The shortcut handler resolves the
     // single selected audio node and toggles it; the native controls still handle their own
@@ -2610,27 +2615,72 @@ function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
         };
     }, [content, storageKey]);
 
-    if (!playableSrc && !storageKey)
+    const elapsedBadge =
+        isGenerating || restoring ? (
+            <div
+                className="pointer-events-none absolute left-2.5 top-2.5 z-[55] max-w-[calc(100%-5.75rem)] truncate rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
+                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                title={restoring ? t("canvas.mediaRecover.restoringHint") : `${t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
+            >
+                {restoring ? t("canvas.mediaRecover.restoring") : t("canvas.node.generating")}
+                {restoring ? null : <span className="ml-1.5 font-semibold opacity-90">{formatDuration(elapsed * 1000)}</span>}
+            </div>
+        ) : null;
+
+    const cancelButton = canCancel ? (
+        <div className="absolute bottom-2.5 left-1/2 z-[55] flex -translate-x-1/2 items-center gap-2">
+            <button
+                type="button"
+                className="pointer-events-auto flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02]"
+                style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    onCancelGeneration?.(node.id);
+                }}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
+                <Square className="size-3 fill-current" />
+                {t("canvas.node.cancel")}
+            </button>
+        </div>
+    ) : null;
+
+    if (!playableSrc && !storageKey) {
+        if (isGenerating || restoring) {
+            return (
+                <div className="relative flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
+                    {elapsedBadge}
+                    <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+                    {cancelButton}
+                </div>
+            );
+        }
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2" style={{ color: theme.node.placeholder }}>
                 <Music2 className="size-7 opacity-35" />
                 <span className="text-sm">{t("canvas.node.emptyAudio")}</span>
             </div>
         );
+    }
     if (!playableSrc)
         return (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2" style={{ color: theme.node.placeholder }}>
+            <div className="relative flex h-full w-full flex-col items-center justify-center gap-2" style={{ color: theme.node.placeholder }}>
+                {elapsedBadge}
                 <Music2 className="size-7 opacity-35" />
                 <span className="text-sm">{t("canvas.mediaRecover.restoring")}</span>
+                {cancelButton}
             </div>
         );
     return (
-        <div className="flex h-full w-full flex-col justify-center gap-3 px-4" style={{ background: theme.node.fill, color: theme.node.text }}>
+        <div className="relative flex h-full w-full flex-col justify-center gap-3 px-4" style={{ background: theme.node.fill, color: theme.node.text }}>
+            {elapsedBadge}
             <div className="flex min-w-0 items-center gap-2 text-sm opacity-70">
                 <Music2 className="size-4 shrink-0" />
                 <span className="truncate">{t("canvas.node.audio")}</span>
             </div>
             <audio ref={audioRef} src={playableSrc} controls className="w-full" data-canvas-no-zoom />
+            {cancelButton}
         </div>
     );
 }
@@ -2876,12 +2926,13 @@ function ImageContent({
                                 errorDetails: node.metadata?.errorDetails,
                             }
                         }
+                        // 左上角已有「生成中读秒」浮层：中间槽位只转圈，别再叠一套（且 :slot 计时器易残留旧起点）。
+                        hideElapsedLabel={isGenerating || restoring}
                         // 无画面时取消只放在槽位里；有画面时改走底部浮层，避免叠两个「取消」。
                         onCancel={canCancel ? () => onCancelGeneration?.(node.id) : undefined}
                         onRefetchVideoTask={
-                            isVideo && node.metadata?.videoTask?.id && onRefetchVideoTask
-                                ? () => void onRefetchVideoTask(node)
-                                : undefined
+                            // 用左上角同一口径的 canRefetchVideo（≥30s），别再吃 :slot 的残留计时。
+                            canRefetchVideo ? () => void onRefetchVideoTask?.(node) : undefined
                         }
                     />
                 )}
@@ -3104,12 +3155,18 @@ function ImageSlotStatus({
     onRefetchVideoTask,
     nodeId,
     metadata,
+    hideElapsedLabel = false,
 }: {
     image?: CanvasNodeImage;
     onCancel?: () => void;
     onRefetchVideoTask?: () => void;
     nodeId?: string;
     metadata?: CanvasNodeData["metadata"];
+    /**
+     * 父级（视频/图片节点左上角）已经挂了「生成中读秒」时设为 true：
+     * 中间只保留转圈与操作按钮，避免两套计时（且 `:slot` 与 `:media` 起点可能不一致）。
+     */
+    hideElapsedLabel?: boolean;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
@@ -3118,9 +3175,11 @@ function ImageSlotStatus({
     // 真在跑生成（loading 且槽位没标恢复）时必须读秒，不能被节点上残留的 mediaRestoring 掐掉。
     const isLoading = image?.status === "loading";
     const restoring = Boolean(image?.mediaRestoring) || (Boolean(metadata?.mediaRestoring) && !isLoading);
-    const elapsed = useElapsedSeconds(isLoading && !restoring, nodeId ? `${nodeId}:slot` : undefined);
+    // 父级已展示读秒时不必再跑 :slot 计时（避免旧 registry 起点把中间时间撑成几十分钟）。
+    const elapsed = useElapsedSeconds(isLoading && !restoring && !hideElapsedLabel, nodeId ? `${nodeId}:slot` : undefined);
     const failed = image?.status === "error" || (!isLoading && !image?.content && !image?.thumbnailContent);
-    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (failed || (isLoading && elapsed >= 30));
+    // hideElapsedLabel 时「重新拉取」由父级按 :media 口径决定是否传入 onRefetchVideoTask。
+    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (hideElapsedLabel || failed || (isLoading && elapsed >= 30));
     const message = failed
         ? image?.errorDetails || (image?.status === "error" ? t("canvas.node.failed") : t("canvas.generation.mediaMissing"))
         : restoring
@@ -3133,7 +3192,7 @@ function ImageSlotStatus({
             ) : (
                 <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
             )}
-            {!failed ? (
+            {!failed && !hideElapsedLabel ? (
                 <span
                     className="max-w-full whitespace-nowrap text-xs font-semibold tracking-wide"
                     title={restoring ? t("canvas.mediaRecover.restoringHint") : undefined}
