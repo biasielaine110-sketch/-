@@ -2684,12 +2684,12 @@ function AudioNodeContent({ node, theme, generationActive = false, onCancelGener
     const elapsedBadge =
         isGenerating || restoring ? (
             <div
-                className="pointer-events-none absolute left-2.5 top-2.5 z-[55] max-w-[calc(100%-5.75rem)] truncate rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
+                className="pointer-events-none absolute left-2.5 top-2.5 z-[55] flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
                 style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                 title={restoring ? t("canvas.mediaRecover.restoringHint") : `${t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
             >
-                {restoring ? t("canvas.mediaRecover.restoring") : t("canvas.node.generating")}
-                {restoring ? null : <span className="ml-1.5 font-semibold opacity-90">{formatDuration(elapsed * 1000)}</span>}
+                <span className="min-w-0 truncate">{restoring ? t("canvas.mediaRecover.restoring") : t("canvas.node.generating")}</span>
+                {restoring ? null : <span className="shrink-0 tabular-nums font-semibold opacity-90">{formatDuration(elapsed * 1000)}</span>}
             </div>
         ) : null;
 
@@ -2861,15 +2861,15 @@ function ImageContent({
                       ))
                 : null}
             <div className="relative h-full w-full overflow-hidden rounded-3xl">
-                {/* 读秒靠左上，给右上折叠/删除留空；取消抬高避开视频进度条。 */}
+                {/* 读秒靠左上。文案可截断，秒数 shrink-0 必须可见（竖图窄节点上旧 truncate 会把「生成中 5秒」裁成「生...」）。 */}
                 {isGenerating || restoring ? (
                     <div
-                        className="pointer-events-none absolute left-2.5 top-2.5 z-[55] max-w-[calc(100%-5.75rem)] truncate rounded-full border px-3 py-1 text-xs font-semibold tabular-nums shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
+                        className="pointer-events-none absolute left-2.5 top-2.5 z-[55] flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
                         title={restoring ? t("canvas.mediaRecover.restoringHint") : `${queueLabel || t("canvas.node.generating")} ${formatDuration(elapsed * 1000)}`}
                     >
-                        {restoring ? t("canvas.mediaRecover.restoring") : queueLabel || t("canvas.node.generating")}
-                        {restoring ? null : <span className="ml-1.5 font-semibold opacity-90">{formatDuration(elapsed * 1000)}</span>}
+                        <span className="min-w-0 truncate">{restoring ? t("canvas.mediaRecover.restoring") : queueLabel || t("canvas.node.generating")}</span>
+                        {restoring ? null : <span className="shrink-0 tabular-nums font-semibold opacity-90">{formatDuration(elapsed * 1000)}</span>}
                     </div>
                 ) : null}
                 {canMountMedia && (canCancel || canRefetchVideo) ? (
@@ -2990,8 +2990,9 @@ function ImageContent({
                                 errorDetails: node.metadata?.errorDetails,
                             }
                         }
-                        // 左上角已有「生成中读秒」浮层：中间槽位只转圈，别再叠一套（且 :slot 计时器易残留旧起点）。
-                        hideElapsedLabel={isGenerating || restoring}
+                        // 有成片时左上角已挂读秒，中间只转圈；空节点（首生/重生清槽）中间必须自己显示读秒，
+                        // 否则窄竖图上左上角徽章被裁成「生...」时用户完全看不到秒数。
+                        hideElapsedLabel={(isGenerating || restoring) && canMountMedia}
                         // 无画面时取消只放在槽位里；有画面时改走底部浮层，避免叠两个「取消」。
                         onCancel={canCancel ? () => onCancelGeneration?.(node.id) : undefined}
                         onRefetchVideoTask={
