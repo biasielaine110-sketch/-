@@ -5674,12 +5674,15 @@ function AtelierCanvasPage() {
         if (!image?.content) return;
         const id = nanoid();
         const isVideo = node.type === CanvasNodeType.Video;
+        const isAudio = node.type === CanvasNodeType.Audio;
         const size = isVideo
             ? fitNodeSize(image.naturalWidth || node.width, image.naturalHeight || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT)
-            : fitNodeSize(image.naturalWidth, image.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
+            : isAudio
+              ? { width: node.width, height: node.height }
+              : fitNodeSize(image.naturalWidth, image.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
         const copy: CanvasNodeData = {
             id,
-            type: isVideo ? CanvasNodeType.Video : CanvasNodeType.Image,
+            type: isVideo ? CanvasNodeType.Video : isAudio ? CanvasNodeType.Audio : CanvasNodeType.Image,
             title: node.title,
             position: { x: node.position.x + node.width * 2 + 96, y: node.position.y + node.height / 2 - size.height / 2 },
             ...size,
@@ -5692,6 +5695,7 @@ function AtelierCanvasPage() {
                 naturalHeight: image.naturalHeight,
                 bytes: image.bytes,
                 mimeType: image.mimeType,
+                durationMs: isAudio ? node.metadata?.durationMs : undefined,
                 status: NODE_STATUS_SUCCESS,
                 prompt: node.metadata?.prompt,
                 generationType: node.metadata?.generationType,
@@ -5704,6 +5708,20 @@ function AtelierCanvasPage() {
                 vquality: node.metadata?.vquality,
                 generateAudio: node.metadata?.generateAudio,
                 watermark: node.metadata?.watermark,
+                ...(isAudio
+                    ? {
+                          audioVoice: node.metadata?.audioVoice,
+                          audioFormat: node.metadata?.audioFormat,
+                          audioSpeed: node.metadata?.audioSpeed,
+                          audioInstructions: node.metadata?.audioInstructions,
+                          sunoVersion: node.metadata?.sunoVersion,
+                          sunoCustom: node.metadata?.sunoCustom,
+                          sunoInstrumental: node.metadata?.sunoInstrumental,
+                          sunoTitle: node.metadata?.sunoTitle,
+                          sunoStyle: node.metadata?.sunoStyle,
+                          sunoVocalGender: node.metadata?.sunoVocalGender,
+                      }
+                    : {}),
             },
         };
         setNodes((prev) => [...prev, copy]);
@@ -6307,11 +6325,30 @@ function AtelierCanvasPage() {
                 prev.map((node) => {
                     if (node.id !== source.id) return node;
                     const history = [...(node.metadata?.audioHistory || []), previous].slice(-8);
+                    const meta = audioMetadata(stored);
+                    const listed = node.metadata?.images || [];
+                    const primaryId = node.metadata?.primaryImageId || listed[listed.length - 1]?.id;
+                    const images = listed.length
+                        ? listed.map((image) =>
+                              image.id === primaryId
+                                  ? {
+                                        ...image,
+                                        content: meta.content || "",
+                                        storageKey: meta.storageKey || "",
+                                        bytes: meta.bytes || 0,
+                                        mimeType: meta.mimeType || image.mimeType,
+                                        status: NODE_STATUS_SUCCESS,
+                                        errorDetails: undefined,
+                                    }
+                                  : image,
+                          )
+                        : node.metadata?.images;
                     return {
                         ...node,
                         metadata: {
                             ...node.metadata,
-                            ...audioMetadata(stored),
+                            ...meta,
+                            images,
                             audioHistory: history,
                             errorDetails: undefined,
                         },
@@ -6336,6 +6373,23 @@ function AtelierCanvasPage() {
             prev.map((node) => {
                 if (node.id !== source.id) return node;
                 const nextHistory = history.slice(0, -1);
+                const listed = node.metadata?.images || [];
+                const primaryId = node.metadata?.primaryImageId || listed[listed.length - 1]?.id;
+                const images = listed.length
+                    ? listed.map((image) =>
+                          image.id === primaryId
+                              ? {
+                                    ...image,
+                                    content: previous.content || "",
+                                    storageKey: previous.storageKey || "",
+                                    bytes: previous.bytes || 0,
+                                    mimeType: previous.mimeType || image.mimeType,
+                                    status: NODE_STATUS_SUCCESS,
+                                    errorDetails: undefined,
+                                }
+                              : image,
+                      )
+                    : node.metadata?.images;
                 return {
                     ...node,
                     metadata: {
@@ -6345,6 +6399,7 @@ function AtelierCanvasPage() {
                         mimeType: previous.mimeType,
                         bytes: previous.bytes,
                         durationMs: previous.durationMs,
+                        images,
                         audioHistory: nextHistory.length ? nextHistory : undefined,
                         status: NODE_STATUS_SUCCESS,
                         errorDetails: undefined,
@@ -8157,7 +8212,29 @@ function AtelierCanvasPage() {
                     const generatedChildIds = new Set(connectionsRef.current.filter((connection) => connection.fromNodeId === nodeId).map((connection) => connection.toNodeId));
                     const referenceAudios = (generationContext.referenceAudios || []).filter((ref) => ref.id !== nodeId && !generatedChildIds.has(ref.id) && ref.storageKey !== selfStorageKey && ref.url !== selfContent);
                     const audioId = writeAudioToSelf ? nodeId : nanoid();
+                    const versionId = nanoid();
+                    const historySource = writeAudioToSelf ? nodesRef.current.find((item) => item.id === nodeId) || sourceNode : undefined;
+                    const previousAudios = writeAudioToSelf ? collectSuccessfulImageHistory(historySource) : [];
+                    const appendAudioHistory = writeAudioToSelf && previousAudios.length > 0;
+                    const retainedAudios =
+                        appendAudioHistory && previousAudios.length + 1 > MAX_IMAGE_NODE_HISTORY
+                            ? previousAudios.slice(Math.max(0, previousAudios.length - (MAX_IMAGE_NODE_HISTORY - 1)))
+                            : previousAudios;
+                    const loadingAudio: CanvasNodeImage = {
+                        id: versionId,
+                        status: NODE_STATUS_LOADING,
+                        content: "",
+                        storageKey: "",
+                        naturalWidth: 0,
+                        naturalHeight: 0,
+                        bytes: 0,
+                        mimeType: "",
+                    };
+                    const nextImages = appendAudioHistory ? [...retainedAudios, loadingAudio] : [loadingAudio];
+                    const retainedPrimaryId = appendAudioHistory ? sourceNode?.metadata?.primaryImageId || retainedAudios[0]?.id : undefined;
+                    const retainedPrimary = retainedPrimaryId ? retainedAudios.find((image) => image.id === retainedPrimaryId) || retainedAudios[0] : undefined;
                     const parent = sourceNode?.position || { x: 0, y: 0 };
+                    // 同窗重生：主槽切到新 loading 格并清空顶层 content，避免把上一段当成「正在出的成片」。
                     const audioNode: CanvasNodeData = {
                         id: audioId,
                         type: CanvasNodeType.Audio,
@@ -8168,24 +8245,44 @@ function AtelierCanvasPage() {
                         metadata: {
                             prompt: effectivePrompt,
                             status: NODE_STATUS_LOADING,
+                            mediaRestoring: undefined,
                             ...buildAudioGenerationMetadata(generationConfig),
                             references: generationReferenceUrls({ referenceImages: [], referenceVideos: [], referenceAudios }),
-                            // Keep previous playback until the new clip arrives when rewriting self.
-                            ...(writeAudioToSelf && sourceNode?.metadata?.content
-                                ? {
-                                      content: sourceNode.metadata.content,
-                                      storageKey: sourceNode.metadata.storageKey,
-                                      mimeType: sourceNode.metadata.mimeType,
-                                      bytes: sourceNode.metadata.bytes,
-                                      durationMs: sourceNode.metadata.durationMs,
-                                  }
-                                : {}),
+                            images: nextImages,
+                            content: undefined,
+                            storageKey: undefined,
+                            primaryImageId: versionId,
                         },
                     };
                     pendingChildIds = [audioId];
+                    if (appendAudioHistory) {
+                        setExpandedImageNodeIds((current) => {
+                            if (!current.has(nodeId)) return current;
+                            const next = new Set(current);
+                            next.delete(nodeId);
+                            return next;
+                        });
+                    }
                     setNodes((prev) =>
                         writeAudioToSelf
-                            ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode, metadata: { ...node.metadata, ...audioNode.metadata, errorDetails: undefined } } : node))
+                            ? prev.map((node) =>
+                                  node.id === nodeId
+                                      ? {
+                                            ...node,
+                                            ...audioNode,
+                                            metadata: {
+                                                ...node.metadata,
+                                                ...audioNode.metadata,
+                                                content: undefined,
+                                                storageKey: undefined,
+                                                primaryImageId: versionId,
+                                                images: nextImages,
+                                                mediaRestoring: undefined,
+                                                errorDetails: undefined,
+                                            },
+                                        }
+                                      : node,
+                              )
                             : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), audioNode],
                     );
                     if (!writeAudioToSelf) {
@@ -8196,24 +8293,47 @@ function AtelierCanvasPage() {
                     const controller = audioId === nodeId ? runController : startGenerationRequest(audioId, nodeId, nodeId, runController);
                     try {
                         const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, effectivePrompt, { signal: controller.signal, referenceAudios }), generationConfig.audioFormat);
+                        const meta = audioMetadata(audio);
+                        const version: CanvasNodeImage = {
+                            id: versionId,
+                            status: NODE_STATUS_SUCCESS,
+                            content: meta.content || "",
+                            storageKey: meta.storageKey || "",
+                            naturalWidth: 0,
+                            naturalHeight: 0,
+                            bytes: meta.bytes || 0,
+                            mimeType: meta.mimeType || "audio/mpeg",
+                        };
                         setNodes((prev) =>
-                            prev.map((node) =>
-                                node.id === audioId
-                                    ? {
-                                          ...node,
-                                          metadata: {
-                                              ...node.metadata,
-                                              ...audioMetadata(audio),
-                                              prompt: effectivePrompt,
-                                              ...buildAudioGenerationMetadata(generationConfig),
-                                              references: generationReferenceUrls({ referenceImages: [], referenceVideos: [], referenceAudios }),
-                                              status: NODE_STATUS_SUCCESS,
-                                              errorDetails: undefined,
-                                          },
-                                      }
-                                    : node,
-                            ),
+                            prev.map((node) => {
+                                if (node.id !== audioId) return node;
+                                const listed = node.metadata?.images || [];
+                                const mergedImages = listed.some((image) => image.id === versionId)
+                                    ? listed.map((image) => (image.id === versionId ? version : image))
+                                    : [
+                                          ...listed.filter(
+                                              (image) => !(image.status === "loading" && !image.mediaRestoring && !image.content && !image.storageKey),
+                                          ),
+                                          version,
+                                      ];
+                                return {
+                                    ...node,
+                                    metadata: {
+                                        ...node.metadata,
+                                        ...meta,
+                                        prompt: effectivePrompt,
+                                        ...buildAudioGenerationMetadata(generationConfig),
+                                        references: generationReferenceUrls({ referenceImages: [], referenceVideos: [], referenceAudios }),
+                                        images: orderImagesPrimaryLast(mergedImages, versionId),
+                                        primaryImageId: versionId,
+                                        status: NODE_STATUS_SUCCESS,
+                                        mediaRestoring: undefined,
+                                        errorDetails: undefined,
+                                    },
+                                };
+                            }),
                         );
+                        collapseBatchNode(audioId, setExpandedImageNodeIds);
                     } catch (error) {
                         if (!isGenerationCanceled(error)) {
                             const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
@@ -8224,8 +8344,17 @@ function AtelierCanvasPage() {
                                               ...node,
                                               metadata: {
                                                   ...node.metadata,
-                                                  status: writeAudioToSelf && node.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
-                                                  errorDetails: writeAudioToSelf && node.metadata?.content ? undefined : errorDetails,
+                                                  status: appendAudioHistory && retainedPrimary ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                                                  errorDetails,
+                                                  content: appendAudioHistory && retainedPrimary ? retainedPrimary.content : undefined,
+                                                  storageKey: appendAudioHistory && retainedPrimary ? retainedPrimary.storageKey : undefined,
+                                                  primaryImageId: appendAudioHistory && retainedPrimary ? retainedPrimary.id : undefined,
+                                                  images: orderImagesPrimaryLast(
+                                                      (node.metadata?.images || []).map((image) =>
+                                                          image.id === versionId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image,
+                                                      ),
+                                                      appendAudioHistory && retainedPrimary ? retainedPrimary.id : versionId,
+                                                  ),
                                               },
                                           }
                                         : node,
@@ -8582,23 +8711,40 @@ function AtelierCanvasPage() {
                         const generatedChildIds = new Set(connectionsRef.current.filter((connection) => connection.fromNodeId === node.id).map((connection) => connection.toNodeId));
                         const referenceAudios = (context?.referenceAudios || []).filter((ref) => ref.id !== node.id && !generatedChildIds.has(ref.id) && ref.storageKey !== selfStorageKey && ref.url !== selfContent);
                         const audio = await storeGeneratedAudio(await requestAudioGeneration(generationConfig, prompt, { signal: controller.signal, referenceAudios }), generationConfig.audioFormat);
+                        const meta = audioMetadata(audio);
+                        const retryAudio: CanvasNodeImage = {
+                            id: imageId || node.metadata?.primaryImageId || nanoid(),
+                            status: NODE_STATUS_SUCCESS,
+                            content: meta.content || "",
+                            storageKey: meta.storageKey || "",
+                            naturalWidth: 0,
+                            naturalHeight: 0,
+                            bytes: meta.bytes || 0,
+                            mimeType: meta.mimeType || "audio/mpeg",
+                        };
                         setNodes((prev) =>
-                            prev.map((item) =>
-                                item.id === node.id
-                                    ? {
-                                          ...item,
-                                          metadata: {
-                                              ...item.metadata,
-                                              ...audioMetadata(audio),
-                                              prompt,
-                                              ...buildAudioGenerationMetadata(generationConfig),
-                                              references: generationReferenceUrls({ referenceImages: [], referenceVideos: [], referenceAudios }),
-                                              status: NODE_STATUS_SUCCESS,
-                                              errorDetails: undefined,
-                                          },
-                                      }
-                                    : item,
-                            ),
+                            prev.map((item) => {
+                                if (item.id !== node.id) return item;
+                                const makePrimary = !imageId || !item.metadata?.content || item.metadata?.primaryImageId === retryAudio.id;
+                                const images = item.metadata?.images?.some((current) => current.id === retryAudio.id)
+                                    ? item.metadata.images.map((current) => (current.id === retryAudio.id ? retryAudio : current))
+                                    : item.metadata?.images?.length
+                                      ? [...item.metadata.images, retryAudio]
+                                      : [retryAudio];
+                                return {
+                                    ...item,
+                                    metadata: {
+                                        ...item.metadata,
+                                        ...(makePrimary ? meta : { status: NODE_STATUS_SUCCESS }),
+                                        prompt,
+                                        ...buildAudioGenerationMetadata(generationConfig),
+                                        references: generationReferenceUrls({ referenceImages: [], referenceVideos: [], referenceAudios }),
+                                        images,
+                                        primaryImageId: makePrimary ? retryAudio.id : item.metadata?.primaryImageId,
+                                        errorDetails: undefined,
+                                    },
+                                };
+                            }),
                         );
                     } catch (error) {
                         if (!isGenerationCanceled(error)) {
@@ -8612,6 +8758,9 @@ function AtelierCanvasPage() {
                                                   ...item.metadata,
                                                   status: item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                                   errorDetails: item.metadata?.content ? undefined : errorDetails,
+                                                  images: item.metadata?.images?.map((image) =>
+                                                      image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image,
+                                                  ),
                                               },
                                           }
                                         : item,

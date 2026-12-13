@@ -300,9 +300,18 @@ export const CanvasNode = React.memo(function CanvasNode({
         (data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Annotate) &&
         Boolean(data.metadata?.content || data.metadata?.storageKey || data.metadata?.thumbnailStorageKey || data.metadata?.thumbnailContent);
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content || data.metadata?.storageKey);
-    const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content || data.metadata?.storageKey);
+    const hasAudioContent =
+        data.type === CanvasNodeType.Audio &&
+        Boolean(
+            data.metadata?.content ||
+                data.metadata?.storageKey ||
+                data.metadata?.images?.some((image) => image.content || image.storageKey),
+        );
     const isGroup = data.type === CanvasNodeType.Group;
-    const batchCount = data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video ? data.metadata?.images?.length || 0 : 0;
+    const batchCount =
+        data.type === CanvasNodeType.Image || data.type === CanvasNodeType.Video || data.type === CanvasNodeType.Audio
+            ? data.metadata?.images?.length || 0
+            : 0;
     const isBatchRoot = batchCount > 1;
     // Nodes with the interaction/move toggle ignore content pointer events in move mode and allow interaction in interactive mode.
     // forceInteractive states such as editing stay interactive, as do empty nodes so their upload and generation actions remain usable.
@@ -754,8 +763,14 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.ReverseVideo && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Mochiani && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Chat) return <ChatNodeContent {...props} />;
-    if (props.isBatchRoot || ((props.node.type === CanvasNodeType.Image || props.node.type === CanvasNodeType.Video) && (props.node.metadata?.images?.length || 0) > 0)) {
-        return props.node.type === CanvasNodeType.Video ? <VideoBatchContent {...props} /> : <ImageNodeContent {...props} />;
+    if (
+        props.isBatchRoot ||
+        ((props.node.type === CanvasNodeType.Image || props.node.type === CanvasNodeType.Video || props.node.type === CanvasNodeType.Audio) &&
+            (props.node.metadata?.images?.length || 0) > 0)
+    ) {
+        if (props.node.type === CanvasNodeType.Video) return <VideoBatchContent {...props} />;
+        if (props.node.type === CanvasNodeType.Audio) return <AudioBatchContent {...props} />;
+        return <ImageNodeContent {...props} />;
     }
 
     const meta = props.node.metadata;
@@ -1492,6 +1507,23 @@ function VideoBatchContent(props: NodeContentRendererProps) {
             onCancelGeneration={props.onCancelGeneration}
             generationActive={props.generationActive}
             onRefetchVideoTask={props.onRefetchVideoTask}
+        />
+    );
+}
+
+function AudioBatchContent(props: NodeContentRendererProps) {
+    return (
+        <ImageContent
+            node={props.node}
+            batchExpanded={props.batchExpanded}
+            onToggleBatch={props.onToggleBatch}
+            onSetBatchPrimary={props.onSetBatchPrimary}
+            onDuplicateBatchImage={props.onDuplicateBatchImage}
+            onRetryBatchImage={props.onRetryBatchImage}
+            onDeleteBatchImage={props.onDeleteBatchImage}
+            onViewBatchImage={props.onViewBatchImage}
+            onCancelGeneration={props.onCancelGeneration}
+            generationActive={props.generationActive}
         />
     );
 }
@@ -2569,23 +2601,24 @@ function VideoNodeContent({ node, theme, onDeleteBatchImage, onTranscodeVideoNod
     );
 }
 
-function AudioNodeContent({ node, theme, generationActive = false, onCancelGeneration }: NodeContentRendererProps) {
-    const { t } = useTranslation();
+function CanvasNodeAudioPlayer({
+    src,
+    storageKey,
+    registerKey,
+    compact = false,
+    label,
+}: {
+    src: string;
+    storageKey?: string;
+    registerKey: string;
+    compact?: boolean;
+    label?: string;
+}) {
     const audioRef = useRef<HTMLAudioElement>(null);
-    const content = String(node.metadata?.content || "").trim();
-    const storageKey = String(node.metadata?.storageKey || "").trim();
-    const [playableSrc, setPlayableSrc] = useState(content);
-    // NodeContent 在 generationActive 时会跳过 LoadingContent 进本组件，必须自己挂读秒（与视频左上角同口径）。
-    const restoring = Boolean(node.metadata?.mediaRestoring) && !generationActive && node.metadata?.status !== "loading";
-    const isGenerating = generationActive || node.metadata?.status === "loading";
-    const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
-    const elapsed = useElapsedSeconds(isGenerating && !restoring, generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt));
+    const [playableSrc, setPlayableSrc] = useState(src);
 
-    // Register for the global Space shortcut keyed by node id. The shortcut handler resolves the
-    // single selected audio node and toggles it; the native controls still handle their own
-    // click-to-play as usual.
     useEffect(() => {
-        return registerCanvasMedia(node.id, {
+        return registerCanvasMedia(registerKey, {
             kind: "audio",
             toggle: () => {
                 const audio = audioRef.current;
@@ -2594,19 +2627,20 @@ function AudioNodeContent({ node, theme, generationActive = false, onCancelGener
                 else audio.pause();
             },
         });
-    }, [node.id]);
+    }, [registerKey]);
 
     useEffect(() => {
-        if (content) {
-            setPlayableSrc(content);
+        if (src) {
+            setPlayableSrc(src);
             return;
         }
-        if (!storageKey) {
+        const key = String(storageKey || "").trim();
+        if (!key) {
             setPlayableSrc("");
             return;
         }
         let cancelled = false;
-        void resolveMediaUrl(storageKey)
+        void resolveMediaUrl(key)
             .then((url) => {
                 if (!cancelled && url) setPlayableSrc(url);
             })
@@ -2614,7 +2648,38 @@ function AudioNodeContent({ node, theme, generationActive = false, onCancelGener
         return () => {
             cancelled = true;
         };
-    }, [content, storageKey]);
+    }, [src, storageKey]);
+
+    if (!playableSrc) {
+        return (
+            <div className={`flex h-full w-full flex-col items-center justify-center gap-2 opacity-60 ${compact ? "px-3" : ""}`}>
+                <Music2 className={compact ? "size-5" : "size-7"} />
+            </div>
+        );
+    }
+
+    return (
+        <div className={`flex h-full w-full flex-col justify-center ${compact ? "gap-2 px-3" : "gap-3 px-4"}`}>
+            {label ? (
+                <div className="flex min-w-0 items-center gap-2 text-sm opacity-70">
+                    <Music2 className="size-4 shrink-0" />
+                    <span className="truncate">{label}</span>
+                </div>
+            ) : null}
+            <audio ref={audioRef} src={playableSrc} controls className="w-full" data-canvas-no-zoom />
+        </div>
+    );
+}
+
+function AudioNodeContent({ node, theme, generationActive = false, onCancelGeneration }: NodeContentRendererProps) {
+    const { t } = useTranslation();
+    const content = String(node.metadata?.content || "").trim();
+    const storageKey = String(node.metadata?.storageKey || "").trim();
+    // NodeContent 在 generationActive 时会跳过 LoadingContent 进本组件，必须自己挂读秒（与视频左上角同口径）。
+    const restoring = Boolean(node.metadata?.mediaRestoring) && !generationActive && node.metadata?.status !== "loading";
+    const isGenerating = generationActive || node.metadata?.status === "loading";
+    const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
+    const elapsed = useElapsedSeconds(isGenerating && !restoring, generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt));
 
     const elapsedBadge =
         isGenerating || restoring ? (
@@ -2647,7 +2712,7 @@ function AudioNodeContent({ node, theme, generationActive = false, onCancelGener
         </div>
     ) : null;
 
-    if (!playableSrc && !storageKey) {
+    if (!content && !storageKey) {
         if (isGenerating || restoring) {
             return (
                 <div className="relative flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
@@ -2664,23 +2729,10 @@ function AudioNodeContent({ node, theme, generationActive = false, onCancelGener
             </div>
         );
     }
-    if (!playableSrc)
-        return (
-            <div className="relative flex h-full w-full flex-col items-center justify-center gap-2" style={{ color: theme.node.placeholder }}>
-                {elapsedBadge}
-                <Music2 className="size-7 opacity-35" />
-                <span className="text-sm">{t("canvas.mediaRecover.restoring")}</span>
-                {cancelButton}
-            </div>
-        );
     return (
-        <div className="relative flex h-full w-full flex-col justify-center gap-3 px-4" style={{ background: theme.node.fill, color: theme.node.text }}>
+        <div className="relative flex h-full w-full flex-col justify-center" style={{ background: theme.node.fill, color: theme.node.text }}>
             {elapsedBadge}
-            <div className="flex min-w-0 items-center gap-2 text-sm opacity-70">
-                <Music2 className="size-4 shrink-0" />
-                <span className="truncate">{t("canvas.node.audio")}</span>
-            </div>
-            <audio ref={audioRef} src={playableSrc} controls className="w-full" data-canvas-no-zoom />
+            <CanvasNodeAudioPlayer src={content} storageKey={storageKey || undefined} registerKey={node.id} label={t("canvas.node.audio")} />
             {cancelButton}
         </div>
     );
@@ -2714,6 +2766,7 @@ function ImageContent({
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     const isVideo = node.type === CanvasNodeType.Video;
+    const isAudio = node.type === CanvasNodeType.Audio;
     const images = node.metadata?.images || [];
     const batchCount = images.length;
     const isBatchRoot = batchCount > 1;
@@ -2795,6 +2848,7 @@ function ImageContent({
                               image={image}
                               index={index}
                               isVideo={isVideo}
+                              isAudio={isAudio}
                               selected={selectedIds.has(image.id)}
                               onToggleSelect={() => toggleSelected(image.id)}
                               onView={() => onViewBatchImage?.(image.id)}
@@ -2858,7 +2912,16 @@ function ImageContent({
                     </div>
                 ) : null}
                 {canMountMedia ? (
-                    isVideo ? (
+                    isAudio ? (
+                        <div className="h-full w-full" style={{ background: theme.node.fill, color: theme.node.text }}>
+                            <CanvasNodeAudioPlayer
+                                src={displaySrc}
+                                storageKey={primaryStorageKey || undefined}
+                                registerKey={node.id}
+                                label={t("canvas.node.audio")}
+                            />
+                        </div>
+                    ) : isVideo ? (
                         <CanvasLazyMedia>
                             <CanvasNodeVideoPlayer src={displaySrc} posterSrc={primaryThumb} storageKey={primaryStorageKey || undefined} mimeType={primaryImage?.mimeType || node.metadata?.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${primaryImageId || "primary"}`} />
                         </CanvasLazyMedia>
@@ -2979,7 +3042,9 @@ function ImageContent({
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                 >
-                    <span className="leading-none">{t(isVideo ? "canvas.controls.videos" : "canvas.controls.images", { count: batchCount })}</span>
+                    <span className="leading-none">
+                        {t(isAudio ? "canvas.controls.audios" : isVideo ? "canvas.controls.videos" : "canvas.controls.images", { count: batchCount })}
+                    </span>
                     <ChevronRight className={`size-3.5 opacity-80 transition-transform ${batchExpanded ? "rotate-90" : ""}`} />
                 </button>
             ) : null}
@@ -2992,6 +3057,7 @@ function ExpandedImageCard({
     image,
     index,
     isVideo,
+    isAudio = false,
     selected,
     onToggleSelect,
     onView,
@@ -3005,6 +3071,7 @@ function ExpandedImageCard({
     image: CanvasNodeImage;
     index: number;
     isVideo: boolean;
+    isAudio?: boolean;
     selected: boolean;
     onToggleSelect: () => void;
     onView: () => void;
@@ -3025,6 +3092,8 @@ function ExpandedImageCard({
     const row = Math.floor(slot / columns);
     const x = column * (node.width + 18);
     const y = (row - rows + 1) * (node.height + 18);
+    const setPrimaryLabel = isAudio ? "canvas.node.setPrimaryAudio" : isVideo ? "canvas.node.setPrimaryVideo" : "canvas.node.setPrimary";
+    const hasMedia = Boolean(image.content || image.thumbnailContent || image.storageKey || image.thumbnailStorageKey);
 
     return (
         <div
@@ -3047,13 +3116,23 @@ function ExpandedImageCard({
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onDoubleClick={(event) => {
-                if (!(image.content || image.thumbnailContent) || (event.target instanceof Element && event.target.closest("button"))) return;
+                if (isAudio || !(image.content || image.thumbnailContent) || (event.target instanceof Element && event.target.closest("button"))) return;
                 event.stopPropagation();
                 onView();
             }}
         >
-            {image.content || image.thumbnailContent || image.storageKey || image.thumbnailStorageKey ? (
-                isVideo ? (
+            {hasMedia ? (
+                isAudio ? (
+                    <div className="h-full w-full pt-12" style={{ background: theme.node.fill, color: theme.node.text }}>
+                        <CanvasNodeAudioPlayer
+                            src={image.content || ""}
+                            storageKey={image.storageKey}
+                            registerKey={`${node.id}:${image.id}`}
+                            compact
+                            label={t("canvas.node.audio")}
+                        />
+                    </div>
+                ) : isVideo ? (
                     <CanvasLazyMedia className="h-full w-full">
                         <CanvasNodeVideoPlayer src={image.content || image.thumbnailContent || ""} posterSrc={image.thumbnailContent} storageKey={image.storageKey} mimeType={image.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${image.id}`} />
                     </CanvasLazyMedia>
@@ -3073,7 +3152,7 @@ function ExpandedImageCard({
             ) : (
                 <ImageSlotStatus nodeId={node.id} metadata={node.metadata} image={image} onCancel={onCancel} />
             )}
-            {image.content || image.thumbnailContent || image.storageKey || image.thumbnailStorageKey ? (
+            {hasMedia ? (
                 <div className="absolute inset-x-2 top-2 z-30 flex items-center gap-1">
                     <button
                         type="button"
@@ -3099,11 +3178,11 @@ function ExpandedImageCard({
                         type="button"
                         className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]"
                         style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }}
-                        title={t(isVideo ? "canvas.node.setPrimaryVideo" : "canvas.node.setPrimary")}
+                        title={t(setPrimaryLabel)}
                         onClick={(event) => (event.stopPropagation(), onSetPrimary())}
                     >
                         <Star className="size-3 shrink-0" style={{ color: selectionBlue }} />
-                        <span className="truncate">{t(isVideo ? "canvas.node.setPrimaryVideo" : "canvas.node.setPrimary")}</span>
+                        <span className="truncate">{t(setPrimaryLabel)}</span>
                     </button>
                     <button
                         type="button"
