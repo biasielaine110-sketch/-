@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
 import { ModelChannelPicker } from "./model-channel-picker";
+import { generationElapsedKey } from "@/hooks/elapsed-seconds-registry";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { defaultConfig, resolveModelForCapability, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
@@ -108,7 +109,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
     const [scheduleOpen, setScheduleOpen] = useState(false);
     const optimizeControllerRef = useRef<AbortController | null>(null);
     const running = isRunning || localRunning;
-    const elapsed = useElapsedSeconds(running, `${node.id}:prompt`);
+    const elapsed = useElapsedSeconds(running, generationElapsedKey(node.id, "prompt", node.metadata?.generationStartedAt));
     const promptPlaceholder = t(`canvas.promptPanel.${mode === "text" && hasTextContent ? "editText" : mode}`);
     // 主按钮文案：默认走词库的「生成」，内嵌方（MochiAni 的「预检」）可以整条覆盖。
     const submitLabel = generateLabel ?? t("canvas.promptPanel.generate");

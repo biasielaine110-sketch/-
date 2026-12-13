@@ -33,6 +33,26 @@ export function clearElapsed(key: string): void {
     startTimes.delete(key);
 }
 
+/**
+ * 清掉某节点下所有读秒起点（`nodeId` / `nodeId:media` / `nodeId:media:173…` 等）。
+ * 新一次「点生成」时调用，避免旧 key 残留把计时撑成几十分钟。
+ */
+export function clearElapsedForNode(nodeId: string): void {
+    const id = String(nodeId || "").trim();
+    if (!id) return;
+    const prefix = `${id}:`;
+    for (const key of [...startTimes.keys()]) {
+        if (key === id || key.startsWith(prefix)) startTimes.delete(key);
+    }
+}
+
+/** 拼读秒 registry key：带上本次 generationStartedAt，每次生成独占一条时间线。 */
+export function generationElapsedKey(nodeId: string, channel: string, generationStartedAt?: number | null): string {
+    const id = String(nodeId || "").trim() || "node";
+    const ch = String(channel || "run").trim() || "run";
+    return generationStartedAt ? `${id}:${ch}:${generationStartedAt}` : `${id}:${ch}`;
+}
+
 export function elapsedSecondsSince(startedAt: number, now: number = Date.now()): number {
     return Math.max(0, Math.floor((now - startedAt) / 1000));
 }

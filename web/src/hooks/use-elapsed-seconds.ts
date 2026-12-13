@@ -12,7 +12,8 @@ import { beginElapsed, clearElapsed, elapsedSecondsSince } from "@/hooks/elapsed
  * unmount/remount within the same page session. Without a `key` the hook keeps the old
  * per-mount behaviour.
  *
- * Resets to 0 when `active` turns false, so a new generation always starts from zero.
+ * Resets to 0 when `active` turns false. 新一次生成应换 key（带上 `generationStartedAt`），
+ * 或先 `clearElapsedForNode`，否则同 key 会复用旧起点、把历史时间叠进去。
  *
  * Chrome 后台会把 `setInterval` 节流到分钟级：回到前台时立刻用 Date.now() 校正一次，
  * 避免读秒停在切走那一秒、看起来像卡死。

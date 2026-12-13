@@ -4,6 +4,7 @@ import { Button, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
+import { generationElapsedKey } from "@/hooks/elapsed-seconds-registry";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { defaultConfig, resolveModelForCapability, resolveModelScript, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
@@ -41,7 +42,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
     const canGenerate = hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
     const [localRunning, setLocalRunning] = useState(false);
     const running = isRunning || localRunning;
-    const elapsed = useElapsedSeconds(running, `${node.id}:config`);
+    const elapsed = useElapsedSeconds(running, generationElapsedKey(node.id, "config", node.metadata?.generationStartedAt));
 
     useEffect(() => {
         if (isRunning) {

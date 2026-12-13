@@ -146,6 +146,7 @@ import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
 import { CanvasH3OptimizeDialog } from "@/components/canvas/canvas-h3-optimize-dialog";
 import { CanvasH3OptimizeProgress } from "@/components/canvas/canvas-h3-optimize-progress";
 import type { ImageToolHandlers } from "@/components/canvas/canvas-image-toolbar-tools";
+import { clearElapsedForNode } from "@/hooks/elapsed-seconds-registry";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { saveBlobAs } from "@/lib/fs/save-blob";
 import { CANVAS_VIDEO_STORAGE_HEALED_EVENT, type CanvasVideoStorageHealedDetail } from "@/components/canvas/canvas-node";
@@ -1046,6 +1047,21 @@ function AtelierCanvasPage() {
             originNodeId,
             runningNodeId: runningId,
             controller,
+        });
+        // 每一次点生成单独开读秒：清掉该节点旧 registry，并盖上新的 generationStartedAt。
+        clearElapsedForNode(targetNodeId);
+        if (runningId !== targetNodeId) clearElapsedForNode(runningId);
+        const startedAt = Date.now();
+        const stampIds = new Set([targetNodeId, runningId, originNodeId].filter(Boolean));
+        setNodes((prev) => {
+            let changed = false;
+            const next = prev.map((node) => {
+                if (!stampIds.has(node.id)) return node;
+                if (node.metadata?.generationStartedAt === startedAt) return node;
+                changed = true;
+                return { ...node, metadata: { ...node.metadata, generationStartedAt: startedAt } };
+            });
+            return changed ? next : prev;
         });
         setGenerationEpoch((value) => value + 1);
         return controller;

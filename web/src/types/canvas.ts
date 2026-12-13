@@ -313,6 +313,11 @@ export type CanvasNodeMetadata = {
      * 不该显示「生成中 N 秒」（那会让用户以为在跑付费任务），也不该给「取消」按钮。
      */
     mediaRestoring?: boolean;
+    /**
+     * 本次点「生成」的起点（epoch ms）。读秒 registry 用它拼 key，
+     * 保证**每一次生成从 0 计**，不会把该节点历史上所有生成时间叠在一起。
+     */
+    generationStartedAt?: number;
     status?: CanvasNodeStatus;
     errorDetails?: string;
     /**

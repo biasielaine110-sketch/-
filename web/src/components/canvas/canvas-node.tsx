@@ -7,6 +7,7 @@ import { CanvasDisplayImage, CANVAS_DISPLAY_MAX_EDGE } from "@/lib/canvas/canvas
 import { CanvasLazyMedia } from "@/lib/canvas/canvas-lazy-media";
 import type { TextExportFormat } from "@/lib/canvas/document-text";
 import { canvasThemes, withAlpha } from "@/lib/canvas-theme";
+import { generationElapsedKey } from "@/hooks/elapsed-seconds-registry";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
@@ -1054,7 +1055,7 @@ function LoadingContent({
     // 🔴 刷新后的「从本地库读字节」不是生成任务：文案、计时、取消按钮全都要区别对待，
     // 否则用户看到「生成中 4 秒」会以为在跑付费任务（2026-11-19 反馈）。
     const restoring = Boolean(metadata?.mediaRestoring);
-    const elapsed = useElapsedSeconds(!restoring, nodeId ? `${nodeId}:loading` : undefined);
+    const elapsed = useElapsedSeconds(!restoring, nodeId ? generationElapsedKey(nodeId, "loading", metadata?.generationStartedAt) : undefined);
     // 转超过约 30 秒再亮「重新取回」，避免刚提交就误点；有 task id 才传 onRefetchVideoTask。
     const showRefetch = Boolean(onRefetchVideoTask) && !restoring && elapsed >= 30;
     return (
@@ -2578,7 +2579,7 @@ function AudioNodeContent({ node, theme, generationActive = false, onCancelGener
     const restoring = Boolean(node.metadata?.mediaRestoring) && !generationActive && node.metadata?.status !== "loading";
     const isGenerating = generationActive || node.metadata?.status === "loading";
     const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
-    const elapsed = useElapsedSeconds(isGenerating && !restoring, `${node.id}:media`);
+    const elapsed = useElapsedSeconds(isGenerating && !restoring, generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt));
 
     // Register for the global Space shortcut keyed by node id. The shortcut handler resolves the
     // single selected audio node and toggles it; the native controls still handle their own
@@ -2758,8 +2759,8 @@ function ImageContent({
             images.some((image) => Boolean(image.mediaRestoring) && image.status === "loading" && !image.content && !image.thumbnailContent));
     const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
     const queueLabel = useNativeVideoQueueLabel(node.id, node.metadata);
-    // 读秒 key 必须和提示栏 / ImageSlotStatus 分开：共用 node.id 时，任一处 active=false 会清掉起点，看起来像没在读秒。
-    const elapsed = useElapsedSeconds(isGenerating && !restoring, `${node.id}:media`);
+    // 读秒 key 必须和提示栏 / ImageSlotStatus 分开；并带上 generationStartedAt，每次点生成从 0 计。
+    const elapsed = useElapsedSeconds(isGenerating && !restoring, generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt));
     const canRefetchVideo =
         isVideo && Boolean(onRefetchVideoTask) && Boolean(node.metadata?.videoTask?.id) && isGenerating && !restoring && elapsed >= 30;
 
@@ -3176,7 +3177,10 @@ function ImageSlotStatus({
     const isLoading = image?.status === "loading";
     const restoring = Boolean(image?.mediaRestoring) || (Boolean(metadata?.mediaRestoring) && !isLoading);
     // 父级已展示读秒时不必再跑 :slot 计时（避免旧 registry 起点把中间时间撑成几十分钟）。
-    const elapsed = useElapsedSeconds(isLoading && !restoring && !hideElapsedLabel, nodeId ? `${nodeId}:slot` : undefined);
+    const elapsed = useElapsedSeconds(
+        isLoading && !restoring && !hideElapsedLabel,
+        nodeId ? generationElapsedKey(nodeId, "slot", metadata?.generationStartedAt) : undefined,
+    );
     const failed = image?.status === "error" || (!isLoading && !image?.content && !image?.thumbnailContent);
     // hideElapsedLabel 时「重新拉取」由父级按 :media 口径决定是否传入 onRefetchVideoTask。
     const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (hideElapsedLabel || failed || (isLoading && elapsed >= 30));
