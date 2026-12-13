@@ -36,12 +36,14 @@ import type { ReferenceAudio } from "@/types/media";
 import { uploadProviderMediaFile } from "./video";
 import { runModelPlugin } from "./model-plugin";
 import {
+    aimaskerAbsoluteUrl,
     aimaskerModelId,
     explainAimaskerFailure,
     isAimaskerVideoHost,
     normalizeAimaskerIdempotencyKey,
     readAimaskerAudioResultUrl,
     readAimaskerErrorCode,
+    readAimaskerLegacyTaskPhase,
     readAimaskerTaskError,
     readAimaskerTaskId,
 } from "./aimasker-media";
@@ -97,8 +99,7 @@ async function requestAudioGenerationInner(config: AiConfig, prompt: string, opt
         }
     }
 
-    // AiMasker Seed Audio 1.5：异步 POST /v1/audios/generations（注意复数 audios），
-    // 与 Seedance 1.0 的 /v1/audio/generations + metadata.speaker 不是同一套。
+    // AiMasker Seed Audio 1.5：官方 guide 走 POST /api/v1/tasks（不是 /v1/audios/generations）。
     if (
         isAimaskerSeedAudioModel(model) ||
         (isAimaskerVideoHost(requestConfig.baseUrl || "") && /seed[-_]?audio[-_]?1[-_.]?5/i.test(model))
@@ -342,10 +343,11 @@ const AIMASKER_AUDIO_POLL_INTERVAL_MS = 3_000;
 const AIMASKER_AUDIO_MAX_WAIT_MS = 10 * 60_000;
 
 /**
- * AiMasker（vip.aimasker.com）Seed Audio 1.5：
- *   POST /v1/audios/generations → GET /v1/audios/generations/{id}
- * 契约对齐 Brioi / 同类 OpenAI-compat 网关（flat: prompt + audio_urls + output_format）。
- * 🔴 同视频：无 CORS，提交 / 轮询一律 forceProxy；成片 CDN 直链不带本站 Authorization。
+ * AiMasker（vip.aimasker.com）Seed Audio 1.5 —— 官方 guide「旧版任务提交接口」：
+ *   POST /api/v1/tasks  →  GET /api/v1/tasks/{id}
+ * body：`{id, model, name, prompt, references?}`；Header `Idempotency-Key`（与 id 同值）。
+ * 完成态读 `audio_url`（CDN 直链，**不带** Authorization）；`state=production` 是生成中。
+ * 🔴 `/api/v1/...` 不能走 `buildApiUrl`（会补成 `/v1/api/v1/...`）；提交/轮询一律 forceProxy。
  */
 async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {
     const model = aimaskerModelId(config.model) || "aim-seed-audio-1.5";
@@ -354,20 +356,29 @@ async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: str
     if (!basePrompt && !instructions) throw new Error(apiText("invalidRequest"));
     const text = [instructions, basePrompt].filter(Boolean).join("\n").slice(0, 20_000);
     const outputFormat = mapAimaskerSeedAudioOutputFormat(config.audioFormat || "mp3");
-    const localFormat = outputFormat === "ogg_opus" ? "opus" : outputFormat;
+    const localFormat = outputFormat === "ogg_opus" ? "opus" : outputFormat === "wav" ? "wav" : "mp3";
 
     const referenceAudios = (options?.referenceAudios || []).slice(0, 6);
     const audioUrls = referenceAudios.length ? await resolveSeedanceReferenceAudioUrls(config, referenceAudios, options) : [];
+    const references = audioUrls.map((url) => ({ type: "audio", role: "reference", url }));
 
+    // 文档：id 由客户端生成；Idempotency-Key 复用同一值，超时重试不二次扣费。
+    const taskId = cryptoRandomUuid();
+    const idempotencyKey = normalizeAimaskerIdempotencyKey(taskId);
     const body: Record<string, unknown> = {
+        id: taskId,
         model,
+        name: text.slice(0, 32) || "Generated Audio",
         prompt: text,
-        output_format: outputFormat,
     };
-    if (audioUrls.length) body.audio_urls = audioUrls;
+    if (references.length) body.references = references;
+    // 上游对 format / output_format 都宽容；优先发文档无关但实测可接的 format。
+    if (localFormat && localFormat !== "mp3") {
+        body.format = localFormat;
+        body.output_format = localFormat;
+    }
 
-    const idempotencyKey = normalizeAimaskerIdempotencyKey(`aimaudio.${nanoid(16)}.${Date.now().toString(36)}`);
-    const submitUrl = forceProxyApiUrl(buildApiUrl(config.baseUrl, "/audios/generations"));
+    const submitUrl = forceProxyApiUrl(aimaskerAbsoluteUrl(config.baseUrl, "/api/v1/tasks"));
     let submitPayload: unknown;
     try {
         const submit = await axios.post<unknown>(submitUrl, body, {
@@ -387,15 +398,13 @@ async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: str
         throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
     }
 
-    const taskId = readAimaskerTaskId(submitPayload);
-    if (!taskId) throw new Error(readApiErrorMessage(submitPayload) || apiText("audioGenerationFailed"));
-
-    // 同步完成时提交响应里可能已经带成片地址。
+    const acceptedId = readAimaskerTaskId(submitPayload) || taskId;
     const immediateUrl = resolveAimaskerAudioDownloadUrl(config, readAimaskerAudioResultUrl(submitPayload));
     if (immediateUrl) {
-        return downloadAimaskerAudioBlob(immediateUrl, localFormat, options?.signal);
+        return downloadAimaskerAudioBlob(config, immediateUrl, localFormat, options?.signal);
     }
 
+    const pollUrl = forceProxyApiUrl(aimaskerAbsoluteUrl(config.baseUrl, `/api/v1/tasks/${encodeURIComponent(acceptedId)}`));
     const started = Date.now();
     while (Date.now() - started < AIMASKER_AUDIO_MAX_WAIT_MS) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -403,7 +412,7 @@ async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: str
 
         let pollPayload: unknown;
         try {
-            const poll = await axios.get<unknown>(forceProxyApiUrl(buildApiUrl(config.baseUrl, `/audios/generations/${encodeURIComponent(taskId)}`)), {
+            const poll = await axios.get<unknown>(pollUrl, {
                 headers: aiHeaders(config),
                 signal: options?.signal,
                 timeout: 30_000,
@@ -415,20 +424,16 @@ async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: str
             continue;
         }
 
-        const root = pollPayload && typeof pollPayload === "object" && !Array.isArray(pollPayload) ? (pollPayload as Record<string, unknown>) : null;
-        const nested = root?.data && typeof root.data === "object" && !Array.isArray(root.data) ? (root.data as Record<string, unknown>) : root;
-        const status = String(nested?.status || root?.status || "")
-            .toLowerCase()
-            .replace(/_/g, "");
-        if (["failed", "failure", "error", "cancelled", "canceled"].includes(status)) {
+        const phase = readAimaskerLegacyTaskPhase(pollPayload);
+        if (phase === "failed") {
             throw new Error(readAimaskerTaskError(pollPayload) || readApiErrorMessage(pollPayload) || apiText("audioGenerationFailed"));
         }
 
         const audioUrl = resolveAimaskerAudioDownloadUrl(config, readAimaskerAudioResultUrl(pollPayload));
         if (audioUrl) {
-            return downloadAimaskerAudioBlob(audioUrl, localFormat, options?.signal);
+            return downloadAimaskerAudioBlob(config, audioUrl, localFormat, options?.signal);
         }
-        if (["success", "succeeded", "completed", "complete"].includes(status)) {
+        if (phase === "completed") {
             throw new Error(apiText("audioGenerationFailed"));
         }
     }
@@ -436,28 +441,52 @@ async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: str
     throw new Error(apiText("audioGenerationFailed"));
 }
 
+function cryptoRandomUuid(): string {
+    try {
+        if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
+    } catch {
+        // ignore
+    }
+    // nanoid 不是 UUID 形；幂等键清洗后仍可用，但 body.id 尽量贴文档 UUID。
+    return `${nanoid(8)}-${nanoid(4)}-${nanoid(4)}-${nanoid(4)}-${nanoid(12)}`.toLowerCase();
+}
+
 function resolveAimaskerAudioDownloadUrl(config: AiConfig, raw: string): string {
     const value = String(raw || "").trim();
     if (!value) return "";
     if (/^https?:\/\//i.test(value)) return value;
-    if (value.startsWith("/")) {
-        try {
-            const base = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(config.baseUrl) ? config.baseUrl : `https://${config.baseUrl}`);
-            return `${base.origin}${value}`;
-        } catch {
-            return value;
-        }
-    }
+    if (value.startsWith("/")) return aimaskerAbsoluteUrl(config.baseUrl, value);
     return "";
 }
 
-async function downloadAimaskerAudioBlob(audioUrl: string, format: string, signal?: AbortSignal): Promise<Blob> {
+async function downloadAimaskerAudioBlob(config: AiConfig, audioUrl: string, format: string, signal?: AbortSignal): Promise<Blob> {
     const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
-    const targets = [...new Set([proxyMediaUrl(audioUrl), proxyApiUrl(audioUrl), audioUrl].filter(Boolean))];
+    const isAimaskerPath = (() => {
+        try {
+            const host = new URL(audioUrl).hostname.toLowerCase();
+            return host === "aimasker.com" || host.endsWith(".aimasker.com");
+        } catch {
+            return audioUrl.startsWith("/");
+        }
+    })();
+    // CDN 直链不带 Authorization；本站 /v1/audios/.../content 才带 Key。
+    const targets: Array<{ url: string; auth: boolean }> = [];
+    if (isAimaskerPath) {
+        targets.push({ url: forceProxyApiUrl(audioUrl), auth: true });
+    } else {
+        targets.push({ url: proxyMediaUrl(audioUrl), auth: false });
+        targets.push({ url: audioUrl, auth: false });
+    }
     let lastError: unknown;
     for (const target of targets) {
+        if (!target.url) continue;
         try {
-            const response = await axios.get<Blob>(target, { responseType: "blob", signal, timeout: 150_000 });
+            const response = await axios.get<Blob>(target.url, {
+                headers: target.auth ? aiHeaders(config) : undefined,
+                responseType: "blob",
+                signal,
+                timeout: 150_000,
+            });
             const blob = response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: mime });
             await assertAudioBlob(blob);
             return blob;

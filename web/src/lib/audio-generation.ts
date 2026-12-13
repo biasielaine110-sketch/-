@@ -75,8 +75,8 @@ export function isSunoAudioModel(model: string) {
 
 /**
  * AiMasker（vip.aimasker.com）Seed Audio 1.5：`aim-seed-audio-1.5`。
- * 走异步 `POST /v1/audios/generations`（复数 audios），**不是** Seedance 1.0 的
- * `/v1/audio/generations` + `metadata.speaker`。
+ * 官方 guide 走异步 `POST /api/v1/tasks` + `GET /api/v1/tasks/{id}`，**不是** Seedance 1.0 的
+ * `/v1/audio/generations` + `metadata.speaker`，也不是 `/v1/audios/generations`。
  */
 export function isAimaskerSeedAudioModel(model: string) {
     const raw = String(model || "").trim();

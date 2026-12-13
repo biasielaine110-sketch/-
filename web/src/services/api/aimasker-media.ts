@@ -4,7 +4,7 @@
  *   wan-3.0-nn / wan3.0-cc / happywan-th-480-nn / happywan-hh /
  *   sd2.5-flash-t-hh / sd2.0-fast-t-hh /
  *   magi2-nx20 / kling4.0-nn / minimax-h3-id
- *   音频：aim-seed-audio-1.5 → POST /v1/audios/generations（见 audio.ts）
+ *   音频：aim-seed-audio-1.5 → POST /api/v1/tasks + GET /api/v1/tasks/{id}（见 audio.ts）
  *
  * 契约来源：① 站内文档 `/downloads/aimasker-api-guide.md`（公开可下）；② SPA 主包里内嵌的
  * 新版文档《模型 API 接入（apicompat165）》；③ 匿名探测返回的错误形状 + CORS 实测。
@@ -32,9 +32,9 @@
  *   查询  GET /v1/videos/{id}               → status: queued / in_progress / completed / failed
  *         completed 读 `video_url`（双链模型另有 official_url / r2_url）；failed 读 error.message
  *
- *   音频  POST /v1/audios/generations + GET /v1/audios/generations/{id}
- *         · model=`aim-seed-audio-1.5`；body 可用 flat `prompt` / `audio_urls` / `output_format`
- *         · completed 读 `result.audios[].url`（或扁平 `audio_url`）；CDN 直链不带 Authorization
+ *   音频  POST /api/v1/tasks + GET /api/v1/tasks/{id}（官方 guide「旧版任务提交接口」）
+ *         · body：`{id, model:aim-seed-audio-1.5, name, prompt, references?}`
+ *         · Header `Idempotency-Key`（可与 body.id 同值）；completed 读 `audio_url`（CDN，不带 Authorization）
  *
  *   取片  `video_url` 是第三方直链，🔴 **不能带本站 Authorization**，也不要走 `buildApiUrl`
  *         （见 `video.ts` 的 `pollAimaskerVideoTask`）。
@@ -73,6 +73,23 @@ export function aimaskerModelId(model: string): string {
     const decoded = raw.includes("::") ? raw.slice(raw.lastIndexOf("::") + 2) : raw;
     const bare = decoded.includes("@") ? decoded.slice(0, decoded.indexOf("@")) : decoded;
     return bare.trim();
+}
+
+/**
+ * 只取站点 origin 再拼路径。`/api/v1/...` 不能走 `buildApiUrl`（它会补 `/v1`，拼成 `/v1/api/v1/...` 404）。
+ * 返回绝对 URL，**不含**代理包装 —— 调用方按需套 `forceProxyApiUrl`。
+ */
+export function aimaskerAbsoluteUrl(baseUrl: string, path: string): string {
+    const raw = String(baseUrl || "").trim();
+    let origin = raw.replace(/\/+$/, "");
+    try {
+        const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+        origin = `${url.protocol}//${url.host}`;
+    } catch {
+        origin = origin.replace(/\/api\/v\d+[a-z0-9._-]*$/i, "").replace(/\/v\d+[a-z0-9._-]*$/i, "");
+    }
+    const suffix = path.startsWith("/") ? path : `/${path}`;
+    return `${origin}${suffix}`;
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════
@@ -775,35 +792,43 @@ export function readAimaskerTaskState(payload: unknown): AimaskerTaskState {
 }
 
 /**
- * Seed Audio 1.5（`POST /v1/audios/generations`）完成后的下载地址。
- * 兼容 Brioi 形 `result.audios[].url`、扁平 `audio_url`、以及部分网关的相对路径。
+ * Seed Audio 1.5（`POST /api/v1/tasks`）完成后的下载地址。
+ * 实测优先 `audio_url` / `audioUrl`（CDN 直链）；兜底 `outputs[].content_url`（本站相对路径）。
  */
 export function readAimaskerAudioResultUrl(payload: unknown): string {
     const root = readRecord(payload);
     const direct = readRecord(root?.data) || root;
     if (!direct) return "";
-    const result = readRecord(direct.result);
-    const fromResultList = readFirstHttpsUrl(result?.audios) || readFirstHttpsUrl(result?.tracks);
-    if (fromResultList) return fromResultList;
-    for (const key of ["audio_url", "result_url", "output_url", "url", "file_url"] as const) {
-        const value = String(direct[key] || result?.[key] || "").trim();
+    for (const key of ["audio_url", "audioUrl", "result_url", "output_url", "url", "file_url"] as const) {
+        const value = String(direct[key] || "").trim();
         if (/^https?:\/\//i.test(value) || value.startsWith("/")) return value;
     }
-    return readFirstHttpsUrl(direct.audios) || readFirstHttpsUrl(direct.audio_urls) || "";
-}
-
-function readFirstHttpsUrl(value: unknown): string {
-    if (!Array.isArray(value) || !value.length) return "";
-    for (const item of value) {
-        if (typeof item === "string" && (/^https?:\/\//i.test(item) || item.startsWith("/"))) return item.trim();
+    const outputs = Array.isArray(direct.outputs) ? direct.outputs : [];
+    for (const item of outputs) {
         const record = readRecord(item);
         if (!record) continue;
-        for (const key of ["url", "audio_url", "file_url", "download_url"] as const) {
+        for (const key of ["content_url", "contentUrl", "url", "audio_url", "audioUrl", "file_url", "download_url"] as const) {
             const url = String(record[key] || "").trim();
             if (/^https?:\/\//i.test(url) || url.startsWith("/")) return url;
         }
     }
     return "";
+}
+
+/** `/api/v1/tasks/{id}` 查询：`state`/`status` 都会动；生成中常见 `production` / `in_progress`。 */
+export function readAimaskerLegacyTaskPhase(payload: unknown): "pending" | "failed" | "completed" {
+    const root = readRecord(payload);
+    const direct = readRecord(root?.data) || root;
+    const state = String(direct?.state || "").trim().toLowerCase();
+    const status = String(direct?.status || "").trim().toLowerCase().replace(/_/g, "");
+    if (["failed", "failure", "error", "cancelled", "canceled"].includes(state) || ["failed", "failure", "error", "cancelled", "canceled"].includes(status)) {
+        return "failed";
+    }
+    if (["completed", "succeeded", "success", "complete"].includes(state) || ["completed", "succeeded", "success", "complete"].includes(status)) {
+        return "completed";
+    }
+    // queued / production / in_progress / pending …
+    return "pending";
 }
 
 // ── 素材导入（POST /api/v1/assets + GET /api/v1/asset-imports/{id}）─────────────────────

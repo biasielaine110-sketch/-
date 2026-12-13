@@ -9,7 +9,7 @@ import { isMioraQueueBaseUrl, probeMioraQueueHealth } from "@/lib/miora-queue";
 import { probeRunningHubWorkflow, shouldUseRunningHubWorkflow } from "@/lib/runninghub-workflow";
 import { forceProxyApiUrl, proxyApiUrl } from "@/lib/api-proxy";
 import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
-import { aimaskerModelId, isAimaskerVideoHost } from "./aimasker-media";
+import { aimaskerAbsoluteUrl, aimaskerModelId, isAimaskerVideoHost } from "./aimasker-media";
 
 export type ModelHealthStatus = "idle" | "checking" | "ok" | "fail";
 
@@ -372,17 +372,27 @@ async function probeAudio(config: ReturnType<typeof resolveModelRequestConfig>, 
         }
     }
 
-    // AiMasker Seed Audio 1.5：异步 /audios/generations（复数），别探 Seedance 的 /audio/generations。
+    // AiMasker Seed Audio 1.5：官方 guide 走 /api/v1/tasks，别探不存在的 /audios/generations。
     if (
         isAimaskerSeedAudioModel(config.model || "") ||
         (isAimaskerVideoHost(config.baseUrl || "") && /seed[-_]?audio[-_]?1[-_.]?5/i.test(config.model || ""))
     ) {
         try {
+            const probeId = `health-${Date.now().toString(36)}`;
             const response = await axios.post(
-                forceProxyApiUrl(buildApiUrl(config.baseUrl, "/audios/generations")),
-                { model: aimaskerModelId(config.model) || "aim-seed-audio-1.5", prompt: "" },
+                forceProxyApiUrl(aimaskerAbsoluteUrl(config.baseUrl, "/api/v1/tasks")),
                 {
-                    headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
+                    id: probeId,
+                    model: aimaskerModelId(config.model) || "aim-seed-audio-1.5",
+                    name: "health",
+                    prompt: "",
+                },
+                {
+                    headers: {
+                        Authorization: `Bearer ${config.apiKey}`,
+                        "Content-Type": "application/json",
+                        "Idempotency-Key": probeId,
+                    },
                     signal,
                     timeout: HEALTH_TIMEOUT_MS,
                     validateStatus: () => true,
