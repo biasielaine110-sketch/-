@@ -207,6 +207,8 @@ export default {
             seedSpeakerPlaceholder: "e.g. zh_male_shaonianzixin_uranus_bigtts",
             seedHint: "A fixed Doubao speaker is locked; put spoken lines in the prompt. To describe multiple voices in text, choose “Text describe”.",
             seedHintAuto: "“Text describe” omits speaker. Describe each character’s voice and dialogue in the prompt. You can also connect other audio nodes as voice references.",
+            seed15Title: "Seed Audio 1.5 settings",
+            seed15Hint: "Describe voices, emotion and dialogue in the prompt (multi-speaker, SFX, BGM OK). Connect up to 6 audio nodes as voice references. Uses AiMasker async /v1/audios/generations.",
         },
         text: {
             title: "Text settings",

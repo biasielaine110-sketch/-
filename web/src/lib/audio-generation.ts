@@ -73,9 +73,34 @@ export function isSunoAudioModel(model: string) {
     return /suno/i.test(model.trim());
 }
 
+/**
+ * AiMasker（vip.aimasker.com）Seed Audio 1.5：`aim-seed-audio-1.5`。
+ * 走异步 `POST /v1/audios/generations`（复数 audios），**不是** Seedance 1.0 的
+ * `/v1/audio/generations` + `metadata.speaker`。
+ */
+export function isAimaskerSeedAudioModel(model: string) {
+    const raw = String(model || "").trim();
+    const decoded = raw.includes("::") ? raw.slice(raw.lastIndexOf("::") + 2) : raw;
+    const bare = decoded.includes("@") ? decoded.slice(0, decoded.indexOf("@")) : decoded;
+    return /aim[-_]?seed[-_]?audio/i.test(bare.trim());
+}
+
 export function isSeedAudioModel(model: string) {
     // Seedance: doubao-seed-audio-1.0 · EvoLink: doubao-seed-audio-1-0 · Ark: seed-audio-1.0
+    // Aimasker 1.5 另有专属协议，别误认成 Seedance 1.0。
+    if (isAimaskerSeedAudioModel(model)) return false;
     return /doubao[-_]?seed[-_]?audio|seed[-_]?audio[-_]?\d/i.test(model.trim());
+}
+
+/** Seed Audio 1.5 输出格式（Brioi / Aimasker 同口径）：opus 发 `ogg_opus`。 */
+export function mapAimaskerSeedAudioOutputFormat(format: string) {
+    const normalized = normalizeSeedAudioFormatValue(format);
+    if (normalized === "opus") return "ogg_opus";
+    return normalized;
+}
+
+export function aimaskerSeedAudioSettingsSummary(options: { format?: string }) {
+    return seedAudioFormatLabel(options.format || "mp3");
 }
 
 /**

@@ -1,9 +1,10 @@
 /**
- * AI Masker（`vip.aimasker.com`）视频协议层 —— 2026-12-08 接入
+ * AI Masker（`vip.aimasker.com`）视频 / 音频协议层 —— 2026-12-08 接入；音频 2026-12-13
  * 静态兜底已登记：
  *   wan-3.0-nn / wan3.0-cc / happywan-th-480-nn / happywan-hh /
  *   sd2.5-flash-t-hh / sd2.0-fast-t-hh /
  *   magi2-nx20 / kling4.0-nn / minimax-h3-id
+ *   音频：aim-seed-audio-1.5 → POST /v1/audios/generations（见 audio.ts）
  *
  * 契约来源：① 站内文档 `/downloads/aimasker-api-guide.md`（公开可下）；② SPA 主包里内嵌的
  * 新版文档《模型 API 接入（apicompat165）》；③ 匿名探测返回的错误形状 + CORS 实测。
@@ -30,6 +31,10 @@
  *
  *   查询  GET /v1/videos/{id}               → status: queued / in_progress / completed / failed
  *         completed 读 `video_url`（双链模型另有 official_url / r2_url）；failed 读 error.message
+ *
+ *   音频  POST /v1/audios/generations + GET /v1/audios/generations/{id}
+ *         · model=`aim-seed-audio-1.5`；body 可用 flat `prompt` / `audio_urls` / `output_format`
+ *         · completed 读 `result.audios[].url`（或扁平 `audio_url`）；CDN 直链不带 Authorization
  *
  *   取片  `video_url` 是第三方直链，🔴 **不能带本站 Authorization**，也不要走 `buildApiUrl`
  *         （见 `video.ts` 的 `pollAimaskerVideoTask`）。
@@ -767,6 +772,38 @@ export function readAimaskerTaskState(payload: unknown): AimaskerTaskState {
     if (status !== "completed" && status !== "succeeded") return { status: "pending" };
     const downloadUrl = String(direct?.video_url || direct?.official_url || direct?.r2_url || direct?.url || "").trim();
     return { status: "completed", downloadUrl };
+}
+
+/**
+ * Seed Audio 1.5（`POST /v1/audios/generations`）完成后的下载地址。
+ * 兼容 Brioi 形 `result.audios[].url`、扁平 `audio_url`、以及部分网关的相对路径。
+ */
+export function readAimaskerAudioResultUrl(payload: unknown): string {
+    const root = readRecord(payload);
+    const direct = readRecord(root?.data) || root;
+    if (!direct) return "";
+    const result = readRecord(direct.result);
+    const fromResultList = readFirstHttpsUrl(result?.audios) || readFirstHttpsUrl(result?.tracks);
+    if (fromResultList) return fromResultList;
+    for (const key of ["audio_url", "result_url", "output_url", "url", "file_url"] as const) {
+        const value = String(direct[key] || result?.[key] || "").trim();
+        if (/^https?:\/\//i.test(value) || value.startsWith("/")) return value;
+    }
+    return readFirstHttpsUrl(direct.audios) || readFirstHttpsUrl(direct.audio_urls) || "";
+}
+
+function readFirstHttpsUrl(value: unknown): string {
+    if (!Array.isArray(value) || !value.length) return "";
+    for (const item of value) {
+        if (typeof item === "string" && (/^https?:\/\//i.test(item) || item.startsWith("/"))) return item.trim();
+        const record = readRecord(item);
+        if (!record) continue;
+        for (const key of ["url", "audio_url", "file_url", "download_url"] as const) {
+            const url = String(record[key] || "").trim();
+            if (/^https?:\/\//i.test(url) || url.startsWith("/")) return url;
+        }
+    }
+    return "";
 }
 
 // ── 素材导入（POST /api/v1/assets + GET /api/v1/asset-imports/{id}）─────────────────────

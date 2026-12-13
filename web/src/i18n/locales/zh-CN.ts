@@ -207,6 +207,8 @@ export default {
             seedSpeakerPlaceholder: "例如 zh_male_shaonianzixin_uranus_bigtts",
             seedHint: "已锁定单个豆包音色：提示词主要写台词。若要用文字描述多人声音，请改选「文字描述」。",
             seedHintAuto: "已选「文字描述」：不要锁定音色。在提示词里写清角色声音特点与台词，例如「低沉男声说：…；温柔女声答：…」。也可连入其他音频节点作参考音色。",
+            seed15Title: "Seed Audio 1.5 设置",
+            seed15Hint: "在提示词里写清音色、情绪与台词（可多人对话、音效、BGM）。可连入其他音频节点作参考音色（最多 6 段）。走 AiMasker 异步 /v1/audios/generations。",
         },
         text: {
             title: "文本设置",

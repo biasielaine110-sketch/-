@@ -1,4 +1,5 @@
 import axios from "axios";
+import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
 import {
@@ -10,11 +11,13 @@ import {
 import {
     audioMimeType,
     buildSeedanceAudioMetadata,
+    isAimaskerSeedAudioModel,
     isAudioFormatMustBeWavError,
     isSeedanceGeminiTtsModel,
     isSeedanceWavOnlyAudioModel,
     isSeedAudioModel,
     isSunoAudioModel,
+    mapAimaskerSeedAudioOutputFormat,
     normalizeAudioFormatValue,
     normalizeAudioSpeedValue,
     normalizeAudioVoiceValue,
@@ -26,12 +29,22 @@ import {
 } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
-import { proxyApiUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
+import { forceProxyApiUrl, proxyApiUrl, proxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { withModelQuotaGuard } from "@/lib/model-quota-lockout";
 import { isProxiedApiUrl, isTransportFailure, withProxyFallback } from "./net-transport";
 import type { ReferenceAudio } from "@/types/media";
 import { uploadProviderMediaFile } from "./video";
 import { runModelPlugin } from "./model-plugin";
+import {
+    aimaskerModelId,
+    explainAimaskerFailure,
+    isAimaskerVideoHost,
+    normalizeAimaskerIdempotencyKey,
+    readAimaskerAudioResultUrl,
+    readAimaskerErrorCode,
+    readAimaskerTaskError,
+    readAimaskerTaskId,
+} from "./aimasker-media";
 
 type RequestOptions = { signal?: AbortSignal; referenceAudios?: ReferenceAudio[] };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -79,6 +92,20 @@ async function requestAudioGenerationInner(config: AiConfig, prompt: string, opt
         assertAudioConfig(requestConfig, model);
         try {
             return await requestSunoMusic(audioRequestConfig, prompt, options);
+        } catch (error) {
+            throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
+        }
+    }
+
+    // AiMasker Seed Audio 1.5：异步 POST /v1/audios/generations（注意复数 audios），
+    // 与 Seedance 1.0 的 /v1/audio/generations + metadata.speaker 不是同一套。
+    if (
+        isAimaskerSeedAudioModel(model) ||
+        (isAimaskerVideoHost(requestConfig.baseUrl || "") && /seed[-_]?audio[-_]?1[-_.]?5/i.test(model))
+    ) {
+        assertAudioConfig(requestConfig, model);
+        try {
+            return await requestAimaskerSeedAudioGenerations(audioRequestConfig, prompt, options);
         } catch (error) {
             throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
         }
@@ -311,6 +338,136 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 
 const SEEDANCE_AUDIO_POLL_INTERVAL_MS = 3_000;
 const SEEDANCE_AUDIO_MAX_WAIT_MS = 10 * 60_000;
+const AIMASKER_AUDIO_POLL_INTERVAL_MS = 3_000;
+const AIMASKER_AUDIO_MAX_WAIT_MS = 10 * 60_000;
+
+/**
+ * AiMasker（vip.aimasker.com）Seed Audio 1.5：
+ *   POST /v1/audios/generations → GET /v1/audios/generations/{id}
+ * 契约对齐 Brioi / 同类 OpenAI-compat 网关（flat: prompt + audio_urls + output_format）。
+ * 🔴 同视频：无 CORS，提交 / 轮询一律 forceProxy；成片 CDN 直链不带本站 Authorization。
+ */
+async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {
+    const model = aimaskerModelId(config.model) || "aim-seed-audio-1.5";
+    const instructions = String(config.audioInstructions || "").trim();
+    const basePrompt = String(prompt || "").trim();
+    if (!basePrompt && !instructions) throw new Error(apiText("invalidRequest"));
+    const text = [instructions, basePrompt].filter(Boolean).join("\n").slice(0, 20_000);
+    const outputFormat = mapAimaskerSeedAudioOutputFormat(config.audioFormat || "mp3");
+    const localFormat = outputFormat === "ogg_opus" ? "opus" : outputFormat;
+
+    const referenceAudios = (options?.referenceAudios || []).slice(0, 6);
+    const audioUrls = referenceAudios.length ? await resolveSeedanceReferenceAudioUrls(config, referenceAudios, options) : [];
+
+    const body: Record<string, unknown> = {
+        model,
+        prompt: text,
+        output_format: outputFormat,
+    };
+    if (audioUrls.length) body.audio_urls = audioUrls;
+
+    const idempotencyKey = normalizeAimaskerIdempotencyKey(`aimaudio.${nanoid(16)}.${Date.now().toString(36)}`);
+    const submitUrl = forceProxyApiUrl(buildApiUrl(config.baseUrl, "/audios/generations"));
+    let submitPayload: unknown;
+    try {
+        const submit = await axios.post<unknown>(submitUrl, body, {
+            headers: { ...aiHeaders(config), "Idempotency-Key": idempotencyKey },
+            signal: options?.signal,
+            timeout: 120_000,
+            validateStatus: (status) => status >= 200 && status < 300,
+            transformResponse: [(data) => data],
+        });
+        submitPayload = coerceJsonPayload(submit.data) ?? submit.data;
+    } catch (error) {
+        if (axios.isAxiosError(error)) {
+            const status = error.response?.status || 0;
+            const explained = explainAimaskerFailure(status, readAimaskerErrorCode(error.response?.data));
+            if (explained) throw new Error(explained);
+        }
+        throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
+    }
+
+    const taskId = readAimaskerTaskId(submitPayload);
+    if (!taskId) throw new Error(readApiErrorMessage(submitPayload) || apiText("audioGenerationFailed"));
+
+    // 同步完成时提交响应里可能已经带成片地址。
+    const immediateUrl = resolveAimaskerAudioDownloadUrl(config, readAimaskerAudioResultUrl(submitPayload));
+    if (immediateUrl) {
+        return downloadAimaskerAudioBlob(immediateUrl, localFormat, options?.signal);
+    }
+
+    const started = Date.now();
+    while (Date.now() - started < AIMASKER_AUDIO_MAX_WAIT_MS) {
+        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        await sleep(AIMASKER_AUDIO_POLL_INTERVAL_MS, options?.signal);
+
+        let pollPayload: unknown;
+        try {
+            const poll = await axios.get<unknown>(forceProxyApiUrl(buildApiUrl(config.baseUrl, `/audios/generations/${encodeURIComponent(taskId)}`)), {
+                headers: aiHeaders(config),
+                signal: options?.signal,
+                timeout: 30_000,
+                transformResponse: [(data) => data],
+            });
+            pollPayload = coerceJsonPayload(poll.data) ?? poll.data;
+        } catch (error) {
+            if (axios.isCancel(error) || (error instanceof DOMException && error.name === "AbortError")) throw error;
+            continue;
+        }
+
+        const root = pollPayload && typeof pollPayload === "object" && !Array.isArray(pollPayload) ? (pollPayload as Record<string, unknown>) : null;
+        const nested = root?.data && typeof root.data === "object" && !Array.isArray(root.data) ? (root.data as Record<string, unknown>) : root;
+        const status = String(nested?.status || root?.status || "")
+            .toLowerCase()
+            .replace(/_/g, "");
+        if (["failed", "failure", "error", "cancelled", "canceled"].includes(status)) {
+            throw new Error(readAimaskerTaskError(pollPayload) || readApiErrorMessage(pollPayload) || apiText("audioGenerationFailed"));
+        }
+
+        const audioUrl = resolveAimaskerAudioDownloadUrl(config, readAimaskerAudioResultUrl(pollPayload));
+        if (audioUrl) {
+            return downloadAimaskerAudioBlob(audioUrl, localFormat, options?.signal);
+        }
+        if (["success", "succeeded", "completed", "complete"].includes(status)) {
+            throw new Error(apiText("audioGenerationFailed"));
+        }
+    }
+
+    throw new Error(apiText("audioGenerationFailed"));
+}
+
+function resolveAimaskerAudioDownloadUrl(config: AiConfig, raw: string): string {
+    const value = String(raw || "").trim();
+    if (!value) return "";
+    if (/^https?:\/\//i.test(value)) return value;
+    if (value.startsWith("/")) {
+        try {
+            const base = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(config.baseUrl) ? config.baseUrl : `https://${config.baseUrl}`);
+            return `${base.origin}${value}`;
+        } catch {
+            return value;
+        }
+    }
+    return "";
+}
+
+async function downloadAimaskerAudioBlob(audioUrl: string, format: string, signal?: AbortSignal): Promise<Blob> {
+    const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
+    const targets = [...new Set([proxyMediaUrl(audioUrl), proxyApiUrl(audioUrl), audioUrl].filter(Boolean))];
+    let lastError: unknown;
+    for (const target of targets) {
+        try {
+            const response = await axios.get<Blob>(target, { responseType: "blob", signal, timeout: 150_000 });
+            const blob = response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: mime });
+            await assertAudioBlob(blob);
+            return blob;
+        } catch (error) {
+            if (axios.isCancel(error) || (error instanceof DOMException && error.name === "AbortError")) throw error;
+            lastError = error;
+        }
+    }
+    throw new Error(readAxiosError(lastError, apiText("audioGenerationFailed")));
+}
 
 /** Seedance: POST /v1/audio/generations + poll (not OpenAI /audio/speech). */
 async function requestSeedanceAudioGenerations(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {

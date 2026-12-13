@@ -1,14 +1,15 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
-import { isSeedAudioModel, isSunoAudioModel } from "@/lib/audio-generation";
+import { isAimaskerSeedAudioModel, isSeedAudioModel, isSunoAudioModel } from "@/lib/audio-generation";
 import { isAutodlComfyAudioModel } from "@/lib/autodl-comfy-audio";
 import { isAutodlH3ComfyVideoModel } from "@/lib/autodl-h3-comfy";
 import { isNativeComfyUiBaseUrl, parseComfyApiWorkflow, probeNativeComfyUi } from "@/lib/comfyui-native";
 import { isMioraQueueBaseUrl, probeMioraQueueHealth } from "@/lib/miora-queue";
 import { probeRunningHubWorkflow, shouldUseRunningHubWorkflow } from "@/lib/runninghub-workflow";
-import { proxyApiUrl } from "@/lib/api-proxy";
+import { forceProxyApiUrl, proxyApiUrl } from "@/lib/api-proxy";
 import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { aimaskerModelId, isAimaskerVideoHost } from "./aimasker-media";
 
 export type ModelHealthStatus = "idle" | "checking" | "ok" | "fail";
 
@@ -358,6 +359,28 @@ async function probeAudio(config: ReturnType<typeof resolveModelRequestConfig>, 
             const response = await axios.post(
                 proxyApiUrl(buildApiUrl(config.baseUrl, "/music/generations")),
                 { model: "suno", custom: false, version: "v6", prompt: "" },
+                {
+                    headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
+                    signal,
+                    timeout: HEALTH_TIMEOUT_MS,
+                    validateStatus: () => true,
+                },
+            );
+            return interpretNonTextProbe(response.status, response.data);
+        } catch (error) {
+            return failFromError(error);
+        }
+    }
+
+    // AiMasker Seed Audio 1.5：异步 /audios/generations（复数），别探 Seedance 的 /audio/generations。
+    if (
+        isAimaskerSeedAudioModel(config.model || "") ||
+        (isAimaskerVideoHost(config.baseUrl || "") && /seed[-_]?audio[-_]?1[-_.]?5/i.test(config.model || ""))
+    ) {
+        try {
+            const response = await axios.post(
+                forceProxyApiUrl(buildApiUrl(config.baseUrl, "/audios/generations")),
+                { model: aimaskerModelId(config.model) || "aim-seed-audio-1.5", prompt: "" },
                 {
                     headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
                     signal,

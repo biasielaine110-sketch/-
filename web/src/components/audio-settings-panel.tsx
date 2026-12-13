@@ -9,6 +9,7 @@ import {
     audioVoiceOptions,
     geminiTtsVoiceDesc,
     geminiTtsVoiceOptions,
+    isAimaskerSeedAudioModel,
     isSeedanceGeminiTtsModel,
     isSeedanceWavOnlyAudioModel,
     isSeedAudioModel,
@@ -58,8 +59,9 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const { t } = useTranslation();
     const model = config.model || config.audioModel || "";
     const suno = isSunoAudioModel(model);
-    const geminiTts = !suno && isSeedanceGeminiTtsModel(model);
-    const seedAudio = !suno && isSeedAudioModel(model);
+    const aimaskerSeed15 = !suno && isAimaskerSeedAudioModel(model);
+    const geminiTts = !suno && !aimaskerSeed15 && isSeedanceGeminiTtsModel(model);
+    const seedAudio = !suno && !aimaskerSeed15 && isSeedAudioModel(model);
 
     if (suno) {
         const version = normalizeSunoVersionValue(config.sunoVersion || "");
@@ -149,6 +151,30 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     ) : null}
                     <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
                         {custom ? t("settingsPanels.audio.sunoCustomHint") : t("settingsPanels.audio.sunoInspoHint")}
+                    </div>
+                </div>
+            </ImageSettingsTheme>
+        );
+    }
+
+    if (aimaskerSeed15) {
+        // AiMasker Seed Audio 1.5：音色写在提示词里；可选参考音频；格式 mp3/wav/pcm/opus。
+        const format = normalizeSeedAudioFormatValue(config.audioFormat);
+        return (
+            <ImageSettingsTheme theme={theme}>
+                <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
+                    {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.audio.seed15Title")}</div> : null}
+                    <SettingGroup title={t("settingsPanels.audio.format")} color={theme.node.muted}>
+                        <div className="grid grid-cols-4 gap-2.5">
+                            {seedAudioFormatOptions.map((item) => (
+                                <OptionPill key={item.value} selected={format === item.value} theme={theme} onClick={() => onConfigChange("audioFormat", item.value)}>
+                                    {item.label}
+                                </OptionPill>
+                            ))}
+                        </div>
+                    </SettingGroup>
+                    <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
+                        {t("settingsPanels.audio.seed15Hint")}
                     </div>
                 </div>
             </ImageSettingsTheme>
