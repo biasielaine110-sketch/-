@@ -288,6 +288,63 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxPromptChars: 20000,
     },
     /**
+     * `hm-sd-2.5-flash-deal-m`（2026-12-14 用户：修复适配）。
+     *
+     * 分辨率 **720p**；时长 **4–30 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     */
+    "hm-sd-2.5-flash-deal-m": {
+        submitModel: "hm-sd-2.5-flash-deal-m",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
+    "hm-video-sd-2.5-flash-deal-m": {
+        submitModel: "hm-sd-2.5-flash-deal-m",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
+    /**
+     * `hm-video-wan3.0-gf`（2026-12-14 用户：修复适配）。
+     *
+     * 分辨率 **480p / 720p / 1080p**（默认 720p）；时长 **2–30 秒**；
+     * 画幅 **16:9 / 9:16 / 1:1 / 4:3 / 3:4**（无 21:9）。
+     */
+    "hm-video-wan3.0-gf": {
+        submitModel: "hm-video-wan3.0-gf",
+        resolution: "720p",
+        resolutions: ["480p", "720p", "1080p"],
+        durationMin: 2,
+        durationMax: 30,
+        durations: durationRange(2, 30),
+        durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: HUIMIAO_RATIOS,
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    },
+    /**
      * `hm-sd-2.5-full-30-10-10-deal-z`（2026-12-14 用户：修复适配）。
      *
      * 分辨率 **720p**；时长 **4–30 秒**；
@@ -524,6 +581,24 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             maxPromptChars: 20000,
         };
     }
+    // Seedance 2.5 Flash deal-m（`hm-sd-2.5-flash-deal-m`）：720p · 4–30s · 六档含 21:9。须先于 2.0 deal-m。
+    if (/sd[-_]?2\.5[-_]?flash[-_]?deal[-_]?m\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "720p",
+            resolutions: ["720p"],
+            durationMin: 4,
+            durationMax: 30,
+            durations: durationRange(4, 30),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 5,
+            maxPromptChars: 20000,
+        };
+    }
     // Seedance 2.5 Flash deal-gz：720p · 4–30s · 六档画幅（含 21:9）。
     if (/sd[-_]?2\.5[-_]?flash[-_]?deal[-_]?gz\b/i.test(name)) {
         return {
@@ -536,6 +611,24 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
             durationFallback: 5,
             ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 5,
+            maxPromptChars: 20000,
+        };
+    }
+    // Wan 3.0 gf（`hm-video-wan3.0-gf`）：480/720/1080p · 2–30s · 五档画幅（无 21:9）。
+    if (/wan[-_]?3\.?0[-_]?gf\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "720p",
+            resolutions: ["480p", "720p", "1080p"],
+            durationMin: 2,
+            durationMax: 30,
+            durations: durationRange(2, 30),
+            durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+            ratios: HUIMIAO_RATIOS,
             maxImages: 10,
             maxAudios: 5,
             maxVideos: 5,
