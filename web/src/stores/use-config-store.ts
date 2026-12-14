@@ -37,6 +37,23 @@ export type ChannelModelPrice = {
     currency?: string;
 };
 
+/**
+ * 生视频模型手填规格（选择器展示用；不参与上游提交）。
+ * 空字段会回退到已适配目录的默认值（见 `resolveVideoModelInfo`）。
+ */
+export type ChannelModelVideoInfo = {
+    /** 如 `720p` / `480p·720p·1080p` */
+    resolution?: string;
+    /** 如 `4–45s` */
+    duration?: string;
+    /** 如 `16:9 · 9:16 · 1:1` */
+    ratios?: string;
+    /** 生成耗时备注，如 `约 3–8 分钟`（仅手填） */
+    eta?: string;
+    /** 其它备注 */
+    note?: string;
+};
+
 export type ChannelModel = {
     name: string;
     /** Name shown on the canvas. Empty means the external model name. Never sent as the API model. */
@@ -68,6 +85,8 @@ export type ChannelModel = {
     script?: string;
     /** 手工填的单价；只有 `amount > 0` 才持久化（见 `normalizeModelPrice`）。 */
     price?: ChannelModelPrice;
+    /** 生视频规格摘要（选择器可见；可手填覆盖目录默认）。 */
+    videoInfo?: ChannelModelVideoInfo;
     /** When false the model stays in the channel but is hidden from pickers. Defaults to true. */
     enabled?: boolean;
 };
@@ -738,6 +757,22 @@ export function normalizeModelPrice(price: Partial<ChannelModelPrice> | null | u
     return currency ? { amount, unit, currency } : { amount, unit };
 }
 
+export function normalizeChannelModelVideoInfo(info: Partial<ChannelModelVideoInfo> | null | undefined): ChannelModelVideoInfo | undefined {
+    if (!info) return undefined;
+    const next: ChannelModelVideoInfo = {};
+    const resolution = String(info.resolution || "").trim();
+    const duration = String(info.duration || "").trim();
+    const ratios = String(info.ratios || "").trim();
+    const eta = String(info.eta || "").trim();
+    const note = String(info.note || "").trim();
+    if (resolution) next.resolution = resolution;
+    if (duration) next.duration = duration;
+    if (ratios) next.ratios = ratios;
+    if (eta) next.eta = eta;
+    if (note) next.note = note;
+    return Object.keys(next).length ? next : undefined;
+}
+
 export function normalizeChannelModels(models: Array<string | ChannelModel> | undefined): ChannelModel[] {
     const seen = new Set<string>();
     const result: ChannelModel[] = [];
@@ -750,6 +785,7 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const canvasName = typeof item === "string" ? undefined : item.canvasName?.trim() || undefined;
         const family = typeof item === "string" ? undefined : item.family?.trim() || undefined;
         const price = typeof item === "string" ? undefined : normalizeModelPrice(item.price);
+        const videoInfo = typeof item === "string" ? undefined : normalizeChannelModelVideoInfo(item.videoInfo);
         const apiFormat = typeof item === "string" || item.apiFormat == null ? undefined : normalizeApiFormat(item.apiFormat);
         const enabled = typeof item === "string" || item.enabled == null ? undefined : Boolean(item.enabled);
         // Per-model independent API: only persisted when actually set, so models without an
@@ -761,6 +797,7 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         if (canvasName && canvasName !== name) entry.canvasName = canvasName;
         if (family) entry.family = family;
         if (price) entry.price = price;
+        if (videoInfo) entry.videoInfo = videoInfo;
         if (apiFormat) entry.apiFormat = apiFormat;
         if (enabled === false) entry.enabled = false;
         if (modelBaseUrl) entry.baseUrl = normalizeProviderBaseUrl(modelBaseUrl);

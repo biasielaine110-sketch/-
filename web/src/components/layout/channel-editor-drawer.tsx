@@ -1,15 +1,17 @@
 import { AutoComplete, Button, Drawer, Input, Select, Space, Switch } from "antd";
-import { Cable, Eye, EyeOff, FileCode, GripVertical, ListPlus, Trash2 } from "lucide-react";
+import { Cable, Eye, EyeOff, FileCode, GripVertical, Info, ListPlus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HealthDot } from "@/components/model-picker";
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { familyLabelOptions, groupModelFamilies } from "@/lib/canvas/model-family";
-import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, useConfigStore, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
+import { resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
+import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, useConfigStore, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ChannelModelVideoInfo, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
 import { runningHubOrigin } from "@/lib/runninghub-workflow";
 import { getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
 import { ChannelModelApiEditor, type ChannelModelApiPatch } from "./channel-model-api-editor";
+import { ChannelModelVideoInfoEditor } from "./channel-model-video-info-editor";
 import { ModelScriptEditor } from "./model-script-editor";
 import { ModelSelectModal } from "./model-select-modal";
 
@@ -32,7 +34,7 @@ const MODEL_COLUMNS = {
     capability: "w-[7.5rem] shrink-0",
     apiFormat: "w-[7rem] shrink-0",
     toggle: "w-[3.5rem] shrink-0",
-    actions: "w-[5.5rem] shrink-0",
+    actions: "w-[7.5rem] shrink-0",
 } as const;
 
 
@@ -42,6 +44,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     const [selectOpen, setSelectOpen] = useState(false);
     const [scriptTarget, setScriptTarget] = useState<ScriptTarget | null>(null);
     const [apiTargetName, setApiTargetName] = useState("");
+    const [videoInfoTargetName, setVideoInfoTargetName] = useState("");
     // 价格金额是「可清空」的受控输入：直接绑 `model.price.amount` 会出问题 ——
     // 用户打到 `0.` 时 `normalizeModelPrice` 判定 amount<=0 把整条价格删掉，输入框立刻被清空、光标跳走。
     // 所以原文单独留在本地 state，只把解析成功的值写回模型。
@@ -177,6 +180,16 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     // 模型族：留空 = 按模型名自动归并；填了就让同族不同叫法的两个渠道合并成一行。
     const setFamily = (name: string, family: string) =>
         setModels(draft.models.map((model) => (model.name === name ? { ...model, family: family.trim() || undefined } : model)));
+    const setVideoInfo = (name: string, videoInfo: ChannelModelVideoInfo | undefined) =>
+        setModels(
+            draft.models.map((model) => {
+                if (model.name !== name) return model;
+                const entry: ChannelModel = { ...model };
+                if (videoInfo) entry.videoInfo = videoInfo;
+                else delete entry.videoInfo;
+                return entry;
+            }),
+        );
     // 价格是纯展示字段：`normalizeModelPrice` 会把 amount <= 0 / 非数字整条丢掉，所以清空输入 = 删掉价格。
     const setPrice = (name: string, patch: Partial<ChannelModelPrice>) =>
         setModels(
@@ -307,6 +320,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                             draft.models.map((model) => {
                                 const enabled = isChannelModelEnabled(model);
                                 const hasOwnApi = channelModelHasApiOverride(model);
+                                const videoInfoOverride = model.capability === "video" && resolveVideoModelInfo(model).hasOverride;
                                 const dragging = modelDrag.draggingId === model.name;
                                 const isDropTarget = modelDrag.dragOverId === model.name && Boolean(modelDrag.draggingId);
                                 return (
@@ -408,6 +422,17 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                             />
                                         </div>
                                         <div className={`${MODEL_COLUMNS.actions} flex items-center justify-end gap-1`}>
+                                            {model.capability === "video" ? (
+                                                <Button
+                                                    size="small"
+                                                    type={videoInfoOverride ? "primary" : "default"}
+                                                    ghost={videoInfoOverride}
+                                                    icon={<Info className="size-3.5" />}
+                                                    title={t("config.channelEditor.videoInfoButtonTitle")}
+                                                    aria-label={t("config.channelEditor.videoInfoButton")}
+                                                    onClick={() => setVideoInfoTargetName(model.name)}
+                                                />
+                                            ) : null}
                                             {showDetail ? (
                                                 <>
                                                     <Button
@@ -450,6 +475,13 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 model={draft.models.find((model) => model.name === apiTargetName) || null}
                 onSave={(patch) => apiTargetName && setModelApi(apiTargetName, patch)}
                 onClose={() => setApiTargetName("")}
+            />
+
+            <ChannelModelVideoInfoEditor
+                open={Boolean(videoInfoTargetName)}
+                model={draft.models.find((model) => model.name === videoInfoTargetName) || null}
+                onSave={(info) => videoInfoTargetName && setVideoInfo(videoInfoTargetName, info)}
+                onClose={() => setVideoInfoTargetName("")}
             />
 
             <ModelScriptEditor

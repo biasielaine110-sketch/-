@@ -52,10 +52,11 @@ import {
     type ModelRouteColors,
     type ModelRouteSortMode,
 } from "@/lib/canvas/model-family";
+import { formatVideoModelInfoDetail, formatVideoModelInfoLine, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
 import { ensureModelHealth, ensureModelsHealth, getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
-import { useConfigStore, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { useConfigStore, type AiConfig, type ChannelModel, type ModelCapability } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 export type ModelChannelPickerPlacement = "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
@@ -91,7 +92,30 @@ type ModelChannelPickerProps = {
  *    改 600（+132）并把左栏收到 40%，右栏能给模型名留到约 190px（≈27 个字符）。
  *    小屏仍受下面 `Math.min(PANEL_WIDTH, window.innerWidth - 24)` 保护，不会撑出视口。
  */
-const PANEL_WIDTH = 600;
+/** 比原先再宽一点：右栏要放下「720p · 4–45s · 约3分钟」摘要，别再截成省略号。 */
+const PANEL_WIDTH = 640;
+
+function lookupChannelModel(config: AiConfig, route: Pick<ModelFamilyRoute, "channelId" | "modelName">): ChannelModel | undefined {
+    const channel = (config.channels || []).find((item) => item.id === route.channelId);
+    return channel?.models.find((model) => model.name === route.modelName);
+}
+
+function routeVideoInfoLine(config: AiConfig, capability: ModelCapability, route: ModelFamilyRoute) {
+    if (capability !== "video") return { line: "", detail: "" };
+    const model = lookupChannelModel(config, route);
+    const info = resolveVideoModelInfo(model || { name: route.modelName, capability: "video" });
+    if (!info.hasDisplay) return { line: "", detail: "" };
+    return { line: formatVideoModelInfoLine(info), detail: formatVideoModelInfoDetail(info) };
+}
+
+function familyVideoInfoLine(config: AiConfig, capability: ModelCapability, family: ModelFamily) {
+    if (capability !== "video") return "";
+    for (const route of family.routes) {
+        const { line } = routeVideoInfoLine(config, capability, route);
+        if (line) return line;
+    }
+    return "";
+}
 
 export function ModelChannelPicker({ config, value, onChange, capability, className, buttonClassName, buttonStyle, placeholder, onMissingConfig, placement = "topLeft", extraOptions }: ModelChannelPickerProps) {
     const { t } = useTranslation();
@@ -494,6 +518,7 @@ function ModelChannelPickerPortal({
                             const cheapest = cheapestRoute(family);
                             const familyColor = readFamilyColor(familyColors, family.key);
                             const colorOpen = colorOpenKey === family.key;
+                            const familyInfoLine = familyVideoInfoLine(config, capability, family);
                             return (
                                 <div key={family.key} className="mb-0.5">
                                     <div
@@ -538,6 +563,11 @@ function ModelChannelPickerPortal({
                                             {t("canvas.modelPicker.routeCount", { count: family.routes.length })}
                                             {cheapest?.price ? ` · ${formatModelPrice(cheapest.price)}` : ""}
                                         </span>
+                                        {familyInfoLine ? (
+                                            <span className="block truncate text-[10px] leading-4 opacity-55" title={familyInfoLine}>
+                                                {familyInfoLine}
+                                            </span>
+                                        ) : null}
                                     </span>
                                     {current ? <Check className="size-3.5 shrink-0 text-sky-500" /> : null}
                                     {/* 🔴 分类标色入口（2026-12-07 用户：想给标注过的模型上色好辨认）。
@@ -626,6 +656,8 @@ function ModelChannelPickerPortal({
                                     const routeColor = readRouteColor(routeColors, capability, route.value);
                                     const rowColor = routeColor || readFamilyColor(familyColors, active.key);
                                     const rowColorOpen = routeColorOpenKey === route.value;
+                                    const videoInfo = routeVideoInfoLine(config, capability, route);
+                                    const rowTitle = [route.channelName, route.modelName, videoInfo.detail].filter(Boolean).join(" · ");
                                     return (
                                         <div key={route.value} className="mb-0.5">
                                             <div
@@ -648,7 +680,7 @@ function ModelChannelPickerPortal({
                                                     selected && "bg-sky-500/10 hover:bg-sky-500/10",
                                                     lock && "cursor-not-allowed opacity-45",
                                                 )}
-                                                title={`${route.channelName} · ${route.modelName}`}
+                                                title={rowTitle}
                                             >
                                                 <HealthDot status={health.status} message={health.message} />
                                                 <span className="min-w-0 flex-1">
@@ -656,6 +688,9 @@ function ModelChannelPickerPortal({
                                                         渠道名 13px 抢了主视线，看不出自己选的是哪个模型）。 */}
                                                     <span className="block truncate text-[13px] leading-5" style={{ color: rowColor || undefined }}>{route.label}</span>
                                                     <span className="block truncate text-[10px] leading-4 opacity-55">{route.channelName}</span>
+                                                    {videoInfo.line ? (
+                                                        <span className="block truncate text-[10px] leading-4 opacity-70">{videoInfo.line}</span>
+                                                    ) : null}
                                                 </span>
                                                 <span className="shrink-0 text-right">
                                                     {price ? <span className="block whitespace-nowrap text-[11px] leading-4">{price}</span> : null}
