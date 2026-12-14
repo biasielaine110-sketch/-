@@ -165,11 +165,12 @@ function aiHeaders(config: AiConfig, contentType?: string) {
 }
 
 /**
- * 视频任务轮询上限。原先为 120 次 × 2500ms（≈6 分钟），但长时长任务会超过它：
- * 实测 10s 片约 4 分 40 秒（能过），15s 片约 8 分 20 秒（会被误判超时）。
- * 360 次 × 2500ms ≈ 15 分钟（含轮询开销约 19 分钟），给长时长留足余量。
+ * 视频任务轮询总等待上限。
+ *
+ * 历史上从 6 分钟 → 15 分钟仍不够：部分渠道慢模型（长片 / 排队）实测可到约 **1.5 小时**。
+ * 按墙钟给 **2 小时**余量；用户点取消（`signal`）随时能停，不受这条影响。
  */
-const VIDEO_POLL_MAX_ATTEMPTS = 360;
+const VIDEO_POLL_MAX_WAIT_MS = 2 * 60 * 60 * 1000;
 const VIDEO_POLL_INTERVAL_MS = 2500;
 
 /**
@@ -395,7 +396,7 @@ async function pollJusuanhubVideoTask(config: AiConfig, task: VideoGenerationTas
         }
         const status = axios.isAxiosError(error) ? Number(error.response?.status) || 0 : 0;
         // 401/402/403/404 = 换谁查都没用：Key 失效 / 账户没钱 / 任务不存在（job 是账户级的，
-        // 用错 Key 查就是 404）。这类必须立刻报，别在画布上干等 15 分钟。
+        // 用错 Key 查就是 404）。这类必须立刻报，别在画布上干等两小时。
         if (status === 401 || status === 402 || status === 403 || status === 404) {
             jusuanhubPollFailures.delete(task.id);
             throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
@@ -403,7 +404,7 @@ async function pollJusuanhubVideoTask(config: AiConfig, task: VideoGenerationTas
         const failures = (jusuanhubPollFailures.get(task.id) || 0) + 1;
         jusuanhubPollFailures.set(task.id, failures);
         if (failures < JUSUANHUB_POLL_TRANSIENT_MAX) {
-            // 「这轮没问到」：交给外层按 2.5s 间隔继续问，总预算由 VIDEO_POLL_MAX_ATTEMPTS 兜住。
+            // 「这轮没问到」：交给外层按 2.5s 间隔继续问，总预算由 VIDEO_POLL_MAX_WAIT_MS 兜住。
             return { status: "pending" };
         }
         jusuanhubPollFailures.delete(task.id);
@@ -814,12 +815,12 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
  * 前台卡在「生成中」但后台其实已出片时，走这里。
  */
 export async function resumeVideoGeneration(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
-    for (let attempt = 0; attempt < VIDEO_POLL_MAX_ATTEMPTS; attempt += 1) {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < VIDEO_POLL_MAX_WAIT_MS) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const state = await pollVideoGenerationTask(config, task, options);
         if (state.status === "completed") return state.result;
         if (state.status === "failed") throw new Error(state.error);
-        if (attempt === VIDEO_POLL_MAX_ATTEMPTS - 1) throw new Error(apiText("videoTimeout", { provider: "" }));
         await delay(VIDEO_POLL_INTERVAL_MS, options?.signal);
     }
     throw new Error(apiText("videoTimeout", { provider: "" }));
@@ -1148,8 +1149,7 @@ async function createGeminiVeoVideoTask(
     if (!operationName) throw new Error(i18n.t("modelPlugin.templates.geminiNoVideoUri"));
 
     const started = Date.now();
-    const timeoutMs = 15 * 60 * 1000;
-    while (Date.now() - started < timeoutMs) {
+    while (Date.now() - started < VIDEO_POLL_MAX_WAIT_MS) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         await delay(5000, options?.signal);
         const opPath = operationName.startsWith("operations/") || operationName.includes("/") ? operationName : `operations/${operationName}`;
@@ -1971,12 +1971,15 @@ export async function requestVideoUpscale(config: AiConfig, options: VideoUpscal
         }
         // job 是**账户级**的：轮询 / 取字节必须用提交成功的那把 Key，换一把就是 404。
         const pollConfig = submittedKey && submittedKey !== requestConfig.apiKey ? { ...requestConfig, apiKey: submittedKey } : requestConfig;
-        for (let attempt = 0; attempt < 180; attempt += 1) {
-            if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-            const state = await pollJusuanhubVideoTask(pollConfig, { id: upscaleJobId, provider: "jusuanhub", model: modelName, apiKey: submittedKey }, { signal: options.signal });
-            if (state.status === "completed") return state.result;
-            if (state.status === "failed") throw new Error(state.error);
-            await delay(3000, options.signal);
+        {
+            const upscaleStartedAt = Date.now();
+            while (Date.now() - upscaleStartedAt < VIDEO_POLL_MAX_WAIT_MS) {
+                if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+                const state = await pollJusuanhubVideoTask(pollConfig, { id: upscaleJobId, provider: "jusuanhub", model: modelName, apiKey: submittedKey }, { signal: options.signal });
+                if (state.status === "completed") return state.result;
+                if (state.status === "failed") throw new Error(state.error);
+                await delay(3000, options.signal);
+            }
         }
         throw new Error(apiText("videoTimeout", { provider: "" }));
     }
@@ -2004,12 +2007,15 @@ export async function requestVideoUpscale(config: AiConfig, options: VideoUpscal
             if (error instanceof Error && !axios.isAxiosError(error) && error.message) throw error;
             throw new Error(explainHfsyError(readAxiosError(error, apiText("videoTaskCreateFailed"))));
         }
-        for (let attempt = 0; attempt < 180; attempt += 1) {
-            if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-            const state = await pollHfsyVideoTask(requestConfig, { id: hfsyTaskId, provider: "hfsy", model: modelName }, { signal: options.signal });
-            if (state.status === "completed") return state.result;
-            if (state.status === "failed") throw new Error(state.error);
-            await delay(3000, options.signal);
+        {
+            const upscaleStartedAt = Date.now();
+            while (Date.now() - upscaleStartedAt < VIDEO_POLL_MAX_WAIT_MS) {
+                if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+                const state = await pollHfsyVideoTask(requestConfig, { id: hfsyTaskId, provider: "hfsy", model: modelName }, { signal: options.signal });
+                if (state.status === "completed") return state.result;
+                if (state.status === "failed") throw new Error(state.error);
+                await delay(3000, options.signal);
+            }
         }
         throw new Error(apiText("videoTimeout", { provider: "" }));
     }
@@ -2032,12 +2038,15 @@ export async function requestVideoUpscale(config: AiConfig, options: VideoUpscal
         throw new Error(readAxiosError(error, apiText("videoTaskCreateFailed")));
     }
 
-    for (let attempt = 0; attempt < 180; attempt += 1) {
-        if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const state = await pollOpenAIVideoTask(requestConfig, { id: taskId, provider: "openai", model: modelName }, { signal: options.signal });
-        if (state.status === "completed") return state.result;
-        if (state.status === "failed") throw new Error(state.error);
-        await delay(3000, options.signal);
+    {
+        const upscaleStartedAt = Date.now();
+        while (Date.now() - upscaleStartedAt < VIDEO_POLL_MAX_WAIT_MS) {
+            if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+            const state = await pollOpenAIVideoTask(requestConfig, { id: taskId, provider: "openai", model: modelName }, { signal: options.signal });
+            if (state.status === "completed") return state.result;
+            if (state.status === "failed") throw new Error(state.error);
+            await delay(3000, options.signal);
+        }
     }
     throw new Error(apiText("videoTimeout", { provider: "" }));
 }
@@ -6932,7 +6941,7 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
         /**
          * 🔴 抖动不算失败：回 `pending`，让外层按 2.5s 继续问（总预算仍由
-         * `VIDEO_POLL_MAX_ATTEMPTS` 兜住）。这里若直接抛，后台已经跑完的成片就永远
+         * `VIDEO_POLL_MAX_WAIT_MS` 兜住）。这里若直接抛，后台已经跑完的成片就永远
          * 到不了前台 —— 用户看到「报错 + 黑框」，而网关里文件完好无损。
          */
         if (isTransientVideoQueryError(error)) {

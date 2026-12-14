@@ -76,14 +76,12 @@ function pluginTimeoutMs(url: string, responseType?: string, bodyBytes = 0, meth
 /**
  * 脚本里 `poll()` 的预算下限。
  *
- * 🔴 内置视频模板原来写 `timeoutMs: 300000`（5 分钟），是按普通 5s 成片设的。qf 渠道
- * 15s 的 Seedance 2.0 Fast 实测要 **6–10 分钟**，5 分钟的上限会把一个正在正常推进的任务
- * 判死 —— 用户看到「插件轮询超时」，后台半小时后照样把文件写进网关，前端永远拿不到。
- * 主流程（`video.ts` 的 360 × 2.5s）预算本来就是 15 分钟，这里对齐，脚本写得更短也按 15 分钟走。
+ * 🔴 内置视频模板原先写 5–15 分钟，慢模型（长片 / 排队）实测可到约 **1.5 小时**。
+ * 与主流程 `video.ts` 的 `VIDEO_POLL_MAX_WAIT_MS` 对齐为 **2 小时**；脚本写得更短也按下限抬。
  * 用户主动取消（`signal`）不受影响，随时能停。
  */
-const PLUGIN_POLL_DEFAULT_MS = 300_000;
-const PLUGIN_POLL_MIN_MS = 15 * 60 * 1000;
+const PLUGIN_POLL_DEFAULT_MS = 2 * 60 * 60 * 1000;
+const PLUGIN_POLL_MIN_MS = 2 * 60 * 60 * 1000;
 
 export type PluginHttpOptions = {
     headers?: Record<string, string>;
@@ -597,7 +595,7 @@ return await poll(
     if (!urls.length) throw new Error(${JSON.stringify(i18n.t("modelPlugin.templates.autodlNoResults"))});
     return urls;
   },
-  { intervalMs: 2000, timeoutMs: 15 * 60 * 1000 },
+  { intervalMs: 2000, timeoutMs: 2 * 60 * 60 * 1000 },
 );`,
         },
         {
@@ -639,7 +637,7 @@ const task = await request({
 return await poll(
   () => request({ method: "get", url: \`\${baseUrl}/v1/videos/\${task.id}\`, headers }),
   (state) => state.status === "completed" ? { url: state.video_url || state.url } : null,
-  { intervalMs: 2500, timeoutMs: 15 * 60 * 1000 }, // 15 分钟：长片 + 慢网关（qf 15s 成片实测 6–10 分钟）
+  { intervalMs: 2500, timeoutMs: 2 * 60 * 60 * 1000 }, // 2 小时：慢模型长片可到约 1.5 小时
 );`,
         },
         {
@@ -664,7 +662,7 @@ return await poll(
     if (!uri) throw new Error(${JSON.stringify(i18n.t("modelPlugin.templates.geminiNoVideoUri"))});
     return { url: uri.includes("key=") ? uri : \`\${uri}\${uri.includes("?") ? "&" : "?"}key=\${apiKey}\` };
   },
-  { intervalMs: 5000, timeoutMs: 15 * 60 * 1000 },
+  { intervalMs: 5000, timeoutMs: 2 * 60 * 60 * 1000 },
 );`,
         },
         {
@@ -730,7 +728,7 @@ const urls = await poll(
     if (!list.length) throw new Error(${JSON.stringify(i18n.t("modelPlugin.templates.autodlNoResults"))});
     return list;
   },
-  { intervalMs: 2000, timeoutMs: 20 * 60 * 1000 },
+  { intervalMs: 2000, timeoutMs: 2 * 60 * 60 * 1000 },
 );
 return { url: urls[0] };`,
         },
@@ -824,7 +822,7 @@ const urls = await poll(
     if (!list.length) throw new Error(${JSON.stringify(i18n.t("modelPlugin.templates.autodlNoResults"))});
     return list;
   },
-  { intervalMs: 2000, timeoutMs: 20 * 60 * 1000 },
+  { intervalMs: 2000, timeoutMs: 2 * 60 * 60 * 1000 },
 );
 return { url: urls[0] };`,
         },
@@ -954,7 +952,7 @@ const url = await poll(
     if (!list.length) throw new Error(${JSON.stringify(i18n.t("modelPlugin.templates.autodlNoResults"))});
     return list[0];
   },
-  { intervalMs: 2000, timeoutMs: 15 * 60 * 1000 },
+  { intervalMs: 2000, timeoutMs: 2 * 60 * 60 * 1000 },
 );
 return { url };`,
         },
