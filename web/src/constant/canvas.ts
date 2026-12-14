@@ -80,7 +80,8 @@ export const NODE_SPECS = {
     },
     [CanvasNodeType.Script]: {
         width: 2200, height: 520, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Script].title; },
-        // 单独新建：默认「国产都市」+ 视频模型空（跟随偏好）；反推创建的脚本会在建节点时覆盖风格等项。
+        // 单独新建：默认「国产都市」+ 视频模型空（跟随偏好）+ 成片总时长不限制；
+        // 反推创建的脚本会在建节点时覆盖风格 / 秒数等项。
         metadata: {
             status: "idle",
             scriptSource: "",
@@ -88,6 +89,7 @@ export const NODE_SPECS = {
             scriptRows: [],
             styleTemplateId: DEFAULT_CANVAS_STYLE_TEMPLATE_ID,
             scriptShotsPerClip: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT,
+            scriptTotalSecondsUnlimited: true,
         },
     },
     [CanvasNodeType.VideoMerge]: {

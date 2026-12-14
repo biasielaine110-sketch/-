@@ -16372,6 +16372,8 @@ function AtelierCanvasPage() {
                  * 一旦以后默认值改动，两边就会分叉。写死成解析后的有效值，脚本节点打开就看得见。
                  */
                 scriptTotalSeconds: resolveScriptTotalSeconds({ scriptTotalSeconds: target.seconds }),
+                // 反推带了成片秒数 → 关掉「不限制」（NODE_SPECS 新建默认是不限制）。
+                scriptTotalSecondsUnlimited: false,
                 scriptImageSize: resolveReverseVideoSize(target),
                 // 视频模型：仅用户在反推窗**明确选过**才写入；空 = 脚本侧显示「跟随偏好」。
                 // 画幅 / 分辨率恒写；若手选了 AutoDL H3，把通用 `720` 归一成 `768p横`。
@@ -16727,6 +16729,8 @@ function AtelierCanvasPage() {
             const episodeMetaOf = (ownSeconds: number): Partial<CanvasNodeData["metadata"]> => ({
                 styleTemplateId: episodeStyleTemplateId,
                 scriptTotalSeconds: ownSeconds,
+                // 分集自带秒数 → 关掉「不限制」（与 02/03 同步秒数同一口径）。
+                scriptTotalSecondsUnlimited: false,
                 scriptImageSize: resolveReverseVideoSize(target),
                 scriptAssetGroup: episodeGroupId,
                 ...(() => {

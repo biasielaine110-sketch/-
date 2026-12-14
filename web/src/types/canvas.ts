@@ -562,14 +562,13 @@ export type CanvasNodeMetadata = {
      * 只影响**写剧本**：任务书末尾追加一段「总时长 N 秒」硬要求（镜数按「每 15 秒 4 镜」的节律、
      * 各镜 `duration` 之和落在 N 秒附近、台词量按能念完的字数）。
      *
-     * **不填 ≠ 不限制**（用户 2026-11-11 第 01 条：「默认 30 秒」）：没设 / 脏值一律当 30 秒，
-     * 见 `resolveScriptTotalSeconds`。要「写多长都行」得显式打开 `scriptTotalSecondsUnlimited`。
+     * **不填时的数字兜底**见 `resolveScriptTotalSeconds`（现默认 135 秒，仅在未开「不限制」时生效）。
+     * 单独新建脚本节点默认开 `scriptTotalSecondsUnlimited`；反推 / 分集写入明确秒数时会关掉不限制。
      */
     scriptTotalSeconds?: number;
     /**
-     * 脚本生成器：**不限制成片总时长**（用户 2026-11-11 第 01 条的逃生阀）。
-     * 打开后不再追加时长硬要求块 —— 「贴一整篇小说 / 长剧本照抄」这种场景按素材长度走，
-     * 不能被默认的 30 秒掐掉。清掉它 = 回到默认 30 秒。
+     * 脚本生成器：**不限制成片总时长**（2026-12-14 起单独新建默认开启）。
+     * 打开后不再追加时长硬要求块，按剧情内容展开；关掉 = 按 `scriptTotalSeconds` 压缩或拉长。
      */
     scriptTotalSecondsUnlimited?: boolean;
     /**

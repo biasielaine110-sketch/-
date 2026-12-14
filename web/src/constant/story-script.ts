@@ -2240,10 +2240,10 @@ export function resolveStoryScriptShotCount(totalSeconds?: unknown): number {
 }
 
 /**
- * 是否显式「不限制成片总时长」（用户 2026-11-11 第 01 条的逃生阀）。
+ * 是否「不限制成片总时长」。
  *
- * 默认 30 秒是**硬要求**，但「贴一整篇小说 / 长剧本照抄」这类素材按长度走才对，不能被 30 秒掐掉。
- * 所以只有用户主动点「不限制」时才不追加时长块；没点过 = 走默认 30 秒（见 `resolveScriptTotalSeconds`）。
+ * 2026-12-14 起：单独新建的脚本节点在 NODE_SPECS 里默认 `scriptTotalSecondsUnlimited: true`。
+ * 反推 / 分集写入明确秒数时会写成 `false`。老节点没这个键 → 仍按数字秒数走（见 `resolveScriptTotalSeconds`）。
  */
 export function isScriptTotalSecondsUnlimited(metadata?: { scriptTotalSecondsUnlimited?: unknown } | null): boolean {
     return Boolean(metadata?.scriptTotalSecondsUnlimited);
