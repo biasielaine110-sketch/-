@@ -1,4 +1,4 @@
-import { AutoComplete, Button, Drawer, Input, Select, Space, Switch } from "antd";
+import { AutoComplete, Button, Drawer, Input, Select, Space, Switch, message } from "antd";
 import { Cable, Eye, EyeOff, FileCode, GripVertical, Info, ListPlus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -26,6 +26,8 @@ type ScriptTarget = { name: string; capability: ModelCapability; value: string }
  */
 const MODEL_COLUMNS = {
     drag: "w-5 shrink-0",
+    /** 模型名可编辑：给足宽度，避免 `hm-video-sd-2.0-…` 只剩半截。 */
+    name: "min-w-[18rem] w-[22rem] shrink-0",
     canvasName: "w-[8.5rem] shrink-0",
     family: "w-[8.5rem] shrink-0",
     price: "w-[4rem] shrink-0",
@@ -49,6 +51,8 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     // 用户打到 `0.` 时 `normalizeModelPrice` 判定 amount<=0 把整条价格删掉，输入框立刻被清空、光标跳走。
     // 所以原文单独留在本地 state，只把解析成功的值写回模型。
     const [priceText, setPriceText] = useState<Record<string, string>>({});
+    /** 模型名编辑草稿（按当前 name 键）；失焦 / Enter 才正式改名，避免每键改 React key。 */
+    const [nameText, setNameText] = useState<Record<string, string>>({});
     /** 是否展开低频项（协议 / 独立 API / 调用脚本）。默认收起，一行一个模型才放得下。 */
     const [showDetail, setShowDetail] = useState(false);
     const [, bumpHealth] = useState(0);
@@ -71,6 +75,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             const keys = [channel.apiKey, ...(channel.apiKeys || [])].map((key) => key.trim()).filter(Boolean);
             setDraft({ ...channel, apiKey: keys.join("\n") });
             setPriceText({});
+            setNameText({});
         }
     }, [open, channel]);
 
@@ -176,6 +181,40 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 return { ...model, canvasName: trimmed && trimmed !== model.name ? trimmed : undefined };
             }),
         );
+    /**
+     * 改调用用的模型 id（创建后也可改）。
+     * 重名拒绝；画布名若之前等于旧 id 则一并清掉，避免跟新 id 打架。
+     */
+    const commitModelName = (oldName: string, nextRaw: string) => {
+        const next = nextRaw.trim();
+        setNameText((current) => {
+            if (!(oldName in current)) return current;
+            const copy = { ...current };
+            delete copy[oldName];
+            return copy;
+        });
+        if (!next || next === oldName) return;
+        if (draft.models.some((model) => model.name === next)) {
+            message.warning(t("config.channelEditor.modelNameDuplicate", { name: next }));
+            return;
+        }
+        setModels(
+            draft.models.map((model) => {
+                if (model.name !== oldName) return model;
+                const entry: ChannelModel = { ...model, name: next };
+                if (entry.canvasName === oldName) delete entry.canvasName;
+                return entry;
+            }),
+        );
+        setPriceText((current) => {
+            if (!(oldName in current)) return current;
+            const { [oldName]: amount, ...rest } = current;
+            return { ...rest, [next]: amount };
+        });
+        if (apiTargetName === oldName) setApiTargetName(next);
+        if (videoInfoTargetName === oldName) setVideoInfoTargetName(next);
+        setScriptTarget((current) => (current?.name === oldName ? { ...current, name: next } : current));
+    };
     const removeModel = (name: string) => setModels(draft.models.filter((model) => model.name !== name));
     // 模型族：留空 = 按模型名自动归并；填了就让同族不同叫法的两个渠道合并成一行。
     const setFamily = (name: string, family: string) =>
@@ -269,9 +308,9 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     return (
         <Drawer
             open={open}
-            // 一行里要塞「模型名 + 画布名 + 开关 + 协议 + 能力 + 独立 API + 调用脚本 + 删除」，
-            // 720 太挤：模型名会被压成「g...」，只能靠 title 猜。放宽到 1080（小屏收到 96vw）。
-            size="min(1080px, 96vw)"
+            // 一行里要塞「可编辑模型名 + 画布名 + 开关 + 协议 + 能力 + …」；
+            // 模型名列已加到 ~22rem，抽屉再放宽一点避免横向滚动过狠。
+            size="min(1180px, 96vw)"
             title={t("config.channelEditor.title")}
             onClose={onClose}
             styles={{ body: { paddingTop: 16 } }}
@@ -337,11 +376,11 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             </div>
 
             <div className="overflow-x-auto rounded-lg border border-stone-200 dark:border-stone-800">
-                <div className="min-w-[950px] p-2">
-                    {/* 表头：列宽跟每一行共用 MODEL_COLUMNS，只有「模型」列是 flex-1。 */}
+                <div className="min-w-[1120px] p-2">
+                    {/* 表头：列宽跟每一行共用 MODEL_COLUMNS；模型名列加宽可编辑。 */}
                     <div className="flex items-center gap-2 border-b border-stone-200 pb-1.5 text-[11px] text-stone-400 dark:border-stone-800">
                         <span className={MODEL_COLUMNS.drag} />
-                        <span className="min-w-[7rem] flex-1">{t("config.channelEditor.modelName")}</span>
+                        <span className={MODEL_COLUMNS.name}>{t("config.channelEditor.modelName")}</span>
                         <span className={MODEL_COLUMNS.canvasName}>{t("config.channelEditor.canvasName")}</span>
                         <span className={MODEL_COLUMNS.family}>{t("config.channelEditor.family")}</span>
                         <span className={MODEL_COLUMNS.price}>{t("config.channelEditor.priceAmount")}</span>
@@ -380,11 +419,21 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                         >
                                             <GripVertical className="size-4" />
                                         </span>
-                                        <div className="flex min-w-[7rem] flex-1 items-center gap-1.5">
+                                        <div className={`${MODEL_COLUMNS.name} flex items-center gap-1.5`}>
                                             <ChannelModelHealth draft={draft} model={model} />
-                                            <span className={`truncate text-[13px] leading-5 ${enabled ? "" : "line-through text-stone-400"}`} title={model.name}>
-                                                {model.name}
-                                            </span>
+                                            <Input
+                                                size="small"
+                                                className={`min-w-0 flex-1 ${enabled ? "" : "line-through opacity-70"}`}
+                                                value={nameText[model.name] ?? model.name}
+                                                title={t("config.channelEditor.modelNameHint")}
+                                                aria-label={t("config.channelEditor.modelName")}
+                                                onChange={(event) => setNameText((current) => ({ ...current, [model.name]: event.target.value }))}
+                                                onBlur={() => {
+                                                    if (nameText[model.name] == null) return;
+                                                    commitModelName(model.name, nameText[model.name]);
+                                                }}
+                                                onPressEnter={(event) => (event.target as HTMLInputElement).blur()}
+                                            />
                                         </div>
                                         <div className={MODEL_COLUMNS.canvasName}>
                                             <Input
