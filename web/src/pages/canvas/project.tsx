@@ -5764,7 +5764,7 @@ function AtelierCanvasPage() {
                             const nativeDefaults = resolveNativeH3VideoSettingDefaults(basePatch.model, resolveModelScript(effectiveConfig, basePatch.model));
                             const autodlDefaults = resolveAutodlH3VideoSettingDefaults(basePatch.model);
                             const huimiaoDefaults = resolveHuimiaoVideoSettingDefaults(basePatch.model);
-                            // 族默认：灰苗 HappyWan deal-n → 9:16 · 20s · 480p；AutoDL 族 → 768p横 · 15s 等。
+                            // 族默认：灰苗 HappyWan deal-n → 21:9 · 5s · 720p；AutoDL 族 → 768p横 · 15s 等。
                             // 同 patch 里显式带的值不覆盖。
                             const vquality = basePatch.vquality ?? huimiaoDefaults.vquality ?? autodlDefaults.vquality ?? nativeDefaults.vquality;
                             const seconds = basePatch.seconds ?? huimiaoDefaults.videoSeconds ?? autodlDefaults.videoSeconds;

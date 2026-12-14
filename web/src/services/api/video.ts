@@ -935,7 +935,7 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
         assertVideoConfig(requestConfig, requestConfig.model);
         return createSeedanceH3ComfyuiVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
     }
-    // 星桥目录模型（KL-magi / seedance2.0-fast-oy / seedance2.5-ip）：JSON `/v1/videos` +
+    // 星桥目录模型（KL-magi / seedance2.0-fast-oy / seedance2.0-fast-bw / seedance2.5-ip 等）：JSON `/v1/videos` +
     // `images`/`videos`/`audios` 字符串数组，时长/画幅/分辨率按型号白名单；落到 OpenAI multipart
     // 会被 Go 端 bool 反序列化炸掉，且 Seedance 2.5 会被通用路径误夹到 4–15 秒。
     if (isXingqiaoVideoHost(requestConfig.baseUrl || "") && isXingqiaoCatalogVideoModel(selectedModel)) {
@@ -3639,6 +3639,7 @@ export function isXingqiaoVideoHost(baseUrl: string) {
  * - `seedance2.5-480p-on`：4–12s · 480p · adaptive + 六种 · 9 图 / 9 音频（合计 ≤9，无视频参考）
  * - `seedance2.0-fast-xj`：4–15s（默认 4）· 720p · auto + 六种 · 9 图（无视频/音频参考）
  * - `happywan-720p-rq`：3–15s · 固定 720p · 六种画幅（含 21:9）
+ * - `seedance2.0-fast-bw`：3–15s · 固定 720p · 六种画幅（含 21:9）
  * 提交 JSON；查询无直链时走 `/videos/{id}/content`（与 minimaxh3 相同）。
  */
 const XINGQIAO_CATALOG_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
@@ -3730,6 +3731,24 @@ const XINGQIAO_CATALOG_VIDEO_SPECS: Record<string, AicostSeedance25Spec> = {
         maxImages: 10,
         maxVideos: 5,
         maxAudios: 5,
+    },
+    /**
+     * `seedance2.0-fast-bw`（2026-12-14 用户：修复适配 xingqiaoai.top）。
+     *
+     * 分辨率 **固定 720p**；时长 **3–15 秒**；
+     * 画幅 **16:9 / 9:16 / 4:3 / 3:4 / 1:1 / 21:9**。
+     * 未登记会落到通用路径（4 秒起、丢 21:9 / 3 秒胶囊），且可能走错 multipart。
+     * 参考素材上限按同族 `seedance2.0-fast-oy-720p`（9/3/3）。
+     */
+    "seedance2.0-fast-bw": {
+        durationMin: 3,
+        durationMax: 15,
+        durationFallback: 5,
+        ratios: [...XINGQIAO_CATALOG_RATIOS],
+        resolutions: ["720p"],
+        maxImages: 9,
+        maxVideos: 3,
+        maxAudios: 3,
     },
 };
 

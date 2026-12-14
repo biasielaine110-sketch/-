@@ -200,22 +200,22 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxPromptChars: 20000,
     },
     /**
-     * `hm-video-happywan-deal-n`（2026-12-10 用户：480p / 4–20s；选中时默认竖屏 9:16、20 秒）。
+     * `hm-video-happywan-deal-n`（2026-12-14 用户：修复适配，覆盖 12-10 的旧口径）。
      *
-     * 画幅白名单仍是五档，但把 `9:16` 放首位：空 / 未识别 size 吸附到竖屏。
-     * `durationFallback: 20`：秒数空着时面板与提交都落到 20s。选模型时还会由
-     * `resolveHuimiaoVideoSettingDefaults` 把 size / seconds / vquality 写进节点。
+     * 分辨率 **720p / 480p**（默认 720p）；时长 **4–45 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     * 真档位仍可由 `GET /v1/models` 实时覆盖。
      */
     "hm-video-happywan-deal-n": {
         submitModel: "hm-video-happywan-deal-n",
-        resolution: "480p",
-        resolutions: ["480p"],
+        resolution: "720p",
+        resolutions: ["720p", "480p"],
         durationMin: 4,
-        durationMax: 20,
-        durations: durationRange(4, 20),
-        durationPills: [4, 5, 6, 8, 10, 12, 15, 20],
-        durationFallback: 20,
-        ratios: ["9:16", "16:9", "4:3", "3:4", "1:1"],
+        durationMax: 45,
+        durations: durationRange(4, 45),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         maxImages: 10,
         maxAudios: 5,
         maxVideos: 0,
@@ -490,18 +490,18 @@ function resolutionFromName(name: string): string {
 function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
     const id = huimiaoModelId(model);
     const name = id.toLowerCase();
-    // HappyWan 特价 N：名字里不一定写 4-20 / 480p，静态表没命中时也别落到通用 15s 兜底。
+    // HappyWan 特价 N：720/480p · 4–45s · 六档画幅（含 21:9）。静态表没命中时也别落到通用 15s 兜底。
     if (/happywan[-_]?deal[-_]?n\b/i.test(name)) {
         return {
             submitModel: id,
-            resolution: "480p",
-            resolutions: ["480p"],
+            resolution: "720p",
+            resolutions: ["720p", "480p"],
             durationMin: 4,
-            durationMax: 20,
-            durations: durationRange(4, 20),
-            durationPills: [4, 5, 6, 8, 10, 12, 15, 20],
-            durationFallback: 20,
-            ratios: ["9:16", "16:9", "4:3", "3:4", "1:1"],
+            durationMax: 45,
+            durations: durationRange(4, 45),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
             maxImages: 10,
             maxAudios: 5,
             maxVideos: 0,
@@ -968,9 +968,9 @@ export function huimiaoSecondsMax(model: string): number {
  */
 export function resolveHuimiaoVideoSettingDefaults(model = ""): { size?: string; videoSeconds?: string; vquality?: string } {
     const id = huimiaoModelId(model).toLowerCase();
-    // HappyWan 特价 N：用户 2026-12-10 明确「选择时默认竖屏、20 秒」。
+    // HappyWan 特价 N（2026-12-14 规格）：默认 720p · 5 秒 · 21:9（画幅白名单首位）。
     if (id === "hm-video-happywan-deal-n" || /happywan[-_]?deal[-_]?n\b/i.test(id)) {
-        return { size: "9:16", videoSeconds: "20", vquality: "480p" };
+        return { size: "21:9", videoSeconds: "5", vquality: "720p" };
     }
     return {};
 }
