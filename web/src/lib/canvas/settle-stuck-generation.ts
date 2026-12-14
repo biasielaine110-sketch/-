@@ -67,7 +67,8 @@ export function settleStuckGenerationNodes(
 
 /**
  * 仍显示生成中、且带有可续查 task id、还没有可播放成片的视频节点。
- * 回到前台时掐掉挂死的旧轮询，再 resume（不重新提交、不重复扣费）。
+ * 回到前台时对**请求表里已经不在跑**的节点 resume（不重新提交、不重复扣费）。
+ * 调用方必须再滤掉仍在 `generationRequestsRef` 里的节点，否则会 abort 活轮询、读秒归零。
  */
 export function listStuckVideoTaskNodes(nodes: readonly CanvasNodeData[]): CanvasNodeData[] {
     return nodes.filter((node) => {

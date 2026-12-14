@@ -1027,7 +1027,14 @@ function AtelierCanvasPage() {
         [cleanupAssetImages],
     );
 
-    const startGenerationRequest = useCallback((targetNodeId: string, originNodeId: string, runningId = originNodeId, controller = new AbortController(), options?: { replaceTarget?: boolean }) => {
+    const startGenerationRequest = useCallback(
+        (
+            targetNodeId: string,
+            originNodeId: string,
+            runningId = originNodeId,
+            controller = new AbortController(),
+            options?: { replaceTarget?: boolean; preserveElapsed?: boolean },
+        ) => {
         // Default replaceTarget=true keeps prior behaviour (re-generate aborts the same target).
         // Native H3 video FIFO passes replaceTarget=false so queueing the next clip does not
         // abort()/interrupt the job that is still running on the pod.
@@ -1048,24 +1055,28 @@ function AtelierCanvasPage() {
             runningNodeId: runningId,
             controller,
         });
-        // 每一次点生成单独开读秒：清掉该节点旧 registry，并盖上新的 generationStartedAt。
-        clearElapsedForNode(targetNodeId);
-        if (runningId !== targetNodeId) clearElapsedForNode(runningId);
-        const startedAt = Date.now();
-        const stampIds = new Set([targetNodeId, runningId, originNodeId].filter(Boolean));
-        setNodes((prev) => {
-            let changed = false;
-            const next = prev.map((node) => {
-                if (!stampIds.has(node.id)) return node;
-                if (node.metadata?.generationStartedAt === startedAt) return node;
-                changed = true;
-                return { ...node, metadata: { ...node.metadata, generationStartedAt: startedAt } };
+        // 新一次「点生成」才清读秒；续查 / 前台对账要保留原 generationStartedAt，否则一切回就像重开。
+        if (!options?.preserveElapsed) {
+            clearElapsedForNode(targetNodeId);
+            if (runningId !== targetNodeId) clearElapsedForNode(runningId);
+            const startedAt = Date.now();
+            const stampIds = new Set([targetNodeId, runningId, originNodeId].filter(Boolean));
+            setNodes((prev) => {
+                let changed = false;
+                const next = prev.map((node) => {
+                    if (!stampIds.has(node.id)) return node;
+                    if (node.metadata?.generationStartedAt === startedAt) return node;
+                    changed = true;
+                    return { ...node, metadata: { ...node.metadata, generationStartedAt: startedAt } };
+                });
+                return changed ? next : prev;
             });
-            return changed ? next : prev;
-        });
+        }
         setGenerationEpoch((value) => value + 1);
         return controller;
-    }, []);
+    },
+    [],
+);
 
     const finishGenerationRequest = useCallback((_targetNodeId: string, controller: AbortController) => {
         for (const [jobId, request] of [...generationRequestsRef.current]) {
@@ -10501,7 +10512,8 @@ function AtelierCanvasPage() {
                 openConfigDialog(true);
                 return;
             }
-            const controller = startGenerationRequest(latest.id, latest.id);
+            // 续查同一 task：保留原读秒起点，别让「重新取回」看起来像重新生成。
+            const controller = startGenerationRequest(latest.id, latest.id, latest.id, new AbortController(), { preserveElapsed: true });
             message.info(t("canvas.videoTaskRecover.fetching"));
             setNodes((prev) =>
                 prev.map((item) => {
@@ -10638,13 +10650,26 @@ function AtelierCanvasPage() {
 
     /**
      * Chrome 后台标签页：上游可能已出片，但轮询/写盘 await 被挂住，或 loading 槽没收口 → 无限读秒。
-     * 回到前台时：① 收口「请求已结束、画面已有」的 loading；② 对仍转圈且带 task id 的视频自动续查。
+     * 回到前台时：① 收口「请求已结束、画面已有」的 loading；② 对**已不在跑**但仍转圈且带 task id 的视频自动续查。
+     *
+     * 🔴 绝不能对仍挂在 `generationRequestsRef` 里的节点做「重新取回」：那会 abort 正在跑的轮询、
+     * 重盖 generationStartedAt，缩小/切回浏览器就像重新读秒或报错（任务其实还在后台跑）。
+     * 也不要监听 window `focus`（缩放/点回窗口也会触发）；只认 visibility hidden→visible。
      */
     useEffect(() => {
         if (!projectLoaded) return;
         let refetchBusy = false;
+        let wasHidden = document.visibilityState === "hidden";
         const reconcileOnForeground = () => {
-            if (document.visibilityState !== "visible") return;
+            const visible = document.visibilityState === "visible";
+            if (!visible) {
+                wasHidden = true;
+                return;
+            }
+            // 只在真正从后台回到前台时跑；同页内 focus/resize 不碰生成中的节点。
+            if (!wasHidden) return;
+            wasHidden = false;
+
             const isActive = (nodeId: string) => {
                 if (runningNodeId === nodeId) return true;
                 for (const request of generationRequestsRef.current.values()) {
@@ -10661,11 +10686,12 @@ function AtelierCanvasPage() {
                     chatSessions: chatSessionsRef.current,
                 });
                 void flushCanvasStorePersist({ urgent: true });
+                setGenerationEpoch((value) => value + 1);
             }
-            setGenerationEpoch((value) => value + 1);
 
             if (refetchBusy) return;
-            const stuckVideos = listStuckVideoTaskNodes(settled);
+            // 仍在跑的任务自己会继续轮询；只续查「请求表里已经没了、画面还在转」的死转圈。
+            const stuckVideos = listStuckVideoTaskNodes(settled).filter((node) => !isActive(node.id));
             if (!stuckVideos.length) return;
             refetchBusy = true;
             void (async () => {
@@ -10679,10 +10705,8 @@ function AtelierCanvasPage() {
             })();
         };
         document.addEventListener("visibilitychange", reconcileOnForeground);
-        window.addEventListener("focus", reconcileOnForeground);
         return () => {
             document.removeEventListener("visibilitychange", reconcileOnForeground);
-            window.removeEventListener("focus", reconcileOnForeground);
         };
     }, [handleRefetchVideoTask, projectId, projectLoaded, runningNodeId, updateProject]);
 
