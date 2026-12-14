@@ -3629,6 +3629,7 @@ export function isXingqiaoVideoHost(baseUrl: string) {
  * - `seedance2.5-ip-720p`：4–30s · 720p · 六种画幅 · 30 图 / 10 视频 / 10 音频
  * - `seedance2.5-480p-on`：4–12s · 480p · adaptive + 六种 · 9 图 / 9 音频（合计 ≤9，无视频参考）
  * - `seedance2.0-fast-xj`：4–15s（默认 4）· 720p · auto + 六种 · 9 图（无视频/音频参考）
+ * - `happywan-720p-rq`：3–15s · 固定 720p · 六种画幅（含 21:9）
  * 提交 JSON；查询无直链时走 `/videos/{id}/content`（与 minimaxh3 相同）。
  */
 const XINGQIAO_CATALOG_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
@@ -3704,6 +3705,23 @@ const XINGQIAO_CATALOG_VIDEO_SPECS: Record<string, AicostSeedance25Spec> = {
         maxVideos: 0,
         maxAudios: 0,
     },
+    /**
+     * `happywan-720p-rq`（2026-12-14 用户：修复适配 xingqiaoai.top）。
+     *
+     * 分辨率 **固定 720p**；时长 **3–15 秒**；
+     * 画幅 **16:9 / 9:16 / 4:3 / 3:4 / 1:1 / 21:9**。
+     * 🔴 未登记时会落到通用 Seedance 推导（4 秒起、可能丢 21:9），3 秒胶囊也出不来。
+     */
+    "happywan-720p-rq": {
+        durationMin: 3,
+        durationMax: 15,
+        durationFallback: 5,
+        ratios: [...XINGQIAO_CATALOG_RATIOS],
+        resolutions: ["720p"],
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+    },
 };
 
 /** 取星桥目录视频白名单；未知模型返回 null。 */
@@ -3737,7 +3755,8 @@ export function xingqiaoCatalogResolutionValue(model: string, quality: string) {
 export function xingqiaoCatalogSecondOptions(model: string) {
     const spec = xingqiaoCatalogVideoSpec(model);
     if (!spec) return [4, 5, 6, 8, 10, 12, 15];
-    const presets = [4, 5, 6, 8, 10, 12, 15, 20, 24, 30];
+    // 含 3：happywan-720p-rq 等 3 秒起的型号需要亮出胶囊。
+    const presets = [3, 4, 5, 6, 8, 10, 12, 15, 20, 24, 30];
     return presets.filter((value) => value >= spec.durationMin && value <= spec.durationMax);
 }
 
