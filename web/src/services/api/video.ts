@@ -2822,7 +2822,7 @@ export type JsonVideoRequestBody = {
  * - `seedance2.5-mm-720p`：5–30s · 固定 720p · 30 图 / 10 视频 / 10 音频
  * - `seedance2.5-aa-720p`：5–30s · 固定 720p · 30 图 / 10 视频 / 10 音频（2026-12-07 用户报障补登）
  * - `VT-Happywan-Prime-480p` / `-480p-2`：4–45s · 固定 480p（含 21:9）
- * - `VT-Happywan-Prime-720p-2` / `-aa-720p`：4–45s · 固定 720p（含 21:9）
+ * - `VT-Happywan-Prime-720p-2` / `-aa-720p` / `-lec-720p`：4–45s · 固定 720p（含 21:9）
  * - `VT-Happywan-Prime-aa-1080p`：4–45s · 固定 1080p（含 21:9）
  */
 export type AicostSeedance25Spec = {
@@ -2958,6 +2958,8 @@ const AICOST_SEEDANCE25_SPECS: Record<string, AicostSeedance25Spec> = {
     "vt-happywan-prime-720p-2": AICOST_SPEC_HAPPYWAN_PRIME_720P,
     "VT-Happywan-Prime-aa-720p": AICOST_SPEC_HAPPYWAN_PRIME_720P,
     "vt-happywan-prime-aa-720p": AICOST_SPEC_HAPPYWAN_PRIME_720P,
+    "VT-Happywan-Prime-lec-720p": AICOST_SPEC_HAPPYWAN_PRIME_720P,
+    "vt-happywan-prime-lec-720p": AICOST_SPEC_HAPPYWAN_PRIME_720P,
     "VT-Happywan-Prime-aa-1080p": AICOST_SPEC_HAPPYWAN_PRIME_1080P,
     "vt-happywan-prime-aa-1080p": AICOST_SPEC_HAPPYWAN_PRIME_1080P,
 };
