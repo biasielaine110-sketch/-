@@ -311,6 +311,28 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxPromptChars: 20000,
     },
     /**
+     * `hm-sd-2.5-30-0-10-deal-x`（2026-12-14 用户：修复适配）。
+     *
+     * 分辨率 **720p / 480p / 1080p**（默认 720p）；时长 **4–30 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     * 名字里的 `30-0-10` 是参考上限（图/视/音），不是时长区间 —— 必须显式登记。
+     */
+    "hm-sd-2.5-30-0-10-deal-x": {
+        submitModel: "hm-sd-2.5-30-0-10-deal-x",
+        resolution: "720p",
+        resolutions: ["720p", "480p", "1080p"],
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 30,
+        maxAudios: 10,
+        maxVideos: 0,
+        maxPromptChars: 20000,
+    },
+    /**
      * `hm-sd-2.0-fast-gz-a`（2026-12-11 用户：修复适配）。
      *
      * 分辨率 **480p**；时长 **4–15 秒**；
@@ -481,6 +503,24 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             maxImages: 30,
             maxAudios: 10,
             maxVideos: 10,
+            maxPromptChars: 20000,
+        };
+    }
+    // Seedance 2.5 deal-x（`hm-sd-2.5-30-0-10-deal-x`）：720/480/1080p · 4–30s · 六档含 21:9；无视频参考。
+    if (/sd[-_]?2\.5[-_]30[-_]0[-_]10[-_]?deal[-_]?x\b/i.test(name) || /sd[-_]?2\.5[-_]?deal[-_]?x\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "720p",
+            resolutions: ["720p", "480p", "1080p"],
+            durationMin: 4,
+            durationMax: 30,
+            durations: durationRange(4, 30),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 30,
+            maxAudios: 10,
+            maxVideos: 0,
             maxPromptChars: 20000,
         };
     }
