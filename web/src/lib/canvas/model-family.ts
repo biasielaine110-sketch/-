@@ -127,7 +127,7 @@ const VERSION_20 = /(?:^|[^0-9.])2[.\-_]0(?![0-9])/;
  * | --- | --- |
  * | 视频 `2.5` **且** `flash` | seedance2.5-flash |
  * | 视频 `2.5` | seedance 2.5 |
- * | 视频 `3.0` | wan 3.0 |
+ * | 视频 `happywan` / `wan3.0` / `3.0` | wan 3.0 |
  * | 视频 `2.0` | seedance 2.0 fast |
  * | 视频 `超分` | 超分 |
  * | 视频 `muse` | muse |
@@ -158,7 +158,19 @@ export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
      */
     { capabilities: ["video"], allPatterns: [VERSION_25, /flash/], familyKey: "seedance25flash", label: "seedance2.5-flash" },
     { capabilities: ["video"], patterns: [VERSION_25], familyKey: "seedance25", label: "seedance 2.5" },
-    { capabilities: ["video"], patterns: [VERSION_30], familyKey: "wan30", label: "wan 3.0" },
+    /**
+     * 视频 wan 3.0 族（2026-12-14 用户：名字带 `happywan` 或 `wan3.0` 都进这组）。
+     *
+     * 🔴 `happywan`（HappyWan Prime / th / hh / gz…）名字里**没有** `3.0`，靠 VERSION_30 吃不到，
+     * 必须单独认；`wan3.0` / `wan-3.0` / `wan_3_0` 显式写上，避免只剩裸 `3.0` 时漏掉连写。
+     * VERSION_30 仍保留：中文展示名「1毛3一秒720的wan3.0」等靠它进组。
+     */
+    {
+        capabilities: ["video"],
+        patterns: [/happywan/, /wan[\s._-]*3[.\-_]?0(?![0-9])/, VERSION_30],
+        familyKey: "wan30",
+        label: "wan 3.0",
+    },
     { capabilities: ["video"], patterns: [VERSION_20], familyKey: "seedance20fast", label: "seedance 2.0 fast" },
     { capabilities: ["video"], patterns: [/muse/], familyKey: "muse", label: "muse" },
 
