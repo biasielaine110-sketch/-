@@ -99,7 +99,7 @@ async function requestAudioGenerationInner(config: AiConfig, prompt: string, opt
         }
     }
 
-    // AiMasker Seed Audio 1.5：官方 guide 走 POST /api/v1/tasks（不是 /v1/audios/generations）。
+    // AiMasker Seed Audio 1.5：官方 guide 走 POST /v1/audios（旧 /api/v1/tasks 仍可用，本站统一新入口）。
     if (
         isAimaskerSeedAudioModel(model) ||
         (isAimaskerVideoHost(requestConfig.baseUrl || "") && /seed[-_]?audio[-_]?1[-_.]?5/i.test(model))
@@ -343,42 +343,45 @@ const AIMASKER_AUDIO_POLL_INTERVAL_MS = 3_000;
 const AIMASKER_AUDIO_MAX_WAIT_MS = 10 * 60_000;
 
 /**
- * AiMasker（vip.aimasker.com）Seed Audio 1.5 —— 官方 guide「旧版任务提交接口」：
- *   POST /api/v1/tasks  →  GET /api/v1/tasks/{id}
- * body：`{id, model, name, prompt, references?}`；Header `Idempotency-Key`（与 id 同值）。
- * 完成态读 `audio_url`（CDN 直链，**不带** Authorization）；`state=production` 是生成中。
- * 🔴 `/api/v1/...` 不能走 `buildApiUrl`（会补成 `/v1/api/v1/...`）；提交/轮询一律 forceProxy。
+ * AiMasker（vip.aimasker.com）Seed Audio 1.5 —— 官方 guide 推荐入口：
+ *   POST /v1/audios  →  GET /v1/audios/{id}
+ * 省略 mode 默认 audio_generation；body：`{model, prompt, title?, references?}`；
+ * Header `Idempotency-Key`。完成态读 `audio_url` / `outputs[].content_url`，
+ * 或带鉴权请求 `GET /v1/audios/{id}/content`（跟随重定向）。
+ * 提交/轮询一律 forceProxy（Aimasker OPTIONS 无 CORS）。
  */
 async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {
     const model = aimaskerModelId(config.model) || "aim-seed-audio-1.5";
     const instructions = String(config.audioInstructions || "").trim();
     const basePrompt = String(prompt || "").trim();
     if (!basePrompt && !instructions) throw new Error(apiText("invalidRequest"));
-    const text = [instructions, basePrompt].filter(Boolean).join("\n").slice(0, 20_000);
+    // 文档：prompt 最多 10000 个 Unicode 码点。
+    const text = Array.from([instructions, basePrompt].filter(Boolean).join("\n")).slice(0, 10_000).join("");
     const outputFormat = mapAimaskerSeedAudioOutputFormat(config.audioFormat || "mp3");
     const localFormat = outputFormat === "ogg_opus" ? "opus" : outputFormat === "wav" ? "wav" : "mp3";
 
     const referenceAudios = (options?.referenceAudios || []).slice(0, 6);
     const audioUrls = referenceAudios.length ? await resolveSeedanceReferenceAudioUrls(config, referenceAudios, options) : [];
-    const references = audioUrls.map((url) => ({ type: "audio", role: "reference", url }));
+    const references = audioUrls.map((url, index) => {
+        const label = String(referenceAudios[index]?.name || "").trim() || `参考${index + 1}`;
+        return { type: "audio", url, label };
+    });
 
-    // 文档：id 由客户端生成；Idempotency-Key 复用同一值，超时重试不二次扣费。
-    const taskId = cryptoRandomUuid();
-    const idempotencyKey = normalizeAimaskerIdempotencyKey(taskId);
+    const idempotencyKey = normalizeAimaskerIdempotencyKey(`aimaudio.${nanoid(16)}.${Date.now().toString(36)}`);
     const body: Record<string, unknown> = {
-        id: taskId,
         model,
-        name: text.slice(0, 32) || "Generated Audio",
         prompt: text,
+        title: Array.from(text).slice(0, 120).join("") || "Generated Audio",
     };
     if (references.length) body.references = references;
-    // 上游对 format / output_format 都宽容；优先发文档无关但实测可接的 format。
-    if (localFormat && localFormat !== "mp3") {
-        body.format = localFormat;
-        body.output_format = localFormat;
+
+    // speechRate：−50…100；把面板 speed（约 0.5–2）映射到相对默认 0。
+    const speed = Number.parseFloat(String(config.audioSpeed || ""));
+    if (Number.isFinite(speed) && speed > 0 && Math.abs(speed - 1) > 0.01) {
+        body.speechRate = Math.max(-50, Math.min(100, Math.round((speed - 1) * 100)));
     }
 
-    const submitUrl = forceProxyApiUrl(aimaskerAbsoluteUrl(config.baseUrl, "/api/v1/tasks"));
+    const submitUrl = forceProxyApiUrl(buildApiUrl(config.baseUrl, "/audios"));
     let submitPayload: unknown;
     try {
         const submit = await axios.post<unknown>(submitUrl, body, {
@@ -398,13 +401,15 @@ async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: str
         throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
     }
 
-    const acceptedId = readAimaskerTaskId(submitPayload) || taskId;
+    const acceptedId = readAimaskerTaskId(submitPayload);
     const immediateUrl = resolveAimaskerAudioDownloadUrl(config, readAimaskerAudioResultUrl(submitPayload));
     if (immediateUrl) {
         return downloadAimaskerAudioBlob(config, immediateUrl, localFormat, options?.signal);
     }
+    if (!acceptedId) throw new Error(apiText("audioGenerationFailed"));
 
-    const pollUrl = forceProxyApiUrl(aimaskerAbsoluteUrl(config.baseUrl, `/api/v1/tasks/${encodeURIComponent(acceptedId)}`));
+    const pollUrl = forceProxyApiUrl(buildApiUrl(config.baseUrl, `/audios/${encodeURIComponent(acceptedId)}`));
+    const contentFallback = buildApiUrl(config.baseUrl, `/audios/${encodeURIComponent(acceptedId)}/content`);
     const started = Date.now();
     while (Date.now() - started < AIMASKER_AUDIO_MAX_WAIT_MS) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -434,21 +439,12 @@ async function requestAimaskerSeedAudioGenerations(config: AiConfig, prompt: str
             return downloadAimaskerAudioBlob(config, audioUrl, localFormat, options?.signal);
         }
         if (phase === "completed") {
-            throw new Error(apiText("audioGenerationFailed"));
+            // 文档：GET /v1/audios/{id}/content 下载主结果（重定向到临时签名 URL）。
+            return downloadAimaskerAudioBlob(config, contentFallback, localFormat, options?.signal);
         }
     }
 
     throw new Error(apiText("audioGenerationFailed"));
-}
-
-function cryptoRandomUuid(): string {
-    try {
-        if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
-    } catch {
-        // ignore
-    }
-    // nanoid 不是 UUID 形；幂等键清洗后仍可用，但 body.id 尽量贴文档 UUID。
-    return `${nanoid(8)}-${nanoid(4)}-${nanoid(4)}-${nanoid(4)}-${nanoid(12)}`.toLowerCase();
 }
 
 function resolveAimaskerAudioDownloadUrl(config: AiConfig, raw: string): string {

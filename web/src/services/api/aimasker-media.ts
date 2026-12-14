@@ -3,8 +3,9 @@
  * 静态兜底已登记：
  *   wan-3.0-nn / wan3.0-cc / happywan-th-480-nn / happywan-hh /
  *   sd2.5-flash-t-hh / sd2.5-flash-nn / sd2.0-fast-t-hh /
- *   magi2-nx20 / magi2-ww-15s / kling4.0-nn / minimax-h3-id
- *   音频：aim-seed-audio-1.5 → POST /api/v1/tasks + GET /api/v1/tasks/{id}（见 audio.ts）
+ *   magi2-nx20 / magi2-ww-15s / kling4.0-nn / minimax-h3-id /
+ *   gemini-omni-1.2-flash / vidu-q4-mw
+ *   音频：aim-seed-audio-1.5 → POST /v1/audios + GET /v1/audios/{id}（见 audio.ts）
  *
  * 契约来源：① 站内文档 `/downloads/aimasker-api-guide.md`（公开可下）；② SPA 主包里内嵌的
  * 新版文档《模型 API 接入（apicompat165）》；③ 匿名探测返回的错误形状 + CORS 实测。
@@ -32,9 +33,10 @@
  *   查询  GET /v1/videos/{id}               → status: queued / in_progress / completed / failed
  *         completed 读 `video_url`（双链模型另有 official_url / r2_url）；failed 读 error.message
  *
- *   音频  POST /api/v1/tasks + GET /api/v1/tasks/{id}（官方 guide「旧版任务提交接口」）
- *         · body：`{id, model:aim-seed-audio-1.5, name, prompt, references?}`
- *         · Header `Idempotency-Key`（可与 body.id 同值）；completed 读 `audio_url`（CDN，不带 Authorization）
+ *   音频  POST /v1/audios + GET /v1/audios/{id}（官方 guide 推荐；旧 /api/v1/tasks 仍可用）
+ *         · body：`{model:aim-seed-audio-1.5, prompt, title?, references?}`（省略 mode=audio_generation）
+ *         · references：`{type:"audio", url, label}`；Header `Idempotency-Key`
+ *         · completed 读 `audio_url` / `outputs[].content_url`，或 GET /v1/audios/{id}/content
  *
  *   取片  `video_url` 是第三方直链，🔴 **不能带本站 Authorization**，也不要走 `buildApiUrl`
  *         （见 `video.ts` 的 `pollAimaskerVideoTask`）。
@@ -125,6 +127,10 @@ const AIMASKER_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"];
 const AIMASKER_RATIOS_WITH_CINEMATIC = ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"];
 /** happywan-th-480-nn：无 1:1，有 21:9。 */
 const AIMASKER_RATIOS_HAPPYWAN_TH = ["16:9", "9:16", "4:3", "3:4", "21:9"];
+/** Gemini Omni Flash：仅竖/横两档。 */
+const AIMASKER_RATIOS_OMNI = ["9:16", "16:9"];
+/** Vidu Q4：无 1:1。 */
+const AIMASKER_RATIOS_VIDU = ["16:9", "9:16", "4:3", "3:4"];
 
 /** `[min..max]` 的逐秒区间（这三款的 duration 都是整数秒）。 */
 function durationRange(min: number, max: number): number[] {
@@ -147,6 +153,8 @@ function durationRange(min: number, max: number): number[] {
  *   aim-video-magi2-ww-15s            1080p             / 5–15s
  *   aim-video-kling4.0-nn             720p              / 4–30s
  *   aim-video-minimax-h3-id           768p/1440p        / 5–15s
+ *   aim-gemini-omni-1.2-flash         720p/1080p        / 3–15s（仅 9:16·16:9；参考仅图片）
+ *   aim-video-vidu-q4-mw              480p/720p/1080p   / 2–16s（16:9·9:16·4:3·3:4）
  *
  * 🔴 参考素材上限（maxImages / maxAudios / maxVideos）用户没给，按「给宽」兜底：
  *    站点目录拿不到时宁可放宽，提交真超限上游会明确报错，不会静默丢素材。
@@ -334,6 +342,37 @@ const AIMASKER_CATALOG_VIDEO_SPECS: Record<string, AimaskerVideoSpec> = {
         maxVideos: 3,
         maxPromptChars: 20000,
     },
+    // 官方示例模型；参考素材仅图片（guide：Omni Flash）。
+    "aim-gemini-omni-1.2-flash": {
+        submitModel: "aim-gemini-omni-1.2-flash",
+        resolution: "720p",
+        resolutions: ["720p", "1080p"],
+        durationMin: 3,
+        durationMax: 15,
+        durations: durationRange(3, 15),
+        durationPills: [3, 4, 5, 6, 8, 10, 12, 15],
+        durationFallback: 4,
+        ratios: AIMASKER_RATIOS_OMNI,
+        maxImages: 9,
+        maxAudios: 0,
+        maxVideos: 0,
+        maxPromptChars: 20000,
+    },
+    "aim-video-vidu-q4-mw": {
+        submitModel: "aim-video-vidu-q4-mw",
+        resolution: "720p",
+        resolutions: ["1080p", "720p", "480p"],
+        durationMin: 2,
+        durationMax: 16,
+        durations: durationRange(2, 16),
+        durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 16],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS_VIDU,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
 };
 
 /** 名字里带的清晰度档（480p / 720p / 768p / 1080p / 1440p / 2k）。 */
@@ -460,6 +499,35 @@ function aimaskerFamilyFallback(name: string): Partial<AimaskerVideoSpec> | null
             durationFallback: 5,
         };
     }
+    // Gemini Omni Flash：720p/1080p、3–15s、仅 9:16·16:9；参考仅图片。
+    if (/gemini[-_]?omni|omni[-_]?1\.?2[-_]?flash/i.test(name)) {
+        return {
+            resolution: "720p",
+            resolutions: ["720p", "1080p"],
+            durationMin: 3,
+            durationMax: 15,
+            durations: durationRange(3, 15),
+            durationPills: [3, 4, 5, 6, 8, 10, 12, 15],
+            durationFallback: 4,
+            ratios: AIMASKER_RATIOS_OMNI,
+            maxImages: 9,
+            maxAudios: 0,
+            maxVideos: 0,
+        };
+    }
+    // Vidu Q4：480p/720p/1080p、2–16s、无 1:1。
+    if (/vidu[-_]?q4/i.test(name)) {
+        return {
+            resolution: "720p",
+            resolutions: ["1080p", "720p", "480p"],
+            durationMin: 2,
+            durationMax: 16,
+            durations: durationRange(2, 16),
+            durationPills: [2, 3, 4, 5, 6, 8, 10, 12, 15, 16],
+            durationFallback: 5,
+            ratios: AIMASKER_RATIOS_VIDU,
+        };
+    }
     return null;
 }
 
@@ -479,10 +547,10 @@ function aimaskerSpecFromModelName(model: string): AimaskerVideoSpec {
             durationPills: family.durationPills,
             durationFallback: family.durationFallback ?? 5,
             ratios: family.ratios?.length ? family.ratios : AIMASKER_RATIOS,
-            maxImages: 9,
-            maxAudios: 3,
-            maxVideos: 3,
-            maxPromptChars: 20000,
+            maxImages: family.maxImages ?? 9,
+            maxAudios: family.maxAudios ?? 3,
+            maxVideos: family.maxVideos ?? 3,
+            maxPromptChars: family.maxPromptChars ?? 20000,
         };
     }
     const resolution = resolutionFromName(name);
@@ -867,8 +935,8 @@ export function readAimaskerTaskState(payload: unknown): AimaskerTaskState {
 }
 
 /**
- * Seed Audio 1.5（`POST /api/v1/tasks`）完成后的下载地址。
- * 实测优先 `audio_url` / `audioUrl`（CDN 直链）；兜底 `outputs[].content_url`（本站相对路径）。
+ * Seed Audio 1.5（`POST /v1/audios`）完成后的下载地址。
+ * 优先 `audio_url` / `audioUrl`（CDN 直链）；再按 `outputs` 里 type=audio 的 `content_url`。
  */
 export function readAimaskerAudioResultUrl(payload: unknown): string {
     const root = readRecord(payload);
@@ -879,18 +947,23 @@ export function readAimaskerAudioResultUrl(payload: unknown): string {
         if (/^https?:\/\//i.test(value) || value.startsWith("/")) return value;
     }
     const outputs = Array.isArray(direct.outputs) ? direct.outputs : [];
-    for (const item of outputs) {
-        const record = readRecord(item);
-        if (!record) continue;
-        for (const key of ["content_url", "contentUrl", "url", "audio_url", "audioUrl", "file_url", "download_url"] as const) {
-            const url = String(record[key] || "").trim();
-            if (/^https?:\/\//i.test(url) || url.startsWith("/")) return url;
+    const pick = (preferAudio: boolean) => {
+        for (const item of outputs) {
+            const record = readRecord(item);
+            if (!record) continue;
+            const type = String(record.type || "").trim().toLowerCase();
+            if (preferAudio && type && type !== "audio") continue;
+            for (const key of ["content_url", "contentUrl", "url", "audio_url", "audioUrl", "file_url", "download_url"] as const) {
+                const url = String(record[key] || "").trim();
+                if (/^https?:\/\//i.test(url) || url.startsWith("/")) return url;
+            }
         }
-    }
-    return "";
+        return "";
+    };
+    return pick(true) || pick(false);
 }
 
-/** `/api/v1/tasks/{id}` 查询：`state`/`status` 都会动；生成中常见 `production` / `in_progress`。 */
+/** `/v1/audios/{id}`（及旧 `/api/v1/tasks/{id}`）查询：`state`/`status` 都会动；生成中常见 `queued` / `in_progress`。 */
 export function readAimaskerLegacyTaskPhase(payload: unknown): "pending" | "failed" | "completed" {
     const root = readRecord(payload);
     const direct = readRecord(root?.data) || root;
