@@ -2,8 +2,8 @@
  * AI Masker（`vip.aimasker.com`）视频 / 音频协议层 —— 2026-12-08 接入；音频 2026-12-13
  * 静态兜底已登记：
  *   wan-3.0-nn / wan3.0-cc / happywan-th-480-nn / happywan-hh /
- *   sd2.5-flash-t-hh / sd2.0-fast-t-hh /
- *   magi2-nx20 / kling4.0-nn / minimax-h3-id
+ *   sd2.5-flash-t-hh / sd2.5-flash-nn / sd2.0-fast-t-hh /
+ *   magi2-nx20 / magi2-ww-15s / kling4.0-nn / minimax-h3-id
  *   音频：aim-seed-audio-1.5 → POST /api/v1/tasks + GET /api/v1/tasks/{id}（见 audio.ts）
  *
  * 契约来源：① 站内文档 `/downloads/aimasker-api-guide.md`（公开可下）；② SPA 主包里内嵌的
@@ -121,6 +121,10 @@ export type AimaskerVideoSpec = {
  * （该接口只要是有效 Key 就能读，比灰苗的匿名 401 靠谱得多）。
  */
 const AIMASKER_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"];
+/** 含 21:9 的六档（sd2.5-flash-nn 等）。 */
+const AIMASKER_RATIOS_WITH_CINEMATIC = ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"];
+/** happywan-th-480-nn：无 1:1，有 21:9。 */
+const AIMASKER_RATIOS_HAPPYWAN_TH = ["16:9", "9:16", "4:3", "3:4", "21:9"];
 
 /** `[min..max]` 的逐秒区间（这三款的 duration 都是整数秒）。 */
 function durationRange(min: number, max: number): number[] {
@@ -134,11 +138,13 @@ function durationRange(min: number, max: number): number[] {
  *
  *   aim-video-wan-3.0-nn              480p              / 4–20s
  *   aim-video-wan3.0-cc               480p/720p/1080p   / 5–30s
- *   aim-video-happywan-th-480-nn      480p              / 4–20s
+ *   aim-video-happywan-th-480-nn      480p              / 4–15s（无 1:1，含 21:9）
  *   aim-video--happywan-hh            480p              / 4–45s（官方双连字符 id）
  *   aim-video-sd2.5-flash-t-hh        480p/720p         / 4–30s
+ *   aim-video-sd2.5-flash-nn          720p              / 5–30s（六档含 21:9）
  *   aim-video-sd2.0-fast-t-hh         480p/720p         / 4–15s
  *   aim-video-magi2-nx20              1080p             / 4–12s
+ *   aim-video-magi2-ww-15s            1080p             / 5–15s
  *   aim-video-kling4.0-nn             720p              / 4–30s
  *   aim-video-minimax-h3-id           768p/1440p        / 5–15s
  *
@@ -182,11 +188,11 @@ const AIMASKER_CATALOG_VIDEO_SPECS: Record<string, AimaskerVideoSpec> = {
         resolution: "480p",
         resolutions: ["480p"],
         durationMin: 4,
-        durationMax: 20,
-        durations: durationRange(4, 20),
-        durationPills: [4, 5, 6, 8, 10, 12, 15, 20],
+        durationMax: 15,
+        durations: durationRange(4, 15),
+        durationPills: [4, 5, 6, 8, 10, 12, 15],
         durationFallback: 5,
-        ratios: AIMASKER_RATIOS,
+        ratios: AIMASKER_RATIOS_HAPPYWAN_TH,
         maxImages: 9,
         maxAudios: 3,
         maxVideos: 3,
@@ -238,6 +244,21 @@ const AIMASKER_CATALOG_VIDEO_SPECS: Record<string, AimaskerVideoSpec> = {
         maxVideos: 3,
         maxPromptChars: 20000,
     },
+    "aim-video-sd2.5-flash-nn": {
+        submitModel: "aim-video-sd2.5-flash-nn",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 5,
+        durationMax: 30,
+        durations: durationRange(5, 30),
+        durationPills: [5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS_WITH_CINEMATIC,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
     "aim-video-sd2.0-fast-t-hh": {
         submitModel: "aim-video-sd2.0-fast-t-hh",
         resolution: "720p",
@@ -261,6 +282,21 @@ const AIMASKER_CATALOG_VIDEO_SPECS: Record<string, AimaskerVideoSpec> = {
         durationMax: 12,
         durations: durationRange(4, 12),
         durationPills: [4, 5, 6, 8, 10, 12],
+        durationFallback: 5,
+        ratios: AIMASKER_RATIOS,
+        maxImages: 9,
+        maxAudios: 3,
+        maxVideos: 3,
+        maxPromptChars: 20000,
+    },
+    "aim-video-magi2-ww-15s": {
+        submitModel: "aim-video-magi2-ww-15s",
+        resolution: "1080p",
+        resolutions: ["1080p"],
+        durationMin: 5,
+        durationMax: 15,
+        durations: durationRange(5, 15),
+        durationPills: [5, 6, 8, 10, 12, 15],
         durationFallback: 5,
         ratios: AIMASKER_RATIOS,
         maxImages: 9,
@@ -313,7 +349,20 @@ function resolutionFromName(name: string): string {
 }
 
 function aimaskerFamilyFallback(name: string): Partial<AimaskerVideoSpec> | null {
-    // Seedance 2.5 Flash 系：480p/720p、4–30s。
+    // Seedance 2.5 Flash NN：720p、5–30s、六档含 21:9（比 t-hh 更窄）。
+    if (/sd2\.5[-_]?flash[-_]?nn|seedance[-_]?2\.5[-_]?flash[-_]?nn/i.test(name)) {
+        return {
+            resolution: "720p",
+            resolutions: ["720p"],
+            durationMin: 5,
+            durationMax: 30,
+            durations: durationRange(5, 30),
+            durationPills: [5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+            ratios: AIMASKER_RATIOS_WITH_CINEMATIC,
+        };
+    }
+    // Seedance 2.5 Flash 系（t-hh 等）：480p/720p、4–30s。
     if (/sd2\.5[-_]?flash|seedance[-_]?2\.5[-_]?flash|sd[-_]?2\.5[-_]?flash/i.test(name)) {
         return {
             resolution: "720p",
@@ -337,6 +386,19 @@ function aimaskerFamilyFallback(name: string): Partial<AimaskerVideoSpec> | null
             durationFallback: 5,
         };
     }
+    // Magi 2 ww-15s：1080p、5–15s。
+    if (/magi[-_]?2[-_]?ww[-_]?15|magi[-_]?2.*15s/i.test(name)) {
+        return {
+            resolution: "1080p",
+            resolutions: ["1080p"],
+            durationMin: 5,
+            durationMax: 15,
+            durations: durationRange(5, 15),
+            durationPills: [5, 6, 8, 10, 12, 15],
+            durationFallback: 5,
+            ratios: AIMASKER_RATIOS,
+        };
+    }
     // Magi 2：1080p、4–12s。
     if (/magi[-_]?2/i.test(name)) {
         return {
@@ -347,6 +409,19 @@ function aimaskerFamilyFallback(name: string): Partial<AimaskerVideoSpec> | null
             durations: durationRange(4, 12),
             durationPills: [4, 5, 6, 8, 10, 12],
             durationFallback: 5,
+        };
+    }
+    // HappyWan TH 480：480p、4–15s、无 1:1。
+    if (/happywan[-_]?th[-_]?480|happywan[-_]?th/i.test(name)) {
+        return {
+            resolution: "480p",
+            resolutions: ["480p"],
+            durationMin: 4,
+            durationMax: 15,
+            durations: durationRange(4, 15),
+            durationPills: [4, 5, 6, 8, 10, 12, 15],
+            durationFallback: 5,
+            ratios: AIMASKER_RATIOS_HAPPYWAN_TH,
         };
     }
     // Kling 4.0：720p、4–30s。
@@ -403,7 +478,7 @@ function aimaskerSpecFromModelName(model: string): AimaskerVideoSpec {
             durations: family.durations?.length ? family.durations : durationRange(family.durationMin ?? 4, family.durationMax ?? 15),
             durationPills: family.durationPills,
             durationFallback: family.durationFallback ?? 5,
-            ratios: AIMASKER_RATIOS,
+            ratios: family.ratios?.length ? family.ratios : AIMASKER_RATIOS,
             maxImages: 9,
             maxAudios: 3,
             maxVideos: 3,
