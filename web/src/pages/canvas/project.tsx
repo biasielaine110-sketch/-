@@ -99,6 +99,13 @@ import {
     normalizeStoryScriptMuseRows,
     orderScriptRefIds,
     parseStoryScriptOutput,
+    buildStoryScriptContinueTask,
+    isStoryScriptDurationShort,
+    isStoryScriptOutputTruncated,
+    isScriptTotalSecondsUnlimited,
+    sumStoryScriptRowDurations,
+    summarizeStoryScriptTailRows,
+    trimIncompleteTrailingStoryScriptRows,
     resolveScriptAssetRole,
     resolveScriptAssetMountMode,
     resolveScriptSystemPrompt,
@@ -12082,6 +12089,8 @@ function AtelierCanvasPage() {
                 if (controller.signal.aborted) return { ok: false, cancelled: true };
                 let parsed = parseStoryScriptOutput(answer, presetId);
                 let lastAnswer = answer;
+                /** 落库用的原始返回：含自动续写各轮，避免只留首轮半截。 */
+                let scriptRawCombined = answer;
                 /**
                  * 上游 200 但**正文为空**时先重发一次（同一份提示词，什么都不改）。
                  *
@@ -12104,6 +12113,7 @@ function AtelierCanvasPage() {
                     );
                     if (controller.signal.aborted) return { ok: false, cancelled: true };
                     lastAnswer = retried;
+                    scriptRawCombined = retried;
                     parsed = parseStoryScriptOutput(retried, presetId);
                 }
                 /**
@@ -12128,6 +12138,7 @@ function AtelierCanvasPage() {
                     );
                     if (controller.signal.aborted) return { ok: false, cancelled: true };
                     lastAnswer = retried;
+                    scriptRawCombined = retried;
                     parsed = parseStoryScriptOutput(retried, presetId);
                 }
                 /**
@@ -12151,6 +12162,7 @@ function AtelierCanvasPage() {
                     );
                     if (controller.signal.aborted) return { ok: false, cancelled: true };
                     lastAnswer = retried;
+                    scriptRawCombined = retried;
                     parsed = parseStoryScriptOutput(retried, presetId);
                 }
                 if (!parsed.ok) {
@@ -12169,6 +12181,100 @@ function AtelierCanvasPage() {
                     message.error(t("canvas.scriptNode.parseFailed"));
                     return { ok: false, error: errorText };
                 }
+                /**
+                 * 🔴 截断 / 时长不足 → 自动续写（2026-12-14）。
+                 *
+                 * 根因：对话模型输出触达 max_tokens / 中转上限时，JSON 被腰斩；`parseJsonLenient`
+                 * 会补括号把「半张表」解成 `ok: true`，脚本生成器过去就直接落库 —— 用户看到
+                 * 「2 分钟剧情，分镜表丢了最后 10~30 秒」。空正文 / 反问 / 走形 JSON 已有重试，
+                 * 但「能解析的不完整表」以前完全没拦。
+                 *
+                 * 策略：检测结构截断或累计 duration < 目标 90% → 多轮只吐续写行并合并，最多 3 次。
+                 * 整表重跑会再次撞同一上限；续写只补尾巴。
+                 */
+                const targetTotalSeconds = isScriptTotalSecondsUnlimited(sourceNode.metadata)
+                    ? 0
+                    : resolveScriptTotalSeconds(sourceNode.metadata);
+                let mergedRows = trimIncompleteTrailingStoryScriptRows(parsed.rows, presetId);
+                let continueRounds = 0;
+                const maxContinueRounds = 3;
+                const needsScriptContinue = (rows: StoryScriptRow[], rawText: string) =>
+                    isStoryScriptOutputTruncated(rawText) || isStoryScriptDurationShort(rows, targetTotalSeconds);
+                while (continueRounds < maxContinueRounds && needsScriptContinue(mergedRows, lastAnswer)) {
+                    const coveredSeconds = sumStoryScriptRowDurations(mergedRows);
+                    const lastShotNo = mergedRows.reduce((max, row) => Math.max(max, Number(row.shot_no) || 0), 0);
+                    const continueTask = buildStoryScriptContinueTask({
+                        lastShotNo,
+                        coveredSeconds,
+                        targetSeconds: targetTotalSeconds,
+                        tailSummary: summarizeStoryScriptTailRows(mergedRows),
+                    });
+                    const continueContent: AiTextMessage["content"] = hydrated.referenceImages.length
+                        ? [
+                              { type: "text" as const, text: `${scriptTask}\n\n${continueTask}` },
+                              ...hydrated.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } })),
+                          ]
+                        : `${scriptTask}\n\n${continueTask}`;
+                    const continued = await requestImageQuestion(
+                        textConfig,
+                        [
+                            { role: "system", content: scriptSystemPrompt },
+                            { role: "user", content: userContent },
+                            { role: "assistant", content: lastAnswer },
+                            { role: "user", content: continueContent },
+                        ],
+                        (streamed) =>
+                            setNodes((prev) =>
+                                prev.map((node) =>
+                                    node.id === nodeId
+                                        ? {
+                                              ...node,
+                                              metadata: {
+                                                  ...node.metadata,
+                                                  scriptRaw: `${lastAnswer}\n\n/* continue ${continueRounds + 1} */\n\n${streamed}`,
+                                              },
+                                          }
+                                        : node,
+                                ),
+                            ),
+                        { signal: controller.signal },
+                    );
+                    if (controller.signal.aborted) return { ok: false, cancelled: true };
+                    continueRounds += 1;
+                    lastAnswer = continued;
+                    scriptRawCombined = `${scriptRawCombined}\n\n/* continue ${continueRounds} */\n\n${continued}`;
+                    const continuedParsed = parseStoryScriptOutput(continued, presetId);
+                    if (!continuedParsed.ok || !continuedParsed.rows.length) break;
+                    const extraRows = trimIncompleteTrailingStoryScriptRows(continuedParsed.rows, presetId);
+                    const existingNos = new Set(mergedRows.map((row) => Number(row.shot_no) || 0));
+                    let appended = extraRows.filter((row) => (Number(row.shot_no) || 0) > lastShotNo);
+                    // 模型无视续写指令又从 1 重开：整段当作尾巴重新编号，避免丢剧情。
+                    if (!appended.length && extraRows.length) {
+                        appended = extraRows.map((row, index) => ({
+                            ...row,
+                            shot_no: lastShotNo + 1 + index,
+                        }));
+                    } else {
+                        appended = appended.filter((row) => !existingNos.has(Number(row.shot_no) || 0) || (Number(row.shot_no) || 0) > lastShotNo);
+                    }
+                    if (!appended.length) break;
+                    mergedRows = trimIncompleteTrailingStoryScriptRows([...mergedRows, ...appended], presetId);
+                    if (!needsScriptContinue(mergedRows, continued)) break;
+                }
+                if (!mergedRows.length) {
+                    const errorText = "续写后仍没有可用的分镜行。请换模型或缩短单次成片时长后重试。";
+                    setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptStatus: "error", errorDetails: errorText, scriptRaw: lastAnswer } } : node)));
+                    message.error(t("canvas.scriptNode.parseFailed"));
+                    return { ok: false, error: errorText };
+                }
+                if (continueRounds > 0 && isStoryScriptDurationShort(mergedRows, targetTotalSeconds)) {
+                    message.warning(
+                        `分镜表已自动续写 ${continueRounds} 次，累计约 ${sumStoryScriptRowDurations(mergedRows)} 秒，仍低于目标 ${targetTotalSeconds} 秒；请检查表尾是否缺段，或再点一次生成。`,
+                    );
+                } else if (continueRounds > 0) {
+                    message.info(`分镜表检测到输出不完整，已自动续写 ${continueRounds} 次并合并。`);
+                }
+                parsed = { ok: true, title: parsed.title, rows: mergedRows };
                 /**
                  * 源内容是「逐镜标签模版」时，三列提示词以**模版原文**为准（模型照搬的执行率不是 100%，
                  * 而用户要的是贴什么填什么）。资产描述类列不在覆盖范围内 —— 仍由模型按「资产部分自定义要求」
@@ -12322,7 +12428,7 @@ function AtelierCanvasPage() {
                             scriptStatus: "success",
                             scriptRows: rowsWithExtras,
                             scriptTitle: parsed.title,
-                            scriptRaw: answer,
+                            scriptRaw: scriptRawCombined,
                             errorDetails: undefined,
                         },
                     };

@@ -7504,6 +7504,171 @@ function readStoryScriptClarification(record: Record<string, unknown>): string {
     return pieces.join("；").replace(/\s+/g, " ").slice(0, 400);
 }
 
+/** 各镜 `duration` 之和（秒）；非法值按 0。 */
+export function sumStoryScriptRowDurations(rows: StoryScriptRow[]): number {
+    return (rows || []).reduce((sum, row) => sum + (Number(row?.duration) || 0), 0);
+}
+
+/**
+ * 模型输出是不是「结构上被截断」——常见于 max_tokens / 中转输出上限把 JSON 拦腰截断。
+ *
+ * 判定（任一命中即真）：
+ *  ① 括号 / 方括号深度未归零，或停在字符串内部；
+ *  ② 以 `{` / `[` 开头，却必须以 `closeUnbalancedJson` 才能 parse（= 原文不完整）；
+ *  ③ 文本以明显的半截尾（尾逗号、未闭合键值）收束。
+ *
+ * 🔴 以前 `parseJsonLenient` 会默默补括号，把「半张表」解成 `ok: true` 落库 ——
+ *    用户看到的就是「最后 10~30 秒剧情丢了」。生成侧必须用这个谓词触发续写，不能再静默收下。
+ */
+export function isStoryScriptOutputTruncated(text: string): boolean {
+    const raw = stripCodeFence(String(text || "")).replace(/^\uFEFF/, "").trim();
+    if (!raw) return false;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let sawBracket = false;
+    for (let index = 0; index < raw.length; index += 1) {
+        const char = raw[index];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (char === "\\") escaped = true;
+            else if (char === '"') inString = false;
+            continue;
+        }
+        if (char === '"') {
+            inString = true;
+            continue;
+        }
+        if (char === "{" || char === "[") {
+            sawBracket = true;
+            depth += 1;
+            continue;
+        }
+        if (char === "}" || char === "]") {
+            if (depth > 0) depth -= 1;
+        }
+    }
+    // 停在字符串内、或括号没合上 → 典型的 max_tokens 腰斩。
+    if (inString || depth > 0) return true;
+    if (!sawBracket) {
+        // Markdown 表：最后一行格子数明显偏少时也算截断（表头有 ≥4 列、末行 ≤2 列）。
+        const pipeLines = raw
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line.includes("|"));
+        if (pipeLines.length >= 3) {
+            const cellCount = (line: string) =>
+                line
+                    .replace(/^\|/, "")
+                    .replace(/\|$/, "")
+                    .split("|").length;
+            const headerCells = cellCount(pipeLines[0]);
+            const lastCells = cellCount(pipeLines[pipeLines.length - 1]);
+            if (headerCells >= 4 && lastCells > 0 && lastCells <= Math.max(2, Math.floor(headerCells / 3))) return true;
+        }
+        return false;
+    }
+    // 括号已归零：若能抠出至少一个完整顶层 JSON，就不是截断（允许尾部跟着说明文字）。
+    if (extractTopLevelJsonValues(raw).length) return false;
+    // 抠不出来，但「补括号」后能 parse → 原文其实缺了尾巴（深度扫描被字符串态搅乱时的兜底）。
+    const start = raw.indexOf("{") >= 0 ? raw.indexOf("{") : raw.indexOf("[");
+    if (start < 0) return false;
+    const slice = raw.slice(start);
+    const repaired = repairJsonishText(slice);
+    try {
+        JSON.parse(repaired);
+        return false;
+    } catch {
+        try {
+            JSON.parse(closeUnbalancedJson(repaired));
+            return true;
+        } catch {
+            return false;
+        }
+    }
+}
+
+/**
+ * 成片总时长是否明显不足（相对任务书目标）。
+ * 与 `buildStoryScriptTotalSecondsBlock` 同一口径：低于目标的 90% 就算没写完。
+ * 「不限制」时传 `targetSeconds <= 0` → 永不判定为短。
+ */
+export function isStoryScriptDurationShort(rows: StoryScriptRow[], targetSeconds: number): boolean {
+    const target = Math.round(Number(targetSeconds) || 0);
+    if (target <= 0) return false;
+    if (!rows?.length) return true;
+    const covered = sumStoryScriptRowDurations(rows);
+    const low = Math.max(2, Math.round(target * 0.9));
+    return covered < low;
+}
+
+/**
+ * 丢掉截断补括号后可能留下的「空壳末行」（有镜号、几乎没有正文）。
+ * 续写前先清掉，避免 shot_no 重复或把半行当成已完成。
+ */
+export function trimIncompleteTrailingStoryScriptRows(
+    rows: StoryScriptRow[],
+    _preset?: StoryScriptPresetId | string | null,
+): StoryScriptRow[] {
+    if (!rows?.length) return [];
+    // 只砍「补括号留下的空壳末行」：主内容列全空才算壳。有画面/分镜/视频/动作/台词任一项就保留。
+    const isShell = (row: StoryScriptRow) => {
+        const main = String(
+            row.visual_description || row.shot_prompt || row.video_motion_prompt || row.character_action || row.dialogue || "",
+        ).trim();
+        return !main;
+    };
+    const next = [...rows];
+    while (next.length && isShell(next[next.length - 1]!)) next.pop();
+    return next;
+}
+
+/**
+ * 续写任务书：上一轮被截断 / 时长不够时，命令模型从下一镜号接着补，不要重开整表。
+ * 整表重跑会再次撞上同一输出上限；续写只吐剩余行，成功率高得多。
+ */
+export function buildStoryScriptContinueTask(input: {
+    lastShotNo: number;
+    coveredSeconds: number;
+    targetSeconds: number;
+    /** 已有末尾几镜的极简摘要，帮助模型接戏（可空）。 */
+    tailSummary?: string;
+}): string {
+    const lastShotNo = Math.max(0, Math.round(Number(input.lastShotNo) || 0));
+    const covered = Math.max(0, Math.round(Number(input.coveredSeconds) || 0));
+    const target = Math.max(0, Math.round(Number(input.targetSeconds) || 0));
+    const remaining = target > 0 ? Math.max(1, target - covered) : 0;
+    const nextShot = lastShotNo + 1;
+    const lines = [
+        "## 续写未完成的分镜表（硬要求）",
+        `- 上一轮输出被截断或不完整：已落到镜号 **${lastShotNo || 0}**，累计时长约 **${covered}** 秒${target > 0 ? `（目标 **${target}** 秒，还差约 **${remaining}** 秒）` : ""}。`,
+        `- 请**只**输出续写部分的合法 JSON：\`{"title":"…","rows":[{...},...]}\`，\`shot_no\` 从 **${nextShot}** 起连续递增。`,
+        `- **不要**重复镜号 1~${lastShotNo || 0}；**不要**重开整张表；**不要** Markdown / 说明文字 / 代码围栏。`,
+        `- 续写必须覆盖源内容**后半段尚未写到的剧情**，直到${target > 0 ? `累计时长达到 ${target} 秒（允许落在 ${Math.max(2, Math.round(target * 0.9))}~${Math.round(target * 1.1)} 秒）` : "源内容结尾"}。`,
+        `- 字符串内换行写成 \`\\n\`；每一行字段齐全，禁止空壳行。`,
+    ];
+    const tail = String(input.tailSummary || "").trim();
+    if (tail) lines.push(`- 已有末尾镜头摘要（仅供接戏，勿照抄成新行）：\n${tail}`);
+    return lines.join("\n");
+}
+
+/** 末尾几镜的极简摘要（给续写接戏用）。 */
+export function summarizeStoryScriptTailRows(rows: StoryScriptRow[], count = 2): string {
+    if (!rows?.length) return "";
+    const take = rows.slice(Math.max(0, rows.length - Math.max(1, count)));
+    return take
+        .map((row) => {
+            const shot = Number(row.shot_no) || "?";
+            const dur = Number(row.duration) || 0;
+            const visual = String(row.visual_description || row.shot_prompt || row.video_motion_prompt || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 80);
+            return `镜${shot}（${dur}s）${visual ? `：${visual}` : ""}`;
+        })
+        .join("\n");
+}
+
 /** 从模型输出里解析分镜表：JSON 优先，失败时退回 markdown 表格。列定义由 preset 决定。 */
 export function parseStoryScriptOutput(text: string, preset?: StoryScriptPresetId | string | null): StoryScriptParseResult {
     const columns = getStoryScriptColumns(preset);
