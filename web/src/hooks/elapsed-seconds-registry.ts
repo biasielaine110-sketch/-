@@ -6,6 +6,10 @@
  * every mount of that node within the page session. Anything older than MAX_ENTRY_AGE_MS
  * is treated as stale so a leftover entry from a job that was cancelled while the node
  * was off-screen cannot inflate the next run's counter.
+ *
+ * When the caller also stamps `generationStartedAt` on the node, that value is the
+ * authoritative origin — the registry only fills gaps for older call sites / first paint
+ * before the stamp lands.
  */
 const MAX_ENTRY_AGE_MS = 6 * 60 * 60 * 1000;
 const PRUNE_THRESHOLD = 64;
@@ -15,17 +19,39 @@ function isFresh(startedAt: number | undefined, now: number): startedAt is numbe
     return startedAt != null && now - startedAt < MAX_ENTRY_AGE_MS;
 }
 
-/** First call for a key records `now`; later calls reuse it so a remount resumes, not restarts. */
-export function beginElapsed(key: string, now: number = Date.now()): number {
+function pruneIfNeeded(now: number): void {
+    if (startTimes.size <= PRUNE_THRESHOLD) return;
+    for (const [entryKey, startedAt] of startTimes) {
+        if (!isFresh(startedAt, now)) startTimes.delete(entryKey);
+    }
+}
+
+/**
+ * First call for a key records `now` (or `preferredStart` when given); later calls reuse
+ * it so a remount resumes, not restarts.
+ *
+ * `preferredStart`（通常是节点上的 `generationStartedAt`）有值时一律以它为准，避免切标签 /
+ * 重挂时 registry 被误写成 Date.now() 导致读秒归零。
+ */
+export function beginElapsed(key: string, now: number = Date.now(), preferredStart?: number | null): number {
+    const preferred =
+        preferredStart != null && Number.isFinite(preferredStart) && preferredStart > 0 ? Math.floor(preferredStart) : undefined;
+    if (preferred != null) {
+        startTimes.set(key, preferred);
+        pruneIfNeeded(now);
+        return preferred;
+    }
     const existing = startTimes.get(key);
     if (isFresh(existing, now)) return existing;
     startTimes.set(key, now);
-    if (startTimes.size > PRUNE_THRESHOLD) {
-        for (const [entryKey, startedAt] of startTimes) {
-            if (!isFresh(startedAt, now)) startTimes.delete(entryKey);
-        }
-    }
+    pruneIfNeeded(now);
     return now;
+}
+
+/** Read-only peek — does not create an entry. */
+export function peekElapsed(key: string, now: number = Date.now()): number | null {
+    const existing = startTimes.get(key);
+    return isFresh(existing, now) ? existing : null;
 }
 
 /** Drops the origin so the next active run starts from zero. */

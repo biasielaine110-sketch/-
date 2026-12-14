@@ -23,6 +23,7 @@ import {
     X,
 } from "lucide-react";
 
+import { generationElapsedKey } from "@/hooks/elapsed-seconds-registry";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { canvasThemes } from "@/lib/canvas-theme";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -2423,7 +2424,17 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
     }, [job, notEnoughPoints]);
 
     /** 预览区空态：没片子的时候显示「在跑什么 / 该点什么」。 */
-    const waitSeconds = useElapsedSeconds(["planning", "submitting", "generating"].includes(jobStage), node.id);
+    const waitStartedAt = (() => {
+        const stamped = node.metadata?.generationStartedAt;
+        if (stamped != null && Number.isFinite(stamped) && stamped > 0) return stamped;
+        const created = Date.parse(String(job?.createdAt || ""));
+        return Number.isFinite(created) && created > 0 ? created : null;
+    })();
+    const waitSeconds = useElapsedSeconds(
+        ["planning", "submitting", "generating"].includes(jobStage),
+        generationElapsedKey(node.id, "mochiani", waitStartedAt),
+        waitStartedAt,
+    );
     const previewHint = (() => {
         if (jobStage === "planning") {
             return { icon: <Loader2 size={18} className="animate-spin opacity-60" />, text: `预检中 · 已等 ${formatWaitTime(waitSeconds)}`, color: theme.node.placeholder };

@@ -1070,7 +1070,11 @@ function LoadingContent({
     // 🔴 刷新后的「从本地库读字节」不是生成任务：文案、计时、取消按钮全都要区别对待，
     // 否则用户看到「生成中 4 秒」会以为在跑付费任务（2026-11-19 反馈）。
     const restoring = Boolean(metadata?.mediaRestoring);
-    const elapsed = useElapsedSeconds(!restoring, nodeId ? generationElapsedKey(nodeId, "loading", metadata?.generationStartedAt) : undefined);
+    const elapsed = useElapsedSeconds(
+        !restoring,
+        nodeId ? generationElapsedKey(nodeId, "loading", metadata?.generationStartedAt) : undefined,
+        metadata?.generationStartedAt,
+    );
     // 转超过约 30 秒再亮「重新取回」，避免刚提交就误点；有 task id 才传 onRefetchVideoTask。
     const showRefetch = Boolean(onRefetchVideoTask) && !restoring && elapsed >= 30;
     return (
@@ -2683,7 +2687,11 @@ function AudioNodeContent({ node, theme, generationActive = false, onCancelGener
     const restoring = Boolean(node.metadata?.mediaRestoring) && !generationActive && node.metadata?.status !== "loading";
     const isGenerating = generationActive || node.metadata?.status === "loading";
     const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
-    const elapsed = useElapsedSeconds(isGenerating && !restoring, generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt));
+    const elapsed = useElapsedSeconds(
+        isGenerating && !restoring,
+        generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt),
+        node.metadata?.generationStartedAt,
+    );
 
     const elapsedBadge =
         isGenerating || restoring ? (
@@ -2817,7 +2825,11 @@ function ImageContent({
     const canCancel = Boolean(onCancelGeneration) && isGenerating && !restoring;
     const queueLabel = useNativeVideoQueueLabel(node.id, node.metadata);
     // 读秒 key 必须和提示栏 / ImageSlotStatus 分开；并带上 generationStartedAt，每次点生成从 0 计。
-    const elapsed = useElapsedSeconds(isGenerating && !restoring, generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt));
+    const elapsed = useElapsedSeconds(
+        isGenerating && !restoring,
+        generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt),
+        node.metadata?.generationStartedAt,
+    );
     const canRefetchVideo =
         isVideo && Boolean(onRefetchVideoTask) && Boolean(node.metadata?.videoTask?.id) && isGenerating && !restoring && elapsed >= 30;
 
@@ -3268,6 +3280,7 @@ function ImageSlotStatus({
     const elapsed = useElapsedSeconds(
         isLoading && !restoring && !hideElapsedLabel,
         nodeId ? generationElapsedKey(nodeId, "slot", metadata?.generationStartedAt) : undefined,
+        metadata?.generationStartedAt,
     );
     const failed = image?.status === "error" || (!isLoading && !image?.content && !image?.thumbnailContent);
     // hideElapsedLabel 时「重新拉取」由父级按 :media 口径决定是否传入 onRefetchVideoTask。
