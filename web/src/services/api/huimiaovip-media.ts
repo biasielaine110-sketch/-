@@ -288,6 +288,29 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxPromptChars: 20000,
     },
     /**
+     * `hm-sd-2.5-full-30-10-10-deal-z`（2026-12-14 用户：修复适配）。
+     *
+     * 分辨率 **720p**；时长 **4–30 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     * 名字里的 `30-10-10` 是参考上限（图/视/音），不是时长区间 —— 必须显式登记，
+     * 否则通用名字推导会把 `30-10` 当成 durationMin/Max。
+     */
+    "hm-sd-2.5-full-30-10-10-deal-z": {
+        submitModel: "hm-sd-2.5-full-30-10-10-deal-z",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 30,
+        maxAudios: 10,
+        maxVideos: 10,
+        maxPromptChars: 20000,
+    },
+    /**
      * `hm-sd-2.0-fast-gz-a`（2026-12-11 用户：修复适配）。
      *
      * 分辨率 **480p**；时长 **4–15 秒**；
@@ -439,6 +462,25 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             maxImages: 10,
             maxAudios: 5,
             maxVideos: 5,
+            maxPromptChars: 20000,
+        };
+    }
+    // Seedance 2.5 Full deal-z（`hm-sd-2.5-full-30-10-10-deal-z`）：720p · 4–30s · 六档含 21:9。
+    // 须先于通用名字推导：`30-10-10` 会被 `[-_](\d+)[-_](\d+)` 误读成时长。
+    if (/sd[-_]?2\.5[-_]?full(?:[-_]30[-_]10[-_]10)?(?:[-_]?deal[-_]?z)?\b/i.test(name) || /full[-_]?30[-_]?10[-_]?10[-_]?deal[-_]?z\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "720p",
+            resolutions: ["720p"],
+            durationMin: 4,
+            durationMax: 30,
+            durations: durationRange(4, 30),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 30,
+            maxAudios: 10,
+            maxVideos: 10,
             maxPromptChars: 20000,
         };
     }
