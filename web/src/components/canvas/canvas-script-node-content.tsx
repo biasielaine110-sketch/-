@@ -2790,7 +2790,7 @@ export function CanvasScriptNodeContent({
      * 而界面上明明写着 30 秒 —— 又是一次「设置没生效」。
      *
      * ⚠️ 输入过程用本地草稿 `totalSecondsDraft`：直接把受控值 clamp 到 5 秒，用户敲「3」「0」
-     * 会变成「5」「50」（第一个键就被抬到下限）。所以草稿期间照原样显示，只有落进 5~300 才回写，
+     * 会变成「5」「50」（第一个键就被抬到下限）。所以草稿期间照原样显示，只有落进 5~500 才回写，
      * 失焦 / 回车后清草稿 → 显示真实生效值。
      */
     const totalSeconds = resolveScriptTotalSeconds(node.metadata);

@@ -1084,7 +1084,7 @@ export default {
             totalSecondsLabel: "成片总时长",
             totalSecondsUnit: "秒",
             totalSecondsShotHint: "约 {{count}} 个镜头",
-            totalSecondsHint: "成片总时长（秒）：拆多少镜、写多少台词都按它算。默认 {{seconds}} 秒，可填 5~300 秒。",
+            totalSecondsHint: "成片总时长（秒）：拆多少镜、写多少台词都按它算。默认 {{seconds}} 秒，可填 5~500 秒。",
             totalSecondsUnlimited: "不限制",
             totalSecondsUnlimitedHint: "打开后不按固定时长拆镜 —— 贴长篇小说 / 长剧本照抄时用；再点一次回到默认 {{seconds}} 秒。",
             pipelineVideoChainConfirmTitle: "一键铺视频链路（每 {{count}} 镜 1 段）",

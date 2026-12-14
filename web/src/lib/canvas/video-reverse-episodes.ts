@@ -23,13 +23,13 @@ export const DEFAULT_EPISODE_SECONDS = 120;
 /**
  * 每集时长可调范围。
  *
- * 上限刻意与 `SCRIPT_TOTAL_SECONDS_MAX`（300，脚本节点「成片总时长」的上限）对齐：
- * 04 每一集的时长同时就是那一集脚本节点的 `scriptTotalSeconds`，这里给 900 的话
- * `resolveScriptTotalSeconds` 会把它**静默夹成 300** —— 用户填 600、界面显示 600、
- * 实际按 300 规划镜头，还找不到原因。宁可填不进去，也不要静默改数。
+ * 上限刻意与 `SCRIPT_TOTAL_SECONDS_MAX`（现 500，脚本节点「成片总时长」的上限）对齐：
+ * 04 每一集的时长同时就是那一集脚本节点的 `scriptTotalSeconds`，这里给更大的话
+ * `resolveScriptTotalSeconds` 会把它**静默夹回上限** —— 用户填 600、界面显示 600、
+ * 实际按上限规划镜头，还找不到原因。宁可填不进去，也不要静默改数。
  */
 export const EPISODE_SECONDS_MIN = 15;
-export const EPISODE_SECONDS_MAX = 300;
+export const EPISODE_SECONDS_MAX = 500;
 
 /**
  * 每秒剧本大约多少个字（把「时长」换成「字数」的唯一换算点）。

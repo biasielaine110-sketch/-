@@ -178,9 +178,9 @@ export const DEFAULT_VIDEO_REVERSE_REQUIREMENT = buildDefaultVideoReverseRequire
  * 03 把这里的秒数搬进 `scriptTotalSeconds`，两边不一致用户就会以为同步没生效。
  */
 export const DEFAULT_REVERSE_VIDEO_SECONDS = 135;
-/** 秒数可调范围。上限放宽到 5 分钟：长视频脚本也有人用，但再长就不该用这套「分镜反推」了。 */
+/** 秒数可调范围。与脚本节点 `SCRIPT_TOTAL_SECONDS_MAX` 对齐（现 500）；再长请用「不限制」或剧集拆分。 */
 export const REVERSE_VIDEO_SECONDS_MIN = 5;
-export const REVERSE_VIDEO_SECONDS_MAX = 300;
+export const REVERSE_VIDEO_SECONDS_MAX = 500;
 
 /**
  * 反推视频窗口的**默认出片参数**（用户 2026-11-11 第 02 条；2026-12-05 改默认画幅）：

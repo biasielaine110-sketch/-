@@ -2213,14 +2213,15 @@ export const STORY_SCRIPT_MAX_SHOT_SECONDS = 5;
  */
 export const DEFAULT_SCRIPT_TOTAL_SECONDS = 135;
 export const SCRIPT_TOTAL_SECONDS_MIN = 5;
-export const SCRIPT_TOTAL_SECONDS_MAX = 300;
+/** 成片总时长上限（2026-12-14 用户：从 300 放到 500；更长请用「不限制」）。 */
+export const SCRIPT_TOTAL_SECONDS_MAX = 500;
 
 /**
  * 读「成片总时长」：**没设 / 脏值一律当默认值（现为 135 秒）**。
  *
  * 为什么不是「没设就不限制」：用户要的是「默认 N 秒，按这个时长拆镜」。留一个「空 = 想写多长写多长」
  * 的隐性状态，模型就会按自己的「一条短片」惯性铺 1~2 分钟，而界面上明明写着默认值 —— 又是一次
- * 「设置没生效」的报障。范围卡在 5~300 秒，与反推窗口的输入框一致。
+ * 「设置没生效」的报障。范围卡在 5~500 秒，与反推窗口的输入框一致。
  */
 export function resolveScriptTotalSeconds(metadata?: { scriptTotalSeconds?: unknown } | null): number {
     const raw = Number(metadata?.scriptTotalSeconds);

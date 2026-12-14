@@ -359,7 +359,7 @@ export function CanvasReverseVideoNodeContent({
     );
     /**
      * 秒数写回的唯一出口：`seconds`（主界面）+ `episodeSeconds`（04 镜像）一起写。
-     * 区间统一按 **04 口径**夹（15～300）：一集至少要一个 15 秒片段，比这更小的秒数对 02 / 03 也没意义。
+     * 区间统一按 **04 口径**夹（15～500）：一集至少要一个 15 秒片段，比这更小的秒数对 02 / 03 也没意义。
      */
     const applySeconds = useCallback(
         (value: number | string | null | undefined, fallback: number) => {

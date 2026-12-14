@@ -1078,7 +1078,7 @@ export default {
             totalSecondsLabel: "Total length",
             totalSecondsUnit: "s",
             totalSecondsShotHint: "~{{count}} shots",
-            totalSecondsHint: "Total length in seconds. Shot count and dialogue volume follow it. Default {{seconds}}s, range 5-300s.",
+            totalSecondsHint: "Total length in seconds. Shot count and dialogue volume follow it. Default {{seconds}}s, range 5-500s.",
             totalSecondsUnlimited: "No limit",
             totalSecondsUnlimitedHint: "Stop capping the length so a pasted novel or long script drives the shot count. Click again to go back to the default {{seconds}}s.",
             pipelineVideoChainConfirmTitle: "Build video chain ({{count}} shots per clip)",
