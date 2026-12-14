@@ -224,7 +224,7 @@ import { transcodeVideoToH264 } from "@/lib/canvas/video-transcode";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
 import { collectH3OptimizeTargets, collectScheme04FormatTargets, readNodePromptText, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
-import { REVERSE_VIDEO_DEFAULT_GEN_MODEL_CHANNEL_HINTS, REVERSE_VIDEO_DEFAULT_GEN_MODEL_NAMES, VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
+import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
@@ -15909,18 +15909,13 @@ function AtelierCanvasPage() {
     }, [effectiveConfig.channels]);
 
     /**
-     * 反推「生成设置」的**默认**视频模型（用户 2026-12-05）：
-     * `minimax_h3_adl_int8` / `minimax_h3_zm_u30` / `minimax_h3_zm_nono`（auto 渠道），
-     * 按名单顺序取第一颗能找到的；都找不到再回落偏好视频模型。
+     * 反推「生成设置」的默认视频模型（2026-12-14）：**跟随偏好**，不再硬塞 AutoDL 三模型。
+     * 空串 = 脚本节点也不写 `scriptVideoModel`，铺链路时继续动态跟偏好。
      */
-    const reverseVideoGenModel = useMemo(() => {
-        const target = pickOneClickModel(effectiveConfig.channels, {
-            names: [...REVERSE_VIDEO_DEFAULT_GEN_MODEL_NAMES],
-            channelHints: [...REVERSE_VIDEO_DEFAULT_GEN_MODEL_CHANNEL_HINTS],
-            capability: "video",
-        });
-        return target ? encodeChannelModel(target.channelId, target.modelName) : "";
-    }, [effectiveConfig.channels]);
+    const reverseVideoGenModel = useMemo(
+        () => resolveModelForCapability(effectiveConfig, effectiveConfig.videoModel, "video"),
+        [effectiveConfig],
+    );
 
     /**
      * 「反推视频」三条命令的编排（节点 `CanvasReverseVideoNodeContent` → 这里）。
@@ -16251,7 +16246,7 @@ function AtelierCanvasPage() {
             /**
              * 「每几镜合一个视频」+ 风格：按反推节点生效值**恒写**进脚本节点。
              * 取 `input.*` 优先：开关刚点完 metadata 还没提交时也能生效。
-             * 反推默认 6 镜 / 冷暖对比；脚本单独新建也默认 6 镜 —— 这里仍要写死反推侧生效档，
+             * 反推默认 6 镜 / 国产都市；脚本单独新建也默认同风格 —— 这里仍要写死反推侧生效档，
              * 用户在反推窗改过 2/3/4 时不能被 NODE_SPECS 的默认盖回去。
              */
             const targetShotsPerClip = resolveReverseVideoShotsPerClip({
@@ -16272,10 +16267,10 @@ function AtelierCanvasPage() {
                  */
                 scriptTotalSeconds: resolveScriptTotalSeconds({ scriptTotalSeconds: target.seconds }),
                 scriptImageSize: resolveReverseVideoSize(target),
-                // 视频模型 / 画幅 / 分辨率：AutoDL 默认三模型要把通用 `720` 归一成 `768p横`（连同 16:9），
-                // 否则一键生视频第一段常直接被上游打回「参数错误」。
+                // 视频模型：仅用户在反推窗**明确选过**才写入；空 = 脚本侧显示「跟随偏好」。
+                // 画幅 / 分辨率恒写；若手选了 AutoDL H3，把通用 `720` 归一成 `768p横`。
                 ...(() => {
-                    const genModel = String(target.model || "").trim() || reverseVideoGenModel;
+                    const genModel = String(target.model || "").trim();
                     const size = resolveReverseVideoSize(target);
                     const quality = resolveReverseVideoQuality(target);
                     const autodl = genModel && isAutodlH3ComfyVideoModel(genModel, "https://autodl.art");
@@ -16567,7 +16562,7 @@ function AtelierCanvasPage() {
             const scriptSchemeSeed = buildScriptSchemeSeed({ scheme: chosenScheme || undefined, explicit: Boolean(chosenScheme), textPrompts: effectiveConfig.textPrompts, skills: chatSkillPacks }) || {};
             /**
              * 04 跟反推节点的生效档走：显式点了 2 / 3 / 4 / 6 就用那颗，没写过 → 默认 6。
-             * 风格同理：没选过 → 默认冷暖对比。两者都必须写进每集脚本节点，不能靠脚本自己的默认档 / NODE_SPECS 兜底。
+             * 风格同理：没选过 → 默认国产都市。两者都必须写进每集脚本节点，不能靠脚本自己的默认档 / NODE_SPECS 兜底。
              */
             const episodeShotsPerClip = resolveReverseVideoShotsPerClip({
                 shotsPerClip: input.shotsPerClip ?? target.shotsPerClip,
@@ -16629,7 +16624,7 @@ function AtelierCanvasPage() {
                 scriptImageSize: resolveReverseVideoSize(target),
                 scriptAssetGroup: episodeGroupId,
                 ...(() => {
-                    const genModel = String(target.model || "").trim() || reverseVideoGenModel;
+                    const genModel = String(target.model || "").trim();
                     const size = resolveReverseVideoSize(target);
                     const quality = resolveReverseVideoQuality(target);
                     const autodl = genModel && isAutodlH3ComfyVideoModel(genModel, "https://autodl.art");

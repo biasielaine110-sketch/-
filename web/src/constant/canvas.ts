@@ -80,7 +80,7 @@ export const NODE_SPECS = {
     },
     [CanvasNodeType.Script]: {
         width: 2200, height: 520, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Script].title; },
-        // 单独新建：默认「冷暖对比」+ 每 3 镜合一个视频；反推创建的脚本会在建节点时覆盖这两项。
+        // 单独新建：默认「国产都市」+ 视频模型空（跟随偏好）；反推创建的脚本会在建节点时覆盖风格等项。
         metadata: {
             status: "idle",
             scriptSource: "",

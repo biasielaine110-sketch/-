@@ -195,9 +195,8 @@ export const DEFAULT_REVERSE_VIDEO_SIZE = "16:9";
 export const DEFAULT_REVERSE_VIDEO_QUALITY = "720";
 
 /**
- * 反推「生成设置」视频模型的默认候选（用户 2026-12-05）：
- * 优先 `minimax_h3_adl_int8 (auto)`，找不到再试 `zm_u30` / `zm_nono`（同渠道）。
- * 调用方走 `pickOneClickModel`，渠道名提示 `"auto"`。
+ * @deprecated 2026-12-14 起默认视频模型改为「跟随偏好」，不再硬塞 AutoDL 三模型。
+ * 保留常量以免旧调用方编译失败；`project.tsx` 已不再用它们做默认。
  */
 export const REVERSE_VIDEO_DEFAULT_GEN_MODEL_NAMES = ["minimax_h3_adl_int8", "minimax_h3_zm_u30", "minimax_h3_zm_nono"] as const;
 export const REVERSE_VIDEO_DEFAULT_GEN_MODEL_CHANNEL_HINTS = ["auto"] as const;
@@ -223,7 +222,7 @@ export function resolveReverseVideoQuality(target: Partial<CanvasReverseVideoTar
 }
 
 /**
- * 有效风格：窗口里选过就用它，没选过 → 默认「冷暖对比」。
+ * 有效风格：窗口里选过就用它，没选过 → 默认「国产都市」（`DEFAULT_CANVAS_STYLE_TEMPLATE_ID`）。
  * 与比例 / 分辨率同口径：不把默认冻进 metadata，读取时兜底；02 / 03 / 04 搬给脚本节点也用这一份。
  */
 export function resolveReverseVideoStyleTemplateId(target: Partial<CanvasReverseVideoTarget> | null | undefined): string {

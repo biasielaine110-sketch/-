@@ -11,14 +11,14 @@ export type CanvasStyleTemplate = {
  * 只保留生成所需的文本（id/label/category/stylePrompt），封面与示例图不在本仓，未收录。
  */
 export const STYLE_TEMPLATES: CanvasStyleTemplate[] = [
-    /**
-     * 默认风格（脚本生成器 / 反推视频节点新建时预选）。
-     * 青橙冷暖对比：冷色托环境、暖色只落在人物与关键光上，冷七暖三。
-     */
     { id: "cold_warm_contrast", label: "冷暖对比", category: "类型", stylePrompt: "电影级青橙冷暖对比调色，Teal and Orange，冷青蓝环境托底、暖橙金只落在人物与关键光源，冷七暖三，暖色向前冷色后退，主体从冷背景中浮出，高动态范围，高级肤色，电影级色彩分离，侧逆光与实用光并用，中高反差影调，细腻胶片颗粒，强空气感，商业大片质感，无文字无水印" },
     { id: "period_idol", label: "古装偶像", category: "古装", stylePrompt: "古偶唯美柔光风格，东方新古典写意浪漫，古装言情影像，ARRI Alexa Mini LF大画幅摄影机拍摄，[50/85/135mm]大光圈定焦镜头，1/8黑柔焦镜+薄雾滤镜效果。低饱和东方传统色盘，包裹式柔光布光，侧逆柔光勾勒轮廓，光比1:2低反差，高调柔影调，明暗过渡丝滑，宋式雅致美学，高通透度，强空气感，薄烟氤氲氛围，奶油焦外虚化，极细腻微胶片颗粒，宽动态范围，中低锐度边缘柔和，电影级古偶唯美质感" },
     { id: "palace_intrigue", label: "宫廷权谋", category: "古装", stylePrompt: "古装宫廷权谋正剧，冷峻肃杀风格，东方写实主义极简美学，ARRI Alexa 35 摄影机拍摄，Super35 画幅，电影级质感。低明度低饱和冷调色盘；大光比硬光布光，侧逆光伦勃朗光，人物半明半暗，硬朗阴影边界，低调硬调高反差，整体压暗曝光，暗部沉实保留层次。庄重肃穆宫廷美术，哑光做旧质感，细腻中灰胶片颗粒，低通透度，淡淡焚香薄烟空气感，宽动态范围，中等偏高锐度，材质纹理清晰。整体氛围沉郁压抑，静水流深暗流涌动，权力博弈的宿命感，高级电影质感。" },
     { id: "wuxia", label: "武侠江湖", category: "古装", stylePrompt: "写实武侠江湖题材，新现实主义武侠风格，沉郁凛冽的江湖烟火气质，院线电影级画面，采用ARRI Alexa 35数字电影摄影机拍摄，Super 35画幅，库克S4/i定焦镜头，35mm柯达Vision3胶片扫描质感，自然主义光源，侧逆低调布光，伦勃朗光型，中高反差硬调影调，宽动态范围，暗部细节丰富。，粗粝写实美术，史实级中式古代场景与服饰，中等胶片颗粒，中低通透度，自然空气感与丁达尔效应，中等偏上锐度，焦外柔润，整体厚重沉稳，电影级叙事感" },
+    /**
+     * 默认风格（脚本生成器 / 反推视频节点新建时预选，见 `DEFAULT_CANVAS_STYLE_TEMPLATE_ID`）。
+     * 中国新写实都市：克制粗粝、冷灰日常气质。
+     */
     { id: "cn_urban", label: "国产都市", category: "都市", stylePrompt: "中国新写实主义都市剧情片，纪实美学风格，克制粗粝的本土都市质感，蔡司 CP.3 定焦镜头，35mm 焦段，自然景深；低饱和冷灰基底，小面积高饱和霓虹点缀，中低反差影调，实景自然光源布光，7-9 档明暗层级，暗部留细节高光不溢出，阴天散射光质感；低程度数字底噪，中低通透度带轻微灰雾，14 档高动态范围，中低锐度保留皮肤纹理，沉静疏离的日常氛围" },
     { id: "urban_romance", label: "都市情感", category: "都市", stylePrompt: "韩国当代都市情感剧集影像，韩剧都市柔光风格，日常浪漫主义美学，暖柔治愈基调；ARRI Alexa Mini LF 全画幅数字摄影机，35mm 大光圈定焦镜头，1/8 黑柔焦镜，浅景深；低饱和暖调基底，奶杏米棕主色调，莫兰迪冷色点缀，软质散射光，平柔布光，低反差中高调，明暗过渡顺滑，高光柔化自然溢出，暗部保留灰阶细节；韩式简约现代美术，哑光柔润质感，圆润线条造型，细腻数字微颗粒，中高通透度，轻微空气感，宽动态范围，中低锐度，温柔治愈都市氛围感" },
     { id: "crime_suspense", label: "现实悬疑", category: "都市", stylePrompt: "国产社会派现实主义悬疑，冷峻克制的写实影像风格，沉郁压抑的冷调悬疑气质,ARRI Alexa Mini LF全画幅数字电影机，35mm定焦镜头，电影级浅景深,整体色彩偏沉偏冷,低调布光，大光比，侧逆光塑造人物，大面积阴影制造悬念，明暗高反差，硬调影调，暗部扎实厚重,现实主义粗粝质感，轻微均匀胶片颗粒，低通透度带轻微雾感，弱空气感，高动态范围，中等偏低锐度，厚重写实画质" },
@@ -67,10 +67,10 @@ export const STYLE_TEMPLATES: CanvasStyleTemplate[] = [
 export const STYLE_TEMPLATE_CATEGORIES: string[] = ["古装", "都市", "年代", "生活", "科幻", "类型", "写意", "动画", "绘画", "神话"];
 
 /**
- * 画布新建脚本生成器 / 反推视频节点时的默认风格。
+ * 画布新建脚本生成器 / 反推视频节点时的默认风格（2026-12-14 用户：国产都市）。
  * 读取时兜底用这个 id；metadata 里空着 = 按默认走，不把默认冻进老节点。
  */
-export const DEFAULT_CANVAS_STYLE_TEMPLATE_ID = "cold_warm_contrast";
+export const DEFAULT_CANVAS_STYLE_TEMPLATE_ID = "cn_urban";
 
 /** 用户自己加的风格模板默认归到这一档（他可以在表单里改成任意分类）。 */
 export const DEFAULT_CUSTOM_STYLE_CATEGORY = "我的风格";
@@ -161,7 +161,7 @@ export function getStyleTemplate(id?: string | null): CanvasStyleTemplate | unde
     return STYLE_TEMPLATE_MAP.get(id) || CUSTOM_STYLE_TEMPLATE_MAP.get(id);
 }
 
-/** 有效风格：选过且能查到就用它，否则回落默认「冷暖对比」。 */
+/** 有效风格：选过且能查到就用它，否则回落默认「国产都市」。 */
 export function resolveCanvasStyleTemplateId(styleTemplateId?: string | null): string {
     const id = String(styleTemplateId ?? "").trim();
     return getStyleTemplate(id) ? id : DEFAULT_CANVAS_STYLE_TEMPLATE_ID;

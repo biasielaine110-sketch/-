@@ -180,7 +180,7 @@ export type CanvasReverseVideoRun = {
  * （`model` / `size` = 比例 / `quality` = 分辨率 / `styleTemplateId`），铺链路时能**原样**搬过去。
  */
 export type CanvasReverseVideoTarget = {
-    /** 风格模板 id（`constant/style-templates.ts`）；空 = 默认「冷暖对比」。 */
+    /** 风格模板 id（`constant/style-templates.ts`）；空 = 默认「国产都市」。 */
     styleTemplateId?: string;
     /** 视频模型（`channelId::model`，见 `encodeChannelModel`）；空 = 跟随全局视频模型。 */
     model?: string;
