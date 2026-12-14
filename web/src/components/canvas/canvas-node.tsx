@@ -2659,7 +2659,11 @@ function CanvasNodeAudioPlayer({
     }
 
     return (
-        <div className={`flex h-full w-full flex-col justify-center ${compact ? "gap-2 px-3" : "gap-3 px-4"}`}>
+        <div
+            className={`flex h-full w-full flex-col justify-center ${compact ? "gap-2 px-3" : "gap-3 px-4"}`}
+            // 拦掉浏览器原生音频菜单，让事件冒泡到节点右键（复制 / 删除）。
+            onContextMenu={(event) => event.preventDefault()}
+        >
             {label ? (
                 <div className="flex min-w-0 items-center gap-2 text-sm opacity-70">
                     <Music2 className="size-4 shrink-0" />
@@ -3003,7 +3007,11 @@ function ImageContent({
                 )}
             </div>
             {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
-            {displaySrc && primaryImage?.status !== "error" ? (
+            {/*
+             * 音频：原生 controls 的播放键在左下，悬浮删除贴太近，误触会清掉成片。
+             * 音频删/复制走节点右键菜单（canvas.controls.delete / duplicate），不再挂悬浮垃圾桶。
+             */}
+            {displaySrc && primaryImage?.status !== "error" && !isAudio ? (
                 <button
                     type="button"
                     className={`absolute z-[70] grid size-8 place-items-center rounded-full border shadow-[0_6px_18px_rgba(28,25,23,.16)] backdrop-blur-md transition hover:scale-[1.02] ${isVideo ? "right-2.5 top-2.5" : "bottom-2.5 left-2.5"}`}

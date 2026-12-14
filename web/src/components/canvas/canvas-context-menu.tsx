@@ -229,6 +229,39 @@ export function CanvasNodeContextMenu({
         }
 
         if (!hasImage || !imageHandlers) {
+            // 音频：复制 / 删除置顶（悬浮垃圾桶已去掉，右键是主入口）。
+            if (isAudio) {
+                return [
+                    { id: "duplicate", label: t("canvas.controls.duplicate"), icon: <Copy className="size-4" />, onClick: onDuplicate },
+                    { id: "delete", label: t("canvas.controls.delete"), icon: <Trash2 className="size-4" />, danger: true, onClick: onDelete },
+                    ...(hasAudio && onOpenAudioTools
+                        ? [
+                              {
+                                  id: "audioTools",
+                                  label: t("canvas.audioTools.open"),
+                                  icon: <Scissors className="size-4" />,
+                                  onClick: () => {
+                                      onOpenAudioTools(node);
+                                      onClose();
+                                  },
+                              },
+                          ]
+                        : []),
+                    ...(onOpenAudioMerge
+                        ? [
+                              {
+                                  id: "audioMerge",
+                                  label: t("canvas.audioMerge.open"),
+                                  icon: <Combine className="size-4" />,
+                                  onClick: () => {
+                                      onOpenAudioMerge();
+                                      onClose();
+                                  },
+                              },
+                          ]
+                        : []),
+                ];
+            }
             return [
                 { id: "duplicate", label: t("canvas.controls.duplicate"), icon: <Plus className="size-4" />, onClick: onDuplicate },
                 // Video-only actions: download the file and open it in maximized (fullscreen) view.
@@ -266,32 +299,6 @@ export function CanvasNodeContextMenu({
                               icon: <Scissors className="size-4" />,
                               onClick: () => {
                                   onOpenVideoTools(node);
-                                  onClose();
-                              },
-                          },
-                      ]
-                    : []),
-                ...(hasAudio && onOpenAudioTools
-                    ? [
-                          {
-                              id: "audioTools",
-                              label: t("canvas.audioTools.open"),
-                              icon: <Scissors className="size-4" />,
-                              onClick: () => {
-                                  onOpenAudioTools(node);
-                                  onClose();
-                              },
-                          },
-                      ]
-                    : []),
-                ...(isAudio && onOpenAudioMerge
-                    ? [
-                          {
-                              id: "audioMerge",
-                              label: t("canvas.audioMerge.open"),
-                              icon: <Combine className="size-4" />,
-                              onClick: () => {
-                                  onOpenAudioMerge();
                                   onClose();
                               },
                           },
