@@ -23,18 +23,19 @@ export function ChannelModelVideoInfoEditor({
     const { t } = useTranslation();
     const [draft, setDraft] = useState<ChannelModelVideoInfo>({});
 
+    const inferred = useMemo(() => (model ? inferVideoModelInfo(model.name) : {}), [model]);
+
     useEffect(() => {
         if (!open || !model) return;
+        // 打开时：已有手填用手动值，缺的用目录默认预填，方便直接改。
         setDraft({
-            resolution: model.videoInfo?.resolution || "",
-            duration: model.videoInfo?.duration || "",
-            ratios: model.videoInfo?.ratios || "",
+            resolution: model.videoInfo?.resolution || inferred.resolution || "",
+            duration: model.videoInfo?.duration || inferred.duration || "",
+            ratios: model.videoInfo?.ratios || inferred.ratios || "",
             eta: model.videoInfo?.eta || "",
             note: model.videoInfo?.note || "",
         });
-    }, [open, model]);
-
-    const inferred = useMemo(() => (model ? inferVideoModelInfo(model.name) : {}), [model]);
+    }, [open, model, inferred.resolution, inferred.duration, inferred.ratios]);
     const preview = useMemo(() => {
         if (!model) return "";
         return formatVideoModelInfoDetail(

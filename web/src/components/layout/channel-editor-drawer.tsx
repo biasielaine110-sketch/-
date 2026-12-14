@@ -6,8 +6,8 @@ import { useTranslation } from "react-i18next";
 import { HealthDot } from "@/components/model-picker";
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { familyLabelOptions, groupModelFamilies } from "@/lib/canvas/model-family";
-import { resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
-import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, useConfigStore, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ChannelModelVideoInfo, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
+import { formatVideoModelInfoDetail, formatVideoModelInfoLine, inferVideoModelInfo, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
+import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeChannelModelVideoInfo, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, useConfigStore, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ChannelModelVideoInfo, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
 import { runningHubOrigin } from "@/lib/runninghub-workflow";
 import { getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
 import { ChannelModelApiEditor, type ChannelModelApiPatch } from "./channel-model-api-editor";
@@ -190,6 +190,44 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 return entry;
             }),
         );
+    /** 行内改某一规格字段：空串 = 删掉该覆盖，回退目录默认。 */
+    const setVideoInfoField = (name: string, field: keyof ChannelModelVideoInfo, raw: string) =>
+        setModels(
+            draft.models.map((model) => {
+                if (model.name !== name) return model;
+                const next = { ...(model.videoInfo || {}) };
+                const value = raw.trim();
+                if (value) next[field] = value;
+                else delete next[field];
+                const normalized = normalizeChannelModelVideoInfo(next);
+                const entry: ChannelModel = { ...model };
+                if (normalized) entry.videoInfo = normalized;
+                else delete entry.videoInfo;
+                return entry;
+            }),
+        );
+    /** 把目录默认值写入手填（方便在此基础上改）。 */
+    const seedVideoInfoDefaults = (name: string) =>
+        setModels(
+            draft.models.map((model) => {
+                if (model.name !== name) return model;
+                const inferred = inferVideoModelInfo(model.name);
+                const merged = normalizeChannelModelVideoInfo({
+                    ...inferred,
+                    ...(model.videoInfo || {}),
+                    // 已有手填优先；缺的用默认补上
+                    resolution: model.videoInfo?.resolution || inferred.resolution,
+                    duration: model.videoInfo?.duration || inferred.duration,
+                    ratios: model.videoInfo?.ratios || inferred.ratios,
+                    eta: model.videoInfo?.eta,
+                    note: model.videoInfo?.note,
+                });
+                const entry: ChannelModel = { ...model };
+                if (merged) entry.videoInfo = merged;
+                else delete entry.videoInfo;
+                return entry;
+            }),
+        );
     // 价格是纯展示字段：`normalizeModelPrice` 会把 amount <= 0 / 非数字整条丢掉，所以清空输入 = 删掉价格。
     const setPrice = (name: string, patch: Partial<ChannelModelPrice>) =>
         setModels(
@@ -320,17 +358,20 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                             draft.models.map((model) => {
                                 const enabled = isChannelModelEnabled(model);
                                 const hasOwnApi = channelModelHasApiOverride(model);
-                                const videoInfoOverride = model.capability === "video" && resolveVideoModelInfo(model).hasOverride;
+                                const videoResolved = model.capability === "video" ? resolveVideoModelInfo(model) : null;
+                                const videoInferred = model.capability === "video" ? inferVideoModelInfo(model.name) : null;
+                                const videoInfoOverride = Boolean(videoResolved?.hasOverride);
                                 const dragging = modelDrag.draggingId === model.name;
                                 const isDropTarget = modelDrag.dragOverId === model.name && Boolean(modelDrag.draggingId);
                                 return (
                                     <div
                                         key={model.name}
                                         {...modelDrag.rowProps(model.name)}
-                                        className={`flex items-center gap-2 rounded-md px-1 py-1 transition-colors hover:bg-stone-50 dark:hover:bg-stone-900/40 ${
+                                        className={`rounded-md px-1 py-1 transition-colors hover:bg-stone-50 dark:hover:bg-stone-900/40 ${
                                             dragging ? "opacity-50" : ""
                                         } ${!enabled ? "opacity-50" : ""} ${isDropTarget ? "bg-sky-50 ring-1 ring-sky-400 dark:bg-sky-950/40 dark:ring-sky-500" : ""}`}
                                     >
+                                    <div className="flex items-center gap-2">
                                         <span
                                             className={`${MODEL_COLUMNS.drag} inline-flex cursor-grab touch-none items-center text-stone-400 active:cursor-grabbing`}
                                             title={t("config.channelEditor.dragHandle")}
@@ -422,17 +463,6 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                             />
                                         </div>
                                         <div className={`${MODEL_COLUMNS.actions} flex items-center justify-end gap-1`}>
-                                            {model.capability === "video" ? (
-                                                <Button
-                                                    size="small"
-                                                    type={videoInfoOverride ? "primary" : "default"}
-                                                    ghost={videoInfoOverride}
-                                                    icon={<Info className="size-3.5" />}
-                                                    title={t("config.channelEditor.videoInfoButtonTitle")}
-                                                    aria-label={t("config.channelEditor.videoInfoButton")}
-                                                    onClick={() => setVideoInfoTargetName(model.name)}
-                                                />
-                                            ) : null}
                                             {showDetail ? (
                                                 <>
                                                     <Button
@@ -457,6 +487,74 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                             ) : null}
                                             <Button size="small" type="text" danger icon={<Trash2 className="size-3.5" />} onClick={() => removeModel(model.name)} title={t("config.channelEditor.removeModel")} aria-label={t("config.channelEditor.removeModel")} />
                                         </div>
+                                    </div>
+                                    {model.capability === "video" ? (
+                                        <div className="mt-1.5 ml-7 flex flex-wrap items-end gap-2 rounded-md border border-dashed border-stone-200 bg-stone-50/80 px-2 py-1.5 dark:border-stone-700 dark:bg-stone-900/40">
+                                            <span className="w-full text-[11px] text-stone-500 dark:text-stone-400">
+                                                {t("config.channelEditor.videoInfoInlineHint")}
+                                                {videoInfoOverride ? (
+                                                    <span className="ml-1 text-sky-600 dark:text-sky-400">{t("config.channelEditor.videoInfoOverridden")}</span>
+                                                ) : null}
+                                            </span>
+                                            <label className="min-w-[7.5rem] flex-1">
+                                                <span className="mb-0.5 block text-[10px] text-stone-400">{t("config.channelEditor.videoInfoResolution")}</span>
+                                                <Input
+                                                    size="small"
+                                                    value={model.videoInfo?.resolution ?? ""}
+                                                    placeholder={videoInferred?.resolution || t("config.channelEditor.videoInfoResolutionPh")}
+                                                    onChange={(event) => setVideoInfoField(model.name, "resolution", event.target.value)}
+                                                />
+                                            </label>
+                                            <label className="min-w-[7.5rem] flex-1">
+                                                <span className="mb-0.5 block text-[10px] text-stone-400">{t("config.channelEditor.videoInfoDuration")}</span>
+                                                <Input
+                                                    size="small"
+                                                    value={model.videoInfo?.duration ?? ""}
+                                                    placeholder={videoInferred?.duration || t("config.channelEditor.videoInfoDurationPh")}
+                                                    onChange={(event) => setVideoInfoField(model.name, "duration", event.target.value)}
+                                                />
+                                            </label>
+                                            <label className="min-w-[7.5rem] flex-1">
+                                                <span className="mb-0.5 block text-[10px] text-stone-400">{t("config.channelEditor.videoInfoEta")}</span>
+                                                <Input
+                                                    size="small"
+                                                    value={model.videoInfo?.eta ?? ""}
+                                                    placeholder={t("config.channelEditor.videoInfoEtaPh")}
+                                                    onChange={(event) => setVideoInfoField(model.name, "eta", event.target.value)}
+                                                />
+                                            </label>
+                                            <label className="min-w-[9rem] flex-[1.2]">
+                                                <span className="mb-0.5 block text-[10px] text-stone-400">{t("config.channelEditor.videoInfoRatios")}</span>
+                                                <Input
+                                                    size="small"
+                                                    value={model.videoInfo?.ratios ?? ""}
+                                                    placeholder={videoInferred?.ratios || t("config.channelEditor.videoInfoRatiosPh")}
+                                                    onChange={(event) => setVideoInfoField(model.name, "ratios", event.target.value)}
+                                                />
+                                            </label>
+                                            <div className="flex shrink-0 items-center gap-1 pb-0.5">
+                                                <Button size="small" onClick={() => seedVideoInfoDefaults(model.name)} title={t("config.channelEditor.videoInfoSeedTitle")}>
+                                                    {t("config.channelEditor.videoInfoSeed")}
+                                                </Button>
+                                                <Button
+                                                    size="small"
+                                                    type={videoInfoOverride ? "primary" : "default"}
+                                                    ghost={videoInfoOverride}
+                                                    icon={<Info className="size-3.5" />}
+                                                    title={t("config.channelEditor.videoInfoButtonTitle")}
+                                                    onClick={() => setVideoInfoTargetName(model.name)}
+                                                >
+                                                    {t("config.channelEditor.videoInfoMore")}
+                                                </Button>
+                                            </div>
+                                            {videoResolved?.hasDisplay ? (
+                                                <div className="w-full truncate text-[10px] text-stone-500" title={formatVideoModelInfoDetail(videoResolved)}>
+                                                    {t("config.channelEditor.videoInfoPreview")}: {formatVideoModelInfoLine(videoResolved)}
+                                                    {videoResolved.ratios ? ` · ${videoResolved.ratios}` : ""}
+                                                </div>
+                                            ) : null}
+                                        </div>
+                                    ) : null}
                                     </div>
                                 );
                             })
