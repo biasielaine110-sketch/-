@@ -131,6 +131,7 @@ const VERSION_20 = /(?:^|[^0-9.])2[.\-_]0(?![0-9])/;
  * | 视频 `2.0` | seedance 2.0 fast |
  * | 视频 `超分` | 超分 |
  * | 视频 `muse` | muse |
+ * | 文本 `gemini-4-*`（neon/argon/…） | gemini 4 |
  * | 生图 `gpt` | gpt |
  * | 生图 `gemini` | gemini |
  * | 生图 `muse` | muse |
@@ -173,6 +174,15 @@ export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
     },
     { capabilities: ["video"], patterns: [VERSION_20], familyKey: "seedance20fast", label: "seedance 2.0 fast" },
     { capabilities: ["video"], patterns: [/muse/], familyKey: "muse", label: "muse" },
+
+    // ---------------------------------- 文本 ----------------------------------
+    // Gemini 4（neon / argon / carbon / hydrogen，toapis 2026-12 目录）：单独成族，别和 3.x flash 混在一起。
+    {
+        capabilities: ["text"],
+        patterns: [/gemini[\s._-]*4[\s._-]*(neon|argon|carbon|hydrogen)/i, /^gemini-4-/i],
+        familyKey: "gemini4",
+        label: "gemini 4",
+    },
 
     // ---------------------------------- 生图 ----------------------------------
     { capabilities: ["image"], patterns: [/gpt/], familyKey: "gpt", label: "gpt" },

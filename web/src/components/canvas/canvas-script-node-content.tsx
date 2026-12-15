@@ -15,6 +15,9 @@ import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
 import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialog";
 import { buildScriptGhostPrefill, buildScriptMashuPrefill, buildScriptMomanPrefill, buildScriptSchemePrefill, buildScriptSchemeSeed, resolveSchemeDefaultMergeMode, resolveScriptPromptValues, resolveScriptSchemeId, SCRIPT_SCHEME_IDS, shouldPinScriptPrompt, type ScriptLibrarySchemeId, type ScriptPromptField, type ScriptSchemeId, type ScriptSchemePrefill } from "@/constant/script-scheme";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
+
+/** 脚本生成器视频模型选择器里「跟随偏好」的哨兵值（写入 metadata 时存空串）。 */
+const SCRIPT_VIDEO_MODEL_FOLLOW = "__follow__";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import {
     buildStoryScriptAssetDescriptionHints,
@@ -523,10 +526,18 @@ export function CanvasScriptNodeContent({
     /**
      * 标题栏「视频模型」选择器的当前值（用户 2026-11-10 第 01 条）。
      *
-     * 两个字段合成一个值：走 MochiAni 节点时显示哨兵，否则显示 `scriptVideoModel`
-     * （空 = 跟随偏好里的默认视频模型，与改造前一致）。铺链路各读各的，这里只负责显示与回写。
+     * 两个字段合成一个值：走 MochiAni 节点时显示引擎哨兵；否则 `scriptVideoModel` 有值就用它，
+     * **空 = 跟随偏好**（`SCRIPT_VIDEO_MODEL_FOLLOW`，与画布技能同口径）。铺链路：空就不写
+     * `metadata.model`，视频节点自己跟全局偏好。
      */
-    const videoModelValue = isMochianiVideoEngine(node.metadata?.scriptVideoEngine) ? MOCHIANI_VIDEO_ENGINE : String(node.metadata?.scriptVideoModel || "");
+    const videoModelStored = isMochianiVideoEngine(node.metadata?.scriptVideoEngine)
+        ? MOCHIANI_VIDEO_ENGINE
+        : String(node.metadata?.scriptVideoModel || "").trim();
+    const videoModelValue = videoModelStored || SCRIPT_VIDEO_MODEL_FOLLOW;
+    const videoModelFollowOption = useMemo(
+        () => [{ value: SCRIPT_VIDEO_MODEL_FOLLOW, label: t("canvas.chat.followPreference"), title: t("canvas.scriptNode.videoModelFollow") }],
+        [t],
+    );
 
     // 内容基准字号（px）。组件内所有字号都写成 em，所以只改这一个值就能整体缩放
     // （档位见 story-script.ts 的 STORY_SCRIPT_FONT_SIZES，避开 13.5px 这种糊字）。
@@ -2023,23 +2034,33 @@ export function CanvasScriptNodeContent({
         />
     );
 
-    /** 生视频引擎（详见 header 里的原注释）：空值 = 跟随全局，`mochiani` = 每段建 MochiAni 窗口。 */
+    /** 生视频引擎：默认「跟随偏好」；可选具体模型或 MochiAni 窗口。 */
     const videoModelPicker = (
         <ModelChannelPicker
-            config={{ ...globalConfig, model: videoModelValue }}
+            config={{ ...globalConfig, model: videoModelStored || globalConfig.videoModel }}
             value={videoModelValue}
             onChange={(model) => {
-                if (isMochianiVideoEngine(model)) patchMetadata({ scriptVideoEngine: MOCHIANI_VIDEO_ENGINE });
-                else patchMetadata({ scriptVideoEngine: undefined, scriptVideoModel: model });
+                if (model === SCRIPT_VIDEO_MODEL_FOLLOW || !String(model || "").trim()) {
+                    patchMetadata({ scriptVideoEngine: undefined, scriptVideoModel: undefined });
+                    return;
+                }
+                if (isMochianiVideoEngine(model)) {
+                    patchMetadata({ scriptVideoEngine: MOCHIANI_VIDEO_ENGINE });
+                    return;
+                }
+                patchMetadata({ scriptVideoEngine: undefined, scriptVideoModel: model });
             }}
             capability="video"
             onMissingConfig={() => openConfigDialog(true)}
             className="max-w-[190px]"
             buttonClassName="!h-9 !px-3.5 !text-[1.05em] !font-semibold"
             placement="bottomLeft"
-            placeholder={t("canvas.scriptNode.videoModelFollow")}
+            placeholder={t("canvas.chat.followPreference")}
             buttonStyle={{ border: "1px solid #d97706", background: "rgba(217,119,6,0.18)", color: "#b45309" }}
-            extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: t("canvas.scriptNode.videoEngineMochiani"), title: t("canvas.scriptNode.videoEngineMochianiHint") }]}
+            extraOptions={[
+                ...videoModelFollowOption,
+                { value: MOCHIANI_VIDEO_ENGINE, label: t("canvas.scriptNode.videoEngineMochiani"), title: t("canvas.scriptNode.videoEngineMochianiHint") },
+            ]}
         />
     );
 

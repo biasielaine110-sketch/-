@@ -1,7 +1,7 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
-import { buildApiUrl, isCursorAgentModel, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { buildApiUrl, isCursorAgentModel, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel, type ReasoningEffort } from "@/stores/use-config-store";
 import { requestCursorAgentChat } from "@/services/api/cursor-agent";
 import { proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { axiosLoopbackTransport } from "@/lib/local-network-access";
@@ -976,6 +976,47 @@ function isHfsyApiBaseUrl(baseUrl: string) {
 function isToapisBaseUrl(baseUrl: string) {
     // Domestic CN users use toapis.cn; the docs' international examples use toapis.com.
     return /toapis\.(com|cn)/i.test(baseUrl.trim());
+}
+
+/**
+ * Google Gemini 4 文本族（toapis 目录：`gemini-4-neon` / `argon` / `carbon` / `hydrogen`）。
+ * 文档：https://docs.toapis.com/docs/en/api-reference/models#text-models-111t
+ * 型号页：https://toapis.com/model-guide/gemini-4-neon
+ *
+ * 与 3.x flash 的关键差异（官方 + ToAPIs）：
+ *  - Chat Completions 的 `max_tokens` **必填**（缺了常 400）；
+ *  - 思考档位是 `LOW|MEDIUM|HIGH|XHIGH`，不认 `MINIMAL` / `thinking_budget`；
+ *  - 采样参数 temperature / top_p / top_k 会被忽略（别当错误）。
+ */
+function isGemini4TextModel(model: string) {
+    const name = modelOptionName(model).trim().toLowerCase();
+    return /gemini[\s._-]*4[\s._-]*(neon|argon|carbon|hydrogen)(?:$|[^a-z0-9])/i.test(name) || /^gemini-4-(neon|argon|carbon|hydrogen)(?:$|[-_.])/i.test(name);
+}
+
+/** Neon 官方同步默认输出上限；长分镜 / 续写也够用。 */
+const GEMINI4_DEFAULT_MAX_TOKENS = 65536;
+
+function resolveGemini4ThinkingLevel(effort?: ReasoningEffort | string | null): "LOW" | "MEDIUM" | "HIGH" | "XHIGH" {
+    const value = String(effort || "").trim().toLowerCase();
+    if (value === "low") return "LOW";
+    if (value === "medium") return "MEDIUM";
+    if (value === "xhigh") return "XHIGH";
+    // auto / high / 未知 → HIGH（官方默认档；禁止 MINIMAL，上游会 400）
+    return "HIGH";
+}
+
+/** OpenAI 兼容 `/chat/completions` 体：Gemini 4 必带 max_tokens，并透传 reasoning_effort。 */
+function buildOpenAiChatCompletionPayload(config: AiConfig, messages: unknown, extra?: Record<string, unknown>): Record<string, unknown> {
+    const model = config.model || "";
+    const gemini4 = isGemini4TextModel(model);
+    const effort = config.reasoningEffort;
+    return {
+        model,
+        messages,
+        ...(gemini4 ? { max_tokens: GEMINI4_DEFAULT_MAX_TOKENS } : {}),
+        ...(effort && effort !== "auto" ? { reasoning_effort: effort } : {}),
+        ...(extra || {}),
+    };
 }
 
 /** apipath 的 /v1/uploads/images 长期 404，别每次参考图都先撞一枪。 */
@@ -4749,9 +4790,21 @@ async function requestChatTurn(
             : {};
 
     if (config.apiFormat === "gemini") {
+        const gemini4 = isGemini4TextModel(config.model || "");
         return requestGeminiStreamingResponse(
             config,
-            await toGeminiBody(config, safeMessages, toGeminiToolOptions(tools, toolChoice)),
+            await toGeminiBody(config, safeMessages, {
+                ...toGeminiToolOptions(tools, toolChoice),
+                // Gemini 4：thinkingLevel + maxOutputTokens；禁止 thinking_budget / MINIMAL（官方会 400）。
+                ...(gemini4
+                    ? {
+                          generationConfig: {
+                              maxOutputTokens: GEMINI4_DEFAULT_MAX_TOKENS,
+                              thinkingConfig: { thinkingLevel: resolveGemini4ThinkingLevel(config.reasoningEffort) },
+                          },
+                      }
+                    : {}),
+            }),
             onDelta,
             options,
         );
@@ -4763,9 +4816,16 @@ async function requestChatTurn(
      * 带 tools 时强制 Chat Completions：
      * Responses 路径不保留 reasoning_content/reasoning_text，思考模型多轮工具会 400
      *（「reasoning_text must be passed back」）。画布技能生图正好踩中这条。
+     *
+     * toapis 的 Gemini 4（neon 等）文档契约是 `/v1/chat/completions` + 必填 `max_tokens`，
+     * 别先撞 `/responses` 再救护 —— 直接走 chat。
      */
     const preferChatCompletions =
-        chatOnly || tools.length > 0 || isVolcengineArkBaseUrl(config.baseUrl) || messagesContainNativeVideo(safeMessages);
+        chatOnly ||
+        tools.length > 0 ||
+        isVolcengineArkBaseUrl(config.baseUrl) ||
+        messagesContainNativeVideo(safeMessages) ||
+        (isToapisBaseUrl(config.baseUrl || "") && isGemini4TextModel(config.model || ""));
     if (preferChatCompletions) {
         try {
             return await requestChatCompletionsTurn(config, safeMessages, onDelta, options);
@@ -4853,13 +4913,13 @@ async function requestChatCompletionsTurn(
             // multi-MB data URLs. Uncompressed, relays answer with an empty `choices: []` (which we then
             // surface as "没有返回内容") or reject the body outright.
             body: JSON.stringify(
-                await compressBodyImagesForProxy({
-                    model: config.model,
-                    messages: toChatCompletionMessages(messages, { forTools: true }),
-                    tools: chatTools,
-                    tool_choice: toolChoice,
-                    stream: false,
-                }),
+                await compressBodyImagesForProxy(
+                    buildOpenAiChatCompletionPayload(config, toChatCompletionMessages(messages, { forTools: true }), {
+                        tools: chatTools,
+                        tool_choice: toolChoice,
+                        stream: false,
+                    }),
+                ),
             ),
             signal: options?.signal,
         });
@@ -4935,11 +4995,7 @@ async function requestStreamingChatCompletions(config: AiConfig, messages: Respo
         method: "POST",
         headers: { ...aiHeaders(config, "application/json"), Accept: "text/event-stream" },
         body: JSON.stringify(
-            await compressBodyImagesForProxy({
-                model: config.model,
-                messages: toChatCompletionMessages(messages),
-                stream: true,
-            }),
+            await compressBodyImagesForProxy(buildOpenAiChatCompletionPayload(config, toChatCompletionMessages(messages), { stream: true })),
         ),
         signal: options?.signal,
     });
