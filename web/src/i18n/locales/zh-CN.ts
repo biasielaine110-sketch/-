@@ -1424,6 +1424,10 @@ export default {
             confirmGenerateImageMessage: "确认并生成相关资产图。",
             organizeVideoPrompts15s: "梳理成25秒一段的视频提示词内容",
             organizeVideoPrompts15sHint: "一键请助手把内容整理成每段约25秒的视频提示词",
+            organizeVideoPrompts45s: "梳理成45秒一段的视频提示词内容",
+            organizeVideoPrompts45sHint: "一键请助手把内容整理成每段约45秒的视频提示词",
+            // 点按钮发出的正文与标签一致。
+            organizeVideoPrompts45sMessage: "梳理成45秒一段的视频提示词内容",
             confirmGenerateVideo: "确认并生视频",
             confirmGenerateVideoHint: "一键确认方案并开始生视频",
             confirmGenerateVideoMessage: "确认，并铺出视频节点及填入相关视频提示词内容，同时需要把每个镜头相关的资产图和音频链接进去，注意需要按照资产及音频的命名锁定正确的图片及顺序。",

@@ -612,6 +612,14 @@ export function CanvasChatContent({
                 },
                 { key: "organize15s", label: t("canvas.chat.organizeVideoPrompts15s"), hint: t("canvas.chat.organizeVideoPrompts15sHint"), icon: Pencil },
                 {
+                    // 「梳理成45秒一段」：点按钮发出的正文与标签一致（用户 2026-12-16）。
+                    key: "organize45s",
+                    label: t("canvas.chat.organizeVideoPrompts45s"),
+                    hint: t("canvas.chat.organizeVideoPrompts45sHint"),
+                    text: t("canvas.chat.organizeVideoPrompts45sMessage"),
+                    icon: Pencil,
+                },
+                {
                     key: "video",
                     label: t("canvas.chat.confirmGenerateVideo"),
                     hint: t("canvas.chat.confirmGenerateVideoHint"),
