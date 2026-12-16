@@ -15563,10 +15563,10 @@ function AtelierCanvasPage() {
      *
      * 三条规则（都是用户口述，逐条落成代码，不要「优化」掉）：
      *  - 分镜表**报错**时用 `deepseek-flash(deepseek)` 再生成一次；仍报错 → **暂停**后续流程。
-     *  - 分镜表最长等 **15 分钟**；到点既没报错也没成功 → **暂停**（并 abort 在跑的那一条）。
+     *  - 分镜表最长等 **30 分钟**（2026-12-17：由 15 放宽）；到点既没报错也没成功 → **暂停**（并 abort 在跑的那一条）。
      *  - 生图里**角色 / 场景**报错 → 先用「配置偏好生图模型」重跑一次 → 仍报错 → 换
      *    `seedream-5.0-pro（猛蹬）` 对**报错的那几张**托底一次 → 仍失败 → **暂停**。
-     *  - 生图最长等 **35 分钟**（用户 2026-11-11 第 01 条：一批图并发 + 两轮重试，15 分钟不够）；超时 → **暂停**。
+     *  - 生图最长等 **35 分钟**（用户 2026-11-11 第 01 条：一批图并发 + 两轮重试）；超时 → **暂停**。
      *
      * 「暂停」= 不再往下走 + 在节点按钮上标出暂停原因（`oneClickVideoRuns`，内存态）。
      * 已经铺出来的图片 / 视频节点一律**保留**：用户看得到失败在哪几张，手动补比清空更有用。
@@ -15808,7 +15808,7 @@ function AtelierCanvasPage() {
                         return;
                     }
                 } else {
-                    // ---- ① 生成分镜表（报错 → deepseek-flash 重试一次；15 分钟封顶，重试共用这段预算）----
+                    // ---- ① 生成分镜表（报错 → deepseek-flash 重试一次；30 分钟封顶，重试共用这段预算）----
                     const scriptDeadline = Date.now() + ONE_CLICK_STAGE_TIMEOUT_MS;
                     const stopScript = () => handleStopScriptGeneration(nodeId);
                     notify("script", "canvas.scriptNode.oneClickStageScript");

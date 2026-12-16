@@ -957,7 +957,7 @@ export default {
                 "生成分镜表 → 一键直接生图，不铺视频链路。分镜表出来以后这颗按钮会消失，想接着铺视频就在上面点「一键视频」",
             oneClickStoryboardImagesDone: "分镜表与资产图已完成（没铺视频链路）：想继续就在上面点「一键视频」",
             oneClickVideoHint:
-                "一条龙：生成分镜表 → 一键直接生图 → 一键铺视频链路并生成。分镜表报错会换 deepseek-flash 再生成一次，生图报错会先用偏好模型、再用 seedream-5.0-pro 托底；两个阶段各自最长等 15 分钟，超时或仍失败就暂停后续流程（已铺出来的节点都会保留）",
+                "一条龙：生成分镜表 → 一键直接生图 → 一键铺视频链路并生成。分镜表报错会换 deepseek-flash 再生成一次，生图报错会先用偏好模型、再用 seedream-5.0-pro 托底；分镜表最长等 30 分钟、生图最长等 35 分钟，超时或仍失败就暂停后续流程（已铺出来的节点都会保留）"
             oneClickStageScript: "生成分镜表…",
             oneClickStageImage: "生成图片…",
             oneClickStagePipeline: "铺视频链路…",
@@ -973,7 +973,7 @@ export default {
             oneClickScriptRetry: "分镜表生成失败，正在用 {{model}} 重试一次…",
             oneClickScriptRetryMissing: "分镜表生成失败，但渠道里没有 deepseek-flash 可用，已暂停后续流程",
             oneClickScriptModelUnknown: "当前文本模型",
-            oneClickScriptTimeout: "生成分镜表超过 15 分钟仍没返回成功，已暂停后续流程",
+            oneClickScriptTimeout: "生成分镜表超过 30 分钟仍没返回成功，已暂停后续流程",
             oneClickScriptFailed: "分镜表生成失败（{{models}} 都试过了）：{{error}}",
             oneClickScriptEmpty: "分镜表解析出来是空的，已暂停后续流程",
             oneClickImageSkipped: "分镜表里没有可生成的资产图，直接进入铺视频链路",
