@@ -246,13 +246,13 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
     /**
      * `hm-video-happywan-gz`（2026-12-16 用户：默认落点对齐）。
      *
-     * 分辨率 **480p / 720p**（默认 480p）；时长 **4–45 秒**（默认 45s）；
+     * 分辨率 **480p / 720p**（默认 720p）；时长 **4–45 秒**（默认 45s）；
      * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**（默认 9:16）。
      * 真档位仍可由 `GET /v1/models` 实时覆盖。
      */
     "hm-video-happywan-gz": {
         submitModel: "hm-video-happywan-gz",
-        resolution: "480p",
+        resolution: "720p",
         resolutions: ["480p", "720p"],
         durationMin: 4,
         durationMax: 45,
@@ -549,11 +549,11 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             maxPromptChars: 20000,
         };
     }
-    // HappyWan GZ：480/720p · 4–45s · 六档画幅（含 21:9）；默认 480p · 45s · 9:16。
+    // HappyWan GZ：480/720p · 4–45s · 六档画幅（含 21:9）；默认 720p · 45s · 9:16。
     if (/happywan[-_]?gz\b/i.test(name)) {
         return {
             submitModel: id,
-            resolution: "480p",
+            resolution: "720p",
             resolutions: ["480p", "720p"],
             durationMin: 4,
             durationMax: 45,
@@ -995,9 +995,9 @@ export function resolveHuimiaoVideoSettingDefaults(model = ""): { size?: string;
     if (/happywan[-_]?720[-_]?deal\b/i.test(id)) {
         return { size: "9:16", videoSeconds: "39", vquality: "720p" };
     }
-    // HappyWan GZ（2026-12-16）：可选 480p/720p，默认 480p · 45 秒 · 9:16。
+    // HappyWan GZ（2026-12-16）：可选 480p/720p，默认 720p · 45 秒 · 9:16。
     if (/happywan[-_]?gz\b/i.test(id)) {
-        return { size: "9:16", videoSeconds: "45", vquality: "480p" };
+        return { size: "9:16", videoSeconds: "45", vquality: "720p" };
     }
     // HappyWan deal-xx（2026-12-16）：默认 480p · 45 秒 · 9:16。
     if (/happywan[-_]?deal\b/i.test(id)) {
