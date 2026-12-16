@@ -728,6 +728,8 @@ export function CanvasScriptNodeContent({
     const [sourceDraft, setSourceDraft] = useState(source);
     const [promptDraft, setPromptDraft] = useState(extraPrompt);
     const bodyRef = useRef<HTMLDivElement>(null);
+    /** 生成分镜表时的流式原文区：必须自己拦 wheel，否则画布会当成缩放。 */
+    const streamScrollRef = useRef<HTMLPreElement>(null);
     // 自动适配窗口尺寸时用来实测内容高度：表体是滚动容器，scrollHeight 会被窗口高度顶住，
     // 所以量 <table> 自身的布局高度（不受滚动影响），chrome 用「外壳高 − 表体可视高」反推。
     const tableRef = useRef<HTMLTableElement>(null);
@@ -1120,6 +1122,17 @@ export function CanvasScriptNodeContent({
         el.addEventListener("wheel", stop, { passive: true });
         return () => el.removeEventListener("wheel", stop);
     }, [fullscreen, view, rows.length, isRunning]);
+
+    // 生成中的流式原文 `<pre>` 不在 `bodyRef` 表体里（`isRunning` 时整段换成 runningPanel），
+    // 必须单独挂 data-canvas-no-zoom + 原生 stopPropagation，否则滚轮只缩放画布、文滚不动。
+    useEffect(() => {
+        if (!isRunning) return;
+        const el = streamScrollRef.current;
+        if (!el) return;
+        const stop = (event: WheelEvent) => event.stopPropagation();
+        el.addEventListener("wheel", stop, { passive: true });
+        return () => el.removeEventListener("wheel", stop);
+    }, [fullscreen, isRunning]);
 
     // 节点窗口自动适配：
     //  - **宽**：配置态与有表态共用同一目标（`AUTO_SIZE_*`，当前钉死 2200），避免生成前后按钮换行乱跳；
@@ -2337,12 +2350,18 @@ export function CanvasScriptNodeContent({
         ) : null;
 
     const runningPanel = (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 px-2 pb-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 px-2 pb-2" data-canvas-no-zoom>
             <div className="flex shrink-0 items-center gap-2 text-[1em] opacity-75" style={{ color: theme.node.text }}>
                 <Loader2 className="size-4 animate-spin" />
                 {t("canvas.scriptNode.generating")}
             </div>
-            <pre className="thin-scrollbar min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-xl border p-2 text-[0.923em] leading-relaxed opacity-70" style={{ borderColor: theme.node.stroke, background: theme.node.panel, color: theme.node.text }}>
+            <pre
+                ref={streamScrollRef}
+                data-canvas-no-zoom
+                className="thin-scrollbar min-h-0 flex-1 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-xl border p-2 text-[0.923em] leading-relaxed opacity-70"
+                style={{ borderColor: theme.node.stroke, background: theme.node.panel, color: theme.node.text }}
+                onWheel={(event) => event.stopPropagation()}
+            >
                 {scriptRaw || "…"}
             </pre>
         </div>
