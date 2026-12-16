@@ -1417,7 +1417,7 @@ export default {
             organizeVideoPrompts15sHint: "Ask the assistant to restructure content into ~25s video prompts",
             organizeVideoPrompts45s: "Organize into 45-second video prompt segments",
             organizeVideoPrompts45sHint: "Ask the assistant to restructure content into ~45s video prompts",
-            organizeVideoPrompts45sMessage: "梳理成45秒一段的视频提示词内容",
+            organizeVideoPrompts45sMessage: "梳理成45秒一段且每个镜头不超5秒的视频提示词内容",
             confirmGenerateVideo: "Confirm and generate video",
             confirmGenerateVideoHint: "Confirm the plan and start video generation",
             confirmGenerateVideoMessage: "Confirm, then lay out the video nodes and fill in the related video prompts, and also link each shot's related asset images and audio; lock the correct images and order by asset and audio names.",
