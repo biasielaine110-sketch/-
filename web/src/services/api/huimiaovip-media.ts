@@ -214,7 +214,7 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         durationMax: 45,
         durations: durationRange(4, 45),
         durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
-        durationFallback: 5,
+        durationFallback: 45,
         ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         maxImages: 10,
         maxAudios: 5,
@@ -236,7 +236,7 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         durationMax: 39,
         durations: durationRange(4, 39),
         durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 39],
-        durationFallback: 5,
+        durationFallback: 39,
         ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         maxImages: 10,
         maxAudios: 5,
@@ -280,7 +280,7 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         durationMax: 45,
         durations: durationRange(4, 45),
         durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
-        durationFallback: 5,
+        durationFallback: 45,
         ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         maxImages: 10,
         maxAudios: 5,
@@ -522,7 +522,7 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             durationMax: 39,
             durations: durationRange(4, 39),
             durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 39],
-            durationFallback: 5,
+            durationFallback: 39,
             ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
             maxImages: 10,
             maxAudios: 5,
@@ -541,7 +541,7 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             durationMax: 45,
             durations: durationRange(4, 45),
             durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
-            durationFallback: 5,
+            durationFallback: 45,
             ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
             maxImages: 10,
             maxAudios: 5,
@@ -991,13 +991,13 @@ export function huimiaoSecondsMax(model: string): number {
  */
 export function resolveHuimiaoVideoSettingDefaults(model = ""): { size?: string; videoSeconds?: string; vquality?: string } {
     const id = huimiaoModelId(model).toLowerCase();
-    // HappyWan 720-deal-xx（2026-12-16）：默认 720p · 5 秒 · 21:9。
+    // HappyWan 720-deal-xx（2026-12-16）：默认 720p · 39 秒 · 9:16。
     if (/happywan[-_]?720[-_]?deal\b/i.test(id)) {
-        return { size: "21:9", videoSeconds: "5", vquality: "720p" };
+        return { size: "9:16", videoSeconds: "39", vquality: "720p" };
     }
-    // HappyWan deal-xx（2026-12-16）：默认 480p · 5 秒 · 21:9（画幅白名单首位）。
+    // HappyWan deal-xx（2026-12-16）：默认 480p · 45 秒 · 9:16。
     if (/happywan[-_]?deal\b/i.test(id)) {
-        return { size: "21:9", videoSeconds: "5", vquality: "480p" };
+        return { size: "9:16", videoSeconds: "45", vquality: "480p" };
     }
     return {};
 }
