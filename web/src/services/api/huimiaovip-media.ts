@@ -200,20 +200,42 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxPromptChars: 20000,
     },
     /**
-     * `hm-video-happywan-deal-n`（2026-12-14 用户：修复适配，覆盖 12-10 的旧口径）。
+     * `hm-video-happywan-deal-xx` 族（2026-12-16 用户：修复适配；含 deal-n / deal-m 等）。
      *
-     * 分辨率 **720p / 480p**（默认 720p）；时长 **4–45 秒**；
+     * 分辨率 **480p**；时长 **4–45 秒**；
      * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
      * 真档位仍可由 `GET /v1/models` 实时覆盖。
      */
     "hm-video-happywan-deal-n": {
         submitModel: "hm-video-happywan-deal-n",
-        resolution: "720p",
-        resolutions: ["720p", "480p"],
+        resolution: "480p",
+        resolutions: ["480p"],
         durationMin: 4,
         durationMax: 45,
         durations: durationRange(4, 45),
         durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 0,
+        maxPromptChars: 20000,
+    },
+    /**
+     * `hm-video-happywan-720-deal-xx` 族（2026-12-16 用户：修复适配）。
+     *
+     * 分辨率 **720p**；时长 **4–39 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     * 真档位仍可由 `GET /v1/models` 实时覆盖。
+     */
+    "hm-video-happywan-720-deal": {
+        submitModel: "hm-video-happywan-720-deal",
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 39,
+        durations: durationRange(4, 39),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 39],
         durationFallback: 5,
         ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
         maxImages: 10,
@@ -244,16 +266,16 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxPromptChars: 20000,
     },
     /**
-     * `hm-video-happywan-deal-m`（2026-12-12 用户：修复适配）。
+     * `hm-video-happywan-deal-m`（同 `happywan-deal-xx` 族，2026-12-16 对齐 480p / 4–45s）。
      *
-     * 分辨率 **720p / 1080p**（默认 720p）；时长 **4–45 秒**；
+     * 分辨率 **480p**；时长 **4–45 秒**；
      * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
      * 真档位仍可由 `GET /v1/models` 实时覆盖。
      */
     "hm-video-happywan-deal-m": {
         submitModel: "hm-video-happywan-deal-m",
-        resolution: "720p",
-        resolutions: ["720p", "1080p"],
+        resolution: "480p",
+        resolutions: ["480p"],
         durationMin: 4,
         durationMax: 45,
         durations: durationRange(4, 45),
@@ -490,12 +512,31 @@ function resolutionFromName(name: string): string {
 function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
     const id = huimiaoModelId(model);
     const name = id.toLowerCase();
-    // HappyWan 特价 N：720/480p · 4–45s · 六档画幅（含 21:9）。静态表没命中时也别落到通用 15s 兜底。
-    if (/happywan[-_]?deal[-_]?n\b/i.test(name)) {
+    // HappyWan 720-deal-xx：720p · 4–39s · 六档画幅（含 21:9）。须先于无 720 的 deal-xx。
+    if (/happywan[-_]?720[-_]?deal\b/i.test(name)) {
         return {
             submitModel: id,
             resolution: "720p",
-            resolutions: ["720p", "480p"],
+            resolutions: ["720p"],
+            durationMin: 4,
+            durationMax: 39,
+            durations: durationRange(4, 39),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 39],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 0,
+            maxPromptChars: 20000,
+        };
+    }
+    // HappyWan deal-xx（deal-n / deal-m 等，不含 prime / 720）：480p · 4–45s · 六档画幅（含 21:9）。
+    // `happywan-deal` 不吃 `happywan-prime-deal-*`（中间夹了 prime）。
+    if (/happywan[-_]?deal\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "480p",
+            resolutions: ["480p"],
             durationMin: 4,
             durationMax: 45,
             durations: durationRange(4, 45),
@@ -505,24 +546,6 @@ function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
             maxImages: 10,
             maxAudios: 5,
             maxVideos: 0,
-            maxPromptChars: 20000,
-        };
-    }
-    // HappyWan deal-m：720/1080p · 4–45s · 六档画幅（含 21:9）。`deal-m` 不吃 `deal-mm` / `deal-n`。
-    if (/happywan[-_]?deal[-_]?m\b/i.test(name)) {
-        return {
-            submitModel: id,
-            resolution: "720p",
-            resolutions: ["720p", "1080p"],
-            durationMin: 4,
-            durationMax: 45,
-            durations: durationRange(4, 45),
-            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
-            durationFallback: 5,
-            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
-            maxImages: 10,
-            maxAudios: 5,
-            maxVideos: 5,
             maxPromptChars: 20000,
         };
     }
@@ -968,9 +991,13 @@ export function huimiaoSecondsMax(model: string): number {
  */
 export function resolveHuimiaoVideoSettingDefaults(model = ""): { size?: string; videoSeconds?: string; vquality?: string } {
     const id = huimiaoModelId(model).toLowerCase();
-    // HappyWan 特价 N（2026-12-14 规格）：默认 720p · 5 秒 · 21:9（画幅白名单首位）。
-    if (id === "hm-video-happywan-deal-n" || /happywan[-_]?deal[-_]?n\b/i.test(id)) {
+    // HappyWan 720-deal-xx（2026-12-16）：默认 720p · 5 秒 · 21:9。
+    if (/happywan[-_]?720[-_]?deal\b/i.test(id)) {
         return { size: "21:9", videoSeconds: "5", vquality: "720p" };
+    }
+    // HappyWan deal-xx（2026-12-16）：默认 480p · 5 秒 · 21:9（画幅白名单首位）。
+    if (/happywan[-_]?deal\b/i.test(id)) {
+        return { size: "21:9", videoSeconds: "5", vquality: "480p" };
     }
     return {};
 }
