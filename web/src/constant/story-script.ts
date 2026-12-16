@@ -2249,11 +2249,137 @@ export function isScriptTotalSecondsUnlimited(metadata?: { scriptTotalSecondsUnl
     return Boolean(metadata?.scriptTotalSecondsUnlimited);
 }
 
+/** 不限制路径估参考总秒时的上限（可长于限时 500；再长按字数/标注截住，避免误解析炸掉任务书）。 */
+const UNLIMITED_PLANNING_TOTAL_SECONDS_MAX = 3600;
+
+/** 把「3 分钟 / 5 分半 / 一百八十秒」这类量词压成秒；失败返回 0。 */
+function scriptDurationTokenToSeconds(amountRaw: string, unitRaw: string): number {
+    const unit = String(unitRaw || "").trim();
+    let amount = Number(String(amountRaw || "").trim());
+    if (!Number.isFinite(amount) || amount <= 0) {
+        amount = chineseNumeralToNumber(String(amountRaw || "").trim());
+    }
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+    if (/分半/.test(unit)) return Math.round((amount + 0.5) * 60);
+    if (/分钟|^分$/.test(unit)) return Math.round(amount * 60);
+    if (/小时|^时$/.test(unit)) return Math.round(amount * 3600);
+    // 秒 / s
+    return Math.round(amount);
+}
+
+/**
+ * ① 从剧本正文读「成片总时长」声明。
+ * 例：`这集是3分钟` / `本集约 5 分半` / `成片总时长：180秒` / `全片共计 4 分钟`。
+ * 必须带「这集 / 成片 / 总时长…」一类词，避免把对白里的「3分钟后」当成片长。
+ */
+export function parseScriptDeclaredTotalSeconds(sourceText: string): number {
+    const text = String(sourceText || "");
+    if (!text.trim()) return 0;
+    // 片长声明多在文首；也扫全文但要求关键词，降低误伤。
+    // ⚠️ 中文后不能用 `\b`：JS 里汉字不算 `\w`，`分钟\n` 两侧都是非单词字符，边界永远匹配失败。
+    const afterUnit = "(?=$|[\\s，,。.!！？?；;：:\\n\\r]|成片|全集|本集|全片|时长)";
+    const patterns: RegExp[] = [
+        new RegExp(
+            `(?:这集|本集|全集|全片|成片|本片|总时长|片长|本集时长|成片时长)\\s*(?:是|为|约|大概|大约|共|共计|合计)?\\s*(?:大约|约)?\\s*(\\d+(?:\\.\\d+)?|[一二三四五六七八九十]+)\\s*(分半|分钟|小时|分|秒|s)${afterUnit}`,
+            "gi",
+        ),
+        new RegExp(
+            `(?:约|共计|合计|总共|共)\\s*(\\d+(?:\\.\\d+)?|[一二三四五六七八九十]+)\\s*(分半|分钟|小时)${afterUnit}`,
+            "gi",
+        ),
+        new RegExp(`(?:总时长|成片|片长)\\s*[:：]?\\s*(\\d+(?:\\.\\d+)?)\\s*(秒|s)${afterUnit}`, "gi"),
+    ];
+    for (const pattern of patterns) {
+        pattern.lastIndex = 0;
+        let matched: RegExpExecArray | null;
+        while ((matched = pattern.exec(text))) {
+            const seconds = scriptDurationTokenToSeconds(matched[1], matched[2] || "秒");
+            if (seconds >= SCRIPT_TOTAL_SECONDS_MIN && seconds <= UNLIMITED_PLANNING_TOTAL_SECONDS_MAX) return seconds;
+        }
+    }
+    return 0;
+}
+
+/**
+ * ② 把剧本里「每镜标注的秒数」加总。
+ * 优先逐镜模版的 `镜头时长` / `时长` 字段；否则扫 `镜头时长：15秒` 这类行。
+ * 单镜离谱值（>120s）丢弃，避免把时间码 `00:15—01:20` 误加成整段。
+ */
+export function sumScriptAnnotatedShotSeconds(sourceText: string): number {
+    const text = String(sourceText || "");
+    if (!text.trim()) return 0;
+
+    let sum = 0;
+    let counted = 0;
+    const blocks = splitStoryScriptTemplateBlocks(text).filter(isTemplateLikeBlock);
+    for (const block of blocks) {
+        const field = block.fields.find((item) => /^(镜头时长|时长|持续时间)$/.test(normalizeTemplateLabel(item.label)));
+        if (!field) continue;
+        const seconds =
+            momanRowDurationSeconds(field.value) ||
+            trailingChineseDurationSeconds(field.value) ||
+            Number(/^\d+/.exec(String(field.value || "").trim())?.[0] || 0);
+        if (seconds > 0 && seconds <= 120) {
+            sum += Math.round(seconds);
+            counted += 1;
+        }
+    }
+    if (counted >= 1 && sum > 0) return Math.min(sum, UNLIMITED_PLANNING_TOTAL_SECONDS_MAX);
+
+    // 非模版：按行认 `镜头时长：` / `时长：` / 镜号旁 `（15秒）`
+    const fieldLine = /(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{0,2})?(?:镜头时长|持续时间|时长)(?:\*{0,2})\s*[:：]\s*([^\n]+)/gi;
+    let lineMatch: RegExpExecArray | null;
+    sum = 0;
+    counted = 0;
+    while ((lineMatch = fieldLine.exec(text))) {
+        const seconds =
+            momanRowDurationSeconds(lineMatch[1]) ||
+            trailingChineseDurationSeconds(lineMatch[1]) ||
+            Number(/(\d+(?:\.\d+)?)/.exec(lineMatch[1] || "")?.[1] || 0);
+        if (seconds > 0 && seconds <= 120) {
+            sum += Math.round(seconds);
+            counted += 1;
+        }
+    }
+    if (counted >= 2 && sum > 0) return Math.min(sum, UNLIMITED_PLANNING_TOTAL_SECONDS_MAX);
+
+    const shotSide = /(?:^|\n)\s*(?:#{1,6}\s*)?(?:\*{0,2})?(?:镜头|镜号|第)\s*\d+[^\n]{0,40}?[（(【\[]\s*(\d+(?:\.\d+)?|[一二三四五六七八九十]+)\s*(秒|s)\s*[）)】\]]/gi;
+    sum = 0;
+    counted = 0;
+    while ((lineMatch = shotSide.exec(text))) {
+        const seconds = scriptDurationTokenToSeconds(lineMatch[1], lineMatch[2] || "秒");
+        if (seconds > 0 && seconds <= 120) {
+            sum += seconds;
+            counted += 1;
+        }
+    }
+    if (counted >= 2 && sum > 0) return Math.min(sum, UNLIMITED_PLANNING_TOTAL_SECONDS_MAX);
+    return 0;
+}
+
+/**
+ * ③ 按正文字数估参考时长（口播约 3.5~5 字/秒，取 4 字/秒中位；与限时任务书台词字数口径同源）。
+ */
+export function estimateSecondsFromScriptCharCount(sourceText: string): number {
+    const cleaned = String(sourceText || "")
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/https?:\/\/\S+/gi, " ")
+        .replace(/\s+/g, "");
+    const chars = (cleaned.match(/[\u4e00-\u9fffA-Za-z0-9]/g) || []).length;
+    if (chars < 40) return 0;
+    const seconds = Math.round(chars / 4);
+    return Math.min(Math.max(seconds, SCRIPT_TOTAL_SECONDS_MIN), UNLIMITED_PLANNING_TOTAL_SECONDS_MAX);
+}
+
 /**
  * 「不限制总时长」时的**参考拆镜总秒**（只喂拆镜公式，不设硬上限）。
  *
- * 优先：metadata 里仍留着的秒数（限时时填过、后来勾了不限制）与「源稿节拍 × 每镜档」取较大；
- * 都没有 → 默认 `DEFAULT_SCRIPT_TOTAL_SECONDS`。
+ * 优先级（2026-12-16 用户）：
+ *  ① 剧本里声明的总时长（「这集是3分钟」）
+ *  ② 各镜标注秒数相加（`镜头时长：15秒` 等）
+ *  ③ 按输入文字字数估算
+ *  ④ 源稿节拍 × 每镜档（旧兜底）
+ *  ⑤ `DEFAULT_SCRIPT_TOTAL_SECONDS`
  *
  * 🔴 不碰 `buildStoryScriptTotalSecondsBlock` 本身：限时路径继续只走 `resolveScriptTotalSeconds`。
  */
@@ -2265,30 +2391,27 @@ export function resolveUnlimitedPlanningTotalSeconds(
     } | null,
     sourceText = "",
 ): number {
-    const explicitRaw = Number(metadata?.scriptTotalSeconds);
-    const hasExplicit = Number.isFinite(explicitRaw) && explicitRaw > 0;
-    const explicit = hasExplicit ? resolveScriptTotalSeconds(metadata) : 0;
+    const fromDeclared = parseScriptDeclaredTotalSeconds(sourceText);
+    if (fromDeclared > 0) return fromDeclared;
+
+    const fromShots = sumScriptAnnotatedShotSeconds(sourceText);
+    if (fromShots > 0) return fromShots;
+
+    const fromChars = estimateSecondsFromScriptCharCount(sourceText);
+    if (fromChars > 0) return fromChars;
 
     const sourceShots = Math.max(countStoryScriptTemplateShots(sourceText), countStoryScriptSourceShots(sourceText));
-    let inferred = 0;
     if (sourceShots > 0) {
         const segmentValue = storyScriptSegmentSecondsValue(metadata?.scriptSegmentSeconds);
         const mergeMode = resolveStoryScriptMergeMode(metadata?.scriptMergeMode);
-        if (mergeMode === "shot" && segmentValue >= 10) {
-            // 与「每镜锁 10/15 + 填总秒 = 镜数×每镜」同一口径。
-            inferred = sourceShots * segmentValue;
-        } else if (mergeMode === "shot" && segmentValue > 0) {
-            // 5 秒上限档：按「每拍约 15 秒剧情」估参考总长，再交给总时长块按「每 15 秒 4 镜」重拆。
-            inferred = sourceShots * STORY_SCRIPT_SEGMENT_TARGET_SECONDS;
-        } else {
-            const segmentTarget = resolveStoryScriptSegmentTargetSeconds(metadata?.scriptSegmentSeconds, mergeMode);
-            inferred = sourceShots * Math.max(segmentTarget, STORY_SCRIPT_SEGMENT_TARGET_SECONDS);
-        }
+        if (mergeMode === "shot" && segmentValue >= 10) return sourceShots * segmentValue;
+        if (mergeMode === "shot" && segmentValue > 0) return sourceShots * STORY_SCRIPT_SEGMENT_TARGET_SECONDS;
+        const segmentTarget = resolveStoryScriptSegmentTargetSeconds(metadata?.scriptSegmentSeconds, mergeMode);
+        return sourceShots * Math.max(segmentTarget, STORY_SCRIPT_SEGMENT_TARGET_SECONDS);
     }
 
-    if (explicit && inferred) return Math.max(explicit, inferred);
-    if (explicit) return explicit;
-    if (inferred > 0) return Math.max(inferred, DEFAULT_SCRIPT_TOTAL_SECONDS);
+    const explicitRaw = Number(metadata?.scriptTotalSeconds);
+    if (Number.isFinite(explicitRaw) && explicitRaw > 0) return resolveScriptTotalSeconds(metadata);
     return DEFAULT_SCRIPT_TOTAL_SECONDS;
 }
 
@@ -2320,10 +2443,10 @@ function buildStoryScriptUnlimitedSplitBlock(
  * 任务书末尾那段「成片总时长」块的**唯一入口**（脚本节点 + 反推链路都走这里）。
  *
  * - **限时**：原口径，走 `buildStoryScriptTotalSecondsBlock`（函数体零改动）。
- * - **不限制**（2026-12-16）：仍用同一套拆镜公式估参考总秒，软化硬上限 + 禁止源稿镜数 1:1，
- *   避免「39 节拍 → 39 行 × 3~5 秒、总长塌掉」。
+ * - **不限制**（2026-12-16）：仍用同一套拆镜公式；参考总秒优先从剧本核算
+ *   （声明总时长 → 各镜秒数相加 → 字数估算），软化硬上限 + 禁止源稿镜数 1:1。
  *
- * `sourceText` 仅不限制路径用来估源稿节拍数；限时路径忽略。
+ * `sourceText` 仅不限制路径用来核算参考总秒；限时路径忽略。
  */
 export function buildScriptTotalSecondsBlockFromMetadata(
     metadata?: {
