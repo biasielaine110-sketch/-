@@ -2250,10 +2250,80 @@ export function isScriptTotalSecondsUnlimited(metadata?: { scriptTotalSecondsUnl
 }
 
 /**
+ * 「不限制总时长」时的**参考拆镜总秒**（只喂拆镜公式，不设硬上限）。
+ *
+ * 优先：metadata 里仍留着的秒数（限时时填过、后来勾了不限制）与「源稿节拍 × 每镜档」取较大；
+ * 都没有 → 默认 `DEFAULT_SCRIPT_TOTAL_SECONDS`。
+ *
+ * 🔴 不碰 `buildStoryScriptTotalSecondsBlock` 本身：限时路径继续只走 `resolveScriptTotalSeconds`。
+ */
+export function resolveUnlimitedPlanningTotalSeconds(
+    metadata?: {
+        scriptTotalSeconds?: unknown;
+        scriptSegmentSeconds?: unknown;
+        scriptMergeMode?: unknown;
+    } | null,
+    sourceText = "",
+): number {
+    const explicitRaw = Number(metadata?.scriptTotalSeconds);
+    const hasExplicit = Number.isFinite(explicitRaw) && explicitRaw > 0;
+    const explicit = hasExplicit ? resolveScriptTotalSeconds(metadata) : 0;
+
+    const sourceShots = Math.max(countStoryScriptTemplateShots(sourceText), countStoryScriptSourceShots(sourceText));
+    let inferred = 0;
+    if (sourceShots > 0) {
+        const segmentValue = storyScriptSegmentSecondsValue(metadata?.scriptSegmentSeconds);
+        const mergeMode = resolveStoryScriptMergeMode(metadata?.scriptMergeMode);
+        if (mergeMode === "shot" && segmentValue >= 10) {
+            // 与「每镜锁 10/15 + 填总秒 = 镜数×每镜」同一口径。
+            inferred = sourceShots * segmentValue;
+        } else if (mergeMode === "shot" && segmentValue > 0) {
+            // 5 秒上限档：按「每拍约 15 秒剧情」估参考总长，再交给总时长块按「每 15 秒 4 镜」重拆。
+            inferred = sourceShots * STORY_SCRIPT_SEGMENT_TARGET_SECONDS;
+        } else {
+            const segmentTarget = resolveStoryScriptSegmentTargetSeconds(metadata?.scriptSegmentSeconds, mergeMode);
+            inferred = sourceShots * Math.max(segmentTarget, STORY_SCRIPT_SEGMENT_TARGET_SECONDS);
+        }
+    }
+
+    if (explicit && inferred) return Math.max(explicit, inferred);
+    if (explicit) return explicit;
+    if (inferred > 0) return Math.max(inferred, DEFAULT_SCRIPT_TOTAL_SECONDS);
+    return DEFAULT_SCRIPT_TOTAL_SECONDS;
+}
+
+/**
+ * 不限制总时长：复用**同一份**限时拆镜块，再改成「参考 + 写完剧情可超出」，
+ * 并禁止「源稿几镜就出几行」。`buildStoryScriptTotalSecondsBlock` 零改动。
+ */
+function buildStoryScriptUnlimitedSplitBlock(
+    totalSeconds: number,
+    options?: { scheme?: unknown; segmentSeconds?: unknown; mergeMode?: unknown },
+): string {
+    const hard = buildStoryScriptTotalSecondsBlock(totalSeconds, options);
+    if (!hard) return "";
+    const softened = hard
+        .replace("## 成片总时长要求（硬要求）", "## 成片拆镜节律（不限制总时长）")
+        .replace(/必须落在/g, "参考落在")
+        .replace(
+            /\*\*不要\*\*按 1 分钟以上的量去铺。/g,
+            "**以写完源稿全部剧情为准，可超出参考秒数；禁止为卡秒数砍掉后半剧情。**",
+        );
+    return [
+        softened,
+        "- 🔴 本节行数 / 单镜秒数 / 组内切法与「填入成片总时长」时用**同一套公式**；只是总时长不设硬上限。",
+        "- 🔴 **禁止「源稿几镜就出几行」**：按本节与上文「每镜时长要求 / 拆镜密度」重拆，不要 1:1 抄源稿镜数并把单镜压短。",
+    ].join("\n");
+}
+
+/**
  * 任务书末尾那段「成片总时长」块的**唯一入口**（脚本节点 + 反推链路都走这里）。
  *
- * 把「读值 → 默认 30 → 不限制 → 拼块」四步收在一处：`project.tsx` 那边只传 `sourceNode.metadata`，
- * 不用自己判 `undefined`（以前写着「不填 = 与改造前一致」，现在「不填 = 30 秒」，判空的位置一多必然漂移）。
+ * - **限时**：原口径，走 `buildStoryScriptTotalSecondsBlock`（函数体零改动）。
+ * - **不限制**（2026-12-16）：仍用同一套拆镜公式估参考总秒，软化硬上限 + 禁止源稿镜数 1:1，
+ *   避免「39 节拍 → 39 行 × 3~5 秒、总长塌掉」。
+ *
+ * `sourceText` 仅不限制路径用来估源稿节拍数；限时路径忽略。
  */
 export function buildScriptTotalSecondsBlockFromMetadata(
     metadata?: {
@@ -2263,15 +2333,19 @@ export function buildScriptTotalSecondsBlockFromMetadata(
         scriptSegmentSeconds?: unknown;
         scriptMergeMode?: unknown;
     } | null,
+    sourceText = "",
 ): string {
-    if (isScriptTotalSecondsUnlimited(metadata)) return "";
-    // 方案 + 分段要一起传：第八套一「行」是 15 秒分镜组、第五 / 七套一「行」是一条独立视频，
-    // 镜数按「每 15 秒 4 镜」算会与「每镜 15 秒」直接打架（见 `buildStoryScriptTotalSecondsBlock` 里的分支注释）。
-    return buildStoryScriptTotalSecondsBlock(resolveScriptTotalSeconds(metadata), {
+    const options = {
         scheme: metadata?.scriptScheme,
         segmentSeconds: metadata?.scriptSegmentSeconds,
         mergeMode: metadata?.scriptMergeMode,
-    });
+    };
+    if (isScriptTotalSecondsUnlimited(metadata)) {
+        return buildStoryScriptUnlimitedSplitBlock(resolveUnlimitedPlanningTotalSeconds(metadata, sourceText), options);
+    }
+    // 方案 + 分段要一起传：第八套一「行」是 15 秒分镜组、第五 / 七套一「行」是一条独立视频，
+    // 镜数按「每 15 秒 4 镜」算会与「每镜 15 秒」直接打架（见 `buildStoryScriptTotalSecondsBlock` 里的分支注释）。
+    return buildStoryScriptTotalSecondsBlock(resolveScriptTotalSeconds(metadata), options);
 }
 
 /** 单镜可取区间的文本，例如 `3~5`。 */

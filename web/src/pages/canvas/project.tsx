@@ -12027,11 +12027,11 @@ function AtelierCanvasPage() {
              * `scriptTotalSeconds`；脚本节点「输入」视图也能直接改同一个键。这里把它压成任务书末尾的
              * 一段硬要求 —— 镜数与台词量都按这个数字来，不再按模型的「一条短片」惯性铺 1 分钟。
              *
-             * **没设也照样有默认 30 秒**（`buildScriptTotalSecondsBlockFromMetadata` 内部走
-             * `resolveScriptTotalSeconds`）：界面上明明写着 30 秒，就不能让后端当「没限制」处理，
-             * 否则又是「设置没生效」。只有用户显式点了「不限制」才返回空串。
+             * **没设也照样有默认秒数**（内部走 `resolveScriptTotalSeconds`）。
+             * **勾了「不限制」**（2026-12-16）：仍用同一套拆镜公式估参考总秒（可吃 `sourceText` 节拍），
+             * 软化硬上限、禁止源稿镜数 1:1；限时路径零改动。续写仍只认截断（`targetTotalSeconds=0`）。
              */
-            const totalSecondsBlock = buildScriptTotalSecondsBlockFromMetadata(sourceNode.metadata);
+            const totalSecondsBlock = buildScriptTotalSecondsBlockFromMetadata(sourceNode.metadata, sourceText);
             const scriptTask = [directorFormatHint ? `${task}\n\n${directorFormatHint}` : task, totalSecondsBlock].filter(Boolean).join("\n\n");
             /**
              * 用户贴进来的「模版」有两种位置，两种都要「照抄结构」而不是拆成括号链：
