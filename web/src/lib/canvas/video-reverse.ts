@@ -394,16 +394,25 @@ export function normalizeReverseVideoTarget(raw: Partial<CanvasReverseVideoTarge
     const novelChars = Number(String(source.episodeNovelChars ?? "").trim());
     if (Number.isFinite(novelChars) && novelChars > 0) target.episodeNovelChars = String(Math.round(novelChars));
     /**
-     * 01 / 02 / 03「小说转剧本」中间步：默认开，只在取消勾选时落 `false`
+     * 01 / 02 / 03「小说转剧本」中间步：默认关（2026-12-16），只在勾选时落 `true`。
+     */
+    if (source.novelToScript === true) target.novelToScript = true;
+    /**
+     * 01 / 02 / 03「转为 AI 对话剧本格式」：默认开，只在取消勾选时落 `false`
      * （与 scheme04 / 人物站位同口径 —— 缺省不写盘，以后改默认对老节点仍生效）。
      */
-    if (source.novelToScript === false) target.novelToScript = false;
+    if (source.toAiChatScriptFormat === false) target.toAiChatScriptFormat = false;
     return target;
 }
 
-/** 读「反推后是否再跑小说转剧本」：缺省 → true（跑）；显式 `false` 才跳过。 */
+/** 读「反推后是否再跑小说转剧本」：缺省 → false（不跑）；显式 `true` 才跑（2026-12-16）。 */
 export function readReverseVideoNovelToScript(metadata: { reverseVideoTarget?: Partial<CanvasReverseVideoTarget> | null } | null | undefined): boolean {
-    return metadata?.reverseVideoTarget?.novelToScript !== false;
+    return metadata?.reverseVideoTarget?.novelToScript === true;
+}
+
+/** 读「反推后是否转为 AI 对话剧本格式」：缺省 → true（跑）；显式 `false` 才跳过。 */
+export function readReverseVideoToAiChatScriptFormat(metadata: { reverseVideoTarget?: Partial<CanvasReverseVideoTarget> | null } | null | undefined): boolean {
+    return metadata?.reverseVideoTarget?.toAiChatScriptFormat !== false;
 }
 
 /** 读 metadata 上的目标参数，永远给出一个「秒数有值、其它可能为空」的对象（UI 直接拿去渲染）。 */

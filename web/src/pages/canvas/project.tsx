@@ -232,7 +232,7 @@ import { transcodeVideoToH264 } from "@/lib/canvas/video-transcode";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
 import { collectH3OptimizeTargets, collectScheme04FormatTargets, readNodePromptText, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
-import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
+import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
@@ -10285,6 +10285,84 @@ function AtelierCanvasPage() {
         [message, runNovelToScriptSkill, t],
     );
 
+    /**
+     * 「转为 AI 对话剧本格式」：建对话 → 发送与快捷回复「转为剧本格式」同一条文案 → 右侧新建文本。
+     * 反推 01/02/03 勾选与对话窗口按钮共用这一份指令，避免两套口径。
+     */
+    const runToAiChatScriptFormat = useCallback(
+        async (params: {
+            scriptText: string;
+            anchorNode: CanvasNodeData;
+            chatModel?: string;
+            resultTitle?: string;
+        }): Promise<{ ok: true; body: string; chatNodeId: string; textNodeId: string } | { ok: false; error: string }> => {
+            const scriptText = params.scriptText.trim();
+            if (!scriptText) return { ok: false, error: t("canvas.node.novelToScriptEmpty") };
+
+            const chatSpec = getNodeSpec(CanvasNodeType.Chat);
+            const textSpec = getNodeSpec(CanvasNodeType.Text);
+            const gapX = 200;
+            const chatModel =
+                (params.chatModel || "").trim() || resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
+            const chatNode = createCanvasNode(
+                CanvasNodeType.Chat,
+                {
+                    x: params.anchorNode.position.x + params.anchorNode.width + gapX + chatSpec.width / 2,
+                    y: params.anchorNode.position.y + params.anchorNode.height / 2,
+                },
+                {
+                    status: NODE_STATUS_IDLE,
+                    messages: [],
+                    chatTextEnabled: true,
+                    chatImageEnabled: false,
+                    model: chatModel,
+                    imageModel: resolveModelForCapability(effectiveConfig, effectiveConfig.imageModel, "image"),
+                },
+            );
+            const linkToChat = { id: nanoid(), fromNodeId: params.anchorNode.id, toNodeId: chatNode.id };
+            nodesRef.current = [...nodesRef.current, chatNode];
+            connectionsRef.current = [...connectionsRef.current, linkToChat];
+            setNodes(nodesRef.current);
+            setConnections(connectionsRef.current);
+
+            try {
+                // 与 AI 对话快捷回复「转为剧本格式」同一条 user 正文；上游文本已连进对话，模型可读到原文。
+                const formatAsk = t("canvas.chat.toScriptFormatMessage");
+                let body = (await sendChatMessage(chatNode.id, formatAsk, { text: true, image: false })).trim();
+                if (body && needsChineseRewrite(body)) {
+                    const rewritten = (await sendChatMessage(chatNode.id, VIDEO_REVERSE_REWRITE_PROMPT, { text: true, image: false })).trim();
+                    if (rewritten) body = rewritten;
+                }
+                if (!body) return { ok: false, error: "empty" };
+
+                const resultNode = {
+                    ...createCanvasNode(
+                        CanvasNodeType.Text,
+                        {
+                            x: chatNode.position.x + chatNode.width + gapX + textSpec.width / 2,
+                            y: chatNode.position.y + chatNode.height / 2,
+                        },
+                        {
+                            ...buildTextNodeBodyPatch(body),
+                            status: NODE_STATUS_SUCCESS,
+                        },
+                    ),
+                    title: params.resultTitle || `${params.anchorNode.title || t("canvas.chat.toScriptFormat")} · 剧本`,
+                };
+                const linkToText = { id: nanoid(), fromNodeId: chatNode.id, toNodeId: resultNode.id };
+                nodesRef.current = [...nodesRef.current, resultNode];
+                connectionsRef.current = [...connectionsRef.current, linkToText];
+                setNodes(nodesRef.current);
+                setConnections(connectionsRef.current);
+                setSelectedNodeIds(new Set([resultNode.id]));
+                return { ok: true, body, chatNodeId: chatNode.id, textNodeId: resultNode.id };
+            } catch (error) {
+                return { ok: false, error: error instanceof Error ? error.message : String(error) };
+            }
+        },
+        [effectiveConfig.imageModel, effectiveConfig.textModel, sendChatMessage, t],
+    );
+
     const insertAssistantImage = useCallback(
         async (image: CanvasAssistantImage) => {
             const center = screenToCanvas((containerRef.current?.getBoundingClientRect().left || 0) + size.width / 2, (containerRef.current?.getBoundingClientRect().top || 0) + size.height / 2);
@@ -16055,6 +16133,8 @@ function AtelierCanvasPage() {
                  * 显式带过来：弹窗刚勾完 metadata 可能还没落库。
                  */
                 novelToScript?: boolean;
+                /** 反推后是否再跑「转为 AI 对话剧本格式」（与对话窗快捷回复同文案）。 */
+                toAiChatScriptFormat?: boolean;
             },
             report: (stage: string) => void = () => undefined,
         ): Promise<VideoReverseResult> => {
@@ -16101,8 +16181,11 @@ function AtelierCanvasPage() {
              * 01 不碰它（01 只反推，不建脚本节点）。
              */
             const stages = cascadeReverseVideoStages(input.stages ?? target.autoStages);
-            /** 反推写进文本节点后，是否再跑「15秒-小说转剧本分镜」（默认开）。 */
+            /** 反推写进文本节点后，是否再跑「15秒-小说转剧本分镜」（默认关）。 */
             const novelToScript = input.novelToScript != null ? input.novelToScript === true : readReverseVideoNovelToScript(reverseNode?.metadata);
+            /** 反推后是否再跑「转为 AI 对话剧本格式」（默认开；与对话窗「转为剧本格式」同指令）。 */
+            const toAiChatScriptFormat =
+                input.toAiChatScriptFormat != null ? input.toAiChatScriptFormat === true : readReverseVideoToAiChatScriptFormat(reverseNode?.metadata);
             /**
              * 反推技能（用户 2026-11-12：节点可切换技能；2026-12-16 默认「SS视频反推」）。
              *
@@ -16271,17 +16354,31 @@ function AtelierCanvasPage() {
             pushNodes([textNode]);
 
             /**
-             * 可选中间步（用户 2026-12-05；落位 2026-12-05 改）：勾选「小说转剧本」→
-             * 对刚写出的文本跑与按钮同款命令，**在小说转剧本的 AI 对话窗口右侧新建剧本文本**
-             * （不再写回原反推文本 —— 否则后面脚本生成器仍落在原规划位，会压到对话窗口上）。
-             * 不勾 = 跳过，正文原样进脚本生成器。
+             * 可选中间步：
+             *  ①「小说转剧本」（默认关）→ 技能改写，对话右侧新建文本；
+             *  ②「转为 AI 对话剧本格式」（默认开，2026-12-16）→ 发送对话窗「转为剧本格式」同款指令。
+             * 两步可叠：先小说转剧本，再在其结果上转 AI 对话格式。不勾则正文原样进脚本生成器。
              */
             let scriptSourceText = textNode;
+            const attachGroupToScriptText = (createdText: CanvasNodeData | undefined) => {
+                if (!createdText) return;
+                if (reverseGroupId && !createdText.metadata?.scriptAssetGroup) {
+                    const withGroup = {
+                        ...createdText,
+                        metadata: { ...createdText.metadata, scriptAssetGroup: reverseGroupId },
+                    };
+                    nodesRef.current = nodesRef.current.map((item) => (item.id === withGroup.id ? withGroup : item));
+                    setNodes(nodesRef.current);
+                    scriptSourceText = withGroup;
+                } else {
+                    scriptSourceText = createdText;
+                }
+            };
             if (novelToScript) {
                 report(`小说转剧本（技能「${EPISODE_SPLIT_SKILL_LABEL}」）…`);
                 const converted = await runNovelToScriptSkill({
                     scriptText: body,
-                    anchorNode: textNode,
+                    anchorNode: scriptSourceText,
                     chatModel,
                     resultTitle: `${textNode.title} · 剧本`,
                     quiet: true,
@@ -16295,21 +16392,26 @@ function AtelierCanvasPage() {
                     };
                 }
                 body = converted.body;
-                const createdText = nodesRef.current.find((item) => item.id === converted.textNodeId);
-                if (createdText) {
-                    // 反推资产关联组跟到新剧本节点，后续脚本生成器才能进同一个池子。
-                    if (reverseGroupId && !createdText.metadata?.scriptAssetGroup) {
-                        const withGroup = {
-                            ...createdText,
-                            metadata: { ...createdText.metadata, scriptAssetGroup: reverseGroupId },
-                        };
-                        nodesRef.current = nodesRef.current.map((item) => (item.id === withGroup.id ? withGroup : item));
-                        setNodes(nodesRef.current);
-                        scriptSourceText = withGroup;
-                    } else {
-                        scriptSourceText = createdText;
-                    }
+                attachGroupToScriptText(nodesRef.current.find((item) => item.id === converted.textNodeId));
+            }
+            if (toAiChatScriptFormat) {
+                report(`转为AI对话剧本格式（「${t("canvas.chat.toScriptFormat")}」）…`);
+                const converted = await runToAiChatScriptFormat({
+                    scriptText: body,
+                    anchorNode: scriptSourceText,
+                    chatModel,
+                    resultTitle: `${textNode.title} · ${t("canvas.chat.toScriptFormat")}`,
+                });
+                if (!converted.ok) {
+                    return {
+                        ok: false,
+                        error: `转为AI对话剧本格式失败：${converted.error}`,
+                        chatNodeId: chatNode.id,
+                        textNodeId: textNode.id,
+                    };
                 }
+                body = converted.body;
+                attachGroupToScriptText(nodesRef.current.find((item) => item.id === converted.textNodeId));
             }
 
             /**
@@ -16325,15 +16427,14 @@ function AtelierCanvasPage() {
             // ④ 02 / 03：文本节点 → 脚本生成器（新节点，右接），然后一键视频
             report("创建脚本生成器节点并接上文案…");
             /**
-             * 跑过「小说转剧本」后链路上多了对话 + 新文本，原先相对反推文本预留的 `scriptSlot`
+             * 跑过中间改写后链路上多了对话 + 新文本，原先相对反推文本预留的 `scriptSlot`
              * 会压在那颗对话窗口上。这里以**实际接脚本的文本**为锚，再往右找空位落脚本生成器。
              */
-            const [scriptPlace] = novelToScript
+            const [scriptPlace] = novelToScript || toAiChatScriptFormat
                 ? planRightwardChainSlots({
                       source: { position: scriptSourceText.position, width: scriptSourceText.width, height: scriptSourceText.height },
                       sizes: [NODE_DEFAULT_SIZE[CanvasNodeType.Script]],
                       occupied: collectCanvasOccupied(nodesRef.current),
-                      // 与小说转剧本对话/文本窗同样加大间距，避免脚本生成器再压回去。
                       gap: Math.max(gap, 200),
                   })
                 : [scriptSlot];
@@ -16433,7 +16534,7 @@ function AtelierCanvasPage() {
             await handleOneClickVideo(scriptNode.id, { referenceAssets, stages });
             return { ok: true, chatNodeId: chatNode.id, textNodeId: scriptSourceText.id, scriptNodeId: scriptNode.id };
         },
-        [chatSkillPacks, effectiveConfig.imageModel, effectiveConfig.textModel, effectiveConfig.textPrompts, handleOneClickVideo, resolveModelForCapability, reverseVideoGenModel, reverseVideoModel, runNovelToScriptSkill, sendChatMessage, stampReverseVideoLinkedScripts],
+        [chatSkillPacks, effectiveConfig.imageModel, effectiveConfig.textModel, effectiveConfig.textPrompts, handleOneClickVideo, resolveModelForCapability, reverseVideoGenModel, reverseVideoModel, runNovelToScriptSkill, runToAiChatScriptFormat, sendChatMessage, stampReverseVideoLinkedScripts, t],
     );
 
     /**
