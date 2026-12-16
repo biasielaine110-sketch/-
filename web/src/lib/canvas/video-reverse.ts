@@ -50,16 +50,17 @@ export type VideoReverseResult = {
  */
 export const VIDEO_REVERSE_SKILL_OPTIONS = [
     {
-        id: "storyboard" as const,
-        label: "视频反推-分镜提示词",
-        hints: ["视频反推-分镜提示词"] as const,
-        hint: "默认 · 分镜提示词形态（原口径）",
-    },
-    {
         id: "ss" as const,
         label: "SS视频反推",
         hints: ["SS视频反推"] as const,
-        hint: "SS 反推技能（「SS视频反推SS」也能命中）",
+        // 2026-12-16 用户：反推视频节点默认选 SS，不再默认分镜提示词。
+        hint: "默认 · SS 反推技能（「SS视频反推SS」也能命中）",
+    },
+    {
+        id: "storyboard" as const,
+        label: "视频反推-分镜提示词",
+        hints: ["视频反推-分镜提示词"] as const,
+        hint: "分镜提示词形态（原口径）",
     },
     {
         /**
@@ -79,16 +80,20 @@ export const VIDEO_REVERSE_SKILL_OPTIONS = [
 
 export type VideoReverseSkillId = (typeof VIDEO_REVERSE_SKILL_OPTIONS)[number]["id"];
 
-/** 默认技能：视频反推-分镜提示词。 */
-export const DEFAULT_VIDEO_REVERSE_SKILL_ID: VideoReverseSkillId = "storyboard";
+/** 默认技能：SS视频反推（2026-12-16；此前为「视频反推-分镜提示词」）。 */
+export const DEFAULT_VIDEO_REVERSE_SKILL_ID: VideoReverseSkillId = "ss";
 
 /** 取一个技能定义的辅助（`id` 认不出时给默认那一条）。 */
 export function findVideoReverseSkillOption(id: string | null | undefined) {
     const wanted = String(id ?? "").trim();
-    return VIDEO_REVERSE_SKILL_OPTIONS.find((item) => item.id === wanted) || VIDEO_REVERSE_SKILL_OPTIONS[0];
+    return (
+        VIDEO_REVERSE_SKILL_OPTIONS.find((item) => item.id === wanted) ||
+        VIDEO_REVERSE_SKILL_OPTIONS.find((item) => item.id === DEFAULT_VIDEO_REVERSE_SKILL_ID) ||
+        VIDEO_REVERSE_SKILL_OPTIONS[0]
+    );
 }
 
-/** 把 metadata 上的技能 id 归一成白名单里的一个（缺省 / 脏值 → 默认「视频反推-分镜提示词」）。 */
+/** 把 metadata 上的技能 id 归一成白名单里的一个（缺省 / 脏值 → 默认「SS视频反推」）。 */
 export function resolveVideoReverseSkillId(raw: string | null | undefined): VideoReverseSkillId {
     return findVideoReverseSkillOption(raw).id;
 }
@@ -116,8 +121,8 @@ export function readReverseVideoChatModel(metadata: { reverseVideoChatModel?: st
  * ⚠️ 新代码请走 `readReverseVideoSkill(metadata)` —— 这两个常量只代表**默认技能**，
  * 不再是「唯一的技能」。提示词里点名哪个技能，由 `buildVideoReversePrompt` 的 `skillLabel` 决定。
  */
-export const VIDEO_REVERSE_SKILL_HINTS = VIDEO_REVERSE_SKILL_OPTIONS[0].hints;
-export const VIDEO_REVERSE_SKILL_LABEL = VIDEO_REVERSE_SKILL_OPTIONS[0].label;
+export const VIDEO_REVERSE_SKILL_HINTS = findVideoReverseSkillOption(DEFAULT_VIDEO_REVERSE_SKILL_ID).hints;
+export const VIDEO_REVERSE_SKILL_LABEL = findVideoReverseSkillOption(DEFAULT_VIDEO_REVERSE_SKILL_ID).label;
 
 /**
  * 02 / 03 要求框的默认文案骨架。
@@ -481,7 +486,7 @@ export function normalizeSkillLabel(raw: string | undefined | null) {
  * 在技能库里挑「当前选中的反推技能」。
  *
  * `hints` 来自 `VIDEO_REVERSE_SKILL_OPTIONS[?].hints`（节点上选哪条就用哪条的精确名），
- * 缺省 = 默认技能「视频反推-分镜提示词」。
+ * 缺省 = 默认技能「SS视频反推」。
  *
  * 排序：完全同名（2 分）> 名字互相包含且长度够（1 分）；同分时按 `hints` 里的先后。
  * 一个都命中不了就返回 `null`——调用方据此告诉用户「技能没装」，绝不静默跑（也绝不换成另一条技能）。
@@ -533,7 +538,7 @@ export type VideoReversePromptInput = {
     /**
      * 提示词里点名的技能名（用户 2026-11-12 第 02 条：节点可切换技能）。
      *
-     * 传**实际挑中的技能名**（技能库里的 alias / name），缺省 = 默认技能「视频反推-分镜提示词」。
+     * 传**实际挑中的技能名**（技能库里的 alias / name），缺省 = 默认技能「SS视频反推」。
      * 只影响这三句「请用 X 技能…」的叫法，输出形态约束（只出正文 / 中文 / 时长）与
      * 创作口径（02 复刻同款、03 同类型新故事）一条不动。
      */

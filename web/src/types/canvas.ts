@@ -848,9 +848,9 @@ export type CanvasNodeMetadata = {
     /**
      * 反推视频节点：**用哪个技能反推**（用户 2026-11-12 第 02 条「需要能够切换技能」）。
      *
-     * 取值是 `VIDEO_REVERSE_SKILL_OPTIONS` 里的 id：`"storyboard"`（视频反推-分镜提示词）/ `"ss"`（SS视频反推）
+     * 取值是 `VIDEO_REVERSE_SKILL_OPTIONS` 里的 id：`"ss"`（SS视频反推）/ `"storyboard"`（视频反推-分镜提示词）
      * / `"teardown"`（老李-扒剧 · short-drama-teardown）。
-     * 空 / 缺省 / 脏值 → **默认 `storyboard`**（升级前的口径），所以老节点行为不变。
+     * 空 / 缺省 / 脏值 → **默认 `ss`**（2026-12-16；此前为 `storyboard`）。
      *
      * ⚠️ 只存 id，不存中文技能名：名字会改、用户还可能起备注名，存名字等于把展示文案冻进数据里。
      */

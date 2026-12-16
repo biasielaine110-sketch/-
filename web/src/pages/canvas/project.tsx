@@ -16103,10 +16103,10 @@ function AtelierCanvasPage() {
             /** 反推写进文本节点后，是否再跑「15秒-小说转剧本分镜」（默认开）。 */
             const novelToScript = input.novelToScript != null ? input.novelToScript === true : readReverseVideoNovelToScript(reverseNode?.metadata);
             /**
-             * 反推技能（用户 2026-11-12 第 02 条：节点可切换「视频反推-分镜提示词」/「SS视频反推」）。
+             * 反推技能（用户 2026-11-12：节点可切换技能；2026-12-16 默认「SS视频反推」）。
              *
              * 取值优先 `input.skillId`（UI 点按钮时显式带过来，避免 patch 还没落库就执行），
-             * 否则读节点 metadata；两处都没有 → 默认「视频反推-分镜提示词」（= 升级前行为）。
+             * 否则读节点 metadata；两处都没有 → 默认「SS视频反推」。
              */
             const skillChoice = readReverseVideoSkill(input.skillId ? { reverseVideoSkill: input.skillId } : reverseNode?.metadata);
             const skill = pickVideoReverseSkill(listChatSkills(), skillChoice.hints);
