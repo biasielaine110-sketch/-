@@ -1458,11 +1458,11 @@ export function CanvasScriptNodeContent({
      *
      * 值是 `-1` / `2` / `3` / `4` / `6` / `1`：`-1` = 全镜合一个，`2` / `3` / `4` / `6` = 点开了对应那颗档位，
      * `1` = 显式关闭（哨兵）。
-     * **没写过 = 单独新建脚本默认 6 镜**；从反推创建的脚本会写死反推侧档位（默认也是 6）。
+     * **没写过 = 单独新建脚本默认 12 镜**；从反推创建的脚本会写死反推侧档位（默认 6）。
      * `readScriptShotsPerClip` 返回档位（含关闭 / 全镜哨兵），铺链路一律走
      * `resolveScriptPipelineMergeEvery`，别拿这个值直接当 mergeEvery。
      * `shotsPerClipForPipeline` 同时喂「一键铺视频链路」按钮的 `mergeEvery` 与提示文案，
-     * 保证按钮上写的数 = 实际铺法：显式关闭时回退 `SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT`（6）；
+     * 保证按钮上写的数 = 实际铺法：显式关闭时回退 `SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT`（12）；
      * 全镜时回退 `SCRIPT_PIPELINE_MERGE_ALL`。
      */
     const compactShotsPerClip = readScriptShotsPerClip(node.metadata);
