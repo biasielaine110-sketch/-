@@ -7055,8 +7055,9 @@ function assertVideoConfig(config: AiConfig, model: string) {
 }
 
 function normalizeVideoSeconds(value: string) {
+    // 与面板默认上限（`secondsMaxForFlags` → 30）对齐；目录模型各自有专属 normalize，不走这里。
     const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(1, Math.min(20, seconds)));
+    return String(Math.max(1, Math.min(30, seconds)));
 }
 
 /** Seedance Mini T2V accepts duration 4–15 only. */

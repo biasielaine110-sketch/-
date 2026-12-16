@@ -334,7 +334,7 @@ import { canRenderMergedVideo, MERGE_RENDER_EMPTY, MERGE_RENDER_UNSUPPORTED, ren
 import { BATCH_VIDEO_GENERATE_GAP_MS, buildBatchGeneratePlan, isBatchGeneratableNode, planBatchGenerateSchedule } from "@/lib/canvas/batch-generate";
 import { buildVideoBatchPatch, collectVideoBatchTargets, hasVideoBatchChange, planVideoBatchPatches, unionChoices, type VideoBatchPatchInput } from "@/lib/canvas/video-batch-settings";
 import { buildImageBatchPatch, collectImageBatchTargets, hasImageBatchChange, imageBatchMetadataPatch, type ImageBatchPatchInput } from "@/lib/canvas/image-batch-settings";
-import { videoResolutionChoicesFor, videoSecondsChoicesFor, videoSecondsMaxFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
+import { clampVideoSecondsForModel, videoResolutionChoicesFor, videoSecondsChoicesFor, videoSecondsMaxFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
 import { CanvasVideoBatchDialog } from "@/components/canvas/canvas-video-batch-dialog";
 import { CanvasImageBatchDialog } from "@/components/canvas/canvas-image-batch-dialog";
 import { attachNodesToGroup, collectGroupMembers, isGroupableNode, resolveGroupFrame } from "@/lib/canvas/canvas-grouping";
@@ -14872,6 +14872,26 @@ function AtelierCanvasPage() {
                 ...(scriptVideoSize ? { size: scriptVideoSize } : {}),
                 ...(scriptVideoQuality ? { vquality: scriptVideoQuality } : {}),
             };
+            /**
+             * 成片秒数口径（与节点面板同源）：
+             *  - 上限 = `videoSecondsMaxFor(所选模型)`，不再写死 20；
+             *  - 想要的秒数 = 单镜档位 / 合并段各镜 duration 之和；
+             *  - 无效时回落模型默认时长（辉妙 / AutoDL / 全局偏好）。
+             */
+            const scriptVideoResolvedModel = scriptVideoModel || effectiveConfig.videoModel || effectiveConfig.model || "";
+            const scriptVideoConfig = {
+                ...effectiveConfig,
+                model: scriptVideoResolvedModel,
+                videoModel: scriptVideoResolvedModel,
+                ...(scriptVideoSize ? { size: scriptVideoSize } : {}),
+                ...(scriptVideoQuality ? { vquality: scriptVideoQuality } : {}),
+            };
+            const scriptVideoSecondsMax = videoSecondsMaxFor(scriptVideoConfig) || 30;
+            const scriptVideoDefaultSeconds =
+                resolveHuimiaoVideoSettingDefaults(scriptVideoResolvedModel).videoSeconds ||
+                resolveAutodlH3VideoSettingDefaults(scriptVideoResolvedModel).videoSeconds ||
+                effectiveConfig.videoSeconds ||
+                "6";
             const imageSpec = nodeSizeFromRatio(scriptImageSize, NODE_DEFAULT_SIZE[CanvasNodeType.Image].width, NODE_DEFAULT_SIZE[CanvasNodeType.Image].height) || NODE_DEFAULT_SIZE[CanvasNodeType.Image];
             const imageWidth = imageSpec.width;
             const imageHeight = imageSpec.height;
@@ -15236,11 +15256,14 @@ function AtelierCanvasPage() {
                 // 5 秒 = 上限（表里更短就按表里）。合并模式仍按本段各镜 duration 累加。
                 // ⚠️ 判据是 `merged`（本段真的有多镜）而**不是**档位：手动合并组在「单镜」档位下也是多镜，
                 // 只看档位会把 3 镜合一的视频切成「第一镜的 5 秒」，画面却是三段连续动作。
-                const rawSeconds = !merged && mergeMode === "shot" ? resolveStoryScriptShotSeconds(first.row.duration, segmentSeconds) : Math.min(20, storyScriptGroupDuration({ rows: members.map((member) => member.row) }));
-                // AutoDL 上限 15 秒：合并多镜累加常到 20，原样写入会在提交时被夹，但部分上游对超限秒数直接报参数错误。
-                const seconds = scriptVideoIsAutodl && rawSeconds
-                    ? autodlH3DurationSeconds(String(rawSeconds), scriptVideoModel)
-                    : rawSeconds;
+                // 秒数写入前用所选模型最长时长钳制（`clampVideoSecondsForModel`），不再硬顶 20。
+                const desiredSeconds =
+                    !merged && mergeMode === "shot"
+                        ? resolveStoryScriptShotSeconds(first.row.duration, segmentSeconds, scriptVideoSecondsMax)
+                        : storyScriptGroupDuration({ rows: members.map((member) => member.row) });
+                const rawSeconds = clampVideoSecondsForModel(desiredSeconds, scriptVideoConfig, scriptVideoDefaultSeconds);
+                // AutoDL：再按 workflow 白名单档位归一（上限已由 videoSecondsMaxFor 覆盖）。
+                const seconds = scriptVideoIsAutodl ? autodlH3DurationSeconds(String(rawSeconds), scriptVideoModel) : rawSeconds;
                 const videoNode: CanvasNodeData = {
                     // 视频节点同样继承脚本节点选的风格模板（用户 2026-11-08 第 05 条）：铺完点生成时
                     // `composeStyledPrompt` 会把它拼到提示词尾部；窗口里的风格按钮显示同一档，可随时改。
@@ -17259,8 +17282,29 @@ function AtelierCanvasPage() {
             const shotExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const prompts = preset.buildShotPrompts(row, shotExtras, { directorScheme, dropVideoStyle: Boolean(source.metadata?.styleTemplateId) });
             const shotNo = row.shot_no || rowIndex + 1;
-            // 与「一键铺链」同口径：单镜时长档位（10/15 锁定、5 是上限、none 按表里）。
-            const seconds = resolveStoryScriptShotSeconds(row.duration, source.metadata?.scriptSegmentSeconds);
+            // 与「一键铺链」同口径：单镜时长档位（10/15 锁定、5 是上限、none 按表里），
+            // 再按所选模型最长时长钳制（不再硬顶 20）。
+            const shotVideoModel = String(source.metadata?.scriptVideoModel || "").trim();
+            const shotVideoResolvedModel = shotVideoModel || effectiveConfig.videoModel || effectiveConfig.model || "";
+            const shotVideoSize = resolveStoryScriptVideoRatio(source.metadata?.scriptVideoSize);
+            const shotVideoQuality = String(source.metadata?.scriptVideoQuality || "").trim();
+            const shotVideoConfig = {
+                ...effectiveConfig,
+                model: shotVideoResolvedModel,
+                videoModel: shotVideoResolvedModel,
+                ...(shotVideoSize ? { size: shotVideoSize } : {}),
+                ...(shotVideoQuality ? { vquality: shotVideoQuality } : {}),
+            };
+            const shotVideoSecondsMax = videoSecondsMaxFor(shotVideoConfig) || 30;
+            const shotVideoDefaultSeconds =
+                resolveHuimiaoVideoSettingDefaults(shotVideoResolvedModel).videoSeconds ||
+                resolveAutodlH3VideoSettingDefaults(shotVideoResolvedModel).videoSeconds ||
+                effectiveConfig.videoSeconds ||
+                "6";
+            const desiredShotSeconds = resolveStoryScriptShotSeconds(row.duration, source.metadata?.scriptSegmentSeconds, shotVideoSecondsMax);
+            const rawShotSeconds = clampVideoSecondsForModel(desiredShotSeconds, shotVideoConfig, shotVideoDefaultSeconds);
+            const shotIsAutodl = Boolean(shotVideoModel) && isAutodlH3ComfyVideoModel(shotVideoModel, "https://autodl.art");
+            const seconds = shotIsAutodl ? autodlH3DurationSeconds(String(rawShotSeconds), shotVideoModel) : rawShotSeconds;
             // 与「一键铺链路」同口径：脚本节点选了 MochiAni 引擎，逐镜建出来的也是 MochiAni 窗口
             // （用户 2026-11-10 第 01 条 —— 「后续的铺视频链路」包含单镜 / 多选铺视频这两条入口）。
             const shotUseMochiani = isMochianiVideoEngine(source.metadata?.scriptVideoEngine);
@@ -17268,7 +17312,8 @@ function AtelierCanvasPage() {
             const shotVideoType = shotUseMochiani ? CanvasNodeType.Mochiani : CanvasNodeType.Video;
             // 视频画幅（2026-11-16）：与「一键铺链路」同口径 —— 未设置 / 认不出一律默认 16:9，
             // 普通视频节点写 `metadata.size`、MochiAni 写 `aspectRatio`；生图比例（scriptImageSize）不受影响。
-            const shotVideoRatio = resolveStoryScriptVideoRatio(source.metadata?.scriptVideoSize);
+            // `shotVideoSize` 上面算秒数时已解析过，这里直接复用。
+            const shotVideoRatio = shotVideoSize;
             const videoWidth = NODE_DEFAULT_SIZE[shotVideoType].width;
             const videoHeight = NODE_DEFAULT_SIZE[shotVideoType].height;
             // 与「一键铺链路」同口径：视频节点只放视频段，不再拼分镜提示词（用户 2026-10-19 要求）；

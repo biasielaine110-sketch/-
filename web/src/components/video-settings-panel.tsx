@@ -765,6 +765,35 @@ export function videoSecondsMaxFor(config: AiConfig): number {
     return secondsMaxForFlags(flags, model, apipathCatalogResolutionValue(model, config.vquality || ""));
 }
 
+/**
+ * 把「想要的成片秒数」钳到所选模型允许范围；无效时回落到模型 / 偏好默认时长。
+ *
+ * 与面板 `videoSecondsMaxFor` / `videoSecondsChoicesFor` 同源，供脚本铺视频节点写入
+ * `metadata.seconds` —— 不再用脚本域写死的 20s 天花板。
+ * Muse 系时长固定 10s（`max === 0`）。
+ */
+export function clampVideoSecondsForModel(desired: unknown, config: AiConfig, fallbackSeconds?: unknown): number {
+    const model = config.model || config.videoModel || "";
+    if (isZhenzhenMuseVideoModel(model) || isApimartMuseVideoModel(model)) return 10;
+
+    const parsePositive = (value: unknown): number => {
+        const n = Math.round(Number(value));
+        return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+
+    const max = videoSecondsMaxFor(config);
+    const choices = videoSecondsChoicesFor(config);
+    const ceiling = max > 0 ? max : choices.length ? Math.max(...choices) : 30;
+
+    let seconds = parsePositive(desired);
+    if (!seconds) seconds = parsePositive(fallbackSeconds);
+    if (!seconds) seconds = parsePositive(config.videoSeconds);
+    if (!seconds && choices.length) seconds = choices[0];
+    if (!seconds) seconds = 6;
+
+    return Math.max(1, Math.min(ceiling, seconds));
+}
+
 export const videoSecondOptions = secondOptions.map((value) => String(value));
 
 type VideoSettingsPanelProps = {

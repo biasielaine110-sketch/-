@@ -612,14 +612,18 @@ const STORY_SCRIPT_STORYBOARD_COMMON_RULES = [
  * 单镜模式下一镜的成片秒数（铺链 / 单镜建视频都走这里）。
  * - `10` / `15` = **锁定**：用户选了就生效，不管表格里 `duration` 写了几秒；
  * - `5` = **上限**：表里更短就按表里，超过 5 秒压到 5 秒（默认档的语义是「不超过」）；
- * - `none` = 完全按表里（1~20 秒）。
+ * - `none` = 完全按表里（1 ~ maxSeconds 秒）。
+ *
+ * `maxSeconds` 默认 20（老口径）；铺链路时传入所选模型的 `videoSecondsMaxFor`，
+ * 避免模型能到 30/45 时仍被脚本域硬顶到 20。
  */
-export function resolveStoryScriptShotSeconds(duration: unknown, segmentSeconds?: unknown): number {
+export function resolveStoryScriptShotSeconds(duration: unknown, segmentSeconds?: unknown, maxSeconds = 20): number {
+    const cap = Math.max(1, Math.round(Number(maxSeconds) || 20));
     const target = storyScriptSegmentSecondsValue(segmentSeconds);
     const own = Math.max(1, Math.round(Number(duration) || 0));
-    if (target >= 10) return Math.min(20, target);
-    if (target > 0) return Math.min(target, Math.max(1, Math.min(20, own)));
-    return Math.min(20, own);
+    if (target >= 10) return Math.min(cap, target);
+    if (target > 0) return Math.min(target, Math.max(1, Math.min(cap, own)));
+    return Math.min(cap, own);
 }
 
 /**
