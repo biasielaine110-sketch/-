@@ -110,6 +110,7 @@ import {
     resolveScriptAssetMountMode,
     resolveScriptSystemPrompt,
     resolveScriptTotalSeconds,
+    resolveUnlimitedPlanningTotalSeconds,
     resolveStoryScriptMergeMode,
     resolveScriptPipelineMergeEvery,
     SCRIPT_PIPELINE_MERGE_ALL,
@@ -12028,8 +12029,7 @@ function AtelierCanvasPage() {
              * 一段硬要求 —— 镜数与台词量都按这个数字来，不再按模型的「一条短片」惯性铺 1 分钟。
              *
              * **没设也照样有默认秒数**（内部走 `resolveScriptTotalSeconds`）。
-             * **勾了「不限制」**（2026-12-16）：仍用同一套拆镜公式估参考总秒（可吃 `sourceText` 节拍），
-             * 软化硬上限、禁止源稿镜数 1:1；限时路径零改动。续写仍只认截断（`targetTotalSeconds=0`）。
+             * **勾了「不限制」**：目标秒从剧本核算，任务书仍走同一套 90%~110% 硬块；限时路径零改动。
              */
             const totalSecondsBlock = buildScriptTotalSecondsBlockFromMetadata(sourceNode.metadata, sourceText);
             const scriptTask = [directorFormatHint ? `${task}\n\n${directorFormatHint}` : task, totalSecondsBlock].filter(Boolean).join("\n\n");
@@ -12192,8 +12192,9 @@ function AtelierCanvasPage() {
                  * 策略：检测结构截断或累计 duration < 目标 90% → 多轮只吐续写行并合并，最多 3 次。
                  * 整表重跑会再次撞同一上限；续写只补尾巴。
                  */
+                // 不限制：用剧本核算的目标秒做 90% 不足续写；限时：仍只读 metadata 秒数（口径不变）。
                 const targetTotalSeconds = isScriptTotalSecondsUnlimited(sourceNode.metadata)
-                    ? 0
+                    ? resolveUnlimitedPlanningTotalSeconds(sourceNode.metadata, sourceText)
                     : resolveScriptTotalSeconds(sourceNode.metadata);
                 let mergedRows = trimIncompleteTrailingStoryScriptRows(parsed.rows, presetId);
                 let continueRounds = 0;

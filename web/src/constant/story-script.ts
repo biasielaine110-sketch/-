@@ -2416,8 +2416,10 @@ export function resolveUnlimitedPlanningTotalSeconds(
 }
 
 /**
- * 不限制总时长：复用**同一份**限时拆镜块，再改成「参考 + 写完剧情可超出」，
- * 并禁止「源稿几镜就出几行」。`buildStoryScriptTotalSecondsBlock` 零改动。
+ * 不限制总时长：目标秒从剧本核算后，直接复用**同一份**限时硬块
+ * （含累计 duration 必须落在约 90%~110%）。
+ *
+ * `buildStoryScriptTotalSecondsBlock` 零改动；仅追加「目标秒来源」说明与禁止源稿镜数 1:1。
  */
 function buildStoryScriptUnlimitedSplitBlock(
     totalSeconds: number,
@@ -2425,16 +2427,9 @@ function buildStoryScriptUnlimitedSplitBlock(
 ): string {
     const hard = buildStoryScriptTotalSecondsBlock(totalSeconds, options);
     if (!hard) return "";
-    const softened = hard
-        .replace("## 成片总时长要求（硬要求）", "## 成片拆镜节律（不限制总时长）")
-        .replace(/必须落在/g, "参考落在")
-        .replace(
-            /\*\*不要\*\*按 1 分钟以上的量去铺。/g,
-            "**以写完源稿全部剧情为准，可超出参考秒数；禁止为卡秒数砍掉后半剧情。**",
-        );
     return [
-        softened,
-        "- 🔴 本节行数 / 单镜秒数 / 组内切法与「填入成片总时长」时用**同一套公式**；只是总时长不设硬上限。",
+        hard,
+        `- 🔴 「不限制」模式下的目标 **${Math.round(totalSeconds)} 秒**由剧本核算（声明总时长 → 各镜标注秒相加 → 字数估算）；硬卡口径与限时相同（约 90%~110%），时长不够会自动续写。`,
         "- 🔴 **禁止「源稿几镜就出几行」**：按本节与上文「每镜时长要求 / 拆镜密度」重拆，不要 1:1 抄源稿镜数并把单镜压短。",
     ].join("\n");
 }
@@ -2442,11 +2437,11 @@ function buildStoryScriptUnlimitedSplitBlock(
 /**
  * 任务书末尾那段「成片总时长」块的**唯一入口**（脚本节点 + 反推链路都走这里）。
  *
- * - **限时**：原口径，走 `buildStoryScriptTotalSecondsBlock`（函数体零改动）。
- * - **不限制**（2026-12-16）：仍用同一套拆镜公式；参考总秒优先从剧本核算
- *   （声明总时长 → 各镜秒数相加 → 字数估算），软化硬上限 + 禁止源稿镜数 1:1。
+ * - **限时**：原口径，走 `buildStoryScriptTotalSecondsBlock(resolveScriptTotalSeconds)`（零改动）。
+ * - **不限制**：目标秒从剧本核算后，仍走同一硬块（90%~110%）+ 禁止源稿镜数 1:1；
+ *   续写目标由调用方传入同一核算秒数。
  *
- * `sourceText` 仅不限制路径用来核算参考总秒；限时路径忽略。
+ * `sourceText` 仅不限制路径用来核算目标秒；限时路径忽略。
  */
 export function buildScriptTotalSecondsBlockFromMetadata(
     metadata?: {
