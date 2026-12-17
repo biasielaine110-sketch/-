@@ -13854,7 +13854,7 @@ function AtelierCanvasPage() {
                 const presetId = resolveStoryScriptPresetId(item.metadata?.scriptPreset);
                 const extras = normalizeStoryScriptExtraColumns(item.metadata?.scriptExtraColumns);
                 const rowsIn = item.metadata?.scriptRows || [];
-                // 资产对齐时顺手把对白/音色/音效里的女主男主改成角色列资产名（旧表不用再重挂参考图）。
+                // 资产对齐时：本镜角色/场景/道具列已是资产名 → 对白/音色/音效跟它们对齐。
                 const renames = buildScriptAssetRenamesForTable({
                     rows: rowsIn,
                     locks: nextLocks,
@@ -13862,7 +13862,7 @@ function AtelierCanvasPage() {
                     preset: presetId,
                     extras,
                 });
-                const renamed = applyScriptAssetNameRenames({ rows: rowsIn, locks: nextLocks, renames });
+                const renamed = applyScriptAssetNameRenames({ rows: rowsIn, locks: nextLocks, renames, preset: presetId, extras });
                 // 逐镜声音只做并集：自动对齐算出「这一镜该有的音色」，不抹用户刚手动挂的配音。
                 // 声音列：对齐计划给出的是「按对白校正后的整表」，必须整表替换。
                 // 以前并集写入会把「角色列误挂的凯哥/小黄」永远留在每一镜上，摘不掉。
@@ -15002,7 +15002,7 @@ function AtelierCanvasPage() {
                     preset: presetId,
                     extras: scriptExtras,
                 });
-                const applied = applyScriptAssetNameRenames({ rows, locks: nameLocks, renames });
+                const applied = applyScriptAssetNameRenames({ rows, locks: nameLocks, renames, preset: presetId, extras: scriptExtras });
                 if (applied.changed) {
                     rows = applied.rows;
                     nameLocks = applied.locks;
@@ -15987,8 +15987,7 @@ function AtelierCanvasPage() {
             }
             roles[match.reference.nodeId] = match.role;
         }
-        // 表内女主/男主（含对白 / 角色音色 / 音效）→ 资产名；名字锁键一起改。
-        // 全局表为空也跑：按每镜 character_1/2 把对白/音色/音效里的女主男主改掉。
+        // 本镜角色/场景/道具列已是资产名 → 对白/音色/音效等文案列跟它们对齐。
         const renames = buildScriptAssetRenamesForTable({
             rows,
             locks,
@@ -15997,7 +15996,7 @@ function AtelierCanvasPage() {
             preset: presetId,
             extras,
         });
-        const applied = applyScriptAssetNameRenames({ rows, locks, renames });
+        const applied = applyScriptAssetNameRenames({ rows, locks, renames, preset: presetId, extras });
         if (applied.changed) {
             rows = applied.rows;
             locks = applied.locks;
