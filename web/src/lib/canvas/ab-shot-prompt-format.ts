@@ -5,18 +5,20 @@
  *
  * 与「转格式04提示词」同口径：确定性直出，不调模型。
  * `<Picture N>` 编号必须与连线顺序 / chip 标签「图片N」一致。
- * 转成 AB 镜时：正文（开场 / summary / retention / detailed_description / 声景）里出现的
- * 角色 / 场景 / 道具名统一锁成 `名称（@图片N）`，编号与 `<Picture N>` 同源；subject_definitions 只保留 Picture 绑定、不再叠一层。
+ * 转成 AB 镜后：正文若仍写「女主 / 男主」等非资产名，先改成 subject_definitions 里的资产名，
+ * 再锁成 `资产名（@图片N）`；不改六段式怎么拼，只做事后改名 + 锁定。
  */
 
 import {
     storyScriptCellText,
     stripDirectorBlockingCompositionLines,
+    withScriptVariantNamesInVideoPrompt,
     type ScriptAssetRole,
     type StoryScriptRow,
 } from "@/constant/story-script";
 import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { labelResourceNodeIds } from "@/lib/canvas/canvas-resource-references";
+import { inferScriptCharacterLeadKind } from "@/lib/canvas/script-asset-batch";
 import { withScriptCharacterAssetLocks } from "@/lib/canvas/script-asset-binding";
 import { stripScriptVoiceFileExtension } from "@/lib/canvas/script-voice-align";
 import { parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
@@ -39,6 +41,8 @@ export type AbShotVoiceOf = (name: string) => string | undefined;
 type AbShotSubjectLine = {
     pictureIndex: number;
     name: string;
+    /** 图片节点标题：反推挂载时用来猜男主/女主倾向（资产名本身可能是「林晚」）。 */
+    title: string;
     role: ScriptAssetRole | null;
     description: string;
     kind: "character" | "scene" | "other";
@@ -104,13 +108,13 @@ export function buildAbShotPipelineVideoPrompt(
 
     const subjectBlock = [buildAbShotSubjectDefinitions(subjects), buildAbShotAudioLock(audios)].filter(Boolean).join("\n");
     /**
-     * 正文名表必须和 subject_definitions 同源（用户 2026-12-18）：
-     * 以前走 `buildScriptInlineAssetLockMap` 会按 role 过滤，站位图 / 未分类图进了 Picture
-     * 却进不了名表，summary / retention / detailed_description 就锁不上。
-     * 这里直接从 AB subjects + 已写出的 `（名）＝<Picture N>` 建表，保证「定义里有谁，正文就能锁谁」。
+     * 正文锁定（用户 2026-12-18）：六段式正文常仍写「女主 / 男主 / 主场景」，
+     * 而 subject_definitions 已是资产名 —— 先改成资产名，再标 `（@图片N）`。
+     * 生成骨架（summary / retention / detailed 怎么拼）不动，只做事后改名 + 锁定。
      */
     const inlineLocks = buildAbShotInlineAssetLocks(subjects, subjectBlock);
-    const lockProse = (text: string) => withScriptCharacterAssetLocks(text, inlineLocks);
+    const lockProse = (text: string) =>
+        withScriptCharacterAssetLocks(rewriteAbShotProseToAssetNames(text, subjects), inlineLocks);
 
     const opening = lockProse(buildAbShotOpeningStatic(kept[0], characterCount));
     const summary = lockProse(buildAbShotSummary(kept));
@@ -170,6 +174,117 @@ function buildAbShotInlineAssetLocks(subjects: ReadonlyArray<AbShotSubjectLine>,
     return locks;
 }
 
+/** 反推剧本常用的角色 / 场景兜底称呼 → 要换成 subject_definitions 里的资产名。 */
+const AB_SHOT_FEMALE_ALIASES = ["女主人公", "女主角", "女一号", "女主", "女一"];
+const AB_SHOT_MALE_ALIASES = ["男主人公", "男主角", "男一号", "男主", "男一"];
+const AB_SHOT_SCENE_ALIASES = ["主场景"];
+const AB_SHOT_PROP_ALIASES = ["主道具", "主要道具"];
+
+/**
+ * 把正文里的「女主 / 男主 / 主场景」等称呼改成资产名，并把裸名补成带造型的全名。
+ * 不改句式，只替换名字；已经是资产名的不动。
+ */
+function rewriteAbShotProseToAssetNames(text: string, subjects: ReadonlyArray<AbShotSubjectLine>): string {
+    const body = String(text || "");
+    if (!body || !subjects.length) return body;
+    const renamed = replaceAbShotNameAliases(body, buildAbShotRoleAliasPairs(subjects));
+    return withScriptVariantNamesInVideoPrompt(
+        renamed,
+        subjects.filter((item) => item.role !== "blocking").map((item) => item.name),
+    );
+}
+
+function abShotSubjectLeadKind(item: AbShotSubjectLine): "male" | "female" | null {
+    return inferScriptCharacterLeadKind(item.name) || inferScriptCharacterLeadKind(item.title) || inferScriptCharacterLeadKind(item.description);
+}
+
+/** `女主 → 林晚` 这类替换对；长称呼优先。 */
+function buildAbShotRoleAliasPairs(subjects: ReadonlyArray<AbShotSubjectLine>): Array<{ from: string; to: string }> {
+    const pairs: Array<{ from: string; to: string }> = [];
+    const add = (from: string, to: string) => {
+        const src = String(from || "").trim();
+        const dst = String(to || "").trim();
+        if (!src || !dst || src === dst) return;
+        pairs.push({ from: src, to: dst });
+    };
+    const chars = subjects.filter((item) => item.kind === "character" || item.role === "character").filter((item) => item.name);
+    const scenes = subjects.filter((item) => item.kind === "scene" || item.role === "scene").filter((item) => item.name);
+    const props = subjects.filter((item) => item.role === "prop").filter((item) => item.name);
+
+    const females = chars.filter((item) => abShotSubjectLeadKind(item) === "female");
+    const males = chars.filter((item) => abShotSubjectLeadKind(item) === "male");
+    const unknown = chars.filter((item) => !abShotSubjectLeadKind(item));
+
+    let femaleName =
+        females.length === 1
+            ? females[0].name
+            : females.length === 0 && chars.length === 1
+              ? chars[0].name
+              : females.length === 0 && unknown.length === 1 && males.length === 0
+                ? unknown[0].name
+                : "";
+    let maleName =
+        males.length === 1
+            ? males[0].name
+            : males.length === 0 && chars.length === 1
+              ? chars[0].name
+              : males.length === 0 && unknown.length === 1 && females.length === 0
+                ? unknown[0].name
+                : "";
+    // 两个未标性别的角色：按 Picture 序号兜底（反推稿常见「女主 / 男主」对戏）。
+    if (!femaleName && !maleName && unknown.length === 2 && chars.length === 2) {
+        const ordered = [...unknown].sort((a, b) => a.pictureIndex - b.pictureIndex);
+        femaleName = ordered[0].name;
+        maleName = ordered[1].name;
+    } else if (!femaleName && males.length === 1 && unknown.length === 1) {
+        femaleName = unknown[0].name;
+    } else if (!maleName && females.length === 1 && unknown.length === 1) {
+        maleName = unknown[0].name;
+    }
+
+    if (femaleName) {
+        for (const alias of AB_SHOT_FEMALE_ALIASES) add(alias, femaleName);
+    }
+    if (maleName) {
+        for (const alias of AB_SHOT_MALE_ALIASES) add(alias, maleName);
+    }
+    if (scenes.length === 1) {
+        for (const alias of AB_SHOT_SCENE_ALIASES) add(alias, scenes[0].name);
+    }
+    if (props.length === 1) {
+        for (const alias of AB_SHOT_PROP_ALIASES) add(alias, props[0].name);
+    }
+
+    // 长词优先，避免「女主」先吃掉「女主角」。
+    return pairs.sort((a, b) => Array.from(b.from).length - Array.from(a.from).length);
+}
+
+/** 按别名表整词替换（CJK 无词界，用扫描；名字后已是括号则跳过，避免拆坏 `女主（小声）`）。 */
+function replaceAbShotNameAliases(text: string, pairs: ReadonlyArray<{ from: string; to: string }>): string {
+    const body = String(text || "");
+    if (!body || !pairs.length) return body;
+    let out = "";
+    let index = 0;
+    while (index < body.length) {
+        const hit = pairs.find((pair) => body.startsWith(pair.from, index));
+        if (!hit) {
+            out += body.charAt(index);
+            index += 1;
+            continue;
+        }
+        const after = index + hit.from.length;
+        const next = body.charAt(after);
+        if (next === "（" || next === "(") {
+            out += hit.from;
+            index = after;
+            continue;
+        }
+        out += hit.to;
+        index = after;
+    }
+    return out;
+}
+
 function collectAbShotSubjects(
     orderedAssetNodeIds: ReadonlyArray<string | undefined | null>,
     allNodes: CanvasNodeData[],
@@ -189,14 +304,15 @@ function collectAbShotSubjects(
         const pictureIndex = parsePictureReferenceIndex(reference.label);
         if (pictureIndex == null) continue;
         const node = nodeById.get(reference.nodeId);
-        const name = String(assetNameOf(reference.nodeId) || node?.title || "").trim();
+        const title = String(node?.title || "").trim();
+        const name = String(assetNameOf(reference.nodeId) || title || "").trim();
         if (!name) continue;
         const role = assetRoleOf(reference.nodeId);
         const kind: AbShotSubjectLine["kind"] = role === "character" ? "character" : role === "scene" ? "scene" : "other";
         // 资产锁定只写「这是谁的参考图 + 锁什么」，**不二次描述**图上长相 / 穿搭 / 画幅：
         // 那些已经长在 `<Picture N>` 那张参考图里，再抄一遍既啰嗦又容易和参考图打架。
         const description = defaultAbShotAssetDescription(name, kind, role);
-        out.push({ pictureIndex, name, role, description, kind });
+        out.push({ pictureIndex, name, title, role, description, kind });
     }
     return out;
 }

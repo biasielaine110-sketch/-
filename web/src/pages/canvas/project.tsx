@@ -15423,13 +15423,10 @@ function AtelierCanvasPage() {
                 // 站位首句场景名统一（用户 2026-11-25 第 04 条）：资产锁定写「男主公寓客厅」、
                 // 站位写「现代公寓客厅」→ 画面会和资产图打架。这里按资产名改写并紧跟锁定标记：
                 // `男主公寓客厅（@图片3），日，…`。只动第一分句，家具 / 光线 / 走位原样。
-                // AB 镜：锁定改在 `buildAbShotPipelineVideoPrompt` 转格式时做（只补 `（@图片N）`，不改场景名）。
-                const sceneLockedShots = abShotFormatPrompt
-                    ? shots
-                    : shots.map((shot) => ({
-                          ...shot,
-                          blocking: withScriptSceneAssetLock(shot.blocking, sceneLocks, characterNames),
-                      }));
+                const sceneLockedShots = shots.map((shot) => ({
+                    ...shot,
+                    blocking: withScriptSceneAssetLock(shot.blocking, sceneLocks, characterNames),
+                }));
                 // 人物站位（用户 2026-11-24 第 02 条改版式）：合并段**不再抽成顶上一组**（整段去重后依旧拥挤），
                 // 站位原文随 `shots[].blocking` 进各镜自己的块（`buildMergedVideoNodePrompt`，块尾 `人物站位，`）；
                 // 只有单镜节点保留「【人物站位】」块（垫在镜头内容上面，老口径）。
@@ -15456,8 +15453,8 @@ function AtelierCanvasPage() {
                         : buildVideoNodePrompt(sceneLockedShots[0].videoPrompt);
                 // 正文内联资产锁定（用户 2026-12-18）：
                 // - 非 AB：垫【资产锁定】前，整段正文注入 `名称（@图片N）`。
-                // - AB：在 `buildAbShotPipelineVideoPrompt` 转六段式时，按 subject_definitions 同源名表
-                //   给 summary / retention / detailed 等正文注入 `（@图片N）`；顶栏只用 `<Picture N>`，不垫【资产锁定】。
+                // - AB：转六段式后，先把正文「女主/男主」等改成 subject 资产名，再标 `（@图片N）`；
+                //   六段怎么拼不动；顶栏只用 `<Picture N>`，不垫【资产锁定】。
                 // 「保持站位一致」只约束分镜表站位生成（整表 / 加剧情），**不**往单段视频提示词塞【站位锁定】。
                 const lockedVideoBody = abShotFormatPrompt
                     ? baseVideoPrompt
