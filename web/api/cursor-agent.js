@@ -57,8 +57,6 @@ function extractAssistantText(event) {
 
 const AB_SHOT_ANCHOR = /^\s*subject_definitions\s*:/im;
 const BOLD_TITLE_LINE = /^\*\*[^*\n]{2,120}\*\*\s*$/;
-const ENGLISH_PROGRESS_SENTENCE =
-    /^(?:Maintained|Evaluated|Aligned|Analyzed|Mapped|Incorporated|Appended|Verified|Reviewed|Integrated|Preserved|Ensured|Updated|Fixed|Resolved|Checked|Confirmed|Processed|Applied|Refactored|Implemented|Adjusted|Compared|Validated|Replaced|Cross-checked)\b/i;
 
 function latinLetterCount(text) {
     return (String(text || "").match(/[A-Za-z]/g) || []).length;
@@ -68,7 +66,24 @@ function cjkCount(text) {
     return (String(text || "").match(/[\u4e00-\u9fff]/g) || []).length;
 }
 
-/** Composer 常在答案前塞 **Title** + 英文步骤摘要；画布对话不能把这些当正文。 */
+function isBoldProgressTitle(line) {
+    const raw = String(line || "").trim();
+    if (!BOLD_TITLE_LINE.test(raw)) return false;
+    const inner = raw.slice(2, -2).trim();
+    if (cjkCount(inner) > 0) return false;
+    return latinLetterCount(inner) >= 4;
+}
+
+function isMostlyEnglishLine(line) {
+    const raw = String(line || "").trim();
+    if (!raw) return false;
+    if (isBoldProgressTitle(raw)) return true;
+    const latin = latinLetterCount(raw);
+    const cjk = cjkCount(raw);
+    if (cjk > 0 && cjk >= Math.max(1, Math.floor(latin / 3))) return false;
+    return latin >= 8 && latin > cjk * 3;
+}
+
 function looksLikeAgentEnglishProgress(text) {
     const raw = String(text || "").trim();
     if (!raw) return false;
@@ -76,30 +91,43 @@ function looksLikeAgentEnglishProgress(text) {
         .split(/\n/)
         .map((line) => line.trim())
         .filter(Boolean);
-    const boldTitles = lines.filter((line) => BOLD_TITLE_LINE.test(line)).length;
-    const progressSentences = lines.filter((line) => ENGLISH_PROGRESS_SENTENCE.test(line)).length;
+    const boldTitles = lines.filter((line) => isBoldProgressTitle(line)).length;
+    const englishLines = lines.filter((line) => isMostlyEnglishLine(line) && !isBoldProgressTitle(line)).length;
     const latin = latinLetterCount(raw);
     const cjk = cjkCount(raw);
-    if (boldTitles >= 2 && progressSentences >= 1 && latin > cjk * 3) return true;
-    if (boldTitles >= 1 && progressSentences >= 2 && latin > cjk * 2) return true;
-    if (progressSentences >= 3 && latin > 80 && latin > cjk * 4) return true;
+    if (boldTitles >= 1 && englishLines >= 1 && latin > cjk * 2) return true;
+    if (boldTitles >= 2 && latin > cjk * 3) return true;
+    if (englishLines >= 2 && latin > 40 && latin > cjk * 3) return true;
     return false;
 }
 
 function stripLeadingEnglishProgressBlocks(text) {
-    let rest = String(text || "").replace(/^\uFEFF/, "");
-    for (let guard = 0; guard < 40; guard += 1) {
-        const match = rest.match(
-            /^\s*(\*\*[^*\n]{2,120}\*\*)\s*\n+(\S[\s\S]*?)(?=\n\s*\*\*[^*\n]+\*\*\s*\n|\n\s*subject_definitions\s*:|\s*$)/i,
-        );
-        if (!match) break;
-        const body = String(match[2] || "").trim();
-        if (!ENGLISH_PROGRESS_SENTENCE.test(body) && !looksLikeAgentEnglishProgress(`${match[1]}\n\n${body}`)) {
-            break;
+    const lines = String(text || "").replace(/^\uFEFF/, "").split("\n");
+    let i = 0;
+    while (i < lines.length && !lines[i].trim()) i += 1;
+    if (i >= lines.length || !isBoldProgressTitle(lines[i])) return String(text || "");
+
+    while (i < lines.length && isBoldProgressTitle(lines[i].trim())) {
+        i += 1;
+        while (i < lines.length && !lines[i].trim()) i += 1;
+        while (i < lines.length) {
+            const trimmed = lines[i].trim();
+            if (!trimmed) {
+                i += 1;
+                continue;
+            }
+            if (isBoldProgressTitle(trimmed)) break;
+            if (!isMostlyEnglishLine(trimmed)) {
+                while (i < lines.length && !lines[i].trim()) i += 1;
+                return lines.slice(i).join("\n");
+            }
+            i += 1;
         }
-        rest = rest.slice(match[0].length);
     }
-    return rest;
+
+    while (i < lines.length && !lines[i].trim()) i += 1;
+    if (i >= lines.length) return "";
+    return lines.slice(i).join("\n");
 }
 
 function stripAgentProgressEnglish(text) {
@@ -111,13 +139,13 @@ function stripAgentProgressEnglish(text) {
     const ab = t.search(AB_SHOT_ANCHOR);
     if (ab > 0) {
         const preamble = t.slice(0, ab);
-        if (looksLikeAgentEnglishProgress(preamble) || /^\s*(\*\*[^*\n]+\*\*\s*\n+)/.test(preamble)) {
+        if (looksLikeAgentEnglishProgress(preamble) || /^\s*\*\*[^*\n]+\*\*\s*$/m.test(preamble)) {
             return t.slice(ab).replace(/^\s+/, "");
         }
     }
 
     t = stripLeadingEnglishProgressBlocks(t);
-    if (looksLikeAgentEnglishProgress(t)) return "";
+    if (looksLikeAgentEnglishProgress(t) && cjkCount(t) === 0) return "";
     return t.replace(/^\s+/, "");
 }
 

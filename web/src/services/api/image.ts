@@ -3,6 +3,7 @@ import axios from "axios";
 import i18n from "@/i18n";
 import { buildApiUrl, isCursorAgentModel, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel, type ReasoningEffort } from "@/stores/use-config-store";
 import { requestCursorAgentChat } from "@/services/api/cursor-agent";
+import { stripAgentProgressEnglish, wrapOnDeltaStripAgentProgress } from "@/lib/strip-agent-progress-english";
 import { proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { axiosLoopbackTransport } from "@/lib/local-network-access";
 import { isTransientRequestError } from "@/lib/transient-request-error";
@@ -4537,9 +4538,28 @@ export function isEmptyChatAnswer(text: string) {
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: ChatRequestOptions) {
+    // 所有文本通道统一剥英文步骤摘要（Gemini 中转 / Cursor Agent 都会在正文前塞 **Title** + 英文段）。
+    const publishDelta = wrapOnDeltaStripAgentProgress(onDelta);
+    const finalizeAnswer = (raw: string) => {
+        const stripped = stripAgentProgressEnglish(raw).trim();
+        if (stripped) {
+            publishDelta(stripped);
+            return stripped;
+        }
+        const rawTrim = String(raw || "").trim();
+        // 剥空后：只有「不像进度摘要」的原文才回退，避免又把英文 **Title** 灌回气泡。
+        if (rawTrim && !/^\s*\*\*[^*\n]+\*\*/.test(rawTrim)) {
+            publishDelta(rawTrim);
+            return rawTrim;
+        }
+        const empty = apiText("noContent");
+        publishDelta(empty);
+        return empty;
+    };
+
     // Cursor Agent：走本机 Node 桥；画布技能经 SSE tool_call ↔ tool-result 回传浏览器执行。
     if (isCursorAgentModel(config.model || config.textModel)) {
-        return requestCursorAgentChat(config, messages, onDelta, {
+        const answer = await requestCursorAgentChat(config, messages, publishDelta, {
             signal: options?.signal,
             cursorAgentId: options?.cursorAgentId,
             onCursorAgentId: options?.onCursorAgentId,
@@ -4548,9 +4568,11 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
             onToolStart: options?.onToolStart,
             onToolEnd: options?.onToolEnd,
         });
+        return finalizeAnswer(answer);
     }
     if (options?.tools?.length && options.executeTool) {
-        return requestChatWithTools(config, messages, onDelta, options);
+        const answer = await requestChatWithTools(config, messages, publishDelta, options);
+        return finalizeAnswer(answer);
     }
     const requestConfig = resolveModelRequestConfig(config, config.model || config.textModel);
     const script = resolveModelScript(config, config.model || config.textModel);
@@ -4562,7 +4584,8 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
     const comfyWorkflow = script ? parseComfyApiWorkflow(script) : null;
     if (comfyWorkflow && shouldUseNativeComfyUi(requestConfig.baseUrl, requestConfig.model, script)) {
         try {
-            return await requestNativeComfyUiText(requestConfig, comfyWorkflow, messages, onDelta, options);
+            const answer = await requestNativeComfyUiText(requestConfig, comfyWorkflow, messages, publishDelta, options);
+            return finalizeAnswer(answer);
         } catch (error) {
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
@@ -4575,20 +4598,16 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
                 config: requestConfig,
                 messages: withSystemMessage(requestConfig, messages),
                 signal: options?.signal,
-                onDelta,
+                onDelta: publishDelta,
             });
-            const text = String(answer ?? "").trim() || apiText("noContent");
-            if (text === apiText("noContent")) onDelta(text);
-            return text;
+            return finalizeAnswer(String(answer ?? ""));
         } catch (error) {
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
     }
     try {
-        const result = await requestChatTurn(requestConfig, withSystemMessage(requestConfig, messages), onDelta, options);
-        const answer = result.content || apiText("noContent");
-        if (answer === apiText("noContent")) onDelta(answer);
-        return answer;
+        const result = await requestChatTurn(requestConfig, withSystemMessage(requestConfig, messages), publishDelta, options);
+        return finalizeAnswer(result.content || "");
     } catch (error) {
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
