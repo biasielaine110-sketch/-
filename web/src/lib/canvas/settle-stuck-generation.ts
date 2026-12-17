@@ -66,8 +66,9 @@ export function settleStuckGenerationNodes(
 }
 
 /**
- * 仍显示生成中、且带有可续查 task id、还没有可播放成片的视频节点。
- * 回到前台时对**请求表里已经不在跑**的节点 resume（不重新提交、不重复扣费）。
+ * 带有可续查 task id、还没有可播放成片的视频节点。
+ * 含：仍显示生成中 / 刷新后被标成 interrupted 错误态 / 槽位 error 但 task 还在。
+ * 回到前台或**打开项目**时对**请求表里已经不在跑**的节点 resume（不重新提交、不重复扣费）。
  * 调用方必须再滤掉仍在 `generationRequestsRef` 里的节点，否则会 abort 活轮询、读秒归零。
  */
 export function listStuckVideoTaskNodes(nodes: readonly CanvasNodeData[]): CanvasNodeData[] {
@@ -75,9 +76,30 @@ export function listStuckVideoTaskNodes(nodes: readonly CanvasNodeData[]): Canva
         if (node.type !== CanvasNodeType.Video) return false;
         if (!node.metadata?.videoTask?.id) return false;
         if (node.metadata.videoTask.provider === "plugin") return false;
-        const statusLoading = node.metadata?.status === "loading";
-        const slotLoading = (node.metadata?.images || []).some((image) => image.status === "loading" && !image.mediaRestoring);
-        if (!statusLoading && !slotLoading) return false;
+        const status = node.metadata?.status;
+        const statusPending = status === "loading" || status === "error";
+        const slotPending = (node.metadata?.images || []).some(
+            (image) => (image.status === "loading" || image.status === "error") && !image.mediaRestoring && !image.content && !image.storageKey,
+        );
+        if (!statusPending && !slotPending) return false;
+        // 顶层已有成片就不用续查；同窗重生会清掉顶层 content/storageKey，这时仍要续查。
+        return !node.metadata?.content && !node.metadata?.storageKey;
+    });
+}
+
+/**
+ * 带有可续查 imageTask、还没有可见成片的图片节点（刷新中断后可点「重新取回成片」）。
+ */
+export function listStuckImageTaskNodes(nodes: readonly CanvasNodeData[]): CanvasNodeData[] {
+    return nodes.filter((node) => {
+        if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Annotate) return false;
+        if (!node.metadata?.imageTask?.id) return false;
+        const status = node.metadata?.status;
+        const statusPending = status === "loading" || status === "error";
+        const slotPending = (node.metadata?.images || []).some(
+            (image) => (image.status === "loading" || image.status === "error") && !image.mediaRestoring && !image.content && !image.storageKey,
+        );
+        if (!statusPending && !slotPending) return false;
         return !node.metadata?.content && !node.metadata?.storageKey;
     });
 }

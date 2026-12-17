@@ -379,7 +379,11 @@ type GeminiPayload = {
     promptFeedback?: { blockReason?: string };
 };
 type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string };
-type RequestOptions = { signal?: AbortSignal };
+type RequestOptions = {
+    signal?: AbortSignal;
+    /** 异步任务已建单（开始轮询前）—— 画布可落库 task id，刷新后「重新取回成片」。 */
+    onTaskCreated?: (task: { id: string }) => void;
+};
 export type ChatToolDefinition = ResponseFunctionTool;
 export type ChatRequestOptions = RequestOptions & {
     tools?: ChatToolDefinition[];
@@ -2128,6 +2132,16 @@ async function pollAsyncImageTask(config: AiConfig, taskId: string, options?: Re
     return parseImagePayload(await pollAsyncImageTaskPayload(config, taskId, options), { baseUrl: config.baseUrl });
 }
 
+/**
+ * 用已有上游图片 task id 继续轮询 / 取成片，**不再重新提交**（不扣第二次费用）。
+ * 刷新后点「重新取回成片」走这里。
+ */
+export async function resumeImageGeneration(config: AiConfig, taskId: string, options?: { signal?: AbortSignal }): Promise<GeneratedImageResult[]> {
+    const id = String(taskId || "").trim();
+    if (!id) throw new Error(apiText("imageTaskFailed"));
+    return pollAsyncImageTask(config, id, options);
+}
+
 async function resolveRunningHubImageTask(config: AiConfig, payload: ImageApiResponse, options?: RequestOptions) {
     const hub = readRunningHubTask(payload);
     if (!hub) return null;
@@ -2146,6 +2160,7 @@ async function resolveRunningHubImageTask(config: AiConfig, payload: ImageApiRes
             results: images.map((url) => ({ url })),
         } satisfies ImageApiResponse;
     }
+    if (hub.taskId) options?.onTaskCreated?.({ id: hub.taskId });
     const origin = runningHubOrigin(config.baseUrl) || "https://www.runninghub.cn";
     const finalTask = await pollRunningHubQuery({ origin, apiKey: config.apiKey, taskId: hub.taskId, signal: options?.signal });
     if (!finalTask.images.length) throw new Error(apiText("runningHubNoImage"));
@@ -2171,6 +2186,7 @@ async function resolveImageTaskPayload(config: AiConfig, payload: ImageApiRespon
             return normalized;
         }
         if (!normalized.id) throw new Error(apiText("imageTaskFailed"));
+        options?.onTaskCreated?.({ id: normalized.id });
         return pollAsyncImageTaskPayload(config, normalized.id, options);
     }
     return normalized;

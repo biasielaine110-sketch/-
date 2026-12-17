@@ -802,7 +802,10 @@ function NodeContent(props: NodeContentRendererProps) {
                     metadata={props.node.metadata}
                     onCancel={props.onCancelGeneration ? () => props.onCancelGeneration?.(props.node.id) : undefined}
                     onRefetchVideoTask={
-                        props.node.type === CanvasNodeType.Video && props.node.metadata?.videoTask?.id && props.onRefetchVideoTask
+                        props.onRefetchVideoTask &&
+                        ((props.node.type === CanvasNodeType.Video && props.node.metadata?.videoTask?.id) ||
+                            ((props.node.type === CanvasNodeType.Image || props.node.type === CanvasNodeType.Annotate) &&
+                                props.node.metadata?.imageTask?.id))
                             ? () => void props.onRefetchVideoTask?.(props.node)
                             : undefined
                     }
@@ -811,15 +814,19 @@ function NodeContent(props: NodeContentRendererProps) {
         }
     }
     if (meta?.status === "error" && !preferMediaSelfHeal) {
-        // 视频错误态一律给续查入口（无 task 时点下去会 toast 说明），与 VideoBatchContent 口径一致。
-        const canOfferVideoRefetch = props.node.type === CanvasNodeType.Video && Boolean(props.onRefetchVideoTask);
+        // 视频 / 图片错误态给续查入口（无 task 时点下去会 toast 说明）；刷新中断后也要能点到。
+        const canOfferMediaRefetch =
+            Boolean(props.onRefetchVideoTask) &&
+            (props.node.type === CanvasNodeType.Video ||
+                props.node.type === CanvasNodeType.Image ||
+                props.node.type === CanvasNodeType.Annotate);
         return (
             <ErrorContent
                 node={props.node}
                 theme={props.theme}
                 onRetry={props.onRetry}
                 onRecoverMedia={props.onRecoverMedia}
-                onRefetchVideoTask={canOfferVideoRefetch ? () => void props.onRefetchVideoTask?.(props.node) : undefined}
+                onRefetchVideoTask={canOfferMediaRefetch ? () => void props.onRefetchVideoTask?.(props.node) : undefined}
             />
         );
     }
@@ -1073,8 +1080,8 @@ function LoadingContent({
         nodeId ? generationElapsedKey(nodeId, "loading", metadata?.generationStartedAt) : undefined,
         metadata?.generationStartedAt,
     );
-    // 转超过约 30 秒再亮「重新取回」，避免刚提交就误点；有 task id 才传 onRefetchVideoTask。
-    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && elapsed >= 30;
+    // 父级已决定可续查（有 task / 错误态）时立刻亮按钮；刷新后不能再卡 30 秒。
+    const showRefetch = Boolean(onRefetchVideoTask) && !restoring;
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
@@ -1550,6 +1557,7 @@ function ImageNodeContent(props: NodeContentRendererProps) {
             onViewBatchImage={props.onViewBatchImage}
             onCancelGeneration={props.onCancelGeneration}
             generationActive={props.generationActive}
+            onRefetchVideoTask={props.onRefetchVideoTask}
         />
     );
 }
@@ -2828,16 +2836,17 @@ function ImageContent({
         generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt),
         node.metadata?.generationStartedAt,
     );
-    // 生成中 ≥30s / 任意视频错误态 → 都亮「重新取回成片」。
+    // 生成中 ≥30s / 错误态 / 已落盘的上游 task → 都亮「重新取回成片」。
     // ⚠️ 有 images[] 的视频走本组件，不会进 ErrorContent；续查按钮必须在这里出现，否则用户只看见「重试」。
-    // 🔴 不要再用 videoTask / 限流文案 / !restoring 卡死：提交期 429 常无 task、mediaRestoring 残留也会把按钮吃掉
-    // （2026-12-17 用户反复截到只有「重试」+ 垃圾桶）。点下去若无 task 会 toast 说明，不至于误扣费。
+    // 🔴 刷新后常被 markRestoringMedia 盖成 mediaRestoring：有 task 时仍要亮按钮，不能被 !restoring 吃掉。
+    // 点下去若无 task 会 toast 说明，不至于误扣费。
     const rateLimitedError = isRateLimitErrorDetail(node.metadata?.errorDetails) || isRateLimitErrorDetail(primaryImage?.errorDetails);
     const failedSlot = node.metadata?.status === "error" || primaryImage?.status === "error" || rateLimitedError;
+    const hasPersistedMediaTask = Boolean(node.metadata?.videoTask?.id || node.metadata?.imageTask?.id);
     const canRefetchVideo =
-        isVideo &&
+        (isVideo || (!isVideo && !isAudio)) &&
         Boolean(onRefetchVideoTask) &&
-        (failedSlot || (isGenerating && !restoring && elapsed >= 30));
+        (hasPersistedMediaTask || failedSlot || (isGenerating && !restoring && elapsed >= 30));
 
     useEffect(() => {
         if (!batchExpanded) setSelectedIds(new Set());
@@ -2879,7 +2888,7 @@ function ImageContent({
                               onRetry={() => onRetryBatchImage?.(image.id)}
                               onDelete={() => onDeleteBatchImage?.(image.id)}
                               onCancel={onCancelGeneration ? () => onCancelGeneration(node.id) : undefined}
-                              onRefetchVideoTask={isVideo && onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
+                              onRefetchVideoTask={onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
                           />
                       ))
                 : null}
@@ -3025,7 +3034,7 @@ function ImageContent({
                     />
                 )}
             </div>
-            {primaryImage?.status === "error" || (isVideo && failedSlot) ? (
+            {primaryImage?.status === "error" || failedSlot || (hasPersistedMediaTask && !hasVisibleMedia) ? (
                 <BatchImageFailureActions
                     placement="left"
                     onRetry={() => {
@@ -3036,8 +3045,8 @@ function ImageContent({
                         const id = primaryImage?.id || primaryImageId;
                         if (id) onDeleteBatchImage?.(id);
                     }}
-                    // 视频错误态：无条件挂续查（与 canRefetchVideo 脱钩，避免条件漏配又只剩「重试」）。
-                    onRefetch={isVideo && onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
+                    // 错误态 / 已落盘 task：挂续查（刷新后也要能点到，不能只剩「重试」）。
+                    onRefetch={onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
                 />
             ) : null}
             {/*
@@ -3245,7 +3254,7 @@ function ExpandedImageCard({
                     placement="right"
                     onRetry={onRetry}
                     onDelete={onDelete}
-                    onRefetch={isVideo && onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
+                    onRefetch={onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
                 />
             ) : null}
         </div>
@@ -3336,8 +3345,8 @@ function ImageSlotStatus({
         metadata?.generationStartedAt,
     );
     const failed = image?.status === "error" || (!isLoading && !image?.content && !image?.thumbnailContent);
-    // hideElapsedLabel 时「重新拉取」由父级按 :media 口径决定是否传入 onRefetchVideoTask。
-    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (hideElapsedLabel || failed || (isLoading && elapsed >= 30));
+    // 父级已按 :media 口径决定是否传入 onRefetchVideoTask（含刷新后落盘的 task）；这里不再卡 30 秒。
+    const showRefetch = Boolean(onRefetchVideoTask) && !restoring && (hideElapsedLabel || failed || isLoading);
     const message = failed
         ? image?.errorDetails || (image?.status === "error" ? t("canvas.node.failed") : t("canvas.generation.mediaMissing"))
         : restoring

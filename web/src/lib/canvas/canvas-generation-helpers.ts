@@ -909,16 +909,20 @@ export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
         // `markRestoringMedia` 重新判。留着会让节点一打开就挂着「正在读取本地文件」。
         const staleRestoring = Boolean(node.metadata?.mediaRestoring) || Boolean(images?.some((image) => image.mediaRestoring));
         if (!nodeLoading && !hasLoadingSlot && !staleRestoring) return node;
+        // 有上游 task 时文案引导点「重新取回成片」，别只写「请重新生成」（那会让人误点扣费）。
+        const canResumeTask = Boolean(node.metadata?.videoTask?.id || node.metadata?.imageTask?.id);
+        const interruptedDetail = i18n.t(canResumeTask ? "canvas.generation.interruptedWithTask" : "canvas.generation.interrupted");
         return {
             ...node,
             metadata: {
                 ...node.metadata,
                 status: nodeLoading ? ("error" as const) : node.metadata?.status,
-                errorDetails: nodeLoading ? i18n.t("canvas.generation.interrupted") : node.metadata?.errorDetails,
+                errorDetails: nodeLoading ? interruptedDetail : node.metadata?.errorDetails,
                 mediaRestoring: undefined,
+                // videoTask / imageTask 必须保留：刷新后靠它们「重新取回成片」。
                 images: images?.map((image) =>
                     image.status === "loading"
-                        ? { ...image, status: "error" as const, mediaRestoring: undefined, errorDetails: i18n.t("canvas.generation.interrupted") }
+                        ? { ...image, status: "error" as const, mediaRestoring: undefined, errorDetails: interruptedDetail }
                         : image.mediaRestoring
                           ? { ...image, mediaRestoring: undefined }
                           : image,

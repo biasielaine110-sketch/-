@@ -2374,6 +2374,8 @@ export default {
         },
         generation: {
             interrupted: "Generation was interrupted by a page refresh. Generate again.",
+            interruptedWithTask:
+                "Generation was interrupted by a page refresh. If the upstream job already finished, click “Retrieve result” (no extra charge); otherwise click Retry.",
             mediaMissing: "Local file missing: the bytes are no longer in browser storage (nothing is regenerated automatically, and nothing is billed). The button below re-reads the local library first; only if that fails do you need to confirm a regeneration.",
             mediaPermissionRequired: "The local media library needs to be re-authorized, so media cannot be displayed yet. Granting access restores it automatically — the files are still in the local folder.",
             front: "front view",

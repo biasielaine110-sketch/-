@@ -14,6 +14,7 @@ import {
     requestImageQuestion,
     requestMidjourneyUpscale,
     resolveChatVideoAttachmentUrl,
+    resumeImageGeneration,
     type AiTextContentPart,
     type AiTextMessage,
     type GeneratedImageResult,
@@ -271,7 +272,7 @@ import {
     resolveScriptGroupVoiceAudioIds,
     shouldApplyScriptVoiceAlignment,
 } from "@/lib/canvas/script-voice-align";
-import { listStuckVideoTaskNodes, settleStuckGenerationNodes } from "@/lib/canvas/settle-stuck-generation";
+import { listStuckImageTaskNodes, listStuckVideoTaskNodes, settleStuckGenerationNodes } from "@/lib/canvas/settle-stuck-generation";
 import { stripScriptAssetReferences } from "@/lib/canvas/script-asset-detach";
 import { planScriptPipelineGenerateOrder, readScriptPipelineVideoOutcome, SCRIPT_PIPELINE_GENERATE_INTERVAL_MS, waitScriptPipelineGenerateSlot } from "@/lib/canvas/script-pipeline-run";
 import {
@@ -7661,6 +7662,7 @@ function AtelierCanvasPage() {
                                             primaryImageId: imageId,
                                             status: NODE_STATUS_SUCCESS,
                                             errorDetails: undefined,
+                                            imageTask: undefined,
                                         },
                                     };
                                 }),
@@ -7799,10 +7801,27 @@ function AtelierCanvasPage() {
                             ),
                         );
                     };
+                    const stampImageTask = (task: { id: string }) => {
+                        const stamp = { id: task.id, model: generationConfig.model, createdAt: Date.now() };
+                        const next = nodesRef.current.map((item) =>
+                            item.id === rootId ? { ...item, metadata: { ...item.metadata, imageTask: stamp } } : item,
+                        );
+                        nodesRef.current = next;
+                        setNodes(next);
+                        updateProject(projectId, {
+                            nodes: next,
+                            connections: connectionsRef.current,
+                            chatSessions: chatSessionsRef.current,
+                        });
+                        void flushCanvasStorePersist({ urgent: true });
+                    };
                     const useMidjourneyBatch = isMidjourneyModel(generationConfig.model || "") && !referenceImages.length;
                     if (useMidjourneyBatch) {
                         try {
-                            const items = await requestGeneration({ ...generationConfig, count: String(count) }, modelPrompt, { signal: controller.signal });
+                            const items = await requestGeneration({ ...generationConfig, count: String(count) }, modelPrompt, {
+                                signal: controller.signal,
+                                onTaskCreated: stampImageTask,
+                            });
                             const pairCount = Math.min(imageIds.length, items.length);
                             if (items.length < imageIds.length) {
                                 const keepIds = new Set(imageIds.slice(0, pairCount));
@@ -7858,9 +7877,10 @@ function AtelierCanvasPage() {
                         await Promise.all(
                             imageIds.map(async (imageId) => {
                                 try {
+                                    const imageRequestOptions = { signal: controller.signal, onTaskCreated: stampImageTask };
                                     const items = referenceImages.length
-                                        ? await requestEdit({ ...generationConfig, count: "1" }, modelPrompt, referenceImages, undefined, { signal: controller.signal })
-                                        : await requestGeneration({ ...generationConfig, count: "1" }, modelPrompt, { signal: controller.signal });
+                                        ? await requestEdit({ ...generationConfig, count: "1" }, modelPrompt, referenceImages, undefined, imageRequestOptions)
+                                        : await requestGeneration({ ...generationConfig, count: "1" }, modelPrompt, imageRequestOptions);
                                     if (items[0]?.videoUrls?.length) {
                                         // The request produced a clip and no image: the slot has
                                         // nothing to fill — park it as done (not an error) and spawn
@@ -7956,6 +7976,7 @@ function AtelierCanvasPage() {
                                             status: hasSuccess || appendImageHistory ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                             errorDetails: hasSuccess || appendImageHistory ? undefined : t("canvas.projectPage.allFailed"),
                                     mediaRestoring: undefined,
+                                    ...(hasSuccess ? { imageTask: undefined } : {}),
                                         },
                             };
                         }),
@@ -10617,13 +10638,146 @@ function AtelierCanvasPage() {
 
     /**
      * 「重新取回成片」：用节点上已存的上游 task id 再查一次，**不重新提交**。
-     * 先掐掉卡住的旧轮询，再 resume；适合后台已出片、前台一直转圈。
+     * 视频走 videoTask；图片走 imageTask。先掐掉卡住的旧轮询，再 resume。
      */
     const handleRefetchVideoTask = useCallback(
         async (node: CanvasNodeData) => {
-            if (node.type !== CanvasNodeType.Video) return;
             // 用 ref 里最新快照：按钮闭包里的 node 可能还是点下去那一帧的旧 props。
             const latest = nodesRef.current.find((item) => item.id === node.id) || node;
+
+            if (latest.type === CanvasNodeType.Image || latest.type === CanvasNodeType.Annotate) {
+                const imageTaskMeta = latest.metadata?.imageTask;
+                if (!imageTaskMeta?.id) {
+                    const detail = latest.metadata?.errorDetails || latest.metadata?.images?.find((image) => image.errorDetails)?.errorDetails;
+                    message.warning(
+                        /频率|限流|rate[\s_-]?limit|too many requests|密钥限制|\b429\b/i.test(String(detail || ""))
+                            ? t("canvas.videoTaskRecover.rateLimitedNoTask")
+                            : t("canvas.videoTaskRecover.missing"),
+                    );
+                    return;
+                }
+                abortGenerationControllersForNode(latest.id);
+                const generationConfig = { ...buildGenerationConfig(effectiveConfig, latest, "image"), count: "1" };
+                if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                    openConfigDialog(true);
+                    return;
+                }
+                const controller = startGenerationRequest(latest.id, latest.id, latest.id, new AbortController(), { preserveElapsed: true });
+                message.info(t("canvas.videoTaskRecover.fetching"));
+                setNodes((prev) =>
+                    prev.map((item) => {
+                        if (item.id !== latest.id) return item;
+                        const listed = item.metadata?.images || [];
+                        const pendingId =
+                            listed.find((image) => (image.status === "loading" || image.status === "error") && !image.mediaRestoring && !image.content && !image.storageKey)?.id ||
+                            listed.find((image) => image.status === "loading" && !image.mediaRestoring)?.id ||
+                            item.metadata?.primaryImageId ||
+                            listed[listed.length - 1]?.id;
+                        const images = listed.length
+                            ? listed.map((image) => (image.id === pendingId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image))
+                            : item.metadata?.images;
+                        return {
+                            ...item,
+                            metadata: {
+                                ...item.metadata,
+                                status: NODE_STATUS_LOADING,
+                                errorDetails: undefined,
+                                mediaRestoring: undefined,
+                                images,
+                                primaryImageId: pendingId || item.metadata?.primaryImageId,
+                                imageTask: item.metadata?.imageTask || imageTaskMeta,
+                            },
+                        };
+                    }),
+                );
+                try {
+                    const items = await resumeImageGeneration(generationConfig, imageTaskMeta.id, { signal: controller.signal });
+                    if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+                    const image = items[0];
+                    if (!image) throw new Error(t("canvas.projectPage.generationFailed"));
+                    const uploaded = await uploadGeneratedImage(image);
+                    const previewUrl = generationPreviewUrl(image) || uploaded.url;
+                    const live = nodesRef.current.find((item) => item.id === latest.id) || latest;
+                    const versionId =
+                        live.metadata?.images?.find((slot) => slot.status === "loading" && !slot.mediaRestoring)?.id ||
+                        latest.metadata?.images?.find((slot) => slot.status === "loading" && !slot.mediaRestoring)?.id ||
+                        live.metadata?.primaryImageId ||
+                        nanoid();
+                    const version = canvasNodeImageFromUpload(versionId, uploaded, {
+                        midjourneyTaskId: image.midjourneyTaskId,
+                        midjourneyIndex: image.midjourneyIndex,
+                        content: previewUrl,
+                    });
+                    const imageSize = fitNodeSize(uploaded.width || latest.width, uploaded.height || latest.height, latest.width, latest.height);
+                    const nextNodes = nodesRef.current.map((item) => {
+                        if (item.id !== latest.id) return item;
+                        const listed = item.metadata?.images || [];
+                        const images = listed.length
+                            ? listed.some((slot) => slot.id === versionId)
+                              ? listed.map((slot) => (slot.id === versionId || (slot.status === "loading" && !slot.mediaRestoring) ? version : slot))
+                              : orderImagesPrimaryLast([...listed.filter((slot) => slot.status !== "loading" || slot.mediaRestoring), version], version.id)
+                            : [version];
+                        return {
+                            ...item,
+                            width: imageSize.width,
+                            height: imageSize.height,
+                            position: {
+                                x: item.position.x + item.width / 2 - imageSize.width / 2,
+                                y: item.position.y + item.height / 2 - imageSize.height / 2,
+                            },
+                            metadata: {
+                                ...item.metadata,
+                                content: previewUrl,
+                                storageKey: uploaded.storageKey,
+                                thumbnailContent: uploaded.thumbnailUrl,
+                                thumbnailStorageKey: uploaded.thumbnailStorageKey,
+                                images: orderImagesPrimaryLast(images, version.id),
+                                primaryImageId: version.id,
+                                status: NODE_STATUS_SUCCESS,
+                                errorDetails: undefined,
+                                mediaRestoring: undefined,
+                                imageTask: undefined,
+                            },
+                        };
+                    });
+                    nodesRef.current = nextNodes;
+                    setNodes(nextNodes);
+                    updateProject(projectId, {
+                        nodes: nextNodes,
+                        connections: connectionsRef.current,
+                        chatSessions: chatSessionsRef.current,
+                    });
+                    await flushCanvasStorePersist({ urgent: true });
+                    message.success(t("canvas.videoTaskRecover.success"));
+                } catch (error) {
+                    if (isGenerationCanceled(error)) {
+                        if (controller.signal.aborted) message.warning(t("common.requestCanceled"));
+                        return;
+                    }
+                    const detail = error instanceof Error ? error.message : String(error);
+                    setNodes((prev) =>
+                        prev.map((item) =>
+                            item.id === latest.id
+                                ? {
+                                      ...item,
+                                      metadata: {
+                                          ...item.metadata,
+                                          status: NODE_STATUS_ERROR,
+                                          errorDetails: detail,
+                                          imageTask: item.metadata?.imageTask || imageTaskMeta,
+                                      },
+                                  }
+                                : item,
+                        ),
+                    );
+                    message.error(t("canvas.videoTaskRecover.failed", { detail }));
+                } finally {
+                    finishGenerationRequest(latest.id, controller);
+                }
+                return;
+            }
+
+            if (latest.type !== CanvasNodeType.Video) return;
             const taskMeta = latest.metadata?.videoTask;
             if (!taskMeta?.id) {
                 // 限流且无 task：多半是提交阶段就被挡，续查救不了 —— 说清，别让用户以为按钮坏了。
@@ -10784,17 +10938,42 @@ function AtelierCanvasPage() {
     refetchVideoTaskRef.current = handleRefetchVideoTask;
 
     /**
-     * Chrome 后台标签页：上游可能已出片，但轮询/写盘 await 被挂住，或 loading 槽没收口 → 无限读秒。
-     * 回到前台时：① 收口「请求已结束、画面已有」的 loading；② 对**已不在跑**但仍转圈且带 task id 的视频自动续查。
+     * Chrome 后台标签页 / 打开项目后：上游可能已出片，但轮询被刷新掐断 → 无限读秒或只剩「重试」。
+     * ① 收口「请求已结束、画面已有」的 loading；② 对**已不在跑**但仍挂 task id 的视频/图片自动续查。
      *
      * 🔴 绝不能对仍挂在 `generationRequestsRef` 里的节点做「重新取回」：那会 abort 正在跑的轮询、
      * 重盖 generationStartedAt，缩小/切回浏览器就像重新读秒或报错（任务其实还在后台跑）。
-     * 也不要监听 window `focus`（缩放/点回窗口也会触发）；只认 visibility hidden→visible。
+     * 也不要监听 window `focus`（缩放/点回窗口也会触发）；只认 visibility hidden→visible + 打开项目一次。
      */
     useEffect(() => {
         if (!projectLoaded) return;
         let refetchBusy = false;
         let wasHidden = document.visibilityState === "hidden";
+        const isActive = (nodeId: string) => {
+            if (runningNodeId === nodeId) return true;
+            for (const request of generationRequestsRef.current.values()) {
+                if (request.runningNodeId === nodeId || request.originNodeId === nodeId || request.targetNodeId === nodeId) return true;
+            }
+            return false;
+        };
+        const refetchStuckMediaTasks = (nodes: readonly CanvasNodeData[]) => {
+            if (refetchBusy) return;
+            const stuck = [
+                ...listStuckVideoTaskNodes(nodes),
+                ...listStuckImageTaskNodes(nodes),
+            ].filter((node) => !isActive(node.id));
+            if (!stuck.length) return;
+            refetchBusy = true;
+            void (async () => {
+                try {
+                    for (const mediaNode of stuck) {
+                        await handleRefetchVideoTask(mediaNode);
+                    }
+                } finally {
+                    refetchBusy = false;
+                }
+            })();
+        };
         const reconcileOnForeground = () => {
             const visible = document.visibilityState === "visible";
             if (!visible) {
@@ -10805,13 +10984,6 @@ function AtelierCanvasPage() {
             if (!wasHidden) return;
             wasHidden = false;
 
-            const isActive = (nodeId: string) => {
-                if (runningNodeId === nodeId) return true;
-                for (const request of generationRequestsRef.current.values()) {
-                    if (request.runningNodeId === nodeId || request.originNodeId === nodeId || request.targetNodeId === nodeId) return true;
-                }
-                return false;
-            };
             const settled = settleStuckGenerationNodes(nodesRef.current, isActive);
             if (settled !== nodesRef.current) {
                 setNodes(settled);
@@ -10824,24 +10996,17 @@ function AtelierCanvasPage() {
                 setGenerationEpoch((value) => value + 1);
             }
 
-            if (refetchBusy) return;
-            // 仍在跑的任务自己会继续轮询；只续查「请求表里已经没了、画面还在转」的死转圈。
-            const stuckVideos = listStuckVideoTaskNodes(settled).filter((node) => !isActive(node.id));
-            if (!stuckVideos.length) return;
-            refetchBusy = true;
-            void (async () => {
-                try {
-                    for (const videoNode of stuckVideos) {
-                        await handleRefetchVideoTask(videoNode);
-                    }
-                } finally {
-                    refetchBusy = false;
-                }
-            })();
+            // 仍在跑的任务自己会继续轮询；只续查「请求表里已经没了、画面还在转 / 刷新中断」的死节点。
+            refetchStuckMediaTasks(settled);
         };
         document.addEventListener("visibilitychange", reconcileOnForeground);
+        // 打开 / 刷新项目后：等媒体 hydrate 稍喘一口气，再自动续查 interrupted + 有 task 的节点。
+        const bootTimer = window.setTimeout(() => {
+            refetchStuckMediaTasks(nodesRef.current);
+        }, 1200);
         return () => {
             document.removeEventListener("visibilitychange", reconcileOnForeground);
+            window.clearTimeout(bootTimer);
         };
     }, [handleRefetchVideoTask, projectId, projectLoaded, runningNodeId, updateProject]);
 

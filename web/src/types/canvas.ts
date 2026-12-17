@@ -732,6 +732,15 @@ export type CanvasNodeMetadata = {
         apiKey?: string;
         createdAt?: number;
     };
+    /**
+     * 图片上游异步任务快照：提交拿到 task id 后写入，成片落盘后可清。
+     * 刷新后可点「重新取回成片」续查（只轮询，不重新提交）。
+     */
+    imageTask?: {
+        id: string;
+        model?: string;
+        createdAt?: number;
+    };
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;
