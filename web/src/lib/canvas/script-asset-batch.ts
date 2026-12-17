@@ -6,6 +6,7 @@ import {
     isMultiNameAssetColumn,
     normalizeStoryScriptCellAssetMap,
     normalizeStoryScriptNameLockMap,
+    reflowLongVideoScript,
     resolveScriptAssetRole,
     resolveStoryScriptImageSize,
     scriptAssetColumnRole,
@@ -1032,20 +1033,31 @@ function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): Scri
 /**
  * 把 `女主（便服）（便服）（便服）` / `女主 (便服) (便服)` 收成 `女主（便服）`。
  * 铺链路叠层炸名后的自愈；幂等。
+ *
+ * 🔴 绝不能走 `scriptNameLockName`：它会把所有空白（含换行）压成空格，
+ * 视频运动提示词八段标签块会被挤成一行（用户 2026-12-18）。
+ * 长文案只压「连续相同短括号」；短资产名才做全角规范化。
  */
 export function collapseRepeatedScriptAssetVariantSuffix(value: unknown): string {
-    let text = scriptNameLockName(value) || String(value ?? "").trim();
-    if (!text) return "";
-    // 空格 + 半角/全角括号造型 → 紧贴全角括号。
-    text = text.replace(/\s*[（(]([^（()）]{1,4})[）)]/g, "（$1）");
+    const raw = typeof value === "string" ? value : storyScriptCellText(value);
+    if (!raw) return "";
+    const multiline = /[\r\n]/.test(raw);
+    let text = raw;
+    // 仅在「名字紧贴括号」处收空格：`女主 (便服)` → `女主（便服）`；不动换行与列表缩进。
+    // 用「非空白 + 空白 + 短括号」限定，避免把 `\n- **光影**` 这类行首空白吃掉。
+    text = text.replace(/(\S)\s+[（(]([^（()）\n\r]{1,4})[）)]/g, "$1（$2）");
     // 连续相同短括号只留一个：`（便服）（便服）` → `（便服）`。
     let guard = 0;
     while (guard++ < 64) {
-        const next = text.replace(/（([^（）]{1,4})）（\1）/g, "（$1）");
+        const next = text.replace(/（([^（）\n\r]{1,4})）（\1）/g, "（$1）");
         if (next === text) break;
         text = next;
     }
-    return formatScriptAssetDisplayName(text) || text;
+    // 短资产名才走显示规范化；长文案 / 多行提示词原样返回（否则 format 会按「末尾括号」拆坏整段）。
+    if (!multiline && Array.from(text.trim()).length <= 32) {
+        return formatScriptAssetDisplayName(text.trim()) || text.trim();
+    }
+    return text;
 }
 
 /**
@@ -1799,10 +1811,14 @@ export function rewriteStoryScriptRowsAssetNames(
             ...buildRowLocalScriptAssetRenames(row, preset, extras, locks, allNodes),
             ...global,
         ]);
-        if (!ordered.length) return { ...row };
         const next: StoryScriptRow = { ...row, shot_no: row.shot_no, duration: row.duration };
         let changed = false;
-        const keys = new Set<string>([...SCRIPT_ASSET_NAME_REWRITE_KEYS, ...Object.keys(row)]);
+        // 无改名表时仍要跑视频列 reflow / 叠层括号自愈（历史压扁不能因为「没什么可改名」就跳过）。
+        const keys = new Set<string>(
+            ordered.length
+                ? [...SCRIPT_ASSET_NAME_REWRITE_KEYS, ...Object.keys(row)]
+                : ["video_motion_prompt", "shot_prompt", "character_1", "character_2", "scene", "prop", "blocking"],
+        );
         for (const key of keys) {
             if (key === "shot_no" || key === "duration") continue;
             if (!(key in row)) continue;
@@ -1816,7 +1832,7 @@ export function rewriteStoryScriptRowsAssetNames(
                 // 🔴 不能用 includes(女主)——`女主（便服）` 也会命中，叠层改写会炸成无数（便服）。
                 const parts = splitScriptAssetNames(original);
                 const hasPurePlaceholder = parts.some((part) => isScriptAssetPlaceholderName(scriptNameLockName(part)));
-                if (!hasPurePlaceholder) {
+                if (!hasPurePlaceholder || !ordered.length) {
                     const collapsed = collapseRepeatedScriptAssetVariantSuffix(original);
                     if (collapsed !== original) {
                         next[key] = collapsed;
@@ -1825,7 +1841,15 @@ export function rewriteStoryScriptRowsAssetNames(
                     continue;
                 }
             }
-            const text = collapseRepeatedScriptAssetVariantSuffix(replaceScriptAssetNamesInText(original, ordered));
+            // 文案列：先改名；叠层括号只在确实出现时再压，避免无谓地碰八段换行结构。
+            let text = ordered.length ? replaceScriptAssetNamesInText(original, ordered) : original;
+            if (/（[^（）\n\r]{1,4}）（\1）/.test(text) || /\S\s+[（(][^（()）\n\r]{1,4}[）)]/.test(text)) {
+                text = collapseRepeatedScriptAssetVariantSuffix(text);
+            }
+            // 视频运动提示词若已被压成一行（历史 bug），按第四套八段标签补回换行。
+            if (key === "video_motion_prompt" || key === "shot_prompt") {
+                text = reflowLongVideoScript(text, "director");
+            }
             if (text !== original) {
                 next[key] = text;
                 changed = true;

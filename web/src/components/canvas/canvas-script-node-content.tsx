@@ -1027,23 +1027,32 @@ export function CanvasScriptNodeContent({
         }
     }, [activeReferences, assetAlignSignature, extraColumns, isRunning, message, node, onAlignAssets, presetId, rows, t, voiceAlignSignature]);
     /**
-     * 表内残留「女主/男主」或叠坏的 `（便服）（便服）…` 自愈。
+     * 表内残留「女主/男主」、叠坏的 `（便服）（便服）…`、或视频提示词八段被压成一行 → 自愈。
      * 占位词必须「独立出现」（后面不能已是括号/空格括号），避免 `女主（便服）` 被当成还要改。
      */
     const assetNameSyncBusyRef = useRef("");
     useEffect(() => {
         if (isRunning || !rows.length) return;
         const proseBlob = rows
-            .map((row) => [row.dialogue, row.sound, row.character_voice, row.character_1, row.character_2].filter(Boolean).join("\n"))
+            .map((row) =>
+                [row.dialogue, row.sound, row.character_voice, row.character_1, row.character_2, row.video_motion_prompt, row.shot_prompt]
+                    .filter(Boolean)
+                    .join("\n"),
+            )
             .join("\n");
         const hasBarePlaceholder = /(?:女主人公|女主角|女一号|女主|女一|男主人公|男主角|男一号|男主|男一)(?!\s*[（(])/u.test(proseBlob);
-        const hasStackedVariant = /（([^（）]{1,4})）（\1）/.test(proseBlob) || /\(\s*([^()]{1,4})\s\)(?:\s*\(\s*\1\s*\))+/.test(proseBlob);
-        if (!hasBarePlaceholder && !hasStackedVariant) {
+        const hasStackedVariant = /（([^（）]{1,4})）（\1）/.test(proseBlob);
+        // 视频提示词被压成一行：同一行里出现多个 `- **标签**`。
+        const hasFlattenedVideoPrompt = rows.some((row) => {
+            const blob = `${row.video_motion_prompt || ""}\n${row.shot_prompt || ""}`;
+            return /-\s*\*\*[^*\n]+?\*\*/.test(blob) && (blob.match(/-\s*\*\*/g) || []).length >= 2 && !/\n\s*-\s*\*\*/.test(blob);
+        });
+        if (!hasBarePlaceholder && !hasStackedVariant && !hasFlattenedVideoPrompt) {
             assetNameSyncBusyRef.current = "";
             return;
         }
         const lockKeys = Object.keys(node.metadata?.scriptNameLocks || {}).sort().join(",");
-        const signature = `${rows.length}:${proseBlob.length}:${lockKeys}:${assetAlignSignature}`;
+        const signature = `${rows.length}:${proseBlob.length}:${lockKeys}:${assetAlignSignature}:${hasFlattenedVideoPrompt ? 1 : 0}`;
         if (assetNameSyncBusyRef.current === signature) return;
         const lockNodes = activeReferences
             .filter((reference) => reference.kind === "image")
