@@ -3596,9 +3596,9 @@ export function CanvasScriptNodeContent({
                 {omitBlockingCompositionControl}
                 {shotsPerClipSelector}
                 {directAssetButton}
+                {pipelineVideoGenerateButton}
                 {buildVideoChainButton}
                 {buildStoryboardImagesButton}
-                {pipelineVideoGenerateButton}
             </div>
         </div>
     );
@@ -4426,6 +4426,8 @@ export function CanvasScriptNodeContent({
                              * 最下面的「一键铺视频链路并生成」（videoOnly + group + autoGenerate）。
                              * 也就是说「只铺视频节点窗口」的效果全部保留，只是不再单独摆一颗按钮。
                              */}
+                            {/* 「一键铺视频链路并生成」在「一键铺视频链路」左边（用户 2026-12-18）。 */}
+                            {pipelineVideoGenerateButton}
                             {/* 「一键铺视频链路」（用户 2026-11-09 第 02 条）：紧跟在「一键铺链路」右边。
                                 与左边那颗的区别只有一个 —— **固定每 N 镜合并成 1 段**
                                 （不看「视频分段」档位、也不看手动合并组），铺出来的视频节点自动接进一个
@@ -4487,8 +4489,9 @@ export function CanvasScriptNodeContent({
                                 : t("canvas.scriptNode.pipelineBuildSelected")}
                         </button>
                     ) : null}
-                    {/* 右下角末行：批量生成 → 直接生图 → 故事板分镜图 → 铺视频链路并生成。 */}
-                    {onBuildPipeline || onDirectGenerateAssets || (onBatchGenerateAssets && batchAssetItems.length) ? (
+                    {/* 右下角末行：批量生成 → 直接生图 → 故事板分镜图。
+                        「一键铺视频链路并生成」已挪到「一键铺视频链路」左边，这里不再重复。 */}
+                    {onDirectGenerateAssets || (onBatchGenerateAssets && batchAssetItems.length) || buildStoryboardImagesButton ? (
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
                             {/* 「一键批量生成」：把表里的角色 / 场景 / 道具一次铺成右侧整齐的图片网格
                                 （可勾选跳过 / 只生一类）。位置在「一键直接生图」左边。 */}
@@ -4511,11 +4514,6 @@ export function CanvasScriptNodeContent({
                             ) : null}
                             {directAssetButton}
                             {buildStoryboardImagesButton}
-                            {/* 「一键铺视频链路并生成」：只铺视频窗口 + 打组 + 接进一个视频合并节点 +
-                                逐个点「生成」（间隔读 `SCRIPT_PIPELINE_GENERATE_INTERVAL_MS`，现 10 秒，
-                                跑一遍即结束）。用户 2026-11-07 第 3 条；2026-11-18 把 2 秒抬到 10 秒。
-                                这是「只铺视频」的超集，所以样式更实一点（primary 描边）以示推荐。 */}
-                            {pipelineVideoGenerateButton}
                         </div>
                     ) : null}
                 </div>
