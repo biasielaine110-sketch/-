@@ -5,6 +5,7 @@
  *
  * 与「转格式04提示词」同口径：确定性直出，不调模型。
  * `<Picture N>` 编号必须与连线顺序 / chip 标签「图片N」一致。
+ * detailed_description 等正文另标 `名称（@图片N）`（与 Picture 同源编号），subject_definitions 不再叠一层。
  */
 
 import {
@@ -15,6 +16,7 @@ import {
 } from "@/constant/story-script";
 import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { labelResourceNodeIds } from "@/lib/canvas/canvas-resource-references";
+import { buildScriptInlineAssetLockMap, withScriptCharacterAssetLocks } from "@/lib/canvas/script-asset-binding";
 import { stripScriptVoiceFileExtension } from "@/lib/canvas/script-voice-align";
 import { parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -100,12 +102,19 @@ export function buildAbShotPipelineVideoPrompt(
     const audios = collectAbShotAudios(orderedAssetNodeIds, allNodes, assetNameOf, options?.voiceOf);
 
     const subjectBlock = [buildAbShotSubjectDefinitions(subjects), buildAbShotAudioLock(audios)].filter(Boolean).join("\n");
-    const opening = buildAbShotOpeningStatic(kept[0], characterCount);
-    const summary = buildAbShotSummary(kept);
-    const retention = buildAbShotRetentionAnalysis(kept);
-    const detailed = buildAbShotDetailedDescription(kept, { omitBlockingComposition });
+    /**
+     * 正文内联锁定（用户 2026-12-18）：AB 镜顶栏用 `subject_definitions` + `<Picture N>`，
+     * 但 detailed_description / summary 等正文里仍要写 `女主（@图片1）`，否则成片段读不到图号。
+     * 只锁散文段，不碰 subject_definitions（已有 Picture 绑定，再叠一层会乱）。
+     */
+    const inlineLocks = buildScriptInlineAssetLockMap(orderedAssetNodeIds, allNodes, assetNameOf, assetRoleOf);
+    const lockProse = (text: string) => withScriptCharacterAssetLocks(text, inlineLocks);
+    const opening = lockProse(buildAbShotOpeningStatic(kept[0], characterCount));
+    const summary = lockProse(buildAbShotSummary(kept));
+    const retention = lockProse(buildAbShotRetentionAnalysis(kept));
+    const detailed = lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition }));
     const bans = buildAbShotCompliance(characterCount, audios.length);
-    const soundscape = buildAbShotSoundscape(kept);
+    const soundscape = lockProse(buildAbShotSoundscape(kept));
 
     return [
         "subject_definitions:",

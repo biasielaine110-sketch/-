@@ -15453,7 +15453,8 @@ function AtelierCanvasPage() {
                         : buildVideoNodePrompt(sceneLockedShots[0].videoPrompt);
                 // 正文内联资产锁定（用户 2026-12-18）：角色 / 道具 / 场景名后标 `（@图片N）`，
                 // 编号与顶部资产锁定单元同一份。必须在垫【资产锁定】之前做，避免给锁定块再套一层。
-                // AB 镜：主体已在 subject_definitions 用 `<Picture N>` 绑定，不再注入 / 不再垫顶部【资产锁定】。
+                // AB 镜：`buildAbShotPipelineVideoPrompt` 已在 detailed_description 等散文段注入
+                // `名称（@图片N）`；顶栏仍用 subject_definitions 的 `<Picture N>`，不再垫【资产锁定】。
                 // 「保持站位一致」只约束分镜表站位生成（整表 / 加剧情），**不**往单段视频提示词塞【站位锁定】。
                 const lockedVideoBody = abShotFormatPrompt
                     ? baseVideoPrompt
