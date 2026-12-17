@@ -1005,8 +1005,12 @@ function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): Scri
     const toByFrom = new Map<string, string | null>();
     for (const pair of pairs) {
         const from = scriptNameLockName(pair.from);
-        const to = scriptNameLockName(pair.to) || String(pair.to || "").trim();
+        // 目标名统一成 `本体（造型）`，避免 `女主 (便服)` 空格半角写法在替换时叠层。
+        const rawTo = scriptNameLockName(pair.to) || String(pair.to || "").trim();
+        const to = collapseRepeatedScriptAssetVariantSuffix(formatScriptAssetDisplayName(rawTo) || rawTo);
         if (!from || !to || from === to) continue;
+        // 禁止「女主 → 女主（便服）（便服）」这种已经叠坏的目标。
+        if (to.startsWith(from) && /（([^（）]{1,4})）（\1）/.test(to.slice(from.length))) continue;
         const existing = toByFrom.get(from);
         if (existing === undefined) {
             toByFrom.set(from, to);
@@ -1023,6 +1027,25 @@ function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): Scri
         .filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1]))
         .map(([from, to]) => ({ from, to }))
         .sort((a, b) => Array.from(b.from).length - Array.from(a.from).length);
+}
+
+/**
+ * 把 `女主（便服）（便服）（便服）` / `女主 (便服) (便服)` 收成 `女主（便服）`。
+ * 铺链路叠层炸名后的自愈；幂等。
+ */
+export function collapseRepeatedScriptAssetVariantSuffix(value: unknown): string {
+    let text = scriptNameLockName(value) || String(value ?? "").trim();
+    if (!text) return "";
+    // 空格 + 半角/全角括号造型 → 紧贴全角括号。
+    text = text.replace(/\s*[（(]([^（()）]{1,4})[）)]/g, "（$1）");
+    // 连续相同短括号只留一个：`（便服）（便服）` → `（便服）`。
+    let guard = 0;
+    while (guard++ < 64) {
+        const next = text.replace(/（([^（）]{1,4})）（\1）/g, "（$1）");
+        if (next === text) break;
+        text = next;
+    }
+    return formatScriptAssetDisplayName(text) || text;
 }
 
 /**
@@ -1715,14 +1738,20 @@ export function replaceScriptAssetNamesInText(text: string, renames: readonly Sc
                 continue;
             }
             const after = out.slice(index + from.length);
+            // 正文已是完整目标名。
+            if (out.startsWith(to, index)) {
+                next += to;
+                index += to.length;
+                continue;
+            }
             // 已经是目标全名（`陈烽` → `陈烽（村装）` 时正文已是 `陈烽（村装）`）→ 别叠成双括号。
             if (to.startsWith(from) && after.startsWith(to.slice(from.length))) {
                 next += from;
                 index += from.length;
                 continue;
             }
-            // 裸名后面已有括号（造型或语气）→ 不动，避免 `陈烽（村装）` / `陈烽（小声）` 被撕坏。
-            if ((after.startsWith("（") || after.startsWith("(")) && /[（(]/.test(to)) {
+            // 裸名后面已有括号，或空格后再跟括号（`女主 (便服)`）→ 不动，避免叠层。
+            if (after.startsWith("（") || after.startsWith("(") || (/^\s/.test(after) && /^\s+[（(]/.test(after))) {
                 next += from;
                 index += from.length;
                 continue;
@@ -1782,11 +1811,21 @@ export function rewriteStoryScriptRowsAssetNames(
             const original = typeof value === "string" ? value : storyScriptCellText(value);
             if (!original) continue;
             const isAuthority = authorityKeys.has(key) || Boolean(scriptAssetColumnRole(key, extras));
-            // 权威列：只在仍含占位词时改；已是资产名的绝不动。
-            if (isAuthority && !(SCRIPT_ASSET_PLACEHOLDER_NAMES as readonly string[]).some((name) => original.includes(name))) {
-                continue;
+            if (isAuthority) {
+                // 权威列：只改「整段/分段仍是纯占位」的格子。
+                // 🔴 不能用 includes(女主)——`女主（便服）` 也会命中，叠层改写会炸成无数（便服）。
+                const parts = splitScriptAssetNames(original);
+                const hasPurePlaceholder = parts.some((part) => isScriptAssetPlaceholderName(scriptNameLockName(part)));
+                if (!hasPurePlaceholder) {
+                    const collapsed = collapseRepeatedScriptAssetVariantSuffix(original);
+                    if (collapsed !== original) {
+                        next[key] = collapsed;
+                        changed = true;
+                    }
+                    continue;
+                }
             }
-            const text = replaceScriptAssetNamesInText(original, ordered);
+            const text = collapseRepeatedScriptAssetVariantSuffix(replaceScriptAssetNamesInText(original, ordered));
             if (text !== original) {
                 next[key] = text;
                 changed = true;

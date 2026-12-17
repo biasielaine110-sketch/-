@@ -3310,10 +3310,13 @@ export function withScriptVariantNamesInVideoPrompt(prompt: string, assetTitles:
         if (!text) continue;
         const variant = splitScriptAssetVariant(text);
         if (!variant.explicit || !variant.variant) continue;
-        const full = `${variant.base}（${variant.variant}）`;
-        const existing = displayByBase.get(variant.base);
-        if (existing === undefined) displayByBase.set(variant.base, full);
-        else if (existing !== full) displayByBase.set(variant.base, "");
+        // 只用拆出来的本体做键：避免标题已是 `女主（便服）（便服）` 时把整串当 base 再叠一层。
+        const base = scriptNameLockName(variant.base);
+        if (!base || /[（(]/.test(base)) continue;
+        const full = `${base}（${variant.variant}）`;
+        const existing = displayByBase.get(base);
+        if (existing === undefined) displayByBase.set(base, full);
+        else if (existing !== full) displayByBase.set(base, "");
     }
     // 最长名优先：`苏晚晴` 要先于 `苏晚` 参与匹配，否则长名会被短名撕坏。
     const ordered = [...displayByBase.entries()]
@@ -3329,14 +3332,33 @@ export function withScriptVariantNamesInVideoPrompt(prompt: string, assetTitles:
             if (!body.startsWith(base, index)) continue;
             const rest = body.slice(index + base.length);
             const open = rest.charAt(0);
-            // 名字后面已经跟着一对括号（不管是本造型的全名、还是 `妈妈（小声）：` 这种语气注释）
-            // → 一律不动：替进去只会拼出 `妈妈（外出）（小声）` 这种坏文本。
+            const full = displayByBase.get(base) || base;
+            // 已经是目标全名。
+            if (full.startsWith(base) && rest.startsWith(full.slice(base.length))) {
+                out += base;
+                consumed = base.length;
+                break;
+            }
+            // 名字后面已经跟着一对括号（本造型 / `妈妈（小声）`），或空格后再跟括号
+            // → 不叠层；若空格括号正好是本造型，收成规范全角写法。
             if (open === "（" || open === "(") {
                 out += base;
                 consumed = base.length;
                 break;
             }
-            out += displayByBase.get(base)!;
+            const spacedVariant = rest.match(/^\s*[（(]([^（()）]{1,4})[）)]/);
+            if (spacedVariant) {
+                const normalized = `${base}（${spacedVariant[1]}）`;
+                if (normalized === full) {
+                    out += full;
+                    consumed = base.length + spacedVariant[0].length;
+                } else {
+                    out += base;
+                    consumed = base.length;
+                }
+                break;
+            }
+            out += full;
             consumed = base.length;
             break;
         }

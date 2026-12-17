@@ -1027,16 +1027,18 @@ export function CanvasScriptNodeContent({
         }
     }, [activeReferences, assetAlignSignature, extraColumns, isRunning, message, node, onAlignAssets, presetId, rows, t, voiceAlignSignature]);
     /**
-     * 表内残留「女主/男主」自愈：角色列 / 名字锁 / 挂图已是资产名时，打开节点就改写对白·音效。
-     * 出表路径也会改；这里兜住旧表、或出表后锁图才到位的情况。
+     * 表内残留「女主/男主」或叠坏的 `（便服）（便服）…` 自愈。
+     * 占位词必须「独立出现」（后面不能已是括号/空格括号），避免 `女主（便服）` 被当成还要改。
      */
     const assetNameSyncBusyRef = useRef("");
     useEffect(() => {
         if (isRunning || !rows.length) return;
         const proseBlob = rows
-            .map((row) => [row.dialogue, row.sound, row.character_voice].filter(Boolean).join("\n"))
+            .map((row) => [row.dialogue, row.sound, row.character_voice, row.character_1, row.character_2].filter(Boolean).join("\n"))
             .join("\n");
-        if (!/(?:女主|男主|女一号|男一号|女主角|男主角|女一|男一)/.test(proseBlob)) {
+        const hasBarePlaceholder = /(?:女主人公|女主角|女一号|女主|女一|男主人公|男主角|男一号|男主|男一)(?!\s*[（(])/u.test(proseBlob);
+        const hasStackedVariant = /（([^（）]{1,4})）（\1）/.test(proseBlob) || /\(\s*([^()]{1,4})\s\)(?:\s*\(\s*\1\s*\))+/.test(proseBlob);
+        if (!hasBarePlaceholder && !hasStackedVariant) {
             assetNameSyncBusyRef.current = "";
             return;
         }
@@ -1046,7 +1048,6 @@ export function CanvasScriptNodeContent({
         const lockNodes = activeReferences
             .filter((reference) => reference.kind === "image")
             .map((reference) => ({ id: reference.nodeId, title: reference.title }));
-        // 锁里的图未必都连在本节点上：标题先用连线参考，缺的用锁键本身顶上（足够做占位→资产名）。
         for (const [name, ids] of Object.entries(node.metadata?.scriptNameLocks || {})) {
             for (const id of ids || []) {
                 if (lockNodes.some((item) => item.id === id)) continue;

@@ -10,6 +10,7 @@
  */
 
 import {
+    formatScriptAssetDisplayName,
     storyScriptCellText,
     stripDirectorBlockingCompositionLines,
     withScriptVariantNamesInVideoPrompt,
@@ -18,7 +19,7 @@ import {
 } from "@/constant/story-script";
 import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { labelResourceNodeIds } from "@/lib/canvas/canvas-resource-references";
-import { inferScriptCharacterLeadKind } from "@/lib/canvas/script-asset-batch";
+import { collapseRepeatedScriptAssetVariantSuffix, inferScriptCharacterLeadKind } from "@/lib/canvas/script-asset-batch";
 import { withScriptCharacterAssetLocks } from "@/lib/canvas/script-asset-binding";
 import { stripScriptVoiceFileExtension } from "@/lib/canvas/script-voice-align";
 import { parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
@@ -243,44 +244,71 @@ function buildAbShotRoleAliasPairs(subjects: ReadonlyArray<AbShotSubjectLine>): 
     }
 
     if (femaleName) {
-        for (const alias of AB_SHOT_FEMALE_ALIASES) add(alias, femaleName);
+        for (const alias of AB_SHOT_FEMALE_ALIASES) add(alias, formatScriptAssetDisplayName(femaleName) || femaleName);
     }
     if (maleName) {
-        for (const alias of AB_SHOT_MALE_ALIASES) add(alias, maleName);
+        for (const alias of AB_SHOT_MALE_ALIASES) add(alias, formatScriptAssetDisplayName(maleName) || maleName);
     }
     if (scenes.length === 1) {
-        for (const alias of AB_SHOT_SCENE_ALIASES) add(alias, scenes[0].name);
+        for (const alias of AB_SHOT_SCENE_ALIASES) add(alias, formatScriptAssetDisplayName(scenes[0].name) || scenes[0].name);
     }
     if (props.length === 1) {
-        for (const alias of AB_SHOT_PROP_ALIASES) add(alias, props[0].name);
+        for (const alias of AB_SHOT_PROP_ALIASES) add(alias, formatScriptAssetDisplayName(props[0].name) || props[0].name);
     }
 
     // 长词优先，避免「女主」先吃掉「女主角」。
     return pairs.sort((a, b) => Array.from(b.from).length - Array.from(a.from).length);
 }
 
-/** 按别名表整词替换（CJK 无词界，用扫描；名字后已是括号则跳过，避免拆坏 `女主（小声）`）。 */
+/**
+ * 按别名表整词替换（CJK 无词界，用扫描）。
+ *
+ * 🔴 2026-12-18：`to` 若以 `from` 开头（`女主` → `女主（便服）` / `女主 (便服)`），
+ * 正文里已经是全名或名字后已有括号/空格+括号时必须跳过 —— 否则每次铺链路都会再叠一层
+ * `（便服）（便服）…`（用户截图：subject_definitions / 角色列炸成无数造型后缀）。
+ */
 function replaceAbShotNameAliases(text: string, pairs: ReadonlyArray<{ from: string; to: string }>): string {
     const body = String(text || "");
     if (!body || !pairs.length) return body;
+    const ordered = [...pairs]
+        .filter((pair) => pair.from && pair.to && pair.from !== pair.to)
+        .sort((a, b) => Array.from(b.from).length - Array.from(a.from).length);
     let out = "";
     let index = 0;
     while (index < body.length) {
-        const hit = pairs.find((pair) => body.startsWith(pair.from, index));
+        const hit = ordered.find((pair) => body.startsWith(pair.from, index));
         if (!hit) {
             out += body.charAt(index);
             index += 1;
             continue;
         }
-        const after = index + hit.from.length;
-        const next = body.charAt(after);
+        const afterText = body.slice(index + hit.from.length);
+        // 已经是目标全名（含 `女主` → `女主 (便服)` 这种空格写法）。
+        if (hit.to.startsWith(hit.from) && afterText.startsWith(hit.to.slice(hit.from.length))) {
+            out += hit.from;
+            index += hit.from.length;
+            continue;
+        }
+        // 正文已写完整目标。
+        if (body.startsWith(hit.to, index)) {
+            out += hit.to;
+            index += hit.to.length;
+            continue;
+        }
+        const next = afterText.charAt(0);
+        // 名字后已是括号，或空格后再跟造型括号 → 不动（避免再叠一层）。
         if (next === "（" || next === "(") {
             out += hit.from;
-            index = after;
+            index += hit.from.length;
+            continue;
+        }
+        if (/\s/.test(next) && /^\s+[（(]/.test(afterText)) {
+            out += hit.from;
+            index += hit.from.length;
             continue;
         }
         out += hit.to;
-        index = after;
+        index += hit.from.length;
     }
     return out;
 }
@@ -305,7 +333,9 @@ function collectAbShotSubjects(
         if (pictureIndex == null) continue;
         const node = nodeById.get(reference.nodeId);
         const title = String(node?.title || "").trim();
-        const name = String(assetNameOf(reference.nodeId) || title || "").trim();
+        const rawName = String(assetNameOf(reference.nodeId) || title || "").trim();
+        // 压掉历史叠层 `女主（便服）（便服）…`，并统一成全角括号写法。
+        const name = collapseRepeatedScriptAssetVariantSuffix(formatScriptAssetDisplayName(rawName) || rawName);
         if (!name) continue;
         const role = assetRoleOf(reference.nodeId);
         const kind: AbShotSubjectLine["kind"] = role === "character" ? "character" : role === "scene" ? "scene" : "other";
