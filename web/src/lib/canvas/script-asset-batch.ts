@@ -953,7 +953,7 @@ export function collectScriptProductThemeTitles(matches: readonly ScriptAssetRef
     return titles;
 }
 
-// ── 分镜表占位名 → 资产名（用户 2026-12-18：对白 / 站位等改成资产名）────────────────
+// ── 分镜表占位名 → 资产名（用户 2026-12-18：对白 / 音色 / 音效 / 站位等改成资产名）────
 
 /** 反推挂图名字对不上时写进表的占位称呼。 */
 const SCRIPT_ASSET_PLACEHOLDER_NAMES = [
@@ -1050,7 +1050,9 @@ export function buildScriptAssetRenamesFromNameLocks(
 }
 
 /**
- * 角色列已是资产名、但对白 / 音色仍写「女主」时：按表内残留占位名 → 角色/场景/道具列资产名补改名表。
+ * 角色列已是资产名、但对白 / 音色 / 音效仍写「女主」时：
+ * 按表内残留占位名 → 角色/场景/道具列资产名补改名表。
+ * 角色优先按 character_1 → character_2 列序认女主/男主（反推稿常见对戏）。
  */
 export function buildScriptAssetRenamesFromRowPlaceholders(
     rows: readonly StoryScriptRow[] | null | undefined,
@@ -1061,11 +1063,12 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
 ): ScriptAssetNameRename[] {
     const list = Array.isArray(rows) ? rows : [];
     if (!list.length) return [];
+    // 整表扫：对白 / 角色音色 / 音效 / 站位 / 提示词里残留的女主男主都算。
     const blob = list
         .map((row) =>
             Object.entries(row)
                 .filter(([key]) => key !== "shot_no" && key !== "duration")
-                .map(([, value]) => storyScriptCellText(value))
+                .map(([, value]) => (typeof value === "string" ? value : storyScriptCellText(value)))
                 .filter(Boolean)
                 .join("\n"),
         )
@@ -1077,9 +1080,10 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
     const namesByRole = (role: ScriptAssetRole) => {
         const names: string[] = [];
         const seen = new Set<string>();
-        for (const row of list) {
-            for (const column of columns) {
-                if (scriptAssetColumnRole(column.key, extras) !== role) continue;
+        // 先按列再按行：character_1 整列名字会排在 character_2 前面。
+        for (const column of columns) {
+            if (scriptAssetColumnRole(column.key, extras) !== role) continue;
+            for (const row of list) {
                 const cell = storyScriptCellText(row?.[column.key]);
                 if (!cell) continue;
                 const parts = isMultiNameAssetColumn(column.key, extras) ? splitScriptAssetNames(cell) : [cell];
@@ -1126,6 +1130,7 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
                 ? unknown[0]
                 : "";
     if (!femaleName && !maleName && unknown.length === 2 && characters.length === 2) {
+        // 列序兜底：character_1 → 女主，character_2 → 男主。
         femaleName = unknown[0];
         maleName = unknown[1];
     } else if (!femaleName && males.length === 1 && unknown.length === 1) {
@@ -1175,7 +1180,69 @@ export function renameStoryScriptNameLockKeys(map: unknown, renames: readonly Sc
 }
 
 /**
- * 分镜表全文替换占位名 → 资产名（角色列 / 对白 / 站位 / 动作 / 场景 / 道具等字符串格）。
+ * 分镜表里必须跟着改成资产名的文案列（用户 2026-12-18：对白 / 音色 / 音效不能漏）。
+ * 其它字符串格也会改；这份名单保证关键列即使落盘形态怪异也会被扫到。
+ */
+const SCRIPT_ASSET_NAME_REWRITE_KEYS = [
+    "dialogue",
+    "character_voice",
+    "sound",
+    "blocking",
+    "blocking_detail",
+    "character_action",
+    "visual_description",
+    "key_visual",
+    "scene",
+    "scene_description",
+    "prop",
+    "prop_description",
+    "emotion",
+    "lighting_mood",
+    "scene_tags",
+    "style_prompt",
+    "shot_prompt",
+    "video_motion_prompt",
+    "camera_movement",
+    "character_1",
+    "character_2",
+    "character_description_1",
+    "character_description_2",
+] as const;
+
+/** 单段文案里按改名表替换占位名（长词优先，避免「女主」拆坏「女主角」）。 */
+export function replaceScriptAssetNamesInText(text: string, renames: readonly ScriptAssetNameRename[]): string {
+    const ordered = dedupeScriptAssetRenames(renames);
+    const body = String(text || "");
+    if (!body || !ordered.length) return body;
+    const placeholdersLongest = [...SCRIPT_ASSET_PLACEHOLDER_NAMES].sort((a, b) => Array.from(b).length - Array.from(a).length);
+    let out = body;
+    for (const { from, to } of ordered) {
+        let next = "";
+        let index = 0;
+        while (index < out.length) {
+            if (!out.startsWith(from, index)) {
+                next += out.charAt(index);
+                index += 1;
+                continue;
+            }
+            const blocked = placeholdersLongest.some(
+                (placeholder) => placeholder.length > from.length && out.startsWith(placeholder, index),
+            );
+            if (blocked) {
+                next += out.charAt(index);
+                index += 1;
+                continue;
+            }
+            next += to;
+            index += from.length;
+        }
+        out = next;
+    }
+    return out;
+}
+
+/**
+ * 分镜表全文替换占位名 → 资产名（角色列 / 对白 / 音色 / 音效 / 站位 / 动作 / 场景 / 道具等）。
  * 长词优先；若更长占位词（如「女主角」）顶在同一位置，则先不拆「女主」。
  */
 export function rewriteStoryScriptRowsAssetNames(
@@ -1185,39 +1252,18 @@ export function rewriteStoryScriptRowsAssetNames(
     const source = Array.isArray(rows) ? rows : [];
     const ordered = dedupeScriptAssetRenames(renames);
     if (!source.length || !ordered.length) return source.map((row) => ({ ...row }));
-    const placeholdersLongest = [...SCRIPT_ASSET_PLACEHOLDER_NAMES].sort((a, b) => Array.from(b).length - Array.from(a).length);
-    const replaceOne = (text: string, from: string, to: string) => {
-        let out = "";
-        let index = 0;
-        while (index < text.length) {
-            if (!text.startsWith(from, index)) {
-                out += text.charAt(index);
-                index += 1;
-                continue;
-            }
-            const blocked = placeholdersLongest.some(
-                (placeholder) => placeholder.length > from.length && text.startsWith(placeholder, index),
-            );
-            if (blocked) {
-                out += text.charAt(index);
-                index += 1;
-                continue;
-            }
-            out += to;
-            index += from.length;
-        }
-        return out;
-    };
     return source.map((row) => {
         const next: StoryScriptRow = { ...row, shot_no: row.shot_no, duration: row.duration };
         let changed = false;
-        for (const [key, value] of Object.entries(row)) {
+        const keys = new Set<string>([...SCRIPT_ASSET_NAME_REWRITE_KEYS, ...Object.keys(row)]);
+        for (const key of keys) {
             if (key === "shot_no" || key === "duration") continue;
-            // 对白 / 角色音色描述等一律走 cellText，避免非 string 落盘形态漏改。
-            const original = storyScriptCellText(value);
+            if (!(key in row)) continue;
+            const value = row[key];
+            // 字符串原样改（保留「无」）；非 string 走 cellText，避免音效/对白落盘形态漏改。
+            const original = typeof value === "string" ? value : storyScriptCellText(value);
             if (!original) continue;
-            let text = original;
-            for (const { from, to } of ordered) text = replaceOne(text, from, to);
+            const text = replaceScriptAssetNamesInText(original, ordered);
             if (text !== original) {
                 next[key] = text;
                 changed = true;

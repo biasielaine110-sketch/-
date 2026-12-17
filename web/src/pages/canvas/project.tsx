@@ -14984,7 +14984,7 @@ function AtelierCanvasPage() {
             // （「张三」→ @图片1、「客厅」→ @图片2），再按这张锁表逐镜分派：表里凡是出现同名的地方
             // 都用同一张图。已有锁保留（并集），不会因为没有格子链接就被抹掉。
             let nameLocks = syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, scriptExtras);
-            // 旧表：角色列已是资产名、对白/音色仍写女主男主 → 铺链路前按角色列资产名改掉（A 方案）。
+            // 旧表：角色列已是资产名、对白/音色/音效仍写女主男主 → 铺链路前按角色列资产名改掉（A 方案）。
             {
                 const renames = buildScriptAssetRenamesForTable({
                     rows,
@@ -15980,7 +15980,7 @@ function AtelierCanvasPage() {
             }
             roles[match.reference.nodeId] = match.role;
         }
-        // 表内女主/男主（含对白 / 角色音色描述）→ 资产名；名字锁键一起改。
+        // 表内女主/男主（含对白 / 角色音色 / 音效）→ 资产名；名字锁键一起改。
         const renames = buildScriptAssetRenamesForTable({
             rows,
             locks,
