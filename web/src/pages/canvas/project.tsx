@@ -236,7 +236,7 @@ import { collectH3OptimizeTargets, collectScheme04FormatTargets, readNodePromptT
 import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
-import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
+import { startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
 import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
 import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptInlineAssetLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
@@ -11330,14 +11330,10 @@ function AtelierCanvasPage() {
         return collectH3OptimizeTargets(nodes, Array.from(selectedNodeIds));
     }, [contextMenu, nodes, selectedNodeIds]);
     const openH3Optimize = useCallback(() => {
-        // 同一时间只允许一个后台队列：两批并行会互相覆盖同一批节点的提示词。
-        if (isH3OptimizeQueueRunning()) {
-            message.warning(t("canvas.h3Optimize.busy"));
-            return;
-        }
+        // 队列支持追加并行：已有任务在跑也可以再开一批（同节点已在跑的会被跳过）。
         setH3OptimizeSnapshot(h3OptimizeTargets);
         setH3OptimizeOpen(true);
-    }, [h3OptimizeTargets, message, t]);
+    }, [h3OptimizeTargets]);
     /** 批量优化的文本模型配置（模型本身在弹窗里单独选，默认跟默认文本模型走）。 */
     const h3OptimizeConfig = useMemo(() => buildGenerationConfig(effectiveConfig, undefined, "text"), [effectiveConfig]);
     /**
@@ -11375,7 +11371,7 @@ function AtelierCanvasPage() {
             const config: AiConfig = { ...h3OptimizeConfig, model: options.model.trim() || h3OptimizeConfig.textModel || h3OptimizeConfig.model };
             void startH3OptimizeQueue({ jobs: targets, config, systemPrompt: options.systemPrompt, onApply: handleH3OptimizeApply }).then((result) => {
                 if (!result.started) {
-                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busy"));
+                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busyNode"));
                     return;
                 }
                 if (result.cancelled) message.info(t("canvas.h3Optimize.cancelled", { count: result.done }));
@@ -11398,10 +11394,6 @@ function AtelierCanvasPage() {
         return collectH3OptimizeTargets(nodes, Array.from(selectedNodeIds)).filter((target) => Boolean(splitChanganAssetLockBlock(target.text).rest.trim()));
     }, [contextMenu, nodes, selectedNodeIds]);
     const openChanganFormat = useCallback(() => {
-        if (isH3OptimizeQueueRunning()) {
-            message.warning(t("canvas.h3Optimize.busy"));
-            return;
-        }
         if (!changanFormatTargets.length) {
             message.warning(t("canvas.changanFormat.empty"));
             return;
@@ -11432,7 +11424,7 @@ function AtelierCanvasPage() {
                 onApply: handleH3OptimizeApply,
             }).then((result) => {
                 if (!result.started) {
-                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busy"));
+                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busyNode"));
                     return;
                 }
                 if (result.cancelled) message.info(t("canvas.changanFormat.cancelled", { count: result.done }));
@@ -11451,10 +11443,6 @@ function AtelierCanvasPage() {
         return collectScheme04FormatTargets(nodes, Array.from(selectedNodeIds)).filter((target) => Boolean(splitChanganAssetLockBlock(target.text).rest.trim()));
     }, [contextMenu, nodes, selectedNodeIds]);
     const openScheme04Format = useCallback(() => {
-        if (isH3OptimizeQueueRunning()) {
-            message.warning(t("canvas.h3Optimize.busy"));
-            return;
-        }
         if (!scheme04FormatTargets.length) {
             message.warning(t("canvas.scheme04Format.empty"));
             return;
@@ -11481,7 +11469,7 @@ function AtelierCanvasPage() {
                 onApply: handleH3OptimizeApply,
             }).then((result) => {
                 if (!result.started) {
-                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busy"));
+                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busyNode"));
                     return;
                 }
                 if (result.cancelled) message.info(t("canvas.scheme04Format.cancelled", { count: result.done }));

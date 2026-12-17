@@ -12,6 +12,7 @@ import { getH3OptimizeQueueState, stopH3OptimizeQueue, subscribeH3OptimizeQueue,
  * 甚至点在别的节点上，这一批照样往下跑；这里只是给用户一个「还剩多少 / 每条任务 / 能停」的入口。
  *
  * 2026-04-05：批量改为并发后，这里**按任务逐条列出**状态，不再只显示当前一条标题。
+ * 2026-12-18：执行中仍可追加其它节点的任务，列表会一起变长。
  *
  * 类名 `canvas-h3-optimize-progress` 已进 `isOverlayEventTarget()` 白名单，
  * 否则点「停止」会先被画布吞掉（当成取消选中 / 开始框选）。

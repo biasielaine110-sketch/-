@@ -3,7 +3,7 @@ import { extractOptimizedPromptSection } from "@/lib/canvas/optimize-prompt-outp
 import type { AiConfig } from "@/stores/use-config-store";
 
 /**
- * h3 提示词优化的**后台队列**（module 单例，不挂在任何组件上）。
+ * h3 / 编辑提示词 / 违规优化等的**后台队列**（module 单例，不挂在任何组件上）。
  *
  * 为什么要有它（用户 2026-11-07 报障）：
  * 「点击 h3 提示词优化按钮，选择模型执行后，即进行后台进行执行，不要一直挂着，我无法操作别的内容了。」
@@ -15,20 +15,22 @@ import type { AiConfig } from "@/stores/use-config-store";
  * 右下角用 `CanvasH3OptimizeProgress` 显示进度并可随时停止。
  *
  * 2026-04-05：批量改为**并发**（`Promise.all`），不再等一个结束再跑下一个；
- * 进度卡按任务列出每一条的状态。同一时间仍只允许一批（`running` 时再启动返回 `busy`）。
+ * 进度卡按任务列出每一条的状态。
+ *
+ * 2026-12-18（用户）：编辑提示词等任务执行中仍可继续提交其它节点的任务 ——
+ * 新任务**追加进同一队列并并行跑**（同一节点已在跑/排队则仍回 `busy`，避免互相覆盖）。
  *
  * 铁律：
  *  - **不 import React**（纯 TS），否则 lib 层会和 UI 生命周期纠缠；
- *  - 同一时间只允许一个批次，否则两批会互相覆盖同一批节点。
+ *  - 同一节点同一时间只允许一条进行中的任务（按 job.id 去重）。
  */
 
 /**
  * 这一次跑的是哪条优化。
  *
  * 五条优化（`h3` / `violation` / `edit` / `changan` / `scheme04` = 转方案04 格式）
- * **共用这一个队列**：同一时间只跑一批，天然互斥，不会两条流水同时写同一个节点。
- * 但编辑器里的按钮要能分辨「在跑的是我这条还是隔壁那条」（同一个节点多种按钮，
- * 只看 `currentId` 会几边一起显示「停止」），所以连同 kind 一起广播出去。
+ * **共用这一个队列**：可并行多节点；编辑器里的按钮要能分辨「在跑的是我这条还是隔壁那条」，
+ * 所以每条 item 自带 `kind`，并广播 `currentKind`（取焦点任务）。
  */
 export type H3OptimizeKind = "h3" | "violation" | "edit" | "changan" | "scheme04";
 
@@ -37,6 +39,8 @@ export type H3OptimizeJobStatus = "pending" | "running" | "done" | "failed";
 export type H3OptimizeJobItem = {
     id: string;
     title: string;
+    /** 这条任务属于哪类优化（多类并行时用来分辨按钮状态）。 */
+    kind: H3OptimizeKind;
     status: H3OptimizeJobStatus;
     /** 流式 / 最终预览正文（单节点弹窗可据此实时预览） */
     text: string;
@@ -49,7 +53,7 @@ export type H3OptimizeQueueState = {
     total: number;
     done: number;
     failed: number;
-    /** 正在跑的是哪条优化（idle 时为空串） */
+    /** 焦点任务的 kind（idle 时为空串；多任务时取第一个 running/pending） */
     currentKind: H3OptimizeKind | "";
     /**
      * 兼容单节点弹窗：取「第一个 running，否则第一个 pending」的任务。
@@ -59,13 +63,13 @@ export type H3OptimizeQueueState = {
     currentTitle: string;
     currentText: string;
     currentError: string;
-    /** 本批每个任务的实时状态（进度卡按此列表展示）。 */
+    /** 队列里每个任务的实时状态（进度卡按此列表展示；可跨多次 start 追加）。 */
     items: H3OptimizeJobItem[];
 };
 
 export type H3OptimizeQueueResult =
     | { started: false; reason: "busy" | "empty" }
-    | { started: true; total: number; done: number; failed: number; cancelled: boolean };
+    | { started: true; total: number; done: number; failed: number; cancelled: boolean; /** 是否在已有任务执行中追加进来的 */ queued: boolean };
 
 export type H3OptimizeQueueOptions = {
     jobs: H3OptimizeTarget[];
@@ -101,6 +105,8 @@ const IDLE_STATE: H3OptimizeQueueState = {
 
 let state: H3OptimizeQueueState = IDLE_STATE;
 let controller: AbortController | null = null;
+/** 仍在 await 中的 start() 批次数；为 0 且无 active item 时才真正 idle。 */
+let inflightBatches = 0;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -112,13 +118,13 @@ function patch(next: Partial<H3OptimizeQueueState>) {
     emit();
 }
 
-function focusFromItems(items: H3OptimizeJobItem[], kind: H3OptimizeKind | "") {
+function focusFromItems(items: H3OptimizeJobItem[]) {
     const running = items.find((item) => item.status === "running");
     const pending = items.find((item) => item.status === "pending");
     const focus = running || pending;
     const failed = [...items].reverse().find((item) => item.status === "failed" && item.error);
     return {
-        currentKind: kind,
+        currentKind: (focus?.kind || "") as H3OptimizeKind | "",
         currentId: focus?.id || "",
         currentTitle: focus?.title || "",
         currentText: focus?.text || "",
@@ -126,11 +132,19 @@ function focusFromItems(items: H3OptimizeJobItem[], kind: H3OptimizeKind | "") {
     };
 }
 
-function patchItem(id: string, next: Partial<H3OptimizeJobItem>, kind: H3OptimizeKind) {
+function patchItem(id: string, next: Partial<H3OptimizeJobItem>) {
     const items = state.items.map((item) => (item.id === id ? { ...item, ...next } : item));
     const done = items.filter((item) => item.status === "done").length;
     const failed = items.filter((item) => item.status === "failed").length;
-    patch({ items, done, failed, ...focusFromItems(items, kind) });
+    patch({ items, done, failed, ...focusFromItems(items) });
+}
+
+function hasActiveItems(items: readonly H3OptimizeJobItem[] = state.items) {
+    return items.some((item) => item.status === "pending" || item.status === "running");
+}
+
+function activeJobIds() {
+    return new Set(state.items.filter((item) => item.status === "pending" || item.status === "running").map((item) => item.id));
 }
 
 export function subscribeH3OptimizeQueue(listener: () => void) {
@@ -155,79 +169,106 @@ export function stopH3OptimizeQueue() {
 }
 
 export async function startH3OptimizeQueue(options: H3OptimizeQueueOptions): Promise<H3OptimizeQueueResult> {
-    if (state.running) return { started: false, reason: "busy" };
-    const jobs = options.jobs.filter((job) => job.text.trim());
-    if (!jobs.length) return { started: false, reason: "empty" };
-
-    const jobController = new AbortController();
-    controller = jobController;
     const kind: H3OptimizeKind = options.kind || "h3";
-    const items: H3OptimizeJobItem[] = jobs.map((job) => ({
+    const occupied = activeJobIds();
+    const requested = options.jobs.filter((job) => job.text.trim());
+    const jobs = requested.filter((job) => !occupied.has(job.id));
+    if (!jobs.length) {
+        if (requested.some((job) => occupied.has(job.id))) return { started: false, reason: "busy" };
+        return { started: false, reason: "empty" };
+    }
+
+    const queued = state.running;
+    // 复用未 abort 的 controller，好让「停止」一次掐掉整队；已 abort 则新开一把。
+    if (!controller || controller.signal.aborted) {
+        controller = new AbortController();
+    }
+    const jobController = controller;
+    const newItems: H3OptimizeJobItem[] = jobs.map((job) => ({
         id: job.id,
         title: job.title,
+        kind,
         status: "pending",
         text: "",
         error: "",
     }));
+    const items = queued ? [...state.items, ...newItems] : newItems;
+    inflightBatches += 1;
     patch({
         running: true,
-        total: jobs.length,
-        done: 0,
-        failed: 0,
+        total: queued ? state.total + jobs.length : jobs.length,
+        done: queued ? state.done : 0,
+        failed: queued ? state.failed : 0,
         items,
-        ...focusFromItems(items, kind),
+        ...focusFromItems(items),
     });
 
-    await Promise.all(
-        jobs.map(async (job) => {
-            if (jobController.signal.aborted) return;
-            patchItem(job.id, { status: "running", text: "", error: "" }, kind);
-            try {
-                const answer = await requestH3PromptOptimize(options.config, job.text, {
-                    systemPrompt: options.systemPrompt,
-                    userText: options.buildUserMessage ? options.buildUserMessage(job) : undefined,
-                    transform: options.transform,
-                    signal: jobController.signal,
-                    onStream: (text) => {
-                        if (jobController.signal.aborted) return;
-                        /**
-                         * 编辑提示词 / 长安异闻录 / 方案04 格式：流式阶段**只进预览、不写节点**。
-                         *
-                         * edit 要求「保持原架构、不要多余注解」，changan / scheme04 是整模板转换 ——
-                         * 流式过程中模型都常先吐一句「好的，以下是…：」——边流边写会把
-                         * 这类文字留在输入框里，中途点停止更是直接留下半截。
-                         * 所以同口径：等最终结果（已清洗）再落盘。
-                         */
-                        if (kind === "edit" || kind === "changan" || kind === "scheme04") {
-                            patchItem(job.id, { text }, kind);
-                            return;
-                        }
-                        // 流式阶段只有「已经出现『优化后完整提示词』那一节」才回写节点：
-                        // 模型先输出风险分析、后给提示词时，中途停止不会把分析文字留在输入框里。
-                        const picked = extractOptimizedPromptSection(text);
-                        if (!picked.found) {
-                            patchItem(job.id, { text }, kind);
-                            return;
-                        }
-                        patchItem(job.id, { text: picked.text }, kind);
-                        options.onApply(job, picked.text);
-                    },
-                });
+    try {
+        await Promise.all(
+            jobs.map(async (job) => {
                 if (jobController.signal.aborted) return;
-                options.onApply(job, answer);
-                patchItem(job.id, { status: "done", text: answer, error: "" }, kind);
-            } catch (error) {
-                // 用户点停止：不记失败（与串行版一致），已完成的节点保留结果。
-                if (jobController.signal.aborted) return;
-                patchItem(job.id, { status: "failed", error: error instanceof Error ? error.message : String(error) }, kind);
-            }
-        }),
-    );
+                patchItem(job.id, { status: "running", text: "", error: "" });
+                try {
+                    const answer = await requestH3PromptOptimize(options.config, job.text, {
+                        systemPrompt: options.systemPrompt,
+                        userText: options.buildUserMessage ? options.buildUserMessage(job) : undefined,
+                        transform: options.transform,
+                        signal: jobController.signal,
+                        onStream: (text) => {
+                            if (jobController.signal.aborted) return;
+                            /**
+                             * 编辑提示词 / 长安异闻录 / 方案04 格式：流式阶段**只进预览、不写节点**。
+                             *
+                             * edit 要求「保持原架构、不要多余注解」，changan / scheme04 是整模板转换 ——
+                             * 流式过程中模型都常先吐一句「好的，以下是…：」——边流边写会把
+                             * 这类文字留在输入框里，中途点停止更是直接留下半截。
+                             * 所以同口径：等最终结果（已清洗）再落盘。
+                             */
+                            if (kind === "edit" || kind === "changan" || kind === "scheme04") {
+                                patchItem(job.id, { text });
+                                return;
+                            }
+                            // 流式阶段只有「已经出现『优化后完整提示词』那一节」才回写节点：
+                            // 模型先输出风险分析、后给提示词时，中途停止不会把分析文字留在输入框里。
+                            const picked = extractOptimizedPromptSection(text);
+                            if (!picked.found) {
+                                patchItem(job.id, { text });
+                                return;
+                            }
+                            patchItem(job.id, { text: picked.text });
+                            options.onApply(job, picked.text);
+                        },
+                    });
+                    if (jobController.signal.aborted) return;
+                    options.onApply(job, answer);
+                    patchItem(job.id, { status: "done", text: answer, error: "" });
+                } catch (error) {
+                    // 用户点停止：不记失败（与串行版一致），已完成的节点保留结果。
+                    if (jobController.signal.aborted) return;
+                    patchItem(job.id, { status: "failed", error: error instanceof Error ? error.message : String(error) });
+                }
+            }),
+        );
+    } finally {
+        inflightBatches = Math.max(0, inflightBatches - 1);
+    }
 
     const cancelled = jobController.signal.aborted;
-    const done = state.items.filter((item) => item.status === "done").length;
-    const failed = state.items.filter((item) => item.status === "failed").length;
-    controller = null;
-    patch({ ...IDLE_STATE, total: jobs.length, done, failed, items: state.items });
-    return { started: true, total: jobs.length, done, failed, cancelled };
+    const batchIds = new Set(jobs.map((job) => job.id));
+    const done = state.items.filter((item) => batchIds.has(item.id) && item.status === "done").length;
+    const failed = state.items.filter((item) => batchIds.has(item.id) && item.status === "failed").length;
+
+    // 还有别的批次 / 任务在跑 → 保持 running，别把别人的进度卡拆掉。
+    if (inflightBatches === 0 && !hasActiveItems()) {
+        controller = null;
+        patch({
+            ...IDLE_STATE,
+            total: state.total,
+            done: state.items.filter((item) => item.status === "done").length,
+            failed: state.items.filter((item) => item.status === "failed").length,
+            items: state.items,
+        });
+    }
+
+    return { started: true, total: jobs.length, done, failed, cancelled, queued };
 }

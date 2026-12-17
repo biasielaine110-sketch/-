@@ -49,7 +49,7 @@ export type CanvasTextEditDialogH3Optimize = {
  *  - instruction 只来自**词库**那条「--------------提示词---违规优化-------------」；
  *  - 模型不给选，**恒跟随偏好里的文本模型**（`config.textModel`）。
  *
- * 请求走同一个后台队列（`kind: "violation"`），所以两条优化天然互斥。
+ * 请求走同一个后台队列（`kind: "violation"`）；多节点可并行，同节点同时只跑一条。
  */
 export type CanvasTextEditDialogViolationOptimize = {
     /** capability=text 的配置（模型已经带好 = 偏好里的文本模型） */
@@ -150,19 +150,29 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     const [optimizeModel, setOptimizeModel] = useState("");
     const queue = useSyncExternalStore(subscribeH3OptimizeQueue, getH3OptimizeQueueState);
     const findQueueItem = (id: string) => (id ? queue.items.find((item) => item.id === id) : undefined);
-    const isJobActive = (id: string, kind: typeof queue.currentKind) => {
-        if (!queue.running || !id || queue.currentKind !== kind) return false;
+    /** 本节点这条 kind 是否在排队 / 执行（多节点可并行，按 items.kind + id 认）。 */
+    const isJobActive = (id: string, kind: NonNullable<typeof queue.currentKind> | "h3" | "violation" | "edit" | "changan" | "scheme04") => {
+        if (!queue.running || !id) return false;
+        const item = findQueueItem(id);
+        if (item) {
+            if (item.kind && item.kind !== kind) return false;
+            return item.status === "running" || item.status === "pending";
+        }
+        // 兼容旧快照（还没 items.kind 时）：回落到 currentId + currentKind。
+        return queue.currentKind === kind && queue.currentId === id;
+    };
+    /** 本节点已有任意优化在跑（同 id）—— 再开别的 kind 会被队列按 id 拒掉，按钮也别让点。 */
+    const isNodeOccupied = (id: string) => {
+        if (!queue.running || !id) return false;
         const item = findQueueItem(id);
         if (item) return item.status === "running" || item.status === "pending";
-        // 兼容旧快照（还没 items 时）：回落到 currentId。
         return queue.currentId === id;
     };
     const canH3Optimize = Boolean(h3Optimize && h3Optimize.systemPrompt.trim() && !readOnly);
     const h3JobId = h3Optimize?.job.id || "";
-    /** kind 一起判：h3 与其它优化共用队列；并发时按 items 里本节点状态认。 */
+    /** kind 一起判：多节点可并行；同节点占用中则按钮改停 / 禁用。 */
     const h3Running = isJobActive(h3JobId, "h3");
-    /** 队列正忙着转**别的**节点：同一时间只允许一个批次，这里先别让点（避免两批互相覆盖）。 */
-    const h3BusyElsewhere = queue.running && !h3Running;
+    const h3BlockedByOtherKind = Boolean(h3JobId) && isNodeOccupied(h3JobId) && !h3Running;
     const h3Item = findQueueItem(h3JobId);
     const h3Error = h3Running ? h3Item?.error || queue.currentError : "";
 
@@ -170,7 +180,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     const canViolationOptimize = Boolean(violationOptimize && violationOptimize.systemPrompt.trim() && !readOnly);
     const violationJobId = violationOptimize?.job.id || "";
     const violationRunning = isJobActive(violationJobId, "violation");
-    const violationBusyElsewhere = queue.running && !violationRunning;
+    const violationBlockedByOtherKind = Boolean(violationJobId) && isNodeOccupied(violationJobId) && !violationRunning;
     const violationItem = findQueueItem(violationJobId);
     const violationError = violationRunning ? violationItem?.error || queue.currentError : "";
     const violationModel = String(violationOptimize?.config.textModel || violationOptimize?.config.model || "").trim();
@@ -179,7 +189,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     const canPromptEdit = Boolean(promptEdit && !readOnly);
     const promptEditJobId = promptEdit?.job.id || "";
     const promptEditRunning = isJobActive(promptEditJobId, "edit");
-    const promptEditBusyElsewhere = queue.running && !promptEditRunning;
+    const promptEditBlockedByOtherKind = Boolean(promptEditJobId) && isNodeOccupied(promptEditJobId) && !promptEditRunning;
     const promptEditItem = findQueueItem(promptEditJobId);
     const promptEditError = promptEditRunning ? promptEditItem?.error || queue.currentError : "";
     const [promptEditOpen, setPromptEditOpen] = useState(false);
@@ -189,7 +199,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     const canChanganFormat = Boolean(changanFormat && !readOnly);
     const changanJobId = changanFormat?.job.id || "";
     const changanRunning = isJobActive(changanJobId, "changan");
-    const changanBusyElsewhere = queue.running && !changanRunning;
+    const changanBlockedByOtherKind = Boolean(changanJobId) && isNodeOccupied(changanJobId) && !changanRunning;
     const changanItem = findQueueItem(changanJobId);
     const changanError = changanRunning ? changanItem?.error || queue.currentError : "";
     const changanModel = String(changanFormat?.config.textModel || changanFormat?.config.model || "").trim();
@@ -198,7 +208,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     const canScheme04Format = Boolean(scheme04Format && !readOnly);
     const scheme04JobId = scheme04Format?.job.id || "";
     const scheme04Running = isJobActive(scheme04JobId, "scheme04");
-    const scheme04BusyElsewhere = queue.running && !scheme04Running;
+    const scheme04BlockedByOtherKind = Boolean(scheme04JobId) && isNodeOccupied(scheme04JobId) && !scheme04Running;
     const scheme04Item = findQueueItem(scheme04JobId);
     const scheme04Error = scheme04Running ? scheme04Item?.error || queue.currentError : "";
     const scheme04Model = String(scheme04Format?.config.textModel || scheme04Format?.config.model || "").trim();
@@ -293,6 +303,10 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
             stopH3OptimizeQueue();
             return;
         }
+        if (promptEditBlockedByOtherKind) {
+            message.warning(t("canvas.h3Optimize.busyNode"));
+            return;
+        }
         const original = draftRef.current;
         const feedback = promptEditFeedback.trim();
         if (!original.trim() || !feedback) return;
@@ -304,6 +318,8 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
             buildUserMessage: (job) => buildEditPromptUserMessage(job.text, String(job.feedback || "")),
             transform: finalizeEditedPrompt,
             onApply: (_target, text) => promptEdit.applyOptimized(text),
+        }).then((result) => {
+            if (!result.started && result.reason === "busy") message.warning(t("canvas.h3Optimize.busyNode"));
         });
     };
 
@@ -551,7 +567,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                             ghost
                             className="!h-7 !shrink-0 !rounded-full !px-2.5"
                             icon={h3Running ? <LoaderCircle className="size-3.5 animate-spin" /> : <WandSparkles className="size-3.5" />}
-                            disabled={h3BusyElsewhere || (!h3Running && !draft.trim())}
+                            disabled={h3BlockedByOtherKind || (!h3Running && !draft.trim())}
                             onClick={runH3Optimize}
                             title={t(h3Optimize.fromSkill ? "canvas.textEditDialog.h3OptimizeTitleSkill" : "canvas.textEditDialog.h3OptimizeTitleLibrary", { title: h3Optimize.sourceTitle })}
                         >
@@ -584,7 +600,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                             ghost
                             className="!h-7 !shrink-0 !rounded-full !px-2.5"
                             icon={violationRunning ? <LoaderCircle className="size-3.5 animate-spin" /> : <ShieldCheck className="size-3.5" />}
-                            disabled={violationBusyElsewhere || (!violationRunning && !draft.trim())}
+                            disabled={violationBlockedByOtherKind || (!violationRunning && !draft.trim())}
                             onClick={runViolationOptimize}
                             title={t("canvas.textEditDialog.violationOptimizeTitle", { title: violationOptimize.sourceTitle })}
                         >
@@ -651,7 +667,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                                         type="primary"
                                         className="!h-7 !shrink-0 !rounded-full !px-2.5"
                                         icon={promptEditRunning ? <LoaderCircle className="size-3.5 animate-spin" /> : <SquarePen className="size-3.5" />}
-                                        disabled={promptEditBusyElsewhere || (!promptEditRunning && (!promptEditFeedback.trim() || !draft.trim()))}
+                                        disabled={promptEditBlockedByOtherKind || (!promptEditRunning && (!promptEditFeedback.trim() || !draft.trim()))}
                                         onClick={runPromptEdit}
                                         title={t("canvas.textEditDialog.promptEditRunTitle")}
                                     >
@@ -674,7 +690,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                             ghost
                             className="!h-7 !shrink-0 !rounded-full !px-2.5"
                             icon={changanRunning ? <LoaderCircle className="size-3.5 animate-spin" /> : <ScrollText className="size-3.5" />}
-                            disabled={changanBusyElsewhere || (!changanRunning && !draft.trim())}
+                            disabled={changanBlockedByOtherKind || (!changanRunning && !draft.trim())}
                             onClick={runChanganFormat}
                             title={t("canvas.textEditDialog.changanFormatTitle")}
                         >
@@ -700,7 +716,7 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                             ghost
                             className="!h-7 !shrink-0 !rounded-full !px-2.5"
                             icon={scheme04Running ? <LoaderCircle className="size-3.5 animate-spin" /> : <Clapperboard className="size-3.5" />}
-                            disabled={scheme04BusyElsewhere || (!scheme04Running && !draft.trim())}
+                            disabled={scheme04BlockedByOtherKind || (!scheme04Running && !draft.trim())}
                             onClick={runScheme04Format}
                             title={t("canvas.textEditDialog.scheme04FormatTitle")}
                         >
