@@ -249,6 +249,9 @@ import {
     collectScriptAssetOccupied,
     describeScriptAssetAspectMismatch,
     collectScriptProductThemeTitles,
+    applyScriptAssetNameRenames,
+    buildScriptAssetRenamesFromNameLocks,
+    buildScriptAssetRenamesFromReferenceMatches,
     matchScriptAssetReferences,
     mergeScriptAssetBatchLockedIds,
     mountScriptAssetToCells,
@@ -14957,7 +14960,7 @@ function AtelierCanvasPage() {
              * 不该把「一键铺链路 / 只铺视频」的确认窗标题和按钮文案也改成「一键铺视频链路」。
              */
             const chainMergeEvery = Math.max(0, Math.round(Number(options?.mergeEvery) || 0));
-            const rows = source.metadata?.scriptRows || [];
+            let rows = source.metadata?.scriptRows || [];
             if (!rows.length) return;
             const presetId = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
             const preset = getStoryScriptPreset(presetId);
@@ -14981,12 +14984,37 @@ function AtelierCanvasPage() {
             // **资产锁定**：一键铺链先把「分镜表里已经链接好的图片」按资产名锁成 名字 → 图片
             // （「张三」→ @图片1、「客厅」→ @图片2），再按这张锁表逐镜分派：表里凡是出现同名的地方
             // 都用同一张图。已有锁保留（并集），不会因为没有格子链接就被抹掉。
-            const nameLocks = syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, scriptExtras);
+            let nameLocks = syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, scriptExtras);
+            // 旧表仍写「女主/男主」但图标题已是资产名：铺链路前把表内人物/道具/场景占位名改成资产名（A 方案）。
+            {
+                const renames = buildScriptAssetRenamesFromNameLocks(nameLocks, nodesRef.current);
+                if (renames.length) {
+                    const applied = applyScriptAssetNameRenames({ rows, locks: nameLocks, renames });
+                    if (applied.changed) {
+                        rows = applied.rows;
+                        nameLocks = applied.locks;
+                        const renamePatch = (item: CanvasNodeData): CanvasNodeData =>
+                            item.id === source.id
+                                ? {
+                                      ...item,
+                                      metadata: {
+                                          ...item.metadata,
+                                          scriptRows: rows,
+                                          scriptRaw: storyScriptToMarkdown(rows, item.metadata?.scriptTitle, presetId),
+                                          scriptNameLocks: nameLocks,
+                                      },
+                                  }
+                                : item;
+                        nodesRef.current = nodesRef.current.map(renamePatch);
+                        setNodes((prev) => prev.map(renamePatch));
+                    }
+                }
+            }
             // 「资产名」查表：表里的资产名优先（名字锁就是按资产名记的），查不到就交给绑定拼装回落图片节点标题。
             // 🔴 广播锁消歧（用户 2026-11-24 第 01 条）：一格多名字手动挂图时每个名字的锁里都有全部几张图，
             // 直接取第一个命中会让两张图拿到同一个名字、锁定文案只锁一个资产 —— 用图片节点标题挑最像的名字。
             const assetNameOf = (assetNodeId: string) =>
-                scriptNodeLockName(source.metadata?.scriptNameLocks, assetNodeId, (id) => nodesRef.current.find((node) => node.id === id)?.title);
+                scriptNodeLockName(nameLocks, assetNodeId, (id) => nodesRef.current.find((node) => node.id === id)?.title);
             // 现存节点 id：过滤掉已被删、但还留在 metadata.scriptRowAssets 里的镜头图，免得连出悬空线。
             const existingNodeIds = new Set(nodesRef.current.map((node) => node.id));
             // 上游图片节点 = 角色 / 场景 / 道具 / 站位图素材。分类决定它连到哪些镜：
@@ -15904,7 +15932,8 @@ function AtelierCanvasPage() {
      *  ① **优先相近名**：角色 / 场景 / 道具三类都认（`matchScriptAssetReferences`）；
      *  ② 名字对不上时按分类兜底 —— 角色→男主/女主，道具→出现最多的主要道具，场景→主场景；
      *  ③ 对齐上的 → `mountScriptAssetToCells`（格位 + 名字锁 + 分类），并连到脚本节点；
-     *  ④ 返回 `skipAssetKeys`，已挂上的资产不再生图。
+     *  ④ **占位名改资产名**（用户 2026-12-18）：对白 / 站位 / 角色列等表内「女主、男主」换成图片资产名，名字锁键同步改；
+     *  ⑤ 返回 `skipAssetKeys`，已挂上的资产不再生图。
      * 道具命中名还会作为「主要产品展示主题」写进后续剧本任务书（见 `runScriptGeneration`）。
      */
     const mountReferenceAssetsToScript = useCallback((scriptNodeId: string, references: readonly ScriptAssetReference[]) => {
@@ -15912,7 +15941,7 @@ function AtelierCanvasPage() {
         type MountedRef = { nodeId: string; title: string; via: "name" | "hero" | "lead"; role: ScriptAssetRole };
         const unmatchedAll: ScriptAssetReference[] = [];
         if (!source) return { matched: [] as MountedRef[], skipAssetKeys: [] as string[], unmatched: unmatchedAll, productThemes: [] as string[] };
-        const rows = source.metadata?.scriptRows;
+        let rows = source.metadata?.scriptRows;
         // 脚本节点上已经点过分类的图，把 role 带进匹配，避免角色图被当成道具挂走。
         const roleMap = source.metadata?.scriptAssetRoles || {};
         const enriched = references.map((item) => ({
@@ -15931,6 +15960,7 @@ function AtelierCanvasPage() {
             }
             return { matched: [] as MountedRef[], skipAssetKeys: [] as string[], unmatched: unmatchedAll, productThemes };
         }
+        const presetId = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
         const extras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
         let cells = source.metadata?.scriptCellAssets;
         let locks = source.metadata?.scriptNameLocks;
@@ -15945,14 +15975,29 @@ function AtelierCanvasPage() {
             }
             roles[match.reference.nodeId] = match.role;
         }
+        // 表内女主/男主/主场景等 → 图片资产名；名字锁键一起改，后面铺链路才能锁对图。
+        const renames = buildScriptAssetRenamesFromReferenceMatches(matches);
+        if (renames.length) {
+            const applied = applyScriptAssetNameRenames({ rows, locks, renames });
+            if (applied.changed) {
+                rows = applied.rows;
+                locks = applied.locks;
+                for (const item of mounted) {
+                    const hit = renames.find((rename) => rename.from === item.title);
+                    if (hit) item.title = hit.to;
+                }
+            }
+        }
         // 清掉「无」格脏图，并把单名字格的逐格图收成与名字锁一致（同名跨镜同一张脸）。
-        cells = syncSingletonNameCellAssetsToLocks(cells, locks, rows, extras, resolveStoryScriptPresetId(source.metadata?.scriptPreset));
+        cells = syncSingletonNameCellAssetsToLocks(cells, locks, rows, extras, presetId);
         const patch = (item: CanvasNodeData): CanvasNodeData =>
             item.id === scriptNodeId
                 ? {
                       ...item,
                       metadata: {
                           ...item.metadata,
+                          scriptRows: rows,
+                          scriptRaw: rows?.length ? storyScriptToMarkdown(rows, item.metadata?.scriptTitle, presetId) : item.metadata?.scriptRaw,
                           scriptCellAssets: cells,
                           scriptNameLocks: locks,
                           scriptAssetRoles: { ...(item.metadata?.scriptAssetRoles || {}), ...roles },

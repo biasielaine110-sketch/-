@@ -1,6 +1,7 @@
 import {
     collectScriptAssetCellTargets,
     collectScriptAssetPromptCandidates,
+    formatScriptAssetDisplayName,
     normalizeStoryScriptCellAssetMap,
     normalizeStoryScriptNameLockMap,
     resolveScriptAssetRole,
@@ -15,6 +16,7 @@ import {
     STORY_SCRIPT_ASSET_MATCH_THRESHOLD,
     type ScriptAssetRole,
     type StoryScriptExtraColumn,
+    type StoryScriptNameLockMap,
     type StoryScriptRow,
 } from "@/constant/story-script";
 import { resolveScriptAssetExistingNodeIds } from "@/lib/canvas/script-asset-align";
@@ -943,6 +945,188 @@ export function collectScriptProductThemeTitles(matches: readonly ScriptAssetRef
         titles.push(title);
     }
     return titles;
+}
+
+// ── 分镜表占位名 → 资产名（用户 2026-12-18：对白 / 站位等改成资产名）────────────────
+
+/** 反推挂图名字对不上时写进表的占位称呼。 */
+const SCRIPT_ASSET_PLACEHOLDER_NAMES = [
+    "女主人公",
+    "女主角",
+    "女一号",
+    "女主",
+    "女一",
+    "男主人公",
+    "男主角",
+    "男一号",
+    "男主",
+    "男一",
+    "主场景",
+    "主要道具",
+    "主道具",
+] as const;
+
+export type ScriptAssetNameRename = { from: string; to: string };
+
+/** 表内是否仍是「女主 / 男主 / 主场景」这类占位名。 */
+export function isScriptAssetPlaceholderName(name: unknown): boolean {
+    const label = scriptNameLockName(name);
+    if (!label) return false;
+    return (SCRIPT_ASSET_PLACEHOLDER_NAMES as readonly string[]).includes(label);
+}
+
+/**
+ * 参考图 / 图片节点标题 → 可写入分镜表的资产名。
+ * 空、纯「图片N」、过长（像整段提示词）一律丢弃，避免把表改脏。
+ */
+export function resolveMountedAssetDisplayName(title: unknown, prompt?: unknown): string {
+    const raw = scriptNameLockName(title) || String(title ?? "").trim();
+    if (!raw) return "";
+    if (/^(?:图片|image)\s*\d*$/i.test(raw)) return "";
+    if (Array.from(raw).length > 32) return "";
+    const fromPrompt = !raw && prompt != null ? scriptNameLockName(String(prompt).slice(0, 32)) : "";
+    return formatScriptAssetDisplayName(raw || fromPrompt);
+}
+
+/** 同一 from 对上两个 to → 整条丢掉，不猜。 */
+function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): ScriptAssetNameRename[] {
+    const toByFrom = new Map<string, string | null>();
+    for (const pair of pairs) {
+        const from = scriptNameLockName(pair.from);
+        const to = scriptNameLockName(pair.to) || String(pair.to || "").trim();
+        if (!from || !to || from === to) continue;
+        const existing = toByFrom.get(from);
+        if (existing === undefined) toByFrom.set(from, to);
+        else if (existing !== to) toByFrom.set(from, null);
+    }
+    return [...toByFrom.entries()]
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1]))
+        .map(([from, to]) => ({ from, to }))
+        .sort((a, b) => Array.from(b.from).length - Array.from(a.from).length);
+}
+
+/**
+ * 参考图挂载结果 → 改名表：表内占位名 / lead·hero 兜底名换成图片资产名。
+ * `via === "name"` 且表名已是正经资产名 → 不改（相近名命中时表名就是权威）。
+ */
+export function buildScriptAssetRenamesFromReferenceMatches(matches: readonly ScriptAssetReferenceMatch[]): ScriptAssetNameRename[] {
+    const pairs: ScriptAssetNameRename[] = [];
+    for (const match of matches) {
+        const from = scriptNameLockName(match.title);
+        const to = resolveMountedAssetDisplayName(match.reference.title, match.reference.prompt);
+        if (!from || !to || from === to) continue;
+        const via = match.via || "name";
+        if (via === "name" && !isScriptAssetPlaceholderName(from)) continue;
+        pairs.push({ from, to });
+    }
+    return dedupeScriptAssetRenames(pairs);
+}
+
+/**
+ * 已有名字锁 + 图片节点标题 → 改名表（给「表早就挂上了、但还写着女主」的旧项目在铺链路时补一刀）。
+ * 只动占位名，避免把用户手写的正经角色名改成图标题。
+ */
+export function buildScriptAssetRenamesFromNameLocks(
+    locks: unknown,
+    allNodes: ReadonlyArray<{ id: string; title?: string | null }>,
+): ScriptAssetNameRename[] {
+    const normalized = normalizeStoryScriptNameLockMap(locks);
+    const nodeById = new Map(allNodes.map((node) => [node.id, node]));
+    const pairs: ScriptAssetNameRename[] = [];
+    for (const [name, ids] of Object.entries(normalized)) {
+        if (!isScriptAssetPlaceholderName(name) || !ids?.length) continue;
+        const node = nodeById.get(ids[0]);
+        const to = resolveMountedAssetDisplayName(node?.title);
+        if (!to || to === name) continue;
+        pairs.push({ from: name, to });
+    }
+    return dedupeScriptAssetRenames(pairs);
+}
+
+/** 名字锁键改名：旧键解锁，id 并进新键。 */
+export function renameStoryScriptNameLockKeys(map: unknown, renames: readonly ScriptAssetNameRename[]): StoryScriptNameLockMap {
+    let locks = normalizeStoryScriptNameLockMap(map);
+    const ordered = dedupeScriptAssetRenames(renames);
+    for (const { from, to } of ordered) {
+        const ids = scriptNameLockIds(locks, from);
+        if (!ids.length) continue;
+        locks = setStoryScriptNameLock(locks, from, []);
+        locks = setStoryScriptNameLock(locks, to, [...scriptNameLockIds(locks, to), ...ids]);
+    }
+    return locks;
+}
+
+/**
+ * 分镜表全文替换占位名 → 资产名（角色列 / 对白 / 站位 / 动作 / 场景 / 道具等字符串格）。
+ * 长词优先；若更长占位词（如「女主角」）顶在同一位置，则先不拆「女主」。
+ */
+export function rewriteStoryScriptRowsAssetNames(
+    rows: readonly StoryScriptRow[] | null | undefined,
+    renames: readonly ScriptAssetNameRename[],
+): StoryScriptRow[] {
+    const source = Array.isArray(rows) ? rows : [];
+    const ordered = dedupeScriptAssetRenames(renames);
+    if (!source.length || !ordered.length) return source.map((row) => ({ ...row }));
+    const placeholdersLongest = [...SCRIPT_ASSET_PLACEHOLDER_NAMES].sort((a, b) => Array.from(b).length - Array.from(a).length);
+    const replaceOne = (text: string, from: string, to: string) => {
+        let out = "";
+        let index = 0;
+        while (index < text.length) {
+            if (!text.startsWith(from, index)) {
+                out += text.charAt(index);
+                index += 1;
+                continue;
+            }
+            const blocked = placeholdersLongest.some(
+                (placeholder) => placeholder.length > from.length && text.startsWith(placeholder, index),
+            );
+            if (blocked) {
+                out += text.charAt(index);
+                index += 1;
+                continue;
+            }
+            out += to;
+            index += from.length;
+        }
+        return out;
+    };
+    return source.map((row) => {
+        const next: StoryScriptRow = { ...row, shot_no: row.shot_no, duration: row.duration };
+        let changed = false;
+        for (const [key, value] of Object.entries(row)) {
+            if (key === "shot_no" || key === "duration") continue;
+            if (typeof value !== "string" || !value) continue;
+            let text = value;
+            for (const { from, to } of ordered) text = replaceOne(text, from, to);
+            if (text !== value) {
+                next[key] = text;
+                changed = true;
+            }
+        }
+        return changed ? next : { ...row };
+    });
+}
+
+/** 同时改 rows + 名字锁；`changed=false` 时 rows/locks 仍是安全副本 / 归一化结果。 */
+export function applyScriptAssetNameRenames(input: {
+    rows?: readonly StoryScriptRow[] | null;
+    locks?: unknown;
+    renames: readonly ScriptAssetNameRename[];
+}): { rows: StoryScriptRow[]; locks: StoryScriptNameLockMap; changed: boolean } {
+    const renames = dedupeScriptAssetRenames(input.renames);
+    const locksIn = normalizeStoryScriptNameLockMap(input.locks);
+    if (!renames.length) {
+        return {
+            rows: (input.rows || []).map((row) => ({ ...row })),
+            locks: locksIn,
+            changed: false,
+        };
+    }
+    const rows = rewriteStoryScriptRowsAssetNames(input.rows, renames);
+    const locks = renameStoryScriptNameLockKeys(locksIn, renames);
+    const rowsChanged = JSON.stringify(input.rows || []) !== JSON.stringify(rows);
+    const locksChanged = JSON.stringify(locksIn) !== JSON.stringify(locks);
+    return { rows, locks, changed: rowsChanged || locksChanged };
 }
 
 // ── 排布：脚本节点**左侧**的「资产图阵」─────────────────────────────────────────────
