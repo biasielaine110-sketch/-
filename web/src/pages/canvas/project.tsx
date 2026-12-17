@@ -810,6 +810,8 @@ function AtelierCanvasPage() {
     const nodeByIdRef = useRef(new Map<string, CanvasNodeData>());
     const connectionsRef = useRef<CanvasConnection[]>([]);
     const chatSessionsRef = useRef<CanvasAssistantSession[]>([]);
+    /** handleRefetchVideoTask 定义更靠后；生成 catch 里限流续查走 ref，避免 TDZ。 */
+    const refetchVideoTaskRef = useRef<(node: CanvasNodeData) => void | Promise<void>>(async () => {});
     const [nodes, setNodesState] = useState<CanvasNodeData[]>([]);
     const [connections, setConnectionsState] = useState<CanvasConnection[]>([]);
     const [chatSessions, setChatSessionsState] = useState<CanvasAssistantSession[]>([]);
@@ -8192,37 +8194,66 @@ function AtelierCanvasPage() {
                             // 限流文案 + 已有上游 task：多半是「查状态被挡」，任务可能仍在跑 —— 保留 videoTask，
                             // 错误态要能点「重新取回成片」（不要只剩「重试」去重新提交扣费）。
                             const liveForTask = nodesRef.current.find((item) => item.id === videoId);
-                            const keptTask = liveForTask?.metadata?.videoTask;
+                            const taskToKeep = liveForTask?.metadata?.videoTask;
                             const rateLimitedQuery = /频率|限流|rate[\s_-]?limit|too many requests|密钥限制|\b429\b/i.test(errorDetails);
-                            setNodes((prev) =>
-                                prev.map((node) =>
-                                    node.id === videoId
-                                        ? {
-                                              ...node,
-                                              metadata: {
-                                                  ...node.metadata,
-                                                  // 有历史时失败：退回上一段主成片，并保留 errorDetails，避免「看起来成功其实还是第一个视频」。
-                                                  status: appendVideoHistory && retainedPrimary ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
-                                                  errorDetails,
-                                                  content: appendVideoHistory && retainedPrimary ? retainedPrimary.content : undefined,
-                                                  storageKey: appendVideoHistory && retainedPrimary ? retainedPrimary.storageKey : undefined,
-                                                  primaryImageId: appendVideoHistory && retainedPrimary ? retainedPrimary.id : undefined,
-                                                  // 明确保留 task id，避免后续 setState 合并把续查入口弄丢。
-                                                  videoTask: node.metadata?.videoTask || keptTask,
-                                                  images: orderImagesPrimaryLast(
-                                                      (node.metadata?.images || []).map((image) =>
-                                                          image.id === versionId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image,
+                            // 有 task 的限流：不要落成终局黑框，保持 loading 并立刻续查（用户不应只看见「重试」）。
+                            if (rateLimitedQuery && taskToKeep?.id && liveForTask) {
+                                message.warning(t("canvas.videoTaskRecover.rateLimitedKeepWaiting"));
+                                setNodes((prev) =>
+                                    prev.map((node) =>
+                                        node.id === videoId
+                                            ? {
+                                                  ...node,
+                                                  metadata: {
+                                                      ...node.metadata,
+                                                      status: NODE_STATUS_LOADING,
+                                                      errorDetails: undefined,
+                                                      mediaRestoring: undefined,
+                                                      videoTask: node.metadata?.videoTask || taskToKeep,
+                                                      images: (node.metadata?.images || []).map((image) =>
+                                                          image.id === versionId
+                                                              ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined, mediaRestoring: undefined }
+                                                              : image,
                                                       ),
-                                                      appendVideoHistory && retainedPrimary ? retainedPrimary.id : versionId,
-                                                  ),
-                                              },
-                                          }
-                                        : node,
-                                ),
-                            );
-                            if (rateLimitedQuery && (keptTask?.id || liveForTask?.metadata?.videoTask?.id)) {
-                                message.warning(`${errorDetails}\n${t("canvas.videoTaskRecover.actionHint")}`);
+                                                  },
+                                              }
+                                            : node,
+                                    ),
+                                );
+                                void refetchVideoTaskRef.current({
+                                    ...liveForTask,
+                                    metadata: { ...liveForTask.metadata, videoTask: liveForTask.metadata?.videoTask || taskToKeep },
+                                });
                             } else {
+                                setNodes((prev) =>
+                                    prev.map((node) =>
+                                        node.id === videoId
+                                            ? {
+                                                  ...node,
+                                                  metadata: {
+                                                      ...node.metadata,
+                                                      // 有历史时失败：退回上一段主成片，并保留 errorDetails，避免「看起来成功其实还是第一个视频」。
+                                                      status: appendVideoHistory && retainedPrimary ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                                                      errorDetails,
+                                                      mediaRestoring: undefined,
+                                                      content: appendVideoHistory && retainedPrimary ? retainedPrimary.content : undefined,
+                                                      storageKey: appendVideoHistory && retainedPrimary ? retainedPrimary.storageKey : undefined,
+                                                      primaryImageId: appendVideoHistory && retainedPrimary ? retainedPrimary.id : undefined,
+                                                      // 明确保留 task id，避免后续 setState 合并把续查入口弄丢。
+                                                      videoTask: node.metadata?.videoTask || taskToKeep,
+                                                      images: orderImagesPrimaryLast(
+                                                          (node.metadata?.images || []).map((image) =>
+                                                              image.id === versionId
+                                                                  ? { ...image, status: NODE_STATUS_ERROR, errorDetails, mediaRestoring: undefined }
+                                                                  : image,
+                                                          ),
+                                                          appendVideoHistory && retainedPrimary ? retainedPrimary.id : versionId,
+                                                      ),
+                                                  },
+                                              }
+                                            : node,
+                                    ),
+                                );
                                 message.error(errorDetails);
                             }
                         }
@@ -10750,6 +10781,7 @@ function AtelierCanvasPage() {
         },
         [abortGenerationControllersForNode, effectiveConfig, finishGenerationRequest, isAiConfigReady, message, openConfigDialog, projectId, startGenerationRequest, t, updateProject],
     );
+    refetchVideoTaskRef.current = handleRefetchVideoTask;
 
     /**
      * Chrome 后台标签页：上游可能已出片，但轮询/写盘 await 被挂住，或 loading 槽没收口 → 无限读秒。

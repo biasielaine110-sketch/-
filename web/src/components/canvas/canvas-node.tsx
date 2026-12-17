@@ -811,12 +811,8 @@ function NodeContent(props: NodeContentRendererProps) {
         }
     }
     if (meta?.status === "error" && !preferMediaSelfHeal) {
-        // 有 task id，或限流原文（「API调用频率超过当前密钥限制」）→ 都给续查入口。
-        // 带 images[] 的视频节点多数不走这里（走 VideoBatchContent），两边口径必须一致。
-        const canOfferVideoRefetch =
-            props.node.type === CanvasNodeType.Video &&
-            Boolean(props.onRefetchVideoTask) &&
-            (Boolean(props.node.metadata?.videoTask?.id) || isRateLimitErrorDetail(props.node.metadata?.errorDetails));
+        // 视频错误态一律给续查入口（无 task 时点下去会 toast 说明），与 VideoBatchContent 口径一致。
+        const canOfferVideoRefetch = props.node.type === CanvasNodeType.Video && Boolean(props.onRefetchVideoTask);
         return (
             <ErrorContent
                 node={props.node}
@@ -2832,15 +2828,16 @@ function ImageContent({
         generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt),
         node.metadata?.generationStartedAt,
     );
-    // 生成中 ≥30s / 报错且有 task id / 报错文案是限流（常见无 task 或 task 未写入 UI）→ 都亮「重新取回成片」。
+    // 生成中 ≥30s / 任意视频错误态 → 都亮「重新取回成片」。
     // ⚠️ 有 images[] 的视频走本组件，不会进 ErrorContent；续查按钮必须在这里出现，否则用户只看见「重试」。
+    // 🔴 不要再用 videoTask / 限流文案 / !restoring 卡死：提交期 429 常无 task、mediaRestoring 残留也会把按钮吃掉
+    // （2026-12-17 用户反复截到只有「重试」+ 垃圾桶）。点下去若无 task 会 toast 说明，不至于误扣费。
     const rateLimitedError = isRateLimitErrorDetail(node.metadata?.errorDetails) || isRateLimitErrorDetail(primaryImage?.errorDetails);
-    const failedSlot = node.metadata?.status === "error" || primaryImage?.status === "error";
+    const failedSlot = node.metadata?.status === "error" || primaryImage?.status === "error" || rateLimitedError;
     const canRefetchVideo =
         isVideo &&
         Boolean(onRefetchVideoTask) &&
-        !restoring &&
-        ((Boolean(node.metadata?.videoTask?.id) && ((isGenerating && elapsed >= 30) || failedSlot)) || (rateLimitedError && failedSlot));
+        (failedSlot || (isGenerating && !restoring && elapsed >= 30));
 
     useEffect(() => {
         if (!batchExpanded) setSelectedIds(new Set());
@@ -2882,6 +2879,7 @@ function ImageContent({
                               onRetry={() => onRetryBatchImage?.(image.id)}
                               onDelete={() => onDeleteBatchImage?.(image.id)}
                               onCancel={onCancelGeneration ? () => onCancelGeneration(node.id) : undefined}
+                              onRefetchVideoTask={isVideo && onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
                           />
                       ))
                 : null}
@@ -3027,12 +3025,19 @@ function ImageContent({
                     />
                 )}
             </div>
-            {primaryImage?.status === "error" ? (
+            {primaryImage?.status === "error" || (isVideo && failedSlot) ? (
                 <BatchImageFailureActions
                     placement="left"
-                    onRetry={() => onRetryBatchImage?.(primaryImage.id)}
-                    onDelete={() => onDeleteBatchImage?.(primaryImage.id)}
-                    onRefetch={canRefetchVideo ? () => void onRefetchVideoTask?.(node) : undefined}
+                    onRetry={() => {
+                        const id = primaryImage?.id || primaryImageId;
+                        if (id) onRetryBatchImage?.(id);
+                    }}
+                    onDelete={() => {
+                        const id = primaryImage?.id || primaryImageId;
+                        if (id) onDeleteBatchImage?.(id);
+                    }}
+                    // 视频错误态：无条件挂续查（与 canRefetchVideo 脱钩，避免条件漏配又只剩「重试」）。
+                    onRefetch={isVideo && onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
                 />
             ) : null}
             {/*
@@ -3103,6 +3108,7 @@ function ExpandedImageCard({
     onRetry,
     onDelete,
     onCancel,
+    onRefetchVideoTask,
 }: {
     node: CanvasNodeData;
     image: CanvasNodeImage;
@@ -3117,6 +3123,7 @@ function ExpandedImageCard({
     onRetry: () => void;
     onDelete: () => void;
     onCancel?: () => void;
+    onRefetchVideoTask?: () => void;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
@@ -3233,7 +3240,14 @@ function ExpandedImageCard({
                     </button>
                 </div>
             ) : null}
-            {image.status === "error" ? <BatchImageFailureActions placement="right" onRetry={onRetry} onDelete={onDelete} /> : null}
+            {image.status === "error" ? (
+                <BatchImageFailureActions
+                    placement="right"
+                    onRetry={onRetry}
+                    onDelete={onDelete}
+                    onRefetch={isVideo && onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
+                />
+            ) : null}
         </div>
     );
 }
@@ -3257,8 +3271,8 @@ function BatchImageFailureActions({
             {onRefetch ? (
                 <button
                     type="button"
-                    className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]"
-                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                    className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-sm transition hover:scale-[1.02]"
+                    style={{ background: theme.toolbar.activeBg, borderColor: theme.node.activeStroke, color: theme.node.activeStroke }}
                     onClick={(event) => (event.stopPropagation(), onRefetch())}
                     title={t("canvas.videoTaskRecover.actionHint")}
                 >
