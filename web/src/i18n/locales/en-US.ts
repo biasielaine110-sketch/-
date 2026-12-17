@@ -951,7 +951,7 @@ export default {
                 "Build the storyboard, then generate every asset image — no video chain. Once the storyboard exists this button goes away; click One-click video above to continue",
             oneClickStoryboardImagesDone: "Storyboard and asset images are ready (no video chain). Click One-click video above to continue",
             oneClickVideoHint:
-                "All in one: build the storyboard → generate every asset image → lay the video chain out and start generating. A failed storyboard retries once with deepseek-flash; failed images retry with your preferred model, then fall back to seedream-5.0-pro. Storyboard waits at most 30 minutes, images 35 minutes; timeout or a remaining failure pauses the rest of the flow (nodes already created are kept)"
+                "All in one: build the storyboard → generate every asset image → lay the video chain out and start generating. A failed storyboard retries once with deepseek-flash; failed images retry with your preferred model, then fall back to seedream-5.0-pro. Storyboard waits at most 30 minutes, images 35 minutes; timeout or a remaining failure pauses the rest of the flow (nodes already created are kept)",
             oneClickStageScript: "Building storyboard…",
             oneClickStageImage: "Generating images…",
             oneClickStagePipeline: "Laying out video chain…",

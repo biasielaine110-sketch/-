@@ -957,7 +957,7 @@ export default {
                 "生成分镜表 → 一键直接生图，不铺视频链路。分镜表出来以后这颗按钮会消失，想接着铺视频就在上面点「一键视频」",
             oneClickStoryboardImagesDone: "分镜表与资产图已完成（没铺视频链路）：想继续就在上面点「一键视频」",
             oneClickVideoHint:
-                "一条龙：生成分镜表 → 一键直接生图 → 一键铺视频链路并生成。分镜表报错会换 deepseek-flash 再生成一次，生图报错会先用偏好模型、再用 seedream-5.0-pro 托底；分镜表最长等 30 分钟、生图最长等 35 分钟，超时或仍失败就暂停后续流程（已铺出来的节点都会保留）"
+                "一条龙：生成分镜表 → 一键直接生图 → 一键铺视频链路并生成。分镜表报错会换 deepseek-flash 再生成一次，生图报错会先用偏好模型、再用 seedream-5.0-pro 托底；分镜表最长等 30 分钟、生图最长等 35 分钟，超时或仍失败就暂停后续流程（已铺出来的节点都会保留）",
             oneClickStageScript: "生成分镜表…",
             oneClickStageImage: "生成图片…",
             oneClickStagePipeline: "铺视频链路…",
