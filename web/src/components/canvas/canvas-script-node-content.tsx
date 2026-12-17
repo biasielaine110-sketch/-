@@ -2309,6 +2309,32 @@ export function CanvasScriptNodeContent({
                         {oneClickLabel}
                     </button>
                 ) : null}
+                {/* 分镜表已出时：标题栏也挂故事板按钮，不用滚到表尾右下角才找得到。 */}
+                {rows.length && onBuildPipeline ? (
+                    <button
+                        type="button"
+                        className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[0.923em] font-semibold transition"
+                        style={{ borderColor: "#c026d3", color: "#a21caf", background: "rgba(192,38,211,0.16)" }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            onBuildPipeline(node.id, undefined, {
+                                videoOnly: true,
+                                mergeEvery: shotsPerClipForPipeline,
+                                storyboardImages: true,
+                            });
+                        }}
+                        title={
+                            mergeAllShots
+                                ? t("canvas.scriptNode.pipelineStoryboardImagesHintAll")
+                                : t("canvas.scriptNode.pipelineStoryboardImagesHint", { count: shotsPerClipForPipeline })
+                        }
+                    >
+                        <ImageIcon className="size-3.5" />
+                        {t("canvas.scriptNode.pipelineStoryboardImages")}
+                    </button>
+                ) : null}
                 {/* 「一键生表生图」（用户 2026-11-20）：就在「一键视频」**下面**那颗。
                     🔴 只在分镜表**还没出来**时出现（`!rows.length`）—— 用户点名「是在未执行生成分镜前的界面里的」。
                     表一出来它就消失，接着走的是表头的「一键视频」或表体里的「一键生图」，
@@ -3578,9 +3604,10 @@ export function CanvasScriptNodeContent({
                 {shotsPerClipSelector}
                 {directAssetButton}
                 {buildVideoChainButton}
-                {buildStoryboardImagesButton}
                 {pipelineVideoGenerateButton}
             </div>
+            {/* 收起态单独一行放故事板按钮，避免和芯片挤在同一行被裁掉。 */}
+            {buildStoryboardImagesButton ? <div className="flex flex-wrap items-center justify-end gap-1.5">{buildStoryboardImagesButton}</div> : null}
         </div>
     );
 
@@ -4413,7 +4440,6 @@ export function CanvasScriptNodeContent({
                                 「视频合并」节点；不建文本 / 图片节点、不自动触发生成。
                                 用户点一次就得到一条能直接往下游合并 / 导出的视频链。 */}
                             {buildVideoChainButton}
-                            {buildStoryboardImagesButton}
                             {/* 「每 2 / 3 / 4 镜 / 全镜合一个视频」：点了哪颗，所有铺链路入口都按那颗切片；
                                 单独新建默认每 3 镜；再点同一颗 = 写关闭哨兵 1（交回「视频分段」档位）。
                                 各档同级互斥，靠 `scriptShotsPerClip` 只存一个数字天然实现。 */}
@@ -4422,6 +4448,8 @@ export function CanvasScriptNodeContent({
                             {renderShotsPerClipCustomInput()}
                         </div>
                     ) : null}
+                    {/* 故事板分镜图单独一行：避免被格式开关 / 每 N 镜芯片挤到折行外看不见。 */}
+                    {buildStoryboardImagesButton ? <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">{buildStoryboardImagesButton}</div> : null}
                     {/* 「视频分段」：紧贴在「一键铺链路」下面（用户 2026-11-07 点名）。
                         它不改节点内容、改的是**这次怎么铺**（几镜合成一段），所以和铺链路按钮放在一起。
                         ⚠️「生图比例」已按用户要求从节点上移除（2026-11-12）：比例在「AI 生成」弹窗里选，
@@ -4467,16 +4495,7 @@ export function CanvasScriptNodeContent({
                                 : t("canvas.scriptNode.pipelineBuildSelected")}
                         </button>
                     ) : null}
-                    {/* 右下角末行：**批量生成 → 直接生图 → 铺视频链路并生成**，从左到右由「图」到「视频」。
-                        ①「一键批量生成」2026-11-11 从顶部资产入口行搬到这里，紧贴「一键直接生图」**左侧**
-                          （用户要求）。两颗都是「表里资产一次出图」，区别只有一处：批量生成**弹窗让用户勾选**
-                          跳过哪些 / 只生哪一类（站位图也在内），直接生图**不弹窗、不筛选**、全量出图
-                          （角色 9:16，场景 / 道具 16:9，剔掉站位图）。摆在一起用户一眼分得清「我要挑」还是「我全要」；
-                          留在顶部那一行则隔着整整一个表格，看不出它俩是一对。
-                        ②「一键直接生图」在中间（用户 2026-11-07 点名「直接生图在左」—— 相对当时更靠右的
-                          「铺视频链路并生成」而言，这个相对关系不变）。
-                        ③「一键铺视频链路并生成」在最右：只铺视频窗口 + 打组 + 接进视频合并节点 + 逐段生成。
-                        三者任一存在才包这层 div，避免多出一条空行。 */}
+                    {/* 右下角末行：批量生成 → 直接生图 → 故事板分镜图 → 铺视频链路并生成。 */}
                     {onBuildPipeline || onDirectGenerateAssets || (onBatchGenerateAssets && batchAssetItems.length) ? (
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
                             {/* 「一键批量生成」：把表里的角色 / 场景 / 道具一次铺成右侧整齐的图片网格
@@ -4499,6 +4518,7 @@ export function CanvasScriptNodeContent({
                                 </button>
                             ) : null}
                             {directAssetButton}
+                            {buildStoryboardImagesButton}
                             {/* 「一键铺视频链路并生成」：只铺视频窗口 + 打组 + 接进一个视频合并节点 +
                                 逐个点「生成」（间隔读 `SCRIPT_PIPELINE_GENERATE_INTERVAL_MS`，现 10 秒，
                                 跑一遍即结束）。用户 2026-11-07 第 3 条；2026-11-18 把 2 秒抬到 10 秒。
