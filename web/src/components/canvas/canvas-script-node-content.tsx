@@ -339,8 +339,13 @@ type CanvasScriptNodeContentProps = {
      * （用户原话：「一键铺链路，需要有一个简洁版的按钮，即只铺视频节点窗口」）。
      * 传 `options.mergeEvery = N` 则强制「每 N 镜合并为 1 镜」的固定切片，
      * 忽略节点上的分段档位与手动合并组（用户原话：「仍然使用每 4 镜合并为 1 镜输出的原则」）。
+     * 传 `options.storyboardImages` = 「一键铺故事板分镜图链路」：先按视频链路铺，再转为 9:16 图片节点。
      */
-    onBuildPipeline?: (nodeId: string, rowIndexes?: number[], options?: { videoOnly?: boolean; group?: boolean; autoGenerate?: boolean; mergeEvery?: number }) => void;
+    onBuildPipeline?: (
+        nodeId: string,
+        rowIndexes?: number[],
+        options?: { videoOnly?: boolean; group?: boolean; autoGenerate?: boolean; mergeEvery?: number; storyboardImages?: boolean },
+    ) => void;
     /** 只给某一行分镜建一个视频节点（预填该镜的视频提示词与时长）。 */
     onBuildShotVideo?: (nodeId: string, rowIndex: number) => void;
     /** 勾选多镜后批量建视频节点（每镜一个节点，自带该镜的提示词 / 时长 / 素材连线）。 */
@@ -3416,6 +3421,33 @@ export function CanvasScriptNodeContent({
         </button>
     ) : null;
 
+    /** 「一键铺故事板分镜图链路」：同视频链路切片，铺完就地转成 9:16 图片节点并加故事板前缀。 */
+    const buildStoryboardImagesButton = onBuildPipeline ? (
+        <button
+            type="button"
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-semibold transition hover:opacity-100"
+            style={{ borderColor: "#c026d3", color: "#a21caf", background: "rgba(192,38,211,0.14)" }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                event.stopPropagation();
+                onBuildPipeline(node.id, selectedRows.size ? Array.from(selectedRows).sort((a, b) => a - b) : undefined, {
+                    videoOnly: true,
+                    mergeEvery: shotsPerClipForPipeline,
+                    storyboardImages: true,
+                });
+            }}
+            title={
+                mergeAllShots
+                    ? t("canvas.scriptNode.pipelineStoryboardImagesHintAll")
+                    : t("canvas.scriptNode.pipelineStoryboardImagesHint", { count: shotsPerClipForPipeline })
+            }
+        >
+            <ImageIcon className="size-3.5" />
+            {t("canvas.scriptNode.pipelineStoryboardImages")}
+        </button>
+    ) : null;
+
     const pipelineVideoGenerateButton = onBuildPipeline ? (
         <button
             type="button"
@@ -3546,6 +3578,7 @@ export function CanvasScriptNodeContent({
                 {shotsPerClipSelector}
                 {directAssetButton}
                 {buildVideoChainButton}
+                {buildStoryboardImagesButton}
                 {pipelineVideoGenerateButton}
             </div>
         </div>
@@ -4380,6 +4413,7 @@ export function CanvasScriptNodeContent({
                                 「视频合并」节点；不建文本 / 图片节点、不自动触发生成。
                                 用户点一次就得到一条能直接往下游合并 / 导出的视频链。 */}
                             {buildVideoChainButton}
+                            {buildStoryboardImagesButton}
                             {/* 「每 2 / 3 / 4 镜 / 全镜合一个视频」：点了哪颗，所有铺链路入口都按那颗切片；
                                 单独新建默认每 3 镜；再点同一颗 = 写关闭哨兵 1（交回「视频分段」档位）。
                                 各档同级互斥，靠 `scriptShotsPerClip` 只存一个数字天然实现。 */}

@@ -14754,11 +14754,15 @@ function AtelierCanvasPage() {
          *                   「一键视频」传自己的 `oneClick` 槽，两条流程互不干扰。
          * @param options.trackRun 要不要在脚本节点按钮上显示运行态。手动点按钮 / 04 = true（默认）；
          *                   「一键视频」= false（那颗按钮的状态由 `oneClickVideoRuns` 承载）。
+         * @param options.storyboardImages 「一键铺故事板分镜图链路」：先按视频链路铺出节点，再就地转为图片节点，
+         *                   画幅固定 9:16，提示词最前面加「根据如下镜头生成故事板分镜图。」；不建视频合并节点。
          */
-        (nodeId: string, rowIndexes?: number[], options?: { videoOnly?: boolean; group?: boolean; autoGenerate?: boolean; skipConfirm?: boolean; mergeEvery?: number; onVideoPause?: (message: string) => void; shouldStop?: () => boolean; trackRun?: boolean }) => {
-            const videoOnly = Boolean(options?.videoOnly);
-            const groupVideos = Boolean(options?.group);
-            const autoGenerate = Boolean(options?.autoGenerate);
+        (nodeId: string, rowIndexes?: number[], options?: { videoOnly?: boolean; group?: boolean; autoGenerate?: boolean; skipConfirm?: boolean; mergeEvery?: number; storyboardImages?: boolean; onVideoPause?: (message: string) => void; shouldStop?: () => boolean; trackRun?: boolean }) => {
+            const storyboardImages = Boolean(options?.storyboardImages);
+            // 故事板分镜图建立在「只铺视频链路」之上，再转图片；强制 videoOnly。
+            const videoOnly = Boolean(options?.videoOnly) || storyboardImages;
+            const groupVideos = Boolean(options?.group) && !storyboardImages;
+            const autoGenerate = Boolean(options?.autoGenerate) && !storyboardImages;
             /**
              * 「每几镜合一个视频节点」：
              *  - 脚本节点点了 2 / 3 / 4 / 6 → 一律按那颗切片，优先于分段档位、手动合并组、以及「一键铺视频链路」写死的默认档；
@@ -15377,8 +15381,56 @@ function AtelierCanvasPage() {
              *    合并节点按**源片真实时长**自动回填（用户 2026-11-14：「拾取的视频几秒，段就几秒」）；
              *  - 位置放在这一列视频节点的右侧、竖直居中，与链路之间留 `gapX`。
              */
+            /**
+             * 「一键铺故事板分镜图链路」：在视频链路节点建好之后，按右键「转换为图像节点」同口径就地转换，
+             * 再写死 9:16 生图画幅，并在提示词最前面加上故事板前缀。不接视频合并节点。
+             */
+            const STORYBOARD_IMAGE_PREFIX = "根据如下镜头生成故事板分镜图。";
+            const STORYBOARD_IMAGE_SIZE = "9:16";
+            if (storyboardImages && createdVideoNodes.length) {
+                const imageBase = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+                const storyboardDims = {
+                    width: imageBase.width,
+                    height: Math.max(imageBase.height, Math.round((imageBase.width * 16) / 9)),
+                };
+                const convertedList: CanvasNodeData[] = [];
+                for (const sourceNode of createdVideoNodes) {
+                    let node = sourceNode;
+                    // MochiAni 只能先转视频再转图像（转换表没有 MochiAni→Image）。
+                    if (node.type === CanvasNodeType.Mochiani) node = convertNodeType(node, CanvasNodeType.Video);
+                    if (node.type === CanvasNodeType.Video) node = convertNodeType(node, CanvasNodeType.Image);
+                    const prompt = String(node.metadata?.prompt || "");
+                    const nextPrompt = prompt.startsWith(STORYBOARD_IMAGE_PREFIX) ? prompt : `${STORYBOARD_IMAGE_PREFIX}\n${prompt}`;
+                    convertedList.push({
+                        ...node,
+                        width: storyboardDims.width,
+                        height: storyboardDims.height,
+                        metadata: {
+                            ...node.metadata,
+                            size: STORYBOARD_IMAGE_SIZE,
+                            prompt: nextPrompt,
+                            generationMode: "image",
+                        },
+                    });
+                }
+                const byId = new Map(convertedList.map((node) => [node.id, node]));
+                for (let index = 0; index < created.length; index += 1) {
+                    const repl = byId.get(created[index].id);
+                    if (repl) created[index] = repl;
+                }
+                createdVideoNodes.length = 0;
+                createdVideoNodes.push(...convertedList);
+                // 转成竖构图后高度变了：简洁版竖排按新高度重排，避免叠压。
+                if (videoOnly) {
+                    convertedList.forEach((node, pack) => {
+                        node.position = { x: videoX, y: baseY + pack * (storyboardDims.height + gapY) };
+                    });
+                }
+            }
+
             let mergeNode: CanvasNodeData | null = null;
-            if (createdVideoNodes.length >= 1) {
+            // 故事板分镜图是图片节点，不再接「视频合并」。
+            if (createdVideoNodes.length >= 1 && !storyboardImages) {
                 const mergeSpec = NODE_DEFAULT_SIZE[CanvasNodeType.VideoMerge];
                 const rightmost = Math.max(...createdVideoNodes.map((node) => node.position.x + node.width));
                 const top = Math.min(...createdVideoNodes.map((node) => node.position.y));
@@ -15445,31 +15497,37 @@ function AtelierCanvasPage() {
             const shotCount = renderable.length;
             const videoCount = groups.length;
             const mergeAllShots = isScriptShotsPerClipAll(source.metadata) || mergeEvery >= SCRIPT_PIPELINE_MERGE_ALL;
-            // 确认文案四档：整表 / 选择 / 简洁版（含选择）/ 一键视频链路（固定每 N 镜一段；全镜另有文案）。
-            const confirmTitleKey =
-                chainMergeEvery > 0
-                    ? mergeAllShots
-                        ? "canvas.scriptNode.pipelineVideoChainConfirmTitleAll"
-                        : "canvas.scriptNode.pipelineVideoChainConfirmTitle"
-                    : videoOnly
-                      ? selection
-                          ? "canvas.scriptNode.pipelineVideoOnlySelectedConfirmTitle"
-                          : "canvas.scriptNode.pipelineVideoOnlyConfirmTitle"
-                      : selection
-                        ? "canvas.scriptNode.pipelineSelectedConfirmTitle"
-                        : "canvas.scriptNode.pipelineConfirmTitle";
-            const confirmBodyKey =
-                chainMergeEvery > 0
-                    ? mergeAllShots
-                        ? "canvas.scriptNode.pipelineVideoChainConfirmBodyAll"
-                        : "canvas.scriptNode.pipelineVideoChainConfirmBody"
-                    : videoOnly
-                      ? selection
-                          ? "canvas.scriptNode.pipelineVideoOnlySelectedConfirmBody"
-                          : "canvas.scriptNode.pipelineVideoOnlyConfirmBody"
-                      : selection
-                        ? "canvas.scriptNode.pipelineSelectedConfirmBody"
-                        : "canvas.scriptNode.pipelineConfirmBody";
+            // 确认文案：故事板分镜图 / 整表 / 选择 / 简洁版 / 一键视频链路（固定每 N 镜一段；全镜另有文案）。
+            const confirmTitleKey = storyboardImages
+                ? mergeAllShots
+                    ? "canvas.scriptNode.pipelineStoryboardImagesConfirmTitleAll"
+                    : "canvas.scriptNode.pipelineStoryboardImagesConfirmTitle"
+                : chainMergeEvery > 0
+                  ? mergeAllShots
+                      ? "canvas.scriptNode.pipelineVideoChainConfirmTitleAll"
+                      : "canvas.scriptNode.pipelineVideoChainConfirmTitle"
+                  : videoOnly
+                    ? selection
+                        ? "canvas.scriptNode.pipelineVideoOnlySelectedConfirmTitle"
+                        : "canvas.scriptNode.pipelineVideoOnlyConfirmTitle"
+                    : selection
+                      ? "canvas.scriptNode.pipelineSelectedConfirmTitle"
+                      : "canvas.scriptNode.pipelineConfirmTitle";
+            const confirmBodyKey = storyboardImages
+                ? mergeAllShots
+                    ? "canvas.scriptNode.pipelineStoryboardImagesConfirmBodyAll"
+                    : "canvas.scriptNode.pipelineStoryboardImagesConfirmBody"
+                : chainMergeEvery > 0
+                  ? mergeAllShots
+                      ? "canvas.scriptNode.pipelineVideoChainConfirmBodyAll"
+                      : "canvas.scriptNode.pipelineVideoChainConfirmBody"
+                  : videoOnly
+                    ? selection
+                        ? "canvas.scriptNode.pipelineVideoOnlySelectedConfirmBody"
+                        : "canvas.scriptNode.pipelineVideoOnlyConfirmBody"
+                    : selection
+                      ? "canvas.scriptNode.pipelineSelectedConfirmBody"
+                      : "canvas.scriptNode.pipelineConfirmBody";
             /**
              * 真正「铺链路（+ 逐个生成）」的那段。手动点按钮时它挂在 `modal.confirm` 的 `onOk` 上，
              * **行为一个字节不变**；「一键视频」走 `options.skipConfirm` 直接执行 ——
@@ -15495,11 +15553,21 @@ function AtelierCanvasPage() {
                 setSelectedConnectionId(null);
                 revealNodes(created, "center");
                 message.success(
-                    t(chainMergeEvery > 0 ? "canvas.scriptNode.pipelineVideoChainBuilt" : videoOnly ? "canvas.scriptNode.pipelineVideoOnlyBuilt" : "canvas.scriptNode.pipelineBuilt", {
-                        shots: shotCount,
-                        videos: videoCount,
-                        count: mergeEvery,
-                    }),
+                    t(
+                        storyboardImages
+                            ? "canvas.scriptNode.pipelineStoryboardImagesBuilt"
+                            : chainMergeEvery > 0
+                              ? "canvas.scriptNode.pipelineVideoChainBuilt"
+                              : videoOnly
+                                ? "canvas.scriptNode.pipelineVideoOnlyBuilt"
+                                : "canvas.scriptNode.pipelineBuilt",
+                        {
+                            shots: shotCount,
+                            videos: videoCount,
+                            images: videoCount,
+                            count: mergeEvery,
+                        },
+                    ),
                 );
                 /**
                  * 逐个执行「生成」按钮（用户 2026-11-07 第 3 条）。
@@ -15620,7 +15688,17 @@ function AtelierCanvasPage() {
                         ) : null}
                     </div>
                 ),
-                okText: t(autoGenerate ? "canvas.scriptNode.pipelineVideoGenerate" : mergeEvery > 0 ? "canvas.scriptNode.pipelineVideoChain" : videoOnly ? "canvas.scriptNode.pipelineVideoOnly" : "canvas.scriptNode.pipelineBuild"),
+                okText: t(
+                    storyboardImages
+                        ? "canvas.scriptNode.pipelineStoryboardImages"
+                        : autoGenerate
+                          ? "canvas.scriptNode.pipelineVideoGenerate"
+                          : mergeEvery > 0
+                            ? "canvas.scriptNode.pipelineVideoChain"
+                            : videoOnly
+                              ? "canvas.scriptNode.pipelineVideoOnly"
+                              : "canvas.scriptNode.pipelineBuild",
+                ),
                 cancelText: t("common.cancel"),
                 onOk: runPipeline,
             });

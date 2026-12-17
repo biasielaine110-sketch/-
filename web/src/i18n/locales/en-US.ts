@@ -1061,6 +1061,18 @@ export default {
             pipelineVideoOnlySelectedConfirmBody: "Builds only the selected {{shots}} shots: {{videos}} video node(s) and {{links}} asset links, merged into a single video node; no text / image nodes, other rows untouched.",
             pipelineVideoOnlyBuilt: "Built {{videos}} video node(s) covering {{shots}} shots",
             pipelineVideoChain: "Build video chain",
+            pipelineStoryboardImages: "Build storyboard image chain",
+            pipelineStoryboardImagesHint:
+                "Same as the video chain ({{count}} shots per node), then convert each node to an image: 9:16 size, prompt prefixed with the storyboard line. No video-merge node, no auto-generate.",
+            pipelineStoryboardImagesHintAll:
+                "Same as the all-shots video chain, then convert to image nodes: 9:16 size, storyboard prompt prefix. No video-merge node, no auto-generate.",
+            pipelineStoryboardImagesConfirmTitle: "Build storyboard image chain ({{count}} shots / node)",
+            pipelineStoryboardImagesConfirmBody:
+                "Lay out {{videos}} nodes covering {{shots}} shots ({{count}} per node) like the video chain, convert them to 9:16 image nodes, and prepend the storyboard prompt. No text nodes, no video merge, no auto-generate.",
+            pipelineStoryboardImagesConfirmTitleAll: "Build storyboard image chain (all shots in one)",
+            pipelineStoryboardImagesConfirmBodyAll:
+                "Lay out {{videos}} nodes covering {{shots}} shots (all in one) like the video chain, convert them to 9:16 image nodes, and prepend the storyboard prompt. No text nodes, no video merge, no auto-generate.",
+            pipelineStoryboardImagesBuilt: "Laid out {{images}} storyboard image nodes ({{shots}} shots, 9:16)",
             pipelineVideoChainHint: "Lays out video nodes only, merged every {{count}} shots into one clip (ignores the segment setting above) and wires them all into one video merge node; no text / image nodes, no auto-generate.",
             pipelineVideoChainHintAll: "Lays out video nodes only, merging every shot prompt in the table into one video node (ignores the segment setting above) and wires it into one video merge node; no text / image nodes, no auto-generate.",
             shotsPerClipLabel: "Video merge",
