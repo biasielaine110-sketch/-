@@ -83,9 +83,11 @@ import {
     countStoryScriptTemplateShots,
     createStoryScriptVoiceLookup,
     dedupeStoryScriptAssetDescriptions,
+    getStoryScriptAssetColumns,
     getStoryScriptColumns,
     getStoryScriptColumnsWithExtras,
     getStoryScriptPreset,
+    isMultiNameAssetColumn,
     groupStoryScriptRows,
     hasScriptGenerationPrompt,
     hasStoryScriptShotTemplate,
@@ -128,6 +130,8 @@ import {
     scriptNodeLockName,
     scriptCellAssetIds,
     scriptNameLockIds,
+    scriptNameLockName,
+    splitScriptAssetNames,
     scriptRowAssetIds,
     scriptRowAudioIds,
     scriptShotPreciseAssetRefs,
@@ -15415,12 +15419,23 @@ function AtelierCanvasPage() {
                         // 镜头图不是「资产」，排在资产之后（档位 `shot`）。
                         groupAssetKinds.set(rowAssetId, "shot");
                     }
-                    // 这一镜连上的资产标题：视频提示词改写用（裸角色名 → `妈妈（外出）`，见 shots 构建处）。
-                    memberVariantTitles.push(
-                        Array.from(linkedIntoImage)
-                            .map((id) => nodesRef.current.find((node) => node.id === id)?.title || "")
-                            .filter(Boolean),
-                    );
+                    // 这一镜连上的资产标题 + **本镜资产列名**：视频提示词改写用。
+                    // 列名必须并进来 —— 个别镜图锁没命中时，仍要按分镜表该镜角色/场景/道具名改写正文，
+                    // 否则同段里 7 镜锁了 @图片、3 镜还写着女主/裸名（用户 2026-12-18）。
+                    const linkedTitles = Array.from(linkedIntoImage)
+                        .map((id) => nodesRef.current.find((node) => node.id === id)?.title || "")
+                        .filter(Boolean);
+                    const rowAssetTitles: string[] = [];
+                    for (const column of getStoryScriptAssetColumns(presetId, scriptExtras)) {
+                        const cell = member.row[column.key];
+                        const names = isMultiNameAssetColumn(column.key, scriptExtras)
+                            ? splitScriptAssetNames(cell)
+                            : [scriptNameLockName(cell)].filter(Boolean);
+                        for (const name of names) {
+                            if (name && !rowAssetTitles.includes(name)) rowAssetTitles.push(name);
+                        }
+                    }
+                    memberVariantTitles.push([...linkedTitles, ...rowAssetTitles]);
                     // 资产文案：第四套写多行「资产锁定」块（`@图片1：李曼人物参考，锁定…`），
                     // 其余三套写单行「资产名@图片N」。两种都在输入框里能看到每张参考图是什么资产，
                     // 且 `@图片N` 会渲染成缩略图 chip。
@@ -17821,8 +17836,19 @@ function AtelierCanvasPage() {
             const videoBinding = videoAssetBindingOf(orderedLinkIds, nodesRef.current, assetNameOf, assetRoleOf, voiceOf);
             // 裸角色名 → `妈妈（外出）`（用户 2026-11-22 第 02 条，与整条铺链路同口径）：按本镜
             // 真的连上的造型资产改写视频提示词，让这一镜自己锁定哪套衣服，跨镜不再串衣。
-            // 本镜连上的资产标题（正文与人物站位共用同一份，见下面站位块的改写）。
-            const shotVariantTitles = orderedLinkIds.map((id) => nodesRef.current.find((node) => node.id === id)?.title || "").filter(Boolean);
+            // 本镜连上的资产标题 + 本镜资产列名（个别镜漏锁图时仍按表内该镜资产名改写）。
+            const shotLinkedTitles = orderedLinkIds.map((id) => nodesRef.current.find((node) => node.id === id)?.title || "").filter(Boolean);
+            const shotRowAssetTitles: string[] = [];
+            for (const column of getStoryScriptAssetColumns(presetId, shotExtras)) {
+                const cell = row[column.key];
+                const names = isMultiNameAssetColumn(column.key, shotExtras)
+                    ? splitScriptAssetNames(cell)
+                    : [scriptNameLockName(cell)].filter(Boolean);
+                for (const name of names) {
+                    if (name && !shotRowAssetTitles.includes(name)) shotRowAssetTitles.push(name);
+                }
+            }
+            const shotVariantTitles = [...shotLinkedTitles, ...shotRowAssetTitles];
             const variantShotPrompt = withScriptVariantNamesInVideoPrompt(videoNode.metadata?.prompt || "", shotVariantTitles);
             // 人物站位描述（用户 2026-11-23 第 06 条）：这一镜的站位块写在镜头内容上面，
             // 资产锁定块再叠到它上面（顺序与整条铺链路一致）。

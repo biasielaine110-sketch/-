@@ -977,11 +977,16 @@ const SCRIPT_ASSET_PLACEHOLDER_NAMES = [
 
 export type ScriptAssetNameRename = { from: string; to: string };
 
-/** 表内是否仍是「女主 / 男主 / 主场景」这类占位名。 */
+/** 表内是否仍是「女主 / 男主 / 主场景」这类占位名（含 `女主（便服）` 这种占位+造型）。 */
 export function isScriptAssetPlaceholderName(name: unknown): boolean {
     const label = scriptNameLockName(name);
     if (!label) return false;
-    return (SCRIPT_ASSET_PLACEHOLDER_NAMES as readonly string[]).includes(label);
+    const placeholders = SCRIPT_ASSET_PLACEHOLDER_NAMES as readonly string[];
+    if (placeholders.includes(label)) return true;
+    // 🔴 `女主（便服）` 整串不在名单里，但本体仍是占位 —— 若不认，权威列会当成正经资产名，
+    // 铺链路时名字锁（苏晚晴（便服））对不上，个别镜就既不锁 @图片N、也不改资产名。
+    const base = scriptNameLockName(splitScriptAssetVariant(label).base || label);
+    return Boolean(base) && placeholders.includes(base);
 }
 
 /**
@@ -1762,8 +1767,29 @@ export function replaceScriptAssetNamesInText(text: string, renames: readonly Sc
                 index += from.length;
                 continue;
             }
-            // 裸名后面已有括号，或空格后再跟括号（`女主 (便服)`）→ 不动，避免叠层。
+            // 裸名后面已有括号：普通情况不动（`妈妈（小声）`）；占位名例外见下。
+            const parenAfter = after.match(/^(?:\s*)([（(]([^（()）\n\r]{1,4})[）)])/);
             if (after.startsWith("（") || after.startsWith("(") || (/^\s/.test(after) && /^\s+[（(]/.test(after))) {
+                // 🔴 `女主（便服）` + to=`苏晚晴（便服）`：必须整词换成资产全名，否则铺链路
+                // 正文仍写占位+造型，锁表按资产名对不上 → 个别镜漏 @图片N。
+                if (parenAfter && isScriptAssetPlaceholderName(from)) {
+                    const cellVariant = parenAfter[2];
+                    const toVariant = splitScriptAssetVariant(to);
+                    if (toVariant.explicit && toVariant.variant === cellVariant) {
+                        next += to;
+                        index += from.length + parenAfter[0].length;
+                        continue;
+                    }
+                    if (!toVariant.explicit) {
+                        next += `${to}（${cellVariant}）`;
+                        index += from.length + parenAfter[0].length;
+                        continue;
+                    }
+                    // `女主（小声）` + to=`苏晚晴（便服）`：只换本体，留下情绪括号。
+                    next += toVariant.base || to;
+                    index += from.length;
+                    continue;
+                }
                 next += from;
                 index += from.length;
                 continue;
@@ -1843,7 +1869,7 @@ export function rewriteStoryScriptRowsAssetNames(
             }
             // 文案列：先改名；叠层括号只在确实出现时再压，避免无谓地碰八段换行结构。
             let text = ordered.length ? replaceScriptAssetNamesInText(original, ordered) : original;
-            if (/（[^（）\n\r]{1,4}）（\1）/.test(text) || /\S\s+[（(][^（()）\n\r]{1,4}[）)]/.test(text)) {
+            if (/（([^（）\n\r]{1,4}））（\1）/.test(text) || /\S\s+[（(][^（()）\n\r]{1,4}[）)]/.test(text)) {
                 text = collapseRepeatedScriptAssetVariantSuffix(text);
             }
             // 视频运动提示词若已被压成一行（历史 bug），按第四套八段标签补回换行。

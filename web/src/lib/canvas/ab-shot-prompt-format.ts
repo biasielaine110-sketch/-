@@ -11,6 +11,7 @@
 
 import {
     formatScriptAssetDisplayName,
+    splitScriptAssetVariant,
     storyScriptCellText,
     stripDirectorBlockingCompositionLines,
     withScriptVariantNamesInVideoPrompt,
@@ -180,6 +181,12 @@ const AB_SHOT_FEMALE_ALIASES = ["女主人公", "女主角", "女一号", "女�
 const AB_SHOT_MALE_ALIASES = ["男主人公", "男主角", "男一号", "男主", "男一"];
 const AB_SHOT_SCENE_ALIASES = ["主场景"];
 const AB_SHOT_PROP_ALIASES = ["主道具", "主要道具"];
+const AB_SHOT_PLACEHOLDER_FROM = new Set([
+    ...AB_SHOT_FEMALE_ALIASES,
+    ...AB_SHOT_MALE_ALIASES,
+    ...AB_SHOT_SCENE_ALIASES,
+    ...AB_SHOT_PROP_ALIASES,
+]);
 
 /**
  * 把正文里的「女主 / 男主 / 主场景」等称呼改成资产名，并把裸名补成带造型的全名。
@@ -296,13 +303,26 @@ function replaceAbShotNameAliases(text: string, pairs: ReadonlyArray<{ from: str
             continue;
         }
         const next = afterText.charAt(0);
-        // 名字后已是括号，或空格后再跟造型括号 → 不动（避免再叠一层）。
-        if (next === "（" || next === "(") {
-            out += hit.from;
-            index += hit.from.length;
-            continue;
-        }
-        if (/\s/.test(next) && /^\s+[（(]/.test(afterText)) {
+        const parenAfter = afterText.match(/^(?:\s*)([（(]([^（()）\n\r]{1,4})[）)])/);
+        // 名字后已是括号：普通情况不动；占位名 `女主（便服）` → 资产全名见下。
+        if (next === "（" || next === "(" || (/\s/.test(next) && /^\s+[（(]/.test(afterText))) {
+            if (parenAfter && AB_SHOT_PLACEHOLDER_FROM.has(hit.from)) {
+                const cellVariant = parenAfter[2];
+                const toVariant = splitScriptAssetVariant(hit.to);
+                if (toVariant.explicit && toVariant.variant === cellVariant) {
+                    out += hit.to;
+                    index += hit.from.length + parenAfter[0].length;
+                    continue;
+                }
+                if (!toVariant.explicit) {
+                    out += `${hit.to}（${cellVariant}）`;
+                    index += hit.from.length + parenAfter[0].length;
+                    continue;
+                }
+                out += toVariant.base || hit.to;
+                index += hit.from.length;
+                continue;
+            }
             out += hit.from;
             index += hit.from.length;
             continue;

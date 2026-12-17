@@ -1040,7 +1040,8 @@ export function CanvasScriptNodeContent({
                     .join("\n"),
             )
             .join("\n");
-        const hasBarePlaceholder = /(?:女主人公|女主角|女一号|女主|女一|男主人公|男主角|男一号|男主|男一)(?!\s*[（(])/u.test(proseBlob);
+        // 裸占位 `女主` 与占位+造型 `女主（便服）` 都要自愈（后者以前被 `(?!\s*[（(])` 挡掉，个别镜一直漏锁）。
+        const hasBarePlaceholder = /(?:女主人公|女主角|女一号|女主|女一|男主人公|男主角|男一号|男主|男一)/u.test(proseBlob);
         const hasStackedVariant = /（([^（）]{1,4})）（\1）/.test(proseBlob);
         // 视频提示词被压成一行：同一行里出现多个 `- **标签**`。
         const hasFlattenedVideoPrompt = rows.some((row) => {

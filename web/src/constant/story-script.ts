@@ -4005,6 +4005,10 @@ export function scriptNameLockIds(map: unknown, name: unknown): string[] {
     if (!label || !map || typeof map !== "object" || Array.isArray(map)) return [];
     const record = map as Record<string, unknown>;
     const lower = label.toLowerCase();
+    const readIds = (value: unknown): string[] => {
+        if (!Array.isArray(value)) return [];
+        return Array.from(new Set(value.filter((id): id is string => typeof id === "string" && Boolean(id))));
+    };
     for (const [rawKey, value] of Object.entries(record)) {
         const key = scriptNameLockName(rawKey);
         const repaired = scriptNameLockName(repairLegacyMangledLockKey(key));
@@ -4017,9 +4021,30 @@ export function scriptNameLockIds(map: unknown, name: unknown): string[] {
             sameScriptVariantLockIdentity(label, key) ||
             sameScriptVariantLockIdentity(label, repaired);
         if (!hit) continue;
-        if (!Array.isArray(value)) return [];
-        return Array.from(new Set(value.filter((id): id is string => typeof id === "string" && Boolean(id))));
+        return readIds(value);
     }
+    /**
+     * 裸名 ↔ 唯一造型全名回退（用户 2026-12-18：个别镜表写 `苏晚晴`、锁在 `苏晚晴（便服）`，
+     * 或反过来 —— 精确对不上就整镜漏 @图片）。
+     * 同一本体若锁了多套造型（便服 / 校服）→ 不猜，仍返回空。
+     */
+    const labelVariant = splitScriptAssetVariant(label);
+    const labelBase = normalizeScriptAssetMatchText(labelVariant.base || label);
+    if (!labelBase) return [];
+    const softHits: string[][] = [];
+    for (const [rawKey, value] of Object.entries(record)) {
+        const key = scriptNameLockName(rawKey);
+        if (!key) continue;
+        const keyVariant = splitScriptAssetVariant(key);
+        const keyBase = normalizeScriptAssetMatchText(keyVariant.base || key);
+        if (!keyBase || keyBase !== labelBase) continue;
+        const ids = readIds(value);
+        if (!ids.length) continue;
+        // 只允许「一侧裸名、一侧显式造型」互通；两侧都显式但造型不同 → 上面 exact/identity 已处理或应互斥。
+        if (labelVariant.explicit === keyVariant.explicit) continue;
+        softHits.push(ids);
+    }
+    if (softHits.length === 1) return softHits[0];
     return [];
 }
 
