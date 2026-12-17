@@ -2,21 +2,27 @@ import {
     collectScriptAssetCellTargets,
     collectScriptAssetPromptCandidates,
     formatScriptAssetDisplayName,
+    getStoryScriptAssetColumns,
+    isMultiNameAssetColumn,
     normalizeStoryScriptCellAssetMap,
     normalizeStoryScriptNameLockMap,
     resolveScriptAssetRole,
     resolveStoryScriptImageSize,
+    scriptAssetColumnRole,
     scriptCellAssetIds,
     scriptNameLockIds,
     scriptNameLockName,
     SCRIPT_ASSET_GENERATABLE_ROLE_IDS,
     setStoryScriptCellAssetIds,
     setStoryScriptNameLock,
+    splitScriptAssetNames,
     storyScriptAssetNameSimilarity,
+    storyScriptCellText,
     STORY_SCRIPT_ASSET_MATCH_THRESHOLD,
     type ScriptAssetRole,
     type StoryScriptExtraColumn,
     type StoryScriptNameLockMap,
+    type StoryScriptPresetId,
     type StoryScriptRow,
 } from "@/constant/story-script";
 import { resolveScriptAssetExistingNodeIds } from "@/lib/canvas/script-asset-align";
@@ -1043,6 +1049,118 @@ export function buildScriptAssetRenamesFromNameLocks(
     return dedupeScriptAssetRenames(pairs);
 }
 
+/**
+ * 角色列已是资产名、但对白 / 音色仍写「女主」时：按表内残留占位名 → 角色/场景/道具列资产名补改名表。
+ */
+export function buildScriptAssetRenamesFromRowPlaceholders(
+    rows: readonly StoryScriptRow[] | null | undefined,
+    locks: unknown,
+    allNodes: ReadonlyArray<{ id: string; title?: string | null }>,
+    preset?: StoryScriptPresetId | string | null,
+    extras?: readonly StoryScriptExtraColumn[] | null,
+): ScriptAssetNameRename[] {
+    const list = Array.isArray(rows) ? rows : [];
+    if (!list.length) return [];
+    const blob = list
+        .map((row) =>
+            Object.entries(row)
+                .filter(([key]) => key !== "shot_no" && key !== "duration")
+                .map(([, value]) => storyScriptCellText(value))
+                .filter(Boolean)
+                .join("\n"),
+        )
+        .join("\n");
+    const placeholdersInText = (SCRIPT_ASSET_PLACEHOLDER_NAMES as readonly string[]).filter((name) => blob.includes(name));
+    if (!placeholdersInText.length) return [];
+
+    const columns = getStoryScriptAssetColumns(preset, extras);
+    const namesByRole = (role: ScriptAssetRole) => {
+        const names: string[] = [];
+        const seen = new Set<string>();
+        for (const row of list) {
+            for (const column of columns) {
+                if (scriptAssetColumnRole(column.key, extras) !== role) continue;
+                const cell = storyScriptCellText(row?.[column.key]);
+                if (!cell) continue;
+                const parts = isMultiNameAssetColumn(column.key, extras) ? splitScriptAssetNames(cell) : [cell];
+                for (const part of parts) {
+                    const name = scriptNameLockName(part);
+                    if (!name || isScriptAssetPlaceholderName(name) || seen.has(name)) continue;
+                    seen.add(name);
+                    names.push(name);
+                }
+            }
+        }
+        return names;
+    };
+    const characters = namesByRole("character");
+    const scenes = namesByRole("scene");
+    const props = namesByRole("prop");
+    const normalized = normalizeStoryScriptNameLockMap(locks);
+    const nodeById = new Map(allNodes.map((node) => [node.id, node]));
+    const titleOf = (name: string) => {
+        const ids = scriptNameLockIds(normalized, name);
+        return ids.length ? String(nodeById.get(ids[0])?.title || "") : "";
+    };
+    const leadOf = (name: string) => inferScriptCharacterLeadKind(name) || inferScriptCharacterLeadKind(titleOf(name));
+
+    const pairs: ScriptAssetNameRename[] = [];
+    const females = characters.filter((name) => leadOf(name) === "female");
+    const males = characters.filter((name) => leadOf(name) === "male");
+    const unknown = characters.filter((name) => !leadOf(name));
+
+    let femaleName =
+        females.length === 1
+            ? females[0]
+            : females.length === 0 && characters.length === 1
+              ? characters[0]
+              : females.length === 0 && unknown.length === 1 && males.length === 0
+                ? unknown[0]
+                : "";
+    let maleName =
+        males.length === 1
+            ? males[0]
+            : males.length === 0 && characters.length === 1
+              ? characters[0]
+              : males.length === 0 && unknown.length === 1 && females.length === 0
+                ? unknown[0]
+                : "";
+    if (!femaleName && !maleName && unknown.length === 2 && characters.length === 2) {
+        femaleName = unknown[0];
+        maleName = unknown[1];
+    } else if (!femaleName && males.length === 1 && unknown.length === 1) {
+        femaleName = unknown[0];
+    } else if (!maleName && females.length === 1 && unknown.length === 1) {
+        maleName = unknown[0];
+    }
+
+    const femaleAliases = new Set(["女主人公", "女主角", "女一号", "女主", "女一"]);
+    const maleAliases = new Set(["男主人公", "男主角", "男一号", "男主", "男一"]);
+    for (const placeholder of placeholdersInText) {
+        if (femaleAliases.has(placeholder) && femaleName) pairs.push({ from: placeholder, to: femaleName });
+        if (maleAliases.has(placeholder) && maleName) pairs.push({ from: placeholder, to: maleName });
+        if (placeholder === "主场景" && scenes.length === 1) pairs.push({ from: placeholder, to: scenes[0] });
+        if ((placeholder === "主道具" || placeholder === "主要道具") && props.length === 1) pairs.push({ from: placeholder, to: props[0] });
+    }
+    return dedupeScriptAssetRenames(pairs);
+}
+
+/** 挂载 / 铺链路共用：合并参考图命中、名字锁、表内残留占位三类改名。 */
+export function buildScriptAssetRenamesForTable(input: {
+    rows?: readonly StoryScriptRow[] | null;
+    locks?: unknown;
+    allNodes: ReadonlyArray<{ id: string; title?: string | null }>;
+    matches?: readonly ScriptAssetReferenceMatch[];
+    preset?: StoryScriptPresetId | string | null;
+    extras?: readonly StoryScriptExtraColumn[] | null;
+}): ScriptAssetNameRename[] {
+    const pairs: ScriptAssetNameRename[] = [];
+    if (input.matches?.length) pairs.push(...buildScriptAssetRenamesFromReferenceMatches(input.matches));
+    pairs.push(...buildScriptAssetRenamesFromNameLocks(input.locks, input.allNodes));
+    pairs.push(...buildScriptAssetRenamesFromRowPlaceholders(input.rows, input.locks, input.allNodes, input.preset, input.extras));
+    return dedupeScriptAssetRenames(pairs);
+}
+
 /** 名字锁键改名：旧键解锁，id 并进新键。 */
 export function renameStoryScriptNameLockKeys(map: unknown, renames: readonly ScriptAssetNameRename[]): StoryScriptNameLockMap {
     let locks = normalizeStoryScriptNameLockMap(map);
@@ -1095,10 +1213,12 @@ export function rewriteStoryScriptRowsAssetNames(
         let changed = false;
         for (const [key, value] of Object.entries(row)) {
             if (key === "shot_no" || key === "duration") continue;
-            if (typeof value !== "string" || !value) continue;
-            let text = value;
+            // 对白 / 角色音色描述等一律走 cellText，避免非 string 落盘形态漏改。
+            const original = storyScriptCellText(value);
+            if (!original) continue;
+            let text = original;
             for (const { from, to } of ordered) text = replaceOne(text, from, to);
-            if (text !== value) {
+            if (text !== original) {
                 next[key] = text;
                 changed = true;
             }

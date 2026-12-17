@@ -250,8 +250,7 @@ import {
     describeScriptAssetAspectMismatch,
     collectScriptProductThemeTitles,
     applyScriptAssetNameRenames,
-    buildScriptAssetRenamesFromNameLocks,
-    buildScriptAssetRenamesFromReferenceMatches,
+    buildScriptAssetRenamesForTable,
     matchScriptAssetReferences,
     mergeScriptAssetBatchLockedIds,
     mountScriptAssetToCells,
@@ -14985,9 +14984,15 @@ function AtelierCanvasPage() {
             // （「张三」→ @图片1、「客厅」→ @图片2），再按这张锁表逐镜分派：表里凡是出现同名的地方
             // 都用同一张图。已有锁保留（并集），不会因为没有格子链接就被抹掉。
             let nameLocks = syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, scriptExtras);
-            // 旧表仍写「女主/男主」但图标题已是资产名：铺链路前把表内人物/道具/场景占位名改成资产名（A 方案）。
+            // 旧表：角色列已是资产名、对白/音色仍写女主男主 → 铺链路前按角色列资产名改掉（A 方案）。
             {
-                const renames = buildScriptAssetRenamesFromNameLocks(nameLocks, nodesRef.current);
+                const renames = buildScriptAssetRenamesForTable({
+                    rows,
+                    locks: nameLocks,
+                    allNodes: nodesRef.current,
+                    preset: presetId,
+                    extras: scriptExtras,
+                });
                 if (renames.length) {
                     const applied = applyScriptAssetNameRenames({ rows, locks: nameLocks, renames });
                     if (applied.changed) {
@@ -15975,8 +15980,15 @@ function AtelierCanvasPage() {
             }
             roles[match.reference.nodeId] = match.role;
         }
-        // 表内女主/男主/主场景等 → 图片资产名；名字锁键一起改，后面铺链路才能锁对图。
-        const renames = buildScriptAssetRenamesFromReferenceMatches(matches);
+        // 表内女主/男主（含对白 / 角色音色描述）→ 资产名；名字锁键一起改。
+        const renames = buildScriptAssetRenamesForTable({
+            rows,
+            locks,
+            allNodes: nodesRef.current,
+            matches,
+            preset: presetId,
+            extras,
+        });
         if (renames.length) {
             const applied = applyScriptAssetNameRenames({ rows, locks, renames });
             if (applied.changed) {
