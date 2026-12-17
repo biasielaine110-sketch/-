@@ -8189,6 +8189,11 @@ function AtelierCanvasPage() {
                     } catch (error) {
                         if (!isGenerationCanceled(error)) {
                             const errorDetails = error instanceof Error ? error.message : t("canvas.projectPage.generationFailed");
+                            // 限流文案 + 已有上游 task：多半是「查状态被挡」，任务可能仍在跑 —— 保留 videoTask，
+                            // 错误态要能点「重新取回成片」（不要只剩「重试」去重新提交扣费）。
+                            const liveForTask = nodesRef.current.find((item) => item.id === videoId);
+                            const keptTask = liveForTask?.metadata?.videoTask;
+                            const rateLimitedQuery = /频率|限流|rate[\s_-]?limit|too many requests|密钥限制|\b429\b/i.test(errorDetails);
                             setNodes((prev) =>
                                 prev.map((node) =>
                                     node.id === videoId
@@ -8202,6 +8207,8 @@ function AtelierCanvasPage() {
                                                   content: appendVideoHistory && retainedPrimary ? retainedPrimary.content : undefined,
                                                   storageKey: appendVideoHistory && retainedPrimary ? retainedPrimary.storageKey : undefined,
                                                   primaryImageId: appendVideoHistory && retainedPrimary ? retainedPrimary.id : undefined,
+                                                  // 明确保留 task id，避免后续 setState 合并把续查入口弄丢。
+                                                  videoTask: node.metadata?.videoTask || keptTask,
                                                   images: orderImagesPrimaryLast(
                                                       (node.metadata?.images || []).map((image) =>
                                                           image.id === versionId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image,
@@ -8213,7 +8220,11 @@ function AtelierCanvasPage() {
                                         : node,
                                 ),
                             );
-                            message.error(errorDetails);
+                            if (rateLimitedQuery && (keptTask?.id || liveForTask?.metadata?.videoTask?.id)) {
+                                message.warning(`${errorDetails}\n${t("canvas.videoTaskRecover.actionHint")}`);
+                            } else {
+                                message.error(errorDetails);
+                            }
                         }
                     } finally {
                         if (videoId !== nodeId) finishGenerationRequest(videoId, controller);

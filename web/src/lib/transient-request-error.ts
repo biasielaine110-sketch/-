@@ -12,7 +12,9 @@
 //  两者症状不同、根因一模一样：**抖动被判成了死亡**。
 //
 // 判据：
-//   · 4xx（401 鉴权 / 404 任务已过期 / 400 参数）→ 重试也长不出结果，立刻暴露；
+//   · 401 / 403 / 404 / 400 等硬 4xx → 重试也长不出结果，立刻暴露；
+//   · **429 限流** → 任务多半已在跑，只是这轮「查状态」被 Key 挡了；继续等，绝不当终局失败
+//     （2026-12-17：后台已出片 / 仍在生成，前台却报「API调用频率超过当前密钥限制」）；
 //   · 5xx / 超时 / 连接被重置 / 压根没有回包 → 「这轮没问到」，值得再问一次；
 //   · 取消（用户主动 abort / axios cancel）→ 原样抛出，不算抖动。
 //
@@ -25,7 +27,11 @@ export function isTransientRequestError(error: unknown): boolean {
     if (error instanceof DOMException && error.name === "AbortError") return false;
     if (!axios.isAxiosError(error)) return false;
     const status = error.response?.status;
-    if (typeof status === "number") return status >= 500;
+    if (typeof status === "number") {
+        // 429 = 查询被限流；503 已落在 ≥500。提交阶段各自有多 Key / 退避，这里只管「再问一次」。
+        if (status === 429) return true;
+        return status >= 500;
+    }
     // 没有 response：DNS / TCP / TLS / 代理断链 / 我们自己的 timeout —— 都值得再问一次。
     return true;
 }

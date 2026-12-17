@@ -2359,12 +2359,13 @@ export default {
         },
         videoTaskRecover: {
             action: "重新取回成片",
-            actionHint: "用已提交的任务去上游再查一次：不重新生成、不重复扣费；适合后台已出片但前台一直转圈",
+            actionHint: "用已提交的任务去上游再查一次：不重新生成、不重复扣费；适合后台已出片 / 查询被限流但前台报错",
             fetching: "正在取回成片…",
             success: "已从上游取回成片",
             missing: "没有可续查的上游任务号。请取消后重新生成，或等当前轮询结束。",
             failed: "取回失败：{{detail}}",
             pluginExpired: "脚本类任务结果只在本页内存里，刷新后无法续查，请重新生成。",
+            rateLimitedKeepWaiting: "查询被密钥限流，任务可能仍在生成，继续等待…",
         },
         generation: {
             interrupted: "页面刷新后生成已中断，请重新生成。",

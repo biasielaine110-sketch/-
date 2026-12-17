@@ -2351,12 +2351,13 @@ export default {
         },
         videoTaskRecover: {
             action: "Fetch clip again",
-            actionHint: "Re-query the upstream task that was already submitted — no re-generate, no double charge. Use when the backend finished but the node keeps spinning.",
+            actionHint: "Re-query the upstream task that was already submitted — no re-generate, no double charge. Use when the backend finished or query was rate-limited but the UI errored.",
             fetching: "Fetching clip…",
             success: "Clip recovered from upstream",
             missing: "No upstream task id to resume. Cancel and regenerate, or wait for the current poll to finish.",
             failed: "Fetch failed: {{detail}}",
             pluginExpired: "Scripted task results only live in this page’s memory — after refresh they cannot be resumed; please regenerate.",
+            rateLimitedKeepWaiting: "Query was rate-limited; the job may still be running — keeping wait…",
         },
         generation: {
             interrupted: "Generation was interrupted by a page refresh. Generate again.",

@@ -2830,8 +2830,14 @@ function ImageContent({
         generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt),
         node.metadata?.generationStartedAt,
     );
+    // 生成中 ≥30s，或已经报错但仍留着上游 task id（轮询限流误判常见）→ 都亮「重新取回成片」。
+    // 以前只认 isGenerating，错误态只剩「重试 / 删除」，用户看不到续查入口。
     const canRefetchVideo =
-        isVideo && Boolean(onRefetchVideoTask) && Boolean(node.metadata?.videoTask?.id) && isGenerating && !restoring && elapsed >= 30;
+        isVideo &&
+        Boolean(onRefetchVideoTask) &&
+        Boolean(node.metadata?.videoTask?.id) &&
+        !restoring &&
+        ((isGenerating && elapsed >= 30) || node.metadata?.status === "error" || primaryImage?.status === "error");
 
     useEffect(() => {
         if (!batchExpanded) setSelectedIds(new Set());
@@ -3018,7 +3024,14 @@ function ImageContent({
                     />
                 )}
             </div>
-            {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
+            {primaryImage?.status === "error" ? (
+                <BatchImageFailureActions
+                    placement="left"
+                    onRetry={() => onRetryBatchImage?.(primaryImage.id)}
+                    onDelete={() => onDeleteBatchImage?.(primaryImage.id)}
+                    onRefetch={canRefetchVideo ? () => void onRefetchVideoTask?.(node) : undefined}
+                />
+            ) : null}
             {/*
              * 音频：原生 controls 的播放键在左下，悬浮删除贴太近，误触会清掉成片。
              * 音频删/复制走节点右键菜单（canvas.controls.delete / duplicate），不再挂悬浮垃圾桶。
@@ -3222,11 +3235,34 @@ function ExpandedImageCard({
     );
 }
 
-function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement: "left" | "right"; onRetry: () => void; onDelete: () => void }) {
+function BatchImageFailureActions({
+    placement,
+    onRetry,
+    onDelete,
+    onRefetch,
+}: {
+    placement: "left" | "right";
+    onRetry: () => void;
+    onDelete: () => void;
+    /** 有上游 task id 时：「重新取回成片」（不重新提交）。 */
+    onRefetch?: () => void;
+}) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     return (
-        <div className={`absolute top-3 z-30 flex items-center gap-1.5 ${placement === "left" ? "left-3" : "right-3"}`}>
+        <div className={`absolute top-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 ${placement === "left" ? "left-3" : "right-3"}`}>
+            {onRefetch ? (
+                <button
+                    type="button"
+                    className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]"
+                    style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                    onClick={(event) => (event.stopPropagation(), onRefetch())}
+                    title={t("canvas.videoTaskRecover.actionHint")}
+                >
+                    <Download className="size-3.5" />
+                    {t("canvas.videoTaskRecover.action")}
+                </button>
+            ) : null}
             <button
                 type="button"
                 className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]"

@@ -2233,6 +2233,8 @@ async function pollMuseVideoTask(config: AiConfig, task: VideoGenerationTask, op
         return { status: "pending" };
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        const pending = pendingIfTransientVideoQuery(error);
+        if (pending) return pending;
         if (!isMissingVideoEndpoint(error)) throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
     // 这个中转站没有 muse 专用查询端点 → 用 OpenAI 兼容的 /videos/{id} 读（同站文档明确支持）。
@@ -5131,6 +5133,8 @@ async function pollScenoraVideoTask(config: AiConfig, task: VideoGenerationTask,
         rawResponse = (await axios.get<unknown>(aiApiUrl(config, `/videos/${task.id}`), { headers: aiHeaders(config), signal: options?.signal })).data;
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        const pending = pendingIfTransientVideoQuery(error);
+        if (pending) return pending;
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
     const root = readObject(rawResponse) || {};
@@ -5419,6 +5423,8 @@ async function pollHuimiaovipVideoTask(config: AiConfig, task: VideoGenerationTa
         ).data;
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        const pending = pendingIfTransientVideoQuery(error);
+        if (pending) return pending;
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
 
@@ -5740,6 +5746,8 @@ async function pollAimaskerVideoTask(config: AiConfig, task: VideoGenerationTask
         ).data;
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        const pending = pendingIfTransientVideoQuery(error);
+        if (pending) return pending;
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
 
@@ -5864,6 +5872,8 @@ async function pollHfsyVideoTask(config: AiConfig, task: VideoGenerationTask, op
         ).data;
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        const pending = pendingIfTransientVideoQuery(error);
+        if (pending) return pending;
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
 
@@ -6203,6 +6213,8 @@ async function pollApipathVideoTask(config: AiConfig, task: VideoGenerationTask,
         return { status: "pending" };
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        const pending = pendingIfTransientVideoQuery(error);
+        if (pending) return pending;
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
 }
@@ -6906,9 +6918,10 @@ function blobToDataUrl(blob: Blob): Promise<string> {
  * 后果是整个前台流程结束、节点没有内容（黑框），而后台 WebView 照样跑完并把文件落盘，
  * 前端**从头到尾没拿到那条 URL**（所以网关 `/v1/files` 日志里 0 命中）。
  *
- * 判据：
- *   · 4xx（401 鉴权 / 404 任务已过期 / 400 参数）→ 重试也长不出结果，立刻暴露；
- *   · 5xx / 超时 / 连接被重置 / 无响应 → 「这轮没问到」，回 `pending` 交给外层继续问；
+ * 判据（与 `isTransientRequestError` 同源）：
+ *   · 401 / 403 / 404 / 400 → 立刻暴露；
+ *   · **429 限流** → 回 `pending` 继续等（任务多半已在跑，只是查询被 Key 挡了）；
+ *   · 5xx / 超时 / 连接被重置 / 无响应 → 「这轮没问到」，回 `pending`；
  *   · 取消（用户主动 abort）→ 原样抛，不算抖动。
  *
  * 导出给探针（`video-poll-resilience-probe`）钉这套判据。
@@ -6917,6 +6930,15 @@ export function isTransientVideoQueryError(error: unknown): boolean {
     // 判据本体已收口到 `@/lib/transient-request-error`：模型脚本执行层的 `poll()` 用的是
     // 同一套（`model-plugin.ts`），免得两处各写一遍再慢慢漂移。这里保留原名给探针和调用点。
     return isTransientRequestError(error);
+}
+
+/** 轮询 catch：限流 / 抖动 → `pending`；取消 → 原样抛；其它 → `null`（调用方再包装错误）。 */
+function pendingIfTransientVideoQuery(error: unknown): VideoGenerationTaskState | null {
+    if (axios.isCancel(error)) return null;
+    if (error instanceof DOMException && error.name === "AbortError") return null;
+    if (!isTransientVideoQueryError(error)) return null;
+    console.warn("[video] 这一轮没问到任务状态，继续轮询：", readAxiosError(error, apiText("videoTaskQueryFailed")));
+    return { status: "pending" };
 }
 
 async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
@@ -6959,14 +6981,12 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
         /**
-         * 🔴 抖动不算失败：回 `pending`，让外层按 2.5s 继续问（总预算仍由
-         * `VIDEO_POLL_MAX_WAIT_MS` 兜住）。这里若直接抛，后台已经跑完的成片就永远
-         * 到不了前台 —— 用户看到「报错 + 黑框」，而网关里文件完好无损。
+         * 🔴 抖动 / 429 限流不算失败：回 `pending`，让外层按 2.5s 继续问（总预算仍由
+         * `VIDEO_POLL_MAX_WAIT_MS` 兜住）。这里若直接抛，后台已经跑完 / 仍在跑的成片就永远
+         * 到不了前台 —— 用户看到「API调用频率超过当前密钥限制 + 黑框」。
          */
-        if (isTransientVideoQueryError(error)) {
-            console.warn("[video] 这一轮没问到任务状态，继续轮询：", readAxiosError(error, apiText("videoTaskQueryFailed")));
-            return { status: "pending" };
-        }
+        const pending = pendingIfTransientVideoQuery(error);
+        if (pending) return pending;
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
 }

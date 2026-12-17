@@ -5,6 +5,7 @@ import { buildApiUrl, isCursorAgentModel, modelOptionName, resolveModelChannel, 
 import { requestCursorAgentChat } from "@/services/api/cursor-agent";
 import { proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { axiosLoopbackTransport } from "@/lib/local-network-access";
+import { isTransientRequestError } from "@/lib/transient-request-error";
 import { isProxiedApiUrl, isTimeoutFailure, isTransportFailure, withProxyFallback } from "./net-transport";
 import { isComfyH3SingleReferenceImageWorkflow, parseComfyApiWorkflow, runNativeComfyUiJob, shouldUseNativeComfyUi, type ComfyWorkflow } from "@/lib/comfyui-native";
 import { isKrea2MjStyleWorkflowId, isMinimaxH3FourViewWorkflowId, isMinimaxH3RefTopWorkflowId, isMinimaxH3SelfLiftWorkflowId, isMinimaxH3StoryWorkflowId, isMinimaxH3VibeShortWorkflowId, isMinimaxH3YzjinyuWorkflowId, pickRunningHubWorkflowId, pollRunningHubQuery, readRunningHubTask, runningHubOrigin, runRunningHubWorkflow } from "@/lib/runninghub-workflow";
@@ -2100,10 +2101,15 @@ async function pollAsyncImageTaskPayload(config: AiConfig, taskId: string, optio
                 pollPath = paths[pathIndex];
                 continue;
             }
-            // 🔴 任务已经在跑（上游按提交计费），轮询这一跳抖一下不能把等待掐掉：
-            // 一次 ECONNRESET / 20s 超时以前会直接抛错，画布上就是「后台出图了、前台报失败」，
-            // 用户重试 = 再花一笔。只有连续 3 次都拿不到任何响应才认输。
-            if (isTransportFailure(error)) {
+            // 🔴 任务已经在跑（上游按提交计费），轮询这一跳抖一下 / 撞 429 不能把等待掐掉：
+            // 一次 ECONNRESET / 20s 超时 / 密钥限流以前会直接抛错，画布上就是「后台出图了、前台报失败」，
+            // 用户重试 = 再花一笔。429 一律继续等（直到总 deadline）；其它抖动连续 3 次才认输。
+            if (axios.isAxiosError(error) && error.response?.status === 429) {
+                console.warn("[image] 轮询被限流，继续等…");
+                await sleep(IMAGE_TASK_POLL_INTERVAL_MS, options?.signal);
+                continue;
+            }
+            if (isTransportFailure(error) || isTransientRequestError(error)) {
                 transient += 1;
                 if (transient < 3) {
                     await sleep(IMAGE_TASK_POLL_INTERVAL_MS, options?.signal);
