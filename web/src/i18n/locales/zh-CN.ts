@@ -2366,6 +2366,7 @@ export default {
             failed: "取回失败：{{detail}}",
             pluginExpired: "脚本类任务结果只在本页内存里，刷新后无法续查，请重新生成。",
             rateLimitedKeepWaiting: "查询被密钥限流，任务可能仍在生成，继续等待…",
+            rateLimitedNoTask: "这次是提交时就被密钥限流，没有上游任务号可续查。请稍等再点「重试」（会重新提交）。",
         },
         generation: {
             interrupted: "页面刷新后生成已中断，请重新生成。",

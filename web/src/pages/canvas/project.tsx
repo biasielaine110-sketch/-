@@ -10595,7 +10595,13 @@ function AtelierCanvasPage() {
             const latest = nodesRef.current.find((item) => item.id === node.id) || node;
             const taskMeta = latest.metadata?.videoTask;
             if (!taskMeta?.id) {
-                message.warning(t("canvas.videoTaskRecover.missing"));
+                // 限流且无 task：多半是提交阶段就被挡，续查救不了 —— 说清，别让用户以为按钮坏了。
+                const detail = latest.metadata?.errorDetails || latest.metadata?.images?.find((image) => image.errorDetails)?.errorDetails;
+                message.warning(
+                    /频率|限流|rate[\s_-]?limit|too many requests|密钥限制|\b429\b/i.test(String(detail || ""))
+                        ? t("canvas.videoTaskRecover.rateLimitedNoTask")
+                        : t("canvas.videoTaskRecover.missing"),
+                );
                 return;
             }
             if (taskMeta.provider === "plugin") {

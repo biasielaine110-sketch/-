@@ -24,7 +24,7 @@ import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-
 import { awaitLoopbackReachability, canUseLocalNetworkDirectly, localNetworkIsRelayed, subscribeLoopbackReachability } from "@/lib/local-network-access";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
 import { isDeadBlobUrl } from "@/lib/object-url";
-import { needsMediaRecovery } from "@/lib/canvas/media-recovery";
+import { isRateLimitErrorDetail, needsMediaRecovery } from "@/lib/canvas/media-recovery";
 import { resolveBlobSource, saveBlobAs, triggerRemoteUrlDownload } from "@/lib/fs/save-blob";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasChatContent, type ChatCanvasGenSettingsPatch } from "./canvas-chat-content";
@@ -811,17 +811,19 @@ function NodeContent(props: NodeContentRendererProps) {
         }
     }
     if (meta?.status === "error" && !preferMediaSelfHeal) {
+        // 有 task id，或限流原文（「API调用频率超过当前密钥限制」）→ 都给续查入口。
+        // 带 images[] 的视频节点多数不走这里（走 VideoBatchContent），两边口径必须一致。
+        const canOfferVideoRefetch =
+            props.node.type === CanvasNodeType.Video &&
+            Boolean(props.onRefetchVideoTask) &&
+            (Boolean(props.node.metadata?.videoTask?.id) || isRateLimitErrorDetail(props.node.metadata?.errorDetails));
         return (
             <ErrorContent
                 node={props.node}
                 theme={props.theme}
                 onRetry={props.onRetry}
                 onRecoverMedia={props.onRecoverMedia}
-                onRefetchVideoTask={
-                    props.node.type === CanvasNodeType.Video && props.node.metadata?.videoTask?.id && props.onRefetchVideoTask
-                        ? () => void props.onRefetchVideoTask?.(props.node)
-                        : undefined
-                }
+                onRefetchVideoTask={canOfferVideoRefetch ? () => void props.onRefetchVideoTask?.(props.node) : undefined}
             />
         );
     }
@@ -2830,14 +2832,15 @@ function ImageContent({
         generationElapsedKey(node.id, "media", node.metadata?.generationStartedAt),
         node.metadata?.generationStartedAt,
     );
-    // 生成中 ≥30s，或已经报错但仍留着上游 task id（轮询限流误判常见）→ 都亮「重新取回成片」。
-    // 以前只认 isGenerating，错误态只剩「重试 / 删除」，用户看不到续查入口。
+    // 生成中 ≥30s / 报错且有 task id / 报错文案是限流（常见无 task 或 task 未写入 UI）→ 都亮「重新取回成片」。
+    // ⚠️ 有 images[] 的视频走本组件，不会进 ErrorContent；续查按钮必须在这里出现，否则用户只看见「重试」。
+    const rateLimitedError = isRateLimitErrorDetail(node.metadata?.errorDetails) || isRateLimitErrorDetail(primaryImage?.errorDetails);
+    const failedSlot = node.metadata?.status === "error" || primaryImage?.status === "error";
     const canRefetchVideo =
         isVideo &&
         Boolean(onRefetchVideoTask) &&
-        Boolean(node.metadata?.videoTask?.id) &&
         !restoring &&
-        ((isGenerating && elapsed >= 30) || node.metadata?.status === "error" || primaryImage?.status === "error");
+        ((Boolean(node.metadata?.videoTask?.id) && ((isGenerating && elapsed >= 30) || failedSlot)) || (rateLimitedError && failedSlot));
 
     useEffect(() => {
         if (!batchExpanded) setSelectedIds(new Set());

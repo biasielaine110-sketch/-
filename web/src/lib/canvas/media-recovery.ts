@@ -29,6 +29,14 @@ export function isMediaMissingDetail(detail: string | undefined) {
     return /媒体丢失|本地文件缺失|需要重新授权|图片缓存已失效|media .*missing|Image cache is missing|re-authoriz/i.test(text);
 }
 
+/**
+ * 是不是「密钥 / 账户限流」类报错（含上游原文「API调用频率超过当前密钥限制」）。
+ * 用于：错误态仍亮「重新取回成片」；提交阶段限流（无 task id）给不同提示。
+ */
+export function isRateLimitErrorDetail(detail: string | undefined) {
+    return /频率|限流|rate[\s_-]?limit|too many requests|密钥限制|\b429\b/i.test(String(detail || ""));
+}
+
 /** 节点是不是「一个能显示的媒体都没有」。 */
 export function needsMediaRecovery(node: CanvasNodeData) {
     if (!IMAGE_TYPES.has(node.type) && !MEDIA_TYPES.has(node.type)) return false;

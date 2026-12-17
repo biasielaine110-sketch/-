@@ -2358,6 +2358,7 @@ export default {
             failed: "Fetch failed: {{detail}}",
             pluginExpired: "Scripted task results only live in this page’s memory — after refresh they cannot be resumed; please regenerate.",
             rateLimitedKeepWaiting: "Query was rate-limited; the job may still be running — keeping wait…",
+            rateLimitedNoTask: "This was rate-limited at submit time, so there is no upstream task id to resume. Wait a moment and click Retry (that resubmits).",
         },
         generation: {
             interrupted: "Generation was interrupted by a page refresh. Generate again.",
