@@ -109,7 +109,14 @@ import { refreshImageUrl } from "@/services/image-storage";
 import { CanvasReferenceThumb, canShowReferenceThumb } from "@/components/canvas/canvas-reference-thumb";
 import { isSameScriptAssetByName, isScriptAssetAlignSkipped, planScriptAssetAlignment, shouldApplyScriptAssetAlignment, type ScriptAssetAlignCandidate } from "@/lib/canvas/script-asset-align";
 import { collectScriptShotVoiceSpeakers, planScriptVoiceAlignment, shouldApplyScriptVoiceAlignment } from "@/lib/canvas/script-voice-align";
-import { buildScriptAssetBatchItems, isScriptAssetDirectRole, mergeScriptAssetBatchLockedIds, type ScriptAssetBatchItem } from "@/lib/canvas/script-asset-batch";
+import {
+    applyScriptAssetNameRenames,
+    buildScriptAssetBatchItems,
+    buildScriptAssetRenamesForTable,
+    isScriptAssetDirectRole,
+    mergeScriptAssetBatchLockedIds,
+    type ScriptAssetBatchItem,
+} from "@/lib/canvas/script-asset-batch";
 import { normalizeScriptCharacterLookLevel, nextScriptCharacterLookLevel } from "@/lib/canvas/script-character-look";
 import type { ScriptAssetInheritOptions, ScriptAssetInheritSource } from "@/lib/canvas/script-asset-inherit";
 import type { OneClickVideoRun } from "@/lib/canvas/one-click-video";
@@ -1019,6 +1026,69 @@ export function CanvasScriptNodeContent({
             if (unmatched.length) message.info(t("canvas.scriptNode.alignVoiceUnmatched", { names: unmatched.join("、") }));
         }
     }, [activeReferences, assetAlignSignature, extraColumns, isRunning, message, node, onAlignAssets, presetId, rows, t, voiceAlignSignature]);
+    /**
+     * 表内残留「女主/男主」自愈：角色列 / 名字锁 / 挂图已是资产名时，打开节点就改写对白·音效。
+     * 出表路径也会改；这里兜住旧表、或出表后锁图才到位的情况。
+     */
+    const assetNameSyncBusyRef = useRef("");
+    useEffect(() => {
+        if (isRunning || !rows.length) return;
+        const proseBlob = rows
+            .map((row) => [row.dialogue, row.sound, row.character_voice].filter(Boolean).join("\n"))
+            .join("\n");
+        if (!/(?:女主|男主|女一号|男一号|女主角|男主角|女一|男一)/.test(proseBlob)) {
+            assetNameSyncBusyRef.current = "";
+            return;
+        }
+        const lockKeys = Object.keys(node.metadata?.scriptNameLocks || {}).sort().join(",");
+        const signature = `${rows.length}:${proseBlob.length}:${lockKeys}:${assetAlignSignature}`;
+        if (assetNameSyncBusyRef.current === signature) return;
+        const lockNodes = activeReferences
+            .filter((reference) => reference.kind === "image")
+            .map((reference) => ({ id: reference.nodeId, title: reference.title }));
+        // 锁里的图未必都连在本节点上：标题先用连线参考，缺的用锁键本身顶上（足够做占位→资产名）。
+        for (const [name, ids] of Object.entries(node.metadata?.scriptNameLocks || {})) {
+            for (const id of ids || []) {
+                if (lockNodes.some((item) => item.id === id)) continue;
+                lockNodes.push({ id, title: name });
+            }
+        }
+        const renames = buildScriptAssetRenamesForTable({
+            rows,
+            locks: node.metadata?.scriptNameLocks,
+            allNodes: lockNodes,
+            preset: presetId,
+            extras: extraColumns,
+            cells: node.metadata?.scriptCellAssets,
+        });
+        const applied = applyScriptAssetNameRenames({
+            rows,
+            locks: node.metadata?.scriptNameLocks,
+            renames,
+            preset: presetId,
+            extras: extraColumns,
+            allNodes: lockNodes,
+        });
+        assetNameSyncBusyRef.current = signature;
+        if (!applied.changed) return;
+        onConfigChange(node.id, {
+            scriptRows: applied.rows,
+            scriptRaw: storyScriptToMarkdown(applied.rows, node.metadata?.scriptTitle, presetId),
+            scriptNameLocks: applied.locks,
+        });
+    }, [
+        activeReferences,
+        assetAlignSignature,
+        extraColumns,
+        isRunning,
+        node.id,
+        node.metadata?.scriptCellAssets,
+        node.metadata?.scriptNameLocks,
+        node.metadata?.scriptTitle,
+        onConfigChange,
+        presetId,
+        rows,
+    ]);
     /**
      * 「一键直接生图」要生的那几条（只算按钮显不显示 / 提示里的数字）。
      *

@@ -251,6 +251,7 @@ import {
     collectScriptProductThemeTitles,
     applyScriptAssetNameRenames,
     buildScriptAssetRenamesForTable,
+    finalizeStoryScriptAssetNameAlignment,
     matchScriptAssetReferences,
     mergeScriptAssetBatchLockedIds,
     mountScriptAssetToCells,
@@ -12688,7 +12689,8 @@ function AtelierCanvasPage() {
                     if (node.id !== nodeId) return node;
                     // 整表重生成会把行整体换掉，但**自建资产列是用户手填的**（模型不知道这几列）：
                     // 按镜号把旧值回填回来，别让一次「重新生成整表」把「宠物 / 车辆」全抹掉。
-                    const extraKeys = normalizeStoryScriptExtraColumns(node.metadata?.scriptExtraColumns).map((item) => item.key);
+                    const extras = normalizeStoryScriptExtraColumns(node.metadata?.scriptExtraColumns);
+                    const extraKeys = extras.map((item) => item.key);
                     const previousRows = node.metadata?.scriptRows || [];
                     const rowsWithExtras = extraKeys.length
                         ? finalRows.map((row, index) => {
@@ -12702,6 +12704,16 @@ function AtelierCanvasPage() {
                               return next;
                           })
                         : finalRows;
+                    // 出表当下就把对白/音色/音效里的女主男主改成资产名（上一版角色列 + 名字锁 + 挂图）。
+                    const aligned = finalizeStoryScriptAssetNameAlignment({
+                        rows: rowsWithExtras,
+                        previousRows,
+                        locks: autoInheritPlan?.metadata?.scriptNameLocks || node.metadata?.scriptNameLocks,
+                        allNodes: nodesRef.current,
+                        preset: presetId,
+                        extras,
+                        cells: node.metadata?.scriptCellAssets,
+                    });
                     return {
                         ...node,
                         title: parsed.title || node.title,
@@ -12709,9 +12721,10 @@ function AtelierCanvasPage() {
                             ...node.metadata,
                             ...(autoInheritPlan?.metadata || {}),
                             scriptStatus: "success",
-                            scriptRows: rowsWithExtras,
+                            scriptRows: aligned.rows,
                             scriptTitle: parsed.title,
-                            scriptRaw: scriptRawCombined,
+                            scriptRaw: storyScriptToMarkdown(aligned.rows, parsed.title, presetId) || scriptRawCombined,
+                            ...(aligned.changed ? { scriptNameLocks: aligned.locks } : {}),
                             errorDetails: undefined,
                         },
                     };
@@ -13079,23 +13092,37 @@ function AtelierCanvasPage() {
                 if (extraPlot) {
                     for (const rowIndex of indexes) nextNotes = setStoryScriptRowNote(nextNotes, sourceRows[rowIndex]?.shot_no ?? rowIndex + 1, extraPlot);
                 }
-                setNodes((prev) =>
-                    prev.map((node) =>
-                        node.id === nodeId
-                            ? {
-                                  ...node,
-                                  metadata: {
-                                      ...node.metadata,
-                                      scriptStatus: "success",
-                                      scriptRows: workingRows,
-                                      scriptRaw: storyScriptToMarkdown(workingRows, node.metadata?.scriptTitle, presetId),
-                                      ...(nextNotes ? { scriptRowNotes: nextNotes } : {}),
-                                      errorDetails: lastError || undefined,
-                                  },
-                              }
-                            : node,
-                    ),
-                );
+                {
+                    const extras = normalizeStoryScriptExtraColumns(sourceNode.metadata?.scriptExtraColumns);
+                    const aligned = finalizeStoryScriptAssetNameAlignment({
+                        rows: workingRows,
+                        previousRows: sourceRows,
+                        locks: sourceNode.metadata?.scriptNameLocks,
+                        allNodes: nodesRef.current,
+                        preset: presetId,
+                        extras,
+                        cells: sourceNode.metadata?.scriptCellAssets,
+                    });
+                    workingRows = aligned.rows;
+                    setNodes((prev) =>
+                        prev.map((node) =>
+                            node.id === nodeId
+                                ? {
+                                      ...node,
+                                      metadata: {
+                                          ...node.metadata,
+                                          scriptStatus: "success",
+                                          scriptRows: workingRows,
+                                          scriptRaw: storyScriptToMarkdown(workingRows, node.metadata?.scriptTitle, presetId),
+                                          ...(aligned.changed ? { scriptNameLocks: aligned.locks } : {}),
+                                          ...(nextNotes ? { scriptRowNotes: nextNotes } : {}),
+                                          errorDetails: lastError || undefined,
+                                      },
+                                  }
+                                : node,
+                        ),
+                    );
+                }
                 if (batch) message.success(t("canvas.scriptNode.regenRowsDone", { count: done }));
                 else message.success(t("canvas.scriptNode.regenShotDone", { no: sourceRows[indexes[0]]?.shot_no || indexes[0] + 1 }));
                 if (batch && lastError) message.warning(t("canvas.scriptNode.regenRowsPartial", { count: done }));
@@ -13861,8 +13888,16 @@ function AtelierCanvasPage() {
                     allNodes: nodesRef.current,
                     preset: presetId,
                     extras,
+                    cells: item.metadata?.scriptCellAssets,
                 });
-                const renamed = applyScriptAssetNameRenames({ rows: rowsIn, locks: nextLocks, renames, preset: presetId, extras });
+                const renamed = applyScriptAssetNameRenames({
+                    rows: rowsIn,
+                    locks: nextLocks,
+                    renames,
+                    preset: presetId,
+                    extras,
+                    allNodes: nodesRef.current,
+                });
                 // 逐镜声音只做并集：自动对齐算出「这一镜该有的音色」，不抹用户刚手动挂的配音。
                 // 声音列：对齐计划给出的是「按对白校正后的整表」，必须整表替换。
                 // 以前并集写入会把「角色列误挂的凯哥/小黄」永远留在每一镜上，摘不掉。
@@ -15001,8 +15036,16 @@ function AtelierCanvasPage() {
                     allNodes: nodesRef.current,
                     preset: presetId,
                     extras: scriptExtras,
+                    cells: source.metadata?.scriptCellAssets,
                 });
-                const applied = applyScriptAssetNameRenames({ rows, locks: nameLocks, renames, preset: presetId, extras: scriptExtras });
+                const applied = applyScriptAssetNameRenames({
+                    rows,
+                    locks: nameLocks,
+                    renames,
+                    preset: presetId,
+                    extras: scriptExtras,
+                    allNodes: nodesRef.current,
+                });
                 if (applied.changed) {
                     rows = applied.rows;
                     nameLocks = applied.locks;
@@ -15995,8 +16038,16 @@ function AtelierCanvasPage() {
             matches,
             preset: presetId,
             extras,
+            cells,
         });
-        const applied = applyScriptAssetNameRenames({ rows, locks, renames, preset: presetId, extras });
+        const applied = applyScriptAssetNameRenames({
+            rows,
+            locks,
+            renames,
+            preset: presetId,
+            extras,
+            allNodes: nodesRef.current,
+        });
         if (applied.changed) {
             rows = applied.rows;
             locks = applied.locks;

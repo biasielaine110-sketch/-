@@ -1012,7 +1012,7 @@ function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): Scri
             toByFrom.set(from, to);
             continue;
         }
-        if (existing === to) continue;
+        if (existing === null || existing === to) continue;
         const existingLen = Array.from(existing).length;
         const toLen = Array.from(to).length;
         if (toLen < existingLen) toByFrom.set(from, to);
@@ -1265,6 +1265,96 @@ function buildNearNameRenames(mentions: readonly string[], assets: readonly stri
     return dedupeScriptAssetRenames(pairs);
 }
 
+/** 角色格仍是「女主」时，用名字锁上的图片标题兜出资产名。 */
+function resolveAssetNameFromPlaceholderLock(
+    placeholder: string,
+    locks: unknown,
+    allNodes: ReadonlyArray<{ id: string; title?: string | null }> | null | undefined,
+): string {
+    if (!allNodes?.length) return "";
+    const ids = scriptNameLockIds(locks, placeholder);
+    if (!ids.length) return "";
+    const nodeById = new Map(allNodes.map((node) => [node.id, node]));
+    const to = resolveMountedAssetDisplayName(nodeById.get(ids[0])?.title);
+    if (!to || isScriptAssetPlaceholderName(to)) return "";
+    return to;
+}
+
+/** 角色列正文还是占位时，用该列逐格挂图的标题兜出资产名。 */
+function resolveColumnAssetNameFromCellMounts(
+    rows: readonly StoryScriptRow[],
+    cells: unknown,
+    columnKey: string,
+    allNodes: ReadonlyArray<{ id: string; title?: string | null }> | null | undefined,
+    extras?: readonly StoryScriptExtraColumn[] | null,
+): string {
+    if (!rows.length || !allNodes?.length) return "";
+    const nodeById = new Map(allNodes.map((node) => [node.id, node]));
+    for (let index = 0; index < rows.length; index += 1) {
+        const shotNo = Number(rows[index]?.shot_no) || index + 1;
+        const ids = scriptCellAssetIds(cells, shotNo, columnKey, extras);
+        for (const id of ids) {
+            const to = resolveMountedAssetDisplayName(nodeById.get(id)?.title);
+            if (to && !isScriptAssetPlaceholderName(to)) return to;
+        }
+    }
+    return "";
+}
+
+/**
+ * 重生成后模型常把角色列打回「女主」：若上一版同镜已是正经资产名则保留。
+ * 只动资产列，对白 / 音效等文案列仍交给后面的改名表。
+ */
+export function preserveStoryScriptAssetColumnNames(
+    nextRows: readonly StoryScriptRow[] | null | undefined,
+    previousRows: readonly StoryScriptRow[] | null | undefined,
+    preset?: StoryScriptPresetId | string | null,
+    extras?: readonly StoryScriptExtraColumn[] | null,
+): StoryScriptRow[] {
+    const next = Array.isArray(nextRows) ? nextRows : [];
+    const previous = Array.isArray(previousRows) ? previousRows : [];
+    if (!next.length || !previous.length) return next.map((row) => ({ ...row }));
+    const assetKeys = new Set(getStoryScriptAssetColumns(preset, extras).map((column) => column.key));
+    for (const key of ["character_1", "character_2", "scene", "prop", "blocking"] as const) assetKeys.add(key);
+    return next.map((row, index) => {
+        const shotNo = Number(row.shot_no) || index + 1;
+        const prev =
+            previous.find((item, position) => (Number(item.shot_no) || position + 1) === shotNo) || previous[index];
+        if (!prev) return { ...row };
+        let changed = false;
+        const out: StoryScriptRow = { ...row };
+        for (const key of assetKeys) {
+            if (!(key in row) && !(key in prev)) continue;
+            const newText = typeof row[key] === "string" ? String(row[key]).trim() : storyScriptCellText(row[key]);
+            const oldText = typeof prev[key] === "string" ? String(prev[key]).trim() : storyScriptCellText(prev[key]);
+            if (!oldText) continue;
+            const oldReal = firstNonPlaceholderAssetName(prev[key]);
+            if (!oldReal) continue;
+            // 新格空 / 整格占位 → 用上一版资产名。
+            if (!newText || isScriptAssetPlaceholderName(scriptNameLockName(newText))) {
+                out[key] = prev[key];
+                changed = true;
+                continue;
+            }
+            // 新格仍夹杂女主男主（「女主、陈烽」）→ 把占位词换成旧资产名。
+            if (SCRIPT_ASSET_PLACEHOLDER_NAMES.some((name) => newText.includes(name))) {
+                const femaleTo = firstNonPlaceholderAssetName(prev.character_1);
+                const maleTo = firstNonPlaceholderAssetName(prev.character_2);
+                const pairs: ScriptAssetNameRename[] = [];
+                if (femaleTo) for (const from of SCRIPT_ASSET_FEMALE_ALIASES) pairs.push({ from, to: femaleTo });
+                if (maleTo) for (const from of SCRIPT_ASSET_MALE_ALIASES) pairs.push({ from, to: maleTo });
+                if (!pairs.length) pairs.push({ from: scriptNameLockName(newText), to: oldReal });
+                const replaced = replaceScriptAssetNamesInText(newText, pairs);
+                if (replaced !== newText) {
+                    out[key] = replaced;
+                    changed = true;
+                }
+            }
+        }
+        return changed ? out : { ...row };
+    });
+}
+
 /**
  * **单镜改名表（权威来源 = 本镜资产列）**。
  *
@@ -1272,17 +1362,33 @@ function buildNearNameRenames(mentions: readonly string[], assets: readonly stri
  * 同一镜对白 / 音色 / 音效 / 站位描述等文案列跟这些名字对齐即可。
  *  - `character_1` → 女主系，`character_2` → 男主系；
  *  - 本镜唯一场景 / 道具 → 主场景 / 主道具；
- *  - 错字 / 裸名（`陈峰` / `陈烽`）→ 本镜角色列资产全名（`陈烽（村装）`）。
+ *  - 错字 / 裸名（`陈峰` / `陈烽`）→ 本镜角色列资产全名（`陈烽（村装）`）；
+ *  - 角色格仍写女主但已挂图 → 用名字锁图片标题。
  */
 export function buildRowLocalScriptAssetRenames(
     row: StoryScriptRow | null | undefined,
     preset?: StoryScriptPresetId | string | null,
     extras?: readonly StoryScriptExtraColumn[] | null,
+    locks?: unknown,
+    allNodes?: ReadonlyArray<{ id: string; title?: string | null }> | null,
 ): ScriptAssetNameRename[] {
     if (!row) return [];
     const authority = collectRowAuthorityAssetNames(row, preset, extras);
-    const femaleName = firstNonPlaceholderAssetName(row.character_1) || authority.characters[0] || "";
-    const maleNameRaw = firstNonPlaceholderAssetName(row.character_2) || authority.characters[1] || "";
+    let femaleName = firstNonPlaceholderAssetName(row.character_1) || authority.characters[0] || "";
+    let maleNameRaw = firstNonPlaceholderAssetName(row.character_2) || authority.characters[1] || "";
+    // 角色列还是占位名时：名字锁上挂着的图标题就是资产名。
+    if (!femaleName) {
+        for (const placeholder of SCRIPT_ASSET_FEMALE_ALIASES) {
+            femaleName = resolveAssetNameFromPlaceholderLock(placeholder, locks, allNodes);
+            if (femaleName) break;
+        }
+    }
+    if (!maleNameRaw) {
+        for (const placeholder of SCRIPT_ASSET_MALE_ALIASES) {
+            maleNameRaw = resolveAssetNameFromPlaceholderLock(placeholder, locks, allNodes);
+            if (maleNameRaw) break;
+        }
+    }
     const maleName = maleNameRaw && maleNameRaw !== femaleName ? maleNameRaw : "";
     const pairs: ScriptAssetNameRename[] = [];
     if (femaleName) {
@@ -1296,7 +1402,11 @@ export function buildRowLocalScriptAssetRenames(
         pairs.push({ from: "主道具", to: authority.props[0] });
         pairs.push({ from: "主要道具", to: authority.props[0] });
     }
-    const assets = authority.all;
+    const assets = [
+        ...authority.all,
+        ...(femaleName ? [femaleName] : []),
+        ...(maleName ? [maleName] : []),
+    ].filter((name, index, list) => list.indexOf(name) === index);
     if (!assets.length) return dedupeScriptAssetRenames(pairs);
 
     const proseKeys = [
@@ -1331,6 +1441,14 @@ export function buildRowLocalScriptAssetRenames(
     for (const speaker of parseScriptVoiceColumnSpeakers(row.character_voice)) pushMention(speaker);
     for (const key of proseKeys) {
         for (const name of collectNearNameCandidatesFromText(row[key], assets)) pushMention(name);
+    }
+    // 音效/对白里直接扫占位词（「女主轻喘」不一定被说话人解析捞到）。
+    for (const key of proseKeys) {
+        const blob = typeof row[key] === "string" ? String(row[key]) : storyScriptCellText(row[key]);
+        if (!blob) continue;
+        for (const placeholder of SCRIPT_ASSET_PLACEHOLDER_NAMES) {
+            if (blob.includes(placeholder)) pushMention(placeholder);
+        }
     }
     pairs.push(...buildNearNameRenames(mentions, assets));
     return dedupeScriptAssetRenames(pairs);
@@ -1385,6 +1503,7 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
     allNodes: ReadonlyArray<{ id: string; title?: string | null }>,
     preset?: StoryScriptPresetId | string | null,
     extras?: readonly StoryScriptExtraColumn[] | null,
+    cells?: unknown,
 ): ScriptAssetNameRename[] {
     const list = Array.isArray(rows) ? rows : [];
     if (!list.length) return [];
@@ -1470,6 +1589,34 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
     } else if (maleName && !femaleName) {
         femaleName = characters.find((name) => name !== maleName) || "";
     }
+    // 角色列还是占位、但名字锁 / 逐格挂图已是资产名（重生成后常见）→ 从锁与挂图兜。
+    if (!femaleName) {
+        for (const placeholder of SCRIPT_ASSET_FEMALE_ALIASES) {
+            femaleName = resolveAssetNameFromPlaceholderLock(placeholder, locks, allNodes);
+            if (femaleName) break;
+        }
+    }
+    if (!maleName) {
+        for (const placeholder of SCRIPT_ASSET_MALE_ALIASES) {
+            maleName = resolveAssetNameFromPlaceholderLock(placeholder, locks, allNodes);
+            if (maleName) break;
+        }
+    }
+    // 锁键已是资产名（对齐后从「女主」改成了「陈烽」）：按标题性别倾向认回女/男主。
+    if (!femaleName || !maleName) {
+        for (const [name, ids] of Object.entries(normalized)) {
+            if (!ids?.length || isScriptAssetPlaceholderName(name)) continue;
+            const lead = leadOf(name);
+            if (!femaleName && lead === "female") femaleName = name;
+            if (!maleName && lead === "male") maleName = name;
+            if (femaleName && maleName) break;
+        }
+    }
+    if (!femaleName) femaleName = resolveColumnAssetNameFromCellMounts(list, cells, "character_1", allNodes, extras);
+    if (!maleName) {
+        const fromCells = resolveColumnAssetNameFromCellMounts(list, cells, "character_2", allNodes, extras);
+        if (fromCells && fromCells !== femaleName) maleName = fromCells;
+    }
 
     const femaleAliases = new Set<string>(SCRIPT_ASSET_FEMALE_ALIASES);
     const maleAliases = new Set<string>(SCRIPT_ASSET_MALE_ALIASES);
@@ -1490,11 +1637,21 @@ export function buildScriptAssetRenamesForTable(input: {
     matches?: readonly ScriptAssetReferenceMatch[];
     preset?: StoryScriptPresetId | string | null;
     extras?: readonly StoryScriptExtraColumn[] | null;
+    cells?: unknown;
 }): ScriptAssetNameRename[] {
     const pairs: ScriptAssetNameRename[] = [];
     if (input.matches?.length) pairs.push(...buildScriptAssetRenamesFromReferenceMatches(input.matches));
     pairs.push(...buildScriptAssetRenamesFromNameLocks(input.locks, input.allNodes));
-    pairs.push(...buildScriptAssetRenamesFromRowPlaceholders(input.rows, input.locks, input.allNodes, input.preset, input.extras));
+    pairs.push(
+        ...buildScriptAssetRenamesFromRowPlaceholders(
+            input.rows,
+            input.locks,
+            input.allNodes,
+            input.preset,
+            input.extras,
+            input.cells,
+        ),
+    );
     // 角色列资产名 ← 对白/音色/音效里的近名错字（陈峰 → 陈烽（村装））。
     pairs.push(...buildScriptAssetRenamesFromNearNames(input.rows, input.preset, input.extras));
     return dedupeScriptAssetRenames(pairs);
@@ -1590,24 +1747,29 @@ export function replaceScriptAssetNamesInText(text: string, renames: readonly Sc
 /**
  * 分镜表文案列按**本镜资产列**改成资产名。
  *
- * 权威 = 本镜角色 / 场景 / 道具列（已是资产名）；只改对白 / 音色 / 音效等文案列，
- * **绝不改**资产列本身。行内映射优先，再叠全局改名表。
+ * 权威 = 本镜角色 / 场景 / 道具列（已是资产名）；只改对白 / 音色 / 音效等文案列。
+ * 资产列本身若仍写「女主」占位，允许改成资产名；已是正经资产名的不动。
  */
 export function rewriteStoryScriptRowsAssetNames(
     rows: readonly StoryScriptRow[] | null | undefined,
     renames: readonly ScriptAssetNameRename[],
     preset?: StoryScriptPresetId | string | null,
     extras?: readonly StoryScriptExtraColumn[] | null,
+    locks?: unknown,
+    allNodes?: ReadonlyArray<{ id: string; title?: string | null }> | null,
 ): StoryScriptRow[] {
     const source = Array.isArray(rows) ? rows : [];
     const global = dedupeScriptAssetRenames(renames);
     if (!source.length) return [];
     const authorityKeys = new Set(getStoryScriptAssetColumns(preset, extras).map((column) => column.key));
-    // classic 兜底：即便预设列清单空，也别改角色/场景/道具权威列。
+    // classic 兜底：即便预设列清单空，也别改角色/场景/道具权威列（除非格内仍是占位）。
     for (const key of ["character_1", "character_2", "scene", "prop", "blocking"] as const) authorityKeys.add(key);
     return source.map((row) => {
         // 本镜资产列优先；全局表只作补充（短资产名优先的 dedupe 会收冲突）。
-        const ordered = dedupeScriptAssetRenames([...buildRowLocalScriptAssetRenames(row, preset, extras), ...global]);
+        const ordered = dedupeScriptAssetRenames([
+            ...buildRowLocalScriptAssetRenames(row, preset, extras, locks, allNodes),
+            ...global,
+        ]);
         if (!ordered.length) return { ...row };
         const next: StoryScriptRow = { ...row, shot_no: row.shot_no, duration: row.duration };
         let changed = false;
@@ -1615,12 +1777,15 @@ export function rewriteStoryScriptRowsAssetNames(
         for (const key of keys) {
             if (key === "shot_no" || key === "duration") continue;
             if (!(key in row)) continue;
-            // 资产列是权威来源，跳过。
-            if (authorityKeys.has(key) || scriptAssetColumnRole(key, extras)) continue;
             const value = row[key];
             // 字符串原样改（保留「无」）；非 string 走 cellText，避免音效/对白落盘形态漏改。
             const original = typeof value === "string" ? value : storyScriptCellText(value);
             if (!original) continue;
+            const isAuthority = authorityKeys.has(key) || Boolean(scriptAssetColumnRole(key, extras));
+            // 权威列：只在仍含占位词时改；已是资产名的绝不动。
+            if (isAuthority && !(SCRIPT_ASSET_PLACEHOLDER_NAMES as readonly string[]).some((name) => original.includes(name))) {
+                continue;
+            }
             const text = replaceScriptAssetNamesInText(original, ordered);
             if (text !== original) {
                 next[key] = text;
@@ -1638,15 +1803,59 @@ export function applyScriptAssetNameRenames(input: {
     renames?: readonly ScriptAssetNameRename[] | null;
     preset?: StoryScriptPresetId | string | null;
     extras?: readonly StoryScriptExtraColumn[] | null;
+    allNodes?: ReadonlyArray<{ id: string; title?: string | null }> | null;
 }): { rows: StoryScriptRow[]; locks: StoryScriptNameLockMap; changed: boolean } {
     const renames = dedupeScriptAssetRenames(input.renames || []);
     const locksIn = normalizeStoryScriptNameLockMap(input.locks);
     // 即便全局改名表为空，也要跑一遍：每镜资产列 → 对白/音色/音效 的行内对齐。
-    const rows = rewriteStoryScriptRowsAssetNames(input.rows, renames, input.preset, input.extras);
+    const rows = rewriteStoryScriptRowsAssetNames(
+        input.rows,
+        renames,
+        input.preset,
+        input.extras,
+        locksIn,
+        input.allNodes,
+    );
     const locks = renames.length ? renameStoryScriptNameLockKeys(locksIn, renames) : locksIn;
     const rowsChanged = JSON.stringify(input.rows || []) !== JSON.stringify(rows);
     const locksChanged = JSON.stringify(locksIn) !== JSON.stringify(locks);
     return { rows, locks, changed: rowsChanged || locksChanged };
+}
+
+/**
+ * 出表 / 单镜重写 / 表内自愈共用：保留上一版资产列名 → 按锁/挂图/本镜列改写对白音效。
+ */
+export function finalizeStoryScriptAssetNameAlignment(input: {
+    rows?: readonly StoryScriptRow[] | null;
+    previousRows?: readonly StoryScriptRow[] | null;
+    locks?: unknown;
+    allNodes: ReadonlyArray<{ id: string; title?: string | null }>;
+    preset?: StoryScriptPresetId | string | null;
+    extras?: readonly StoryScriptExtraColumn[] | null;
+    cells?: unknown;
+}): { rows: StoryScriptRow[]; locks: StoryScriptNameLockMap; changed: boolean } {
+    const preserved = preserveStoryScriptAssetColumnNames(
+        input.rows,
+        input.previousRows,
+        input.preset,
+        input.extras,
+    );
+    const renames = buildScriptAssetRenamesForTable({
+        rows: preserved,
+        locks: input.locks,
+        allNodes: input.allNodes,
+        preset: input.preset,
+        extras: input.extras,
+        cells: input.cells,
+    });
+    return applyScriptAssetNameRenames({
+        rows: preserved,
+        locks: input.locks,
+        renames,
+        preset: input.preset,
+        extras: input.extras,
+        allNodes: input.allNodes,
+    });
 }
 
 // ── 排布：脚本节点**左侧**的「资产图阵」─────────────────────────────────────────────
