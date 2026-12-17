@@ -16,6 +16,7 @@ import {
     setStoryScriptCellAssetIds,
     setStoryScriptNameLock,
     splitScriptAssetNames,
+    splitScriptAssetVariant,
     storyScriptAssetNameSimilarity,
     storyScriptCellText,
     STORY_SCRIPT_ASSET_MATCH_THRESHOLD,
@@ -27,6 +28,7 @@ import {
 } from "@/constant/story-script";
 import { resolveScriptAssetExistingNodeIds } from "@/lib/canvas/script-asset-align";
 import { applyScriptCharacterLook, type ScriptCharacterLookOptions } from "@/lib/canvas/script-character-look";
+import { parseScriptDialogueSpeakers, parseScriptVoiceColumnSpeakers } from "@/lib/canvas/script-voice-align";
 import type { CanvasNodeData } from "@/types/canvas";
 
 /**
@@ -1076,9 +1078,155 @@ function firstNonPlaceholderAssetName(cell: unknown, multi = true): string {
     return "";
 }
 
+/** 角色格里全部正经资产名（含 `陈烽（村装）` 这种造型全名）。 */
+function collectCellAssetNames(cell: unknown): string[] {
+    const text = typeof cell === "string" ? cell.trim() : storyScriptCellText(cell);
+    if (!text) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const part of splitScriptAssetNames(text)) {
+        const name = scriptNameLockName(part);
+        if (!name || isScriptAssetPlaceholderName(name) || seen.has(name)) continue;
+        seen.add(name);
+        out.push(name);
+    }
+    return out;
+}
+
+/** 中文字符编辑距离（短名错字：陈峰 / 陈烽）。 */
+function scriptAssetCharEditDistance(left: string, right: string): number {
+    const a = Array.from(String(left || ""));
+    const b = Array.from(String(right || ""));
+    if (!a.length) return b.length;
+    if (!b.length) return a.length;
+    const rows = a.length + 1;
+    const cols = b.length + 1;
+    const dp: number[] = new Array(cols);
+    for (let j = 0; j < cols; j += 1) dp[j] = j;
+    for (let i = 1; i < rows; i += 1) {
+        let prev = dp[0];
+        dp[0] = i;
+        for (let j = 1; j < cols; j += 1) {
+            const cur = prev;
+            prev = dp[j];
+            dp[j] = a[i - 1] === b[j - 1] ? cur : 1 + Math.min(cur, dp[j], dp[j - 1]);
+        }
+    }
+    return dp[cols - 1];
+}
+
+/** 资产名写进对白/音色/音效时用的规范写法（造型统一成全角括号）。 */
+function displayCharacterAssetName(name: string): string {
+    return formatScriptAssetDisplayName(name) || name;
+}
+
 /**
- * 单行列位改名：本镜 `character_1` → 女主系，`character_2` → 男主系。
- * 角色列已是资产名、对白/音色/音效仍写女主时，按**这一镜**的角色列改（全表角色再多也不丢）。
+ * 对白/音色/音效里提到的名字 → 角色列资产名。
+ *  - 已是资产全名 → 不改；
+ *  - 裸本体且角色列只有一套造型（`陈烽` → `陈烽（村装）`）→ 升成全名；
+ *  - 相似度 ≥ 门槛，或短名编辑距离 1（`陈峰` → `陈烽（村装）`）→ 改成最近资产名。
+ */
+export function resolveMentionToCharacterAssetName(mention: unknown, assets: readonly string[]): string | null {
+    const name = scriptNameLockName(mention);
+    if (!name || isScriptAssetPlaceholderName(name) || !assets.length) return null;
+    if (assets.some((asset) => scriptNameLockName(asset) === name)) return null;
+
+    const mentionBase = scriptNameLockName(splitScriptAssetVariant(name).base || name) || name;
+
+    // 裸名升造型：角色列里这个本体只对应一套带造型的资产。
+    const sameBase = assets.filter((asset) => {
+        const base = scriptNameLockName(splitScriptAssetVariant(asset).base || asset);
+        return base === mentionBase || scriptNameLockName(asset) === mentionBase;
+    });
+    if (sameBase.length === 1 && scriptNameLockName(sameBase[0]) !== name) {
+        return displayCharacterAssetName(sameBase[0]);
+    }
+
+    let best: string | null = null;
+    let bestScore = 0;
+    for (const asset of assets) {
+        const score = storyScriptAssetNameSimilarity(name, asset);
+        if (score > bestScore) {
+            bestScore = score;
+            best = asset;
+        }
+    }
+    if (best && bestScore >= STORY_SCRIPT_ASSET_MATCH_THRESHOLD) {
+        return displayCharacterAssetName(best);
+    }
+
+    // 短名错字：陈峰 / 陈烽 —— 标准相似度常 < 0.5，用编辑距离 1 兜住。
+    const mentionLen = Array.from(mentionBase).length;
+    if (mentionLen >= 2 && mentionLen <= 4) {
+        const typoHits: string[] = [];
+        for (const asset of assets) {
+            const assetBase = scriptNameLockName(splitScriptAssetVariant(asset).base || asset);
+            if (!assetBase || Array.from(assetBase).length !== mentionLen) continue;
+            if (scriptAssetCharEditDistance(mentionBase, assetBase) === 1) typoHits.push(asset);
+        }
+        if (typoHits.length) {
+            const bases = new Set(typoHits.map((asset) => scriptNameLockName(splitScriptAssetVariant(asset).base || asset)));
+            // 同一人多条（裸名 + 造型全名）→ 优先带造型的那条；两套造型并存则不猜。
+            if (bases.size === 1) {
+                const explicit = typoHits.filter((asset) => splitScriptAssetVariant(asset).explicit);
+                if (explicit.length === 1) return displayCharacterAssetName(explicit[0]);
+                if (explicit.length > 1) return null;
+                return displayCharacterAssetName(typoHits[0]);
+            }
+            const unique = [...new Set(typoHits.map((asset) => displayCharacterAssetName(asset)))];
+            if (unique.length === 1) return unique[0];
+        }
+    }
+    return null;
+}
+
+/**
+ * 从文案里捞「可能是角色名」的片段：说话人 + 与角色列同长度的汉字窗（用于音效里的「陈峰脚步」）。
+ */
+function collectNearNameCandidatesFromText(text: unknown, assets: readonly string[]): string[] {
+    const raw = storyScriptCellText(text);
+    if (!raw || !assets.length) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (value: string) => {
+        const name = scriptNameLockName(value);
+        if (!name || seen.has(name)) return;
+        seen.add(name);
+        out.push(name);
+    };
+    for (const speaker of parseScriptDialogueSpeakers(raw)) push(speaker);
+    for (const speaker of parseScriptVoiceColumnSpeakers(raw)) push(speaker);
+
+    const chars = Array.from(raw);
+    for (const asset of assets) {
+        const base = scriptNameLockName(splitScriptAssetVariant(asset).base || asset);
+        const n = Array.from(base).length;
+        if (n < 2 || n > 4) continue;
+        if (raw.includes(base)) push(base);
+        for (let index = 0; index <= chars.length - n; index += 1) {
+            const slice = chars.slice(index, index + n).join("");
+            if (!/^[\u4e00-\u9fff]+$/.test(slice)) continue;
+            if (scriptAssetCharEditDistance(slice, base) <= 1) push(slice);
+        }
+    }
+    return out;
+}
+
+/** 一组角色资产名 + 一组提及 → 改名表。 */
+function buildNearNameRenames(mentions: readonly string[], assets: readonly string[]): ScriptAssetNameRename[] {
+    if (!mentions.length || !assets.length) return [];
+    const pairs: ScriptAssetNameRename[] = [];
+    for (const mention of mentions) {
+        const to = resolveMentionToCharacterAssetName(mention, assets);
+        if (!to || to === mention) continue;
+        pairs.push({ from: mention, to });
+    }
+    return dedupeScriptAssetRenames(pairs);
+}
+
+/**
+ * 单行列位改名：本镜 `character_1` → 女主系，`character_2` → 男主系；
+ * 并对白 / 音色 / 音效里的错字/裸名按本镜角色列资产名对齐（`陈峰` → `陈烽（村装）`）。
  */
 export function buildRowLocalScriptAssetRenames(row: StoryScriptRow | null | undefined): ScriptAssetNameRename[] {
     if (!row) return [];
@@ -1091,7 +1239,58 @@ export function buildRowLocalScriptAssetRenames(row: StoryScriptRow | null | und
     if (maleName && maleName !== femaleName) {
         for (const from of SCRIPT_ASSET_MALE_ALIASES) pairs.push({ from, to: maleName });
     }
+    const assets = [...collectCellAssetNames(row.character_1), ...collectCellAssetNames(row.character_2)];
+    const mentions = [
+        ...parseScriptDialogueSpeakers(row.dialogue),
+        ...parseScriptVoiceColumnSpeakers(row.character_voice),
+        ...collectNearNameCandidatesFromText(row.dialogue, assets),
+        ...collectNearNameCandidatesFromText(row.character_voice, assets),
+        ...collectNearNameCandidatesFromText(row.sound, assets),
+    ];
+    pairs.push(...buildNearNameRenames(mentions, assets));
     return dedupeScriptAssetRenames(pairs);
+}
+
+/**
+ * 全表：对白 / 音色 / 音效里的近名、错字、裸名 → 角色列资产名
+ *（角色列写 `陈烽（村装）`、对白仍写 `陈峰` 时靠这条收口）。
+ */
+export function buildScriptAssetRenamesFromNearNames(
+    rows: readonly StoryScriptRow[] | null | undefined,
+    preset?: StoryScriptPresetId | string | null,
+    extras?: readonly StoryScriptExtraColumn[] | null,
+): ScriptAssetNameRename[] {
+    const list = Array.isArray(rows) ? rows : [];
+    if (!list.length) return [];
+    const columns = getStoryScriptAssetColumns(preset, extras);
+    const assets: string[] = [];
+    const seenAsset = new Set<string>();
+    for (const column of columns) {
+        if (scriptAssetColumnRole(column.key, extras) !== "character") continue;
+        for (const row of list) {
+            for (const name of collectCellAssetNames(row?.[column.key])) {
+                if (seenAsset.has(name)) continue;
+                seenAsset.add(name);
+                assets.push(name);
+            }
+        }
+    }
+    if (!assets.length) return [];
+    const mentions: string[] = [];
+    const seenMention = new Set<string>();
+    const pushMention = (name: string) => {
+        if (!name || seenMention.has(name)) return;
+        seenMention.add(name);
+        mentions.push(name);
+    };
+    for (const row of list) {
+        for (const speaker of parseScriptDialogueSpeakers(row.dialogue)) pushMention(speaker);
+        for (const speaker of parseScriptVoiceColumnSpeakers(row.character_voice)) pushMention(speaker);
+        for (const key of ["dialogue", "character_voice", "sound", "blocking", "character_action", "visual_description"] as const) {
+            for (const name of collectNearNameCandidatesFromText(row[key], assets)) pushMention(name);
+        }
+    }
+    return buildNearNameRenames(mentions, assets);
 }
 
 /**
@@ -1202,7 +1401,7 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
     return dedupeScriptAssetRenames(pairs);
 }
 
-/** 挂载 / 铺链路共用：合并参考图命中、名字锁、表内残留占位三类改名。 */
+/** 挂载 / 铺链路共用：合并参考图命中、名字锁、表内残留占位、近名/错字四类改名。 */
 export function buildScriptAssetRenamesForTable(input: {
     rows?: readonly StoryScriptRow[] | null;
     locks?: unknown;
@@ -1215,6 +1414,8 @@ export function buildScriptAssetRenamesForTable(input: {
     if (input.matches?.length) pairs.push(...buildScriptAssetRenamesFromReferenceMatches(input.matches));
     pairs.push(...buildScriptAssetRenamesFromNameLocks(input.locks, input.allNodes));
     pairs.push(...buildScriptAssetRenamesFromRowPlaceholders(input.rows, input.locks, input.allNodes, input.preset, input.extras));
+    // 角色列资产名 ← 对白/音色/音效里的近名错字（陈峰 → 陈烽（村装））。
+    pairs.push(...buildScriptAssetRenamesFromNearNames(input.rows, input.preset, input.extras));
     return dedupeScriptAssetRenames(pairs);
 }
 
@@ -1267,6 +1468,8 @@ export function replaceScriptAssetNamesInText(text: string, renames: readonly Sc
     const body = String(text || "");
     if (!body || !ordered.length) return body;
     const placeholdersLongest = [...SCRIPT_ASSET_PLACEHOLDER_NAMES].sort((a, b) => Array.from(b).length - Array.from(a).length);
+    // 其它 from 也按长度挡一下，避免短名撕坏长名。
+    const fromLongest = ordered.map((item) => item.from).sort((a, b) => Array.from(b).length - Array.from(a).length);
     let out = body;
     for (const { from, to } of ordered) {
         let next = "";
@@ -1277,9 +1480,23 @@ export function replaceScriptAssetNamesInText(text: string, renames: readonly Sc
                 index += 1;
                 continue;
             }
+            const after = out.slice(index + from.length);
+            // 已经是目标全名（`陈烽` → `陈烽（村装）` 时正文已是 `陈烽（村装）`）→ 别叠成双括号。
+            if (to.startsWith(from) && after.startsWith(to.slice(from.length))) {
+                next += from;
+                index += from.length;
+                continue;
+            }
+            // 裸名后面已有括号（造型或语气）→ 不动，避免 `陈烽（村装）` / `陈烽（小声）` 被撕坏。
+            if ((after.startsWith("（") || after.startsWith("(")) && /[（(]/.test(to)) {
+                next += from;
+                index += from.length;
+                continue;
+            }
+            const fromLen = Array.from(from).length;
             const blocked = placeholdersLongest.some(
-                (placeholder) => placeholder.length > from.length && out.startsWith(placeholder, index),
-            );
+                (placeholder) => Array.from(placeholder).length > fromLen && out.startsWith(placeholder, index),
+            ) || fromLongest.some((other) => other !== from && Array.from(other).length > fromLen && out.startsWith(other, index));
             if (blocked) {
                 next += out.charAt(index);
                 index += 1;
