@@ -5,7 +5,8 @@
  *
  * 与「转格式04提示词」同口径：确定性直出，不调模型。
  * `<Picture N>` 编号必须与连线顺序 / chip 标签「图片N」一致。
- * detailed_description 等正文另标 `名称（@图片N）`（与 Picture 同源编号），subject_definitions 不再叠一层。
+ * 转成 AB 镜时：正文（开场 / summary / retention / detailed_description / 声景）里出现的
+ * 角色 / 场景 / 道具名统一锁成 `名称（@图片N）`，编号与 `<Picture N>` 同源；subject_definitions 只保留 Picture 绑定、不再叠一层。
  */
 
 import {
@@ -102,23 +103,20 @@ export function buildAbShotPipelineVideoPrompt(
     const audios = collectAbShotAudios(orderedAssetNodeIds, allNodes, assetNameOf, options?.voiceOf);
 
     const subjectBlock = [buildAbShotSubjectDefinitions(subjects), buildAbShotAudioLock(audios)].filter(Boolean).join("\n");
+    const opening = buildAbShotOpeningStatic(kept[0], characterCount);
+    const summary = buildAbShotSummary(kept);
+    const retention = buildAbShotRetentionAnalysis(kept);
+    const detailed = buildAbShotDetailedDescription(kept, { omitBlockingComposition });
+    const bans = buildAbShotCompliance(characterCount, audios.length);
+    const soundscape = buildAbShotSoundscape(kept);
+
     /**
-     * 正文内联锁定（用户 2026-12-18）：AB 镜顶栏用 `subject_definitions` + `<Picture N>`，
-     * 但 detailed_description / summary 等正文里仍要写 `女主（@图片1）`，否则成片段读不到图号。
-     * 只锁散文段，不碰 subject_definitions（已有 Picture 绑定，再叠一层会乱）。
+     * 转 AB 镜时的正文内联锁定（用户 2026-12-18）：铺视频链路 → AB 六段式之后，
+     * 把正文里出现的角色 / 场景 / 道具名锁成 `名称（@图片N）`（编号与连线 / `<Picture N>` 同源）。
+     * 只补锁定标记，不改名、不改结构；`subject_definitions` 已有 Picture 绑定，整段跳过不叠。
      */
     const inlineLocks = buildScriptInlineAssetLockMap(orderedAssetNodeIds, allNodes, assetNameOf, assetRoleOf);
-    const lockProse = (text: string) => withScriptCharacterAssetLocks(text, inlineLocks);
-    const opening = lockProse(buildAbShotOpeningStatic(kept[0], characterCount));
-    const summary = lockProse(buildAbShotSummary(kept));
-    const retention = lockProse(buildAbShotRetentionAnalysis(kept));
-    const detailed = lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition }));
-    const bans = buildAbShotCompliance(characterCount, audios.length);
-    const soundscape = lockProse(buildAbShotSoundscape(kept));
-
-    return [
-        "subject_definitions:",
-        subjectBlock,
+    const body = [
         opening,
         "",
         "summary:",
@@ -137,7 +135,10 @@ export function buildAbShotPipelineVideoPrompt(
         "",
         "non_diegetic_music:",
         "无。全片无任何配乐。",
-    ]
+    ].join("\n");
+    const lockedBody = withScriptCharacterAssetLocks(body, inlineLocks);
+
+    return ["subject_definitions:", subjectBlock, lockedBody]
         .join("\n")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
@@ -574,6 +575,7 @@ export type AbShotNodeConvertInput = {
  * 🔴 资产锁定**一定重新生成**：旧提示词里的【资产锁定】块整段丢掉，改由 `subject_definitions`
  * 输出「`<Subject N>（名字）＝<Picture N>`：X人物参考，锁定面容、发型、服装、体型。」这种
  * 不描述长相 / 穿搭的短句（用户 2026-12-06 / 2026-12-07 反复要求「不要二次描述」）。
+ * 转格式后正文里出现的角色 / 场景 / 道具名再统一补 `（@图片N）`（与 Picture 编号同源）。
  * 旧尾巴【禁止项】【强制声明】也一并丢掉，由 AB 自己的合规段重写。
  *
  * 返回空串 = 无可转换内容（空提示词）或已经是 AB 镜（`isAbShotFormattedPrompt`）。
