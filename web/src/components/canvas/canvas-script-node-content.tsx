@@ -3595,8 +3595,9 @@ export function CanvasScriptNodeContent({
                 {includeBlockingPromptControl}
                 {omitBlockingCompositionControl}
                 {shotsPerClipSelector}
-                {directAssetButton}
+                {/* 「一键铺视频链路并生成」在「一键直接生图」左边（用户 2026-12-18）。 */}
                 {pipelineVideoGenerateButton}
+                {directAssetButton}
                 {buildVideoChainButton}
                 {buildStoryboardImagesButton}
             </div>
@@ -4423,16 +4424,14 @@ export function CanvasScriptNodeContent({
                              * 2026-11-11 用户要求删除「只铺视频窗口」这颗按钮（原简洁版入口）。
                              * 能力**没有进垃圾堆**：`onBuildPipeline(..., { videoOnly: true })` 这条路仍在，
                              * 由下面两颗接管 —— 「一键铺视频链路」（videoOnly + 固定 mergeEvery）与
-                             * 最下面的「一键铺视频链路并生成」（videoOnly + group + autoGenerate）。
+                             * 「一键直接生图」左边的「一键铺视频链路并生成」（videoOnly + group + autoGenerate）。
                              * 也就是说「只铺视频节点窗口」的效果全部保留，只是不再单独摆一颗按钮。
                              */}
-                            {/* 「一键铺视频链路并生成」在「一键铺视频链路」左边（用户 2026-12-18）。 */}
-                            {pipelineVideoGenerateButton}
                             {/* 「一键铺视频链路」（用户 2026-11-09 第 02 条）：紧跟在「一键铺链路」右边。
-                                与左边那颗的区别只有一个 —— **固定每 N 镜合并成 1 段**
+                                与「一键铺视频链路并生成」的区别 —— **固定每 N 镜合并成 1 段**、不自动生成
                                 （不看「视频分段」档位、也不看手动合并组），铺出来的视频节点自动接进一个
-                                「视频合并」节点；不建文本 / 图片节点、不自动触发生成。
-                                用户点一次就得到一条能直接往下游合并 / 导出的视频链。 */}
+                                「视频合并」节点；不建文本 / 图片节点。
+                                「一键铺视频链路并生成」已挪到「一键直接生图」左边（用户 2026-12-18）。 */}
                             {buildVideoChainButton}
                             {/* 「每 2 / 3 / 4 镜 / 全镜合一个视频」：点了哪颗，所有铺链路入口都按那颗切片；
                                 单独新建默认每 3 镜；再点同一颗 = 写关闭哨兵 1（交回「视频分段」档位）。
@@ -4489,9 +4488,9 @@ export function CanvasScriptNodeContent({
                                 : t("canvas.scriptNode.pipelineBuildSelected")}
                         </button>
                     ) : null}
-                    {/* 右下角末行：批量生成 → 直接生图 → 故事板分镜图。
-                        「一键铺视频链路并生成」已挪到「一键铺视频链路」左边，这里不再重复。 */}
-                    {onDirectGenerateAssets || (onBatchGenerateAssets && batchAssetItems.length) || buildStoryboardImagesButton ? (
+                    {/* 右下角末行：批量生成 → 铺视频链路并生成 → 直接生图 → 故事板分镜图。
+                        「一键铺视频链路并生成」在「一键直接生图」左边（用户 2026-12-18）。 */}
+                    {onDirectGenerateAssets || onBuildPipeline || (onBatchGenerateAssets && batchAssetItems.length) || buildStoryboardImagesButton ? (
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
                             {/* 「一键批量生成」：把表里的角色 / 场景 / 道具一次铺成右侧整齐的图片网格
                                 （可勾选跳过 / 只生一类）。位置在「一键直接生图」左边。 */}
@@ -4512,6 +4511,7 @@ export function CanvasScriptNodeContent({
                                     {t("canvas.scriptNode.batchAssetOpen", { count: batchAssetItems.length })}
                                 </button>
                             ) : null}
+                            {pipelineVideoGenerateButton}
                             {directAssetButton}
                             {buildStoryboardImagesButton}
                         </div>
