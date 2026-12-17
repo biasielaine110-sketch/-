@@ -326,19 +326,8 @@ export function withVideoAssetLockBinding(prompt: string | undefined, bindingLin
 /**
  * 正文内联角色锁定表：`角色名 → 图片N`（用户 2026-11-25 第 01 条）。
  *
- * 诉求原话：「多镜头连续片段」里的内容，具体的角色后面要**再次锁定资产图**，锁的是图片几，
- * 要参考顶部「资产锁定」单元里这个角色锁的图片几 ——
- * 把「男青年（便服） 席地坐在茶几前」写成「男青年（便服）（锁定@图片1 ）席地坐在茶几前」。
- *
- * 为什么顶部已经有锁定块还要在正文里再锁一次：合并段一条提示词动辄几百字，模型写
- * 「男青年席地坐在茶几前」时离顶上的锁定块已经隔了好几镜，「这个男青年是哪张图」得自己往回找。
- * 贴着名字标一次，人物和参考图的对应关系就是局部可见的。
- *
- * 🔴 编号必须与锁定块**同源**：这里直接复用锁定块的收集器 `collectScriptAssetPromptItems`，
- * 所以 `@图片N`、输入框 chip 顺序、锁定块文案三处永远是同一套编号（不要另算一次计数器）。
- *
- * 只收 `role === "character"`：场景（`客厅`）/ 道具（`《五年高考三年模拟》`）名字在正文里
- * 出现得更随意，贴着名字塞锁定号只会把句子撑乱；它们本来就在锁定块里有一行。
+ * 仍只收 `role === "character"`：站位首句「人物句保护」要靠这份名单判断哪些字是人名。
+ * 正文注入请用 `buildScriptInlineAssetLockMap`（角色 + 道具 + 场景）。
  */
 export function buildScriptCharacterLockMap(
     orderedAssetNodeIds: ReadonlyArray<string | undefined | null>,
@@ -346,10 +335,27 @@ export function buildScriptCharacterLockMap(
     assetNameOf: (assetNodeId: string) => string | undefined,
     assetRoleOf: (assetNodeId: string) => ScriptAssetRole | null,
 ): Map<string, string> {
+    return buildScriptInlineAssetLockMap(orderedAssetNodeIds, allNodes, assetNameOf, assetRoleOf, ["character"]);
+}
+
+/**
+ * 正文内联资产锁定表：`资产名 → 图片N`（用户 2026-12-18）。
+ *
+ * 诉求：除顶部【资产锁定】段外，正文里角色 / 道具 / 场景都写成 `名称（@图片N）`，
+ * 编号与锁定块同源（同一收集器 `collectScriptAssetPromptItems`）。
+ */
+export function buildScriptInlineAssetLockMap(
+    orderedAssetNodeIds: ReadonlyArray<string | undefined | null>,
+    allNodes: CanvasNodeData[],
+    assetNameOf: (assetNodeId: string) => string | undefined,
+    assetRoleOf: (assetNodeId: string) => ScriptAssetRole | null,
+    roles: ReadonlyArray<ScriptAssetRole> = ["character", "prop", "scene"],
+): Map<string, string> {
+    const roleSet = new Set(roles);
     const items = collectScriptAssetPromptItems(orderedAssetNodeIds, allNodes, assetNameOf, assetRoleOf);
     const locks = new Map<string, string>();
     for (const item of items) {
-        if (item.kind !== "image" || item.role !== "character") continue;
+        if (item.kind !== "image" || !item.role || !roleSet.has(item.role)) continue;
         const label = item.labels[0];
         if (!item.name || !label) continue;
         // 同名挂了多张图时正文里只标第一张 —— 与锁定块那一行 `@图片1、@图片2…` 的第一个编号一致。
@@ -359,12 +365,14 @@ export function buildScriptCharacterLockMap(
 }
 
 /**
- * 正文里的内联锁定标记：`（锁定@图片2）` / `（锁定@女生）`（后者是模型常见误写）。
+ * 正文里的内联锁定标记：新式 `（@图片2）` / 旧式 `（锁定@图片2）` / 误写 `（@女生）`。
  * 锁定目标必须是当时拾取顺序里的 `图片N` / `参考音频 N`，不能锁角色名 / 场景名本身。
  */
-const INLINE_ASSET_LOCK_MARK = /（锁定@([^）]+)）/g;
+const INLINE_ASSET_LOCK_MARK = /（(?:锁定)?@([^）]+)）/g;
 /** 图片序号：中文 `图片N` / H3 `Picture N` / 英文 `Image N`；音频仍是 `参考音频 N`。 */
 const IMAGE_OR_AUDIO_LOCK_TARGET = /^(?:图片\s*\d+|Picture\s*\d+|Image\s*\d+|参考音频\s*\d+)$/i;
+/** 名字后已有内联锁定（新旧两种写法）。 */
+const INLINE_LOCK_AFTER_NAME = /^（(?:锁定)?@([^）]+)）/;
 
 function normalizeImageLockLabel(label: string) {
     const value = String(label || "").trim();
@@ -416,10 +424,10 @@ export function parseAssetLockNameToImageLabel(lockBlock: string): Map<string, s
 }
 
 /**
- * 把正文里的 `（锁定@角色名）` / `（锁定@场景名）` 改成 `（锁定@图片N）`。
+ * 把正文里的 `（锁定@角色名）` / `（@场景名）` 改成 `（@图片N）`。
  *
  * 模型转方案04、或站位原文自带锁定时，经常写成「女生（锁定@女生）」—— 必须按当时拾取的
- * 资产图顺序改成「女生（锁定@图片2）」。已经是 `图片N` / `参考音频 N` 的只做空格归一。
+ * 资产图顺序改成「女生（@图片2）」。已经是 `图片N` / `参考音频 N` 的只做空格归一，并去掉「锁定」二字。
  */
 export function rewriteInlineLocksToImageLabels(text: string | undefined, locks: ReadonlyMap<string, string>): string {
     const body = text || "";
@@ -429,33 +437,30 @@ export function rewriteInlineLocksToImageLabels(text: string | undefined, locks:
         .sort((a, b) => Array.from(b[0]).length - Array.from(a[0]).length);
     return body.replace(INLINE_ASSET_LOCK_MARK, (full, rawTarget) => {
         const spaced = String(rawTarget || "").trim();
-        if (IMAGE_OR_AUDIO_LOCK_TARGET.test(spaced)) return `（锁定@${normalizeImageLockLabel(spaced)}）`;
+        if (IMAGE_OR_AUDIO_LOCK_TARGET.test(spaced)) return `（@${normalizeImageLockLabel(spaced)}）`;
         for (const [name, label] of ordered) {
-            if (name === spaced) return `（锁定@${normalizeImageLockLabel(label)}）`;
+            if (name === spaced) return `（@${normalizeImageLockLabel(label)}）`;
         }
         for (const [name, label] of ordered) {
-            if (name.includes(spaced) || spaced.includes(name)) return `（锁定@${normalizeImageLockLabel(label)}）`;
+            if (name.includes(spaced) || spaced.includes(name)) return `（@${normalizeImageLockLabel(label)}）`;
         }
         return full;
     });
 }
 
 /**
- * 把角色名改成「名字 + `（锁定@图片N）`」（用户 2026-11-25 第 01 条，见 `buildScriptCharacterLockMap`）。
+ * 把资产名改成「名字 + `（@图片N）`」（用户 2026-12-18：角色 / 道具 / 场景都标）。
  *
  * 匹配规则（都是为了不把提示词改坏）：
  *  - **全名优先**：`男青年（便服）` 先于本名 `男青年` 参与匹配，否则会拼出
- *    `男青年（锁定@图片1）（便服）` 这种把造型和锁定挤在一起的写法；
- *  - **本名兜底**：正文里只写了 `男青年`（站位描述常这样）而资产名是 `男青年（便服）` 时，
- *    按本名补一个 `（锁定@图片1）`；但同一个本名对应**多个造型**（便服 / 校服）时不补 ——
- *    分不清该锁哪套衣服，宁可只标到全名出现的那些地方；
- *  - **名字后面已经是括号 / 冒号就不动**：`妈妈（小声）：…`、`张三：台词` 这类是语气注释与说话人标记，
- *    插进去会变成 `妈妈（锁定@图片3）（小声）`；已经写过 `（锁定@图片N）` 的自然也被这条挡住（不重复注入）；
- *  - **同一行同一个角色只标一次**：一句话里提三次不必标三次；换行重新计数，
- *    这样「镜头内容」和紧跟其后的「人物站位」各标一次，正文和站位都不丢锁定。
- *  - 收尾再跑一遍 `rewriteInlineLocksToImageLabels`：把模型误写的 `（锁定@角色名）` 改成真正的 `@图片N`。
+ *    `男青年（@图片1）（便服）` 这种把造型和锁定挤在一起的写法；
+ *  - **本名兜底**：正文里只写了 `男青年` 而资产名是 `男青年（便服）` 时，按本名补一个 `（@图片1）`；
+ *    同一个本名对应**多个造型**时不补；
+ *  - **名字后已是非锁定括号不动**：`妈妈（小声）：…` 不插；已有 `（@…）` / `（锁定@…）` 则改写不叠；
+ *  - **冒号后仍注入**：`主角：台词` → `主角（@图片1）：台词`（用户要的「主角（@图片1）说」同口径）；
+ *  - **同一行同一资产只标一次**；收尾再跑 `rewriteInlineLocksToImageLabels`。
  *
- * 空锁定表 / 空提示词 → **原样返回**（一个字节不变），老链路（没连角色资产）不受影响。
+ * 空锁定表 / 空提示词 → **原样返回**。
  */
 export function withScriptCharacterAssetLocks(prompt: string | undefined, locks: ReadonlyMap<string, string>): string {
     const body = prompt || "";
@@ -491,7 +496,7 @@ export function withScriptCharacterAssetLocks(prompt: string | undefined, locks:
     if (!ordered.length) return rewriteInlineLocksToImageLabels(body, locks);
     let out = "";
     let index = 0;
-    // 当前行已经标过的编号（换行清空）：同一行同一个角色只标一次。
+    // 当前行已经标过的编号（换行清空）：同一行同一个资产只标一次。
     let markedInLine = new Set<string>();
     while (index < body.length) {
         const char = body.charAt(index);
@@ -508,23 +513,24 @@ export function withScriptCharacterAssetLocks(prompt: string | undefined, locks:
             continue;
         }
         const afterName = index + hit.name.length;
-        const wrongLock = body.slice(afterName).match(/^（锁定@([^）]+)）/);
-        if (wrongLock) {
-            // 已有锁定标记但目标不是图片N（常见：锁定@女生）→ 就地改成拾取序号。
-            const target = String(wrongLock[1] || "").trim();
-            out += `${hit.name}（锁定@${IMAGE_OR_AUDIO_LOCK_TARGET.test(target) ? normalizeImageLockLabel(target) : hit.label}）`;
+        const existingLock = body.slice(afterName).match(INLINE_LOCK_AFTER_NAME);
+        if (existingLock) {
+            // 已有锁定标记：统一成（@图片N）；误写目标（@女生）→ 就地改成拾取序号。
+            const target = String(existingLock[1] || "").trim();
+            out += `${hit.name}（@${IMAGE_OR_AUDIO_LOCK_TARGET.test(target) ? normalizeImageLockLabel(target) : hit.label}）`;
             markedInLine.add(hit.label);
-            index = afterName + wrongLock[0].length;
+            index = afterName + existingLock[0].length;
             continue;
         }
         const next = body.charAt(afterName);
-        const isLabelPosition = next === "（" || next === "(" || next === "：" || next === ":";
-        if (isLabelPosition || markedInLine.has(hit.label)) {
+        // 非锁定括号（语气注释 / 造型尾巴）不插；冒号仍注入。
+        const isNonLockParen = next === "（" || next === "(";
+        if (isNonLockParen || markedInLine.has(hit.label)) {
             out += hit.name;
             index = afterName;
             continue;
         }
-        out += `${hit.name}（锁定@${hit.label}）`;
+        out += `${hit.name}（@${hit.label}）`;
         markedInLine.add(hit.label);
         index = afterName;
     }
@@ -554,7 +560,7 @@ const SCENE_HEADER_LINE = /^(\s*【人物站位】[^\n]*\n)/;
  *
  * 诉求原话：「人物站位里关于场景名的内容，要按资产锁定里的场景名统一 —— 资产锁定写的是
  * 男主公寓客厅，站位写的是现代公寓客厅，冲突了会让画面跟资产图对不上」，并且站位里也要锁图：
- * `男主公寓客厅（锁定@图片3）`。
+ * `男主公寓客厅（@图片3）`。
  *
  * 与 `buildScriptCharacterLockMap` **同源**：同一个收集器 `collectScriptAssetPromptItems`，
  * 所以编号和顶部「资产锁定」单元逐字一致。
@@ -611,8 +617,8 @@ function pickSceneLock(headText: string, sceneLocks: ReadonlyMap<string, string>
 }
 
 /**
- * 把站位正文开头的场景名统一成**资产锁定的场景名**，并紧跟一个 `（锁定@图片N）`
- * （用户 2026-11-25 第 04 条，见 `buildScriptSceneLockMap`）。
+ * 把站位正文开头的场景名统一成**资产锁定的场景名**，并紧跟一个 `（@图片N）`
+ * （用户 2026-11-25 第 04 条 / 2026-12-18 格式，见 `buildScriptSceneLockMap`）。
  *
  * 只改**第一分句**（第一个逗号/句号/分号之前那一段）—— 格式骨架就是
  * `<场景类型>，<日/夜>，<家具与朝向>；<光源>。`，场景名固定在开头；后面的家具、光线、走位一个字不动。
@@ -621,7 +627,7 @@ function pickSceneLock(headText: string, sceneLocks: ReadonlyMap<string, string>
  *  - 开头已经包含资产场景名 → 保留原文（`男主公寓客厅内景` 只补锁，不把「内景」吃掉）；
  *  - 开头是**别的**场景名（`现代公寓客厅`）→ 整段换成资产名 + 锁定标记；
  *  - 开头有冒号 / 走位动词 / 角色名 / 超过 30 字 → 说明这一格没按骨架写（直接是人物句），**不动**；
- *  - 开头已经是 `（锁定@图片N）` → 不重复注入。
+ *  - 开头已经是 `（@图片N）` / `（锁定@图片N）` → 不重复注入。
  *  - 正文后面再出现同一个旧场景名（`回到现代公寓客厅`）→ 统一成资产名，但不再标锁。
  *
  * 空锁定表 / 空站位的 → **原样返回**（一个字节不变），没连场景资产的链路完全不受影响。
@@ -638,7 +644,7 @@ export function withScriptSceneAssetLock(
     const header = headerMatch ? headerMatch[1] : "";
     const content = header ? body.slice(header.length) : body;
     const locked = lockSceneInBlocking(content, sceneLocks, characterNames);
-    // 站位里若已是 `客厅（锁定@客厅）` 这类误写，按场景资产表改成 `（锁定@图片N）`。
+    // 站位里若已是 `客厅（锁定@客厅）` 这类误写，按场景资产表改成 `（@图片N）`。
     return header + rewriteInlineLocksToImageLabels(locked, sceneLocks);
 }
 
@@ -652,7 +658,7 @@ function lockSceneInBlocking(
     if (!headMatch) return content;
     const headText = headMatch[0].trim();
     if (!headText || headText.length > 30) return content;
-    if (/（锁定@/.test(headText)) return content;
+    if (/（(?:锁定)?@/.test(headText)) return content;
     if (SCENE_HEAD_UNSAFE.test(headText)) return content;
     if (characterNames?.some((name) => Boolean(name) && headText.includes(name))) return content;
     const chosen = pickSceneLock(headText, sceneLocks);
@@ -660,8 +666,8 @@ function lockSceneInBlocking(
     const { name, label } = chosen;
     // 开头已经写了资产场景名：保留原文里的其它信息（`男主公寓客厅内景`），只在名字后补锁。
     const first = headText.includes(name)
-        ? headText.replace(name, `${name}（锁定@${label}）`)
-        : `${name}（锁定@${label}）`;
+        ? headText.replace(name, `${name}（@${label}）`)
+        : `${name}（@${label}）`;
     // 后面再出现旧场景名（换了措辞的那句）→ 统一成资产名，不再重复标锁。
     const rest = content.slice(headMatch[0].length).split(headText).join(name);
     return first + rest;

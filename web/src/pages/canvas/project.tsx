@@ -239,7 +239,7 @@ import { listChatSkills } from "@/lib/chat-skills";
 import { isH3OptimizeQueueRunning, startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
 import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
-import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
+import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptInlineAssetLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
 import { buildScriptBlockingPrompt, stripScriptBlockingAppearance, withScriptBlockingBlock } from "@/lib/canvas/script-blocking";
 import {
     applyScriptAssetDirectDecorations,
@@ -15413,16 +15413,16 @@ function AtelierCanvasPage() {
                 // 用**全体成员**的格子（合并段里每一镜的音色都要能查到），拼资产锁定时追加到人物行。
                 const voiceOf = createStoryScriptVoiceLookup(members.map((member) => member.row), presetId, scriptExtras);
                 const videoBinding = videoAssetBindingOf([...orderedGroupAssetIds, ...groupAudioList], nodesRef.current, assetNameOf, assetRoleOf, voiceOf);
-                // 正文内联锁定表（用户 2026-11-25 第 01 / 04 条）：角色与场景各一份，编号都来自顶部
-                // 「资产锁定」单元同一个收集器。⚠️ 必须在拼 `baseVideoPrompt` **之前**算好 —— 站位正文
-                // 要靠它把场景名统一成资产名并补 `（锁定@图片N）`，角色表同时提供「哪些名字是人名」
-                // 用于保护站位首句（人物句绝不拿场景名去替换）。
-                const characterLocks = buildScriptCharacterLockMap([...orderedGroupAssetIds, ...groupAudioList], nodesRef.current, assetNameOf, assetRoleOf);
-                const sceneLocks = buildScriptSceneLockMap([...orderedGroupAssetIds, ...groupAudioList], nodesRef.current, assetNameOf, assetRoleOf);
+                // 正文内联锁定表（用户 2026-11-25 / 2026-12-18）：角色表用于站位首句「人物句保护」；
+                // 正文注入用角色+道具+场景合表，写成 `名称（@图片N）`，编号与顶部【资产锁定】同源。
+                const assetIdsForLocks = [...orderedGroupAssetIds, ...groupAudioList];
+                const characterLocks = buildScriptCharacterLockMap(assetIdsForLocks, nodesRef.current, assetNameOf, assetRoleOf);
+                const sceneLocks = buildScriptSceneLockMap(assetIdsForLocks, nodesRef.current, assetNameOf, assetRoleOf);
+                const inlineAssetLocks = buildScriptInlineAssetLockMap(assetIdsForLocks, nodesRef.current, assetNameOf, assetRoleOf);
                 const characterNames = [...characterLocks.keys()];
                 // 站位首句场景名统一（用户 2026-11-25 第 04 条）：资产锁定写「男主公寓客厅」、
                 // 站位写「现代公寓客厅」→ 画面会和资产图打架。这里按资产名改写并紧跟锁定标记：
-                // `男主公寓客厅（锁定@图片3），日，…`。只动第一分句，家具 / 光线 / 走位原样。
+                // `男主公寓客厅（@图片3），日，…`。只动第一分句，家具 / 光线 / 走位原样。
                 const sceneLockedShots = shots.map((shot) => ({
                     ...shot,
                     blocking: withScriptSceneAssetLock(shot.blocking, sceneLocks, characterNames),
@@ -15451,17 +15451,13 @@ function AtelierCanvasPage() {
                       : merged
                         ? buildMergedVideoNodePrompt(sceneLockedShots)
                         : buildVideoNodePrompt(sceneLockedShots[0].videoPrompt);
-                // 正文内联角色锁定（用户 2026-11-25 第 01 条）：多镜头连续片段里每提到一个角色，
-                // 就在名字后面再标一次 `（锁定@图片N）`，编号与顶部资产锁定单元同一份（同一个收集器）。
-                // ⚠️ 必须排在这一步：`shots[].videoPrompt` 已经过 `withScriptVariantNamesInVideoPrompt`
-                // （裸名 → `男青年（便服）`），站位块也已拼好 —— 注入要覆盖镜头正文 + 人物站位两处，
-                // 而且要在资产锁定块垫到最上面之前做（否则会给锁定块里的角色名再套一层）。
-                // AB 镜：主体已在 subject_definitions 用 `<Picture N>` 绑定，不再注入 `（锁定@图片N）` / 顶部【资产锁定】。
-                // 「保持站位一致」只约束分镜表站位生成（整表 / 加剧情），**不**往单段视频提示词塞【站位锁定】
-                // （每组成片提示词独立，写「与上一镜一致」无效；用户 2026-12-09）。
+                // 正文内联资产锁定（用户 2026-12-18）：角色 / 道具 / 场景名后标 `（@图片N）`，
+                // 编号与顶部资产锁定单元同一份。必须在垫【资产锁定】之前做，避免给锁定块再套一层。
+                // AB 镜：主体已在 subject_definitions 用 `<Picture N>` 绑定，不再注入 / 不再垫顶部【资产锁定】。
+                // 「保持站位一致」只约束分镜表站位生成（整表 / 加剧情），**不**往单段视频提示词塞【站位锁定】。
                 const lockedVideoBody = abShotFormatPrompt
                     ? baseVideoPrompt
-                    : withScriptCharacterAssetLocks(withScriptBlockingBlock(baseVideoPrompt, blockingBlock), characterLocks);
+                    : withScriptCharacterAssetLocks(withScriptBlockingBlock(baseVideoPrompt, blockingBlock), inlineAssetLocks);
                 // 合规后缀（用户 2026-11-11 第 02 条）必须**最后**拼：资产锁定块（带「【资产锁定】」标题，
                 // 用户 2026-11-23 晚间第 01 条）在最上、人物站位块其次、镜头内容其后、禁止项 / 强制声明收尾。
                 // AB 镜正文已含【禁止项】【强制声明】；`withVideoComplianceSuffix` 幂等不会叠第二遍。
@@ -17718,12 +17714,13 @@ function AtelierCanvasPage() {
             // 资产锁定块再叠到它上面（顺序与整条铺链路一致）。
             // 站位里的角色名与镜头正文同一写法（用户 2026-11-25 第 02 条）：`男青年` → `男青年（便服）`。
             // 改写放在 `buildScriptBlockingPrompt` **之后** —— 它内部会先剥长相/穿着，别把造型名喂给那一步。
-            // 内联锁定表（用户 2026-11-25 第 01 / 04 条，与整条铺链路同口径）：角色 + 场景，
-            // 编号来自同一份资产锁定收集器 → 与顶部锁定块逐字一致。
+            // 内联锁定表（用户 2026-11-25 / 2026-12-18，与整条铺链路同口径）：
+            // 角色表保护站位首句；正文注入用角色+道具+场景合表 → `名称（@图片N）`。
             const characterLocks = buildScriptCharacterLockMap(orderedLinkIds, nodesRef.current, assetNameOf, assetRoleOf);
             const sceneLocks = buildScriptSceneLockMap(orderedLinkIds, nodesRef.current, assetNameOf, assetRoleOf);
+            const inlineAssetLocks = buildScriptInlineAssetLockMap(orderedLinkIds, nodesRef.current, assetNameOf, assetRoleOf);
             const characterNames = [...characterLocks.keys()];
-            // 站位首句场景名统一成资产名并补 `（锁定@图片N）`（用户 2026-11-25 第 04 条）：
+            // 站位首句场景名统一成资产名并补 `（@图片N）`（用户 2026-11-25 第 04 条）：
             // 放在 `buildScriptBlockingPrompt` **之后**（它内部会先剥长相/穿着，场景名不受影响，
             // 但顺序固定下来后面加清洗规则时不容易踩错）。
             const includeBlockingPrompt = source.metadata?.scriptIncludeBlockingPrompt !== false;
@@ -17736,7 +17733,7 @@ function AtelierCanvasPage() {
                   )
                 : "";
             // 单镜铺视频同样不写【站位锁定】——站位一致性只在分镜表生成阶段约束。
-            const lockedShotBody = withScriptCharacterAssetLocks(withScriptBlockingBlock(variantShotPrompt, blockingBlock), characterLocks);
+            const lockedShotBody = withScriptCharacterAssetLocks(withScriptBlockingBlock(variantShotPrompt, blockingBlock), inlineAssetLocks);
             // 合规后缀（用户 2026-11-11 第 02 条）：与一键铺链路同口径，拼在资产锁定块之后（= 最后）。
             // 资产锁定块最前面带「【资产锁定】」标题（用户 2026-11-23 晚间第 01 条，与整条铺链路同口径）。
             // MochiAni 节点的 `mochianiPrompt` 是双写过来的初值，这里一起换掉，否则窗口里显示的还是旧版。
