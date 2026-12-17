@@ -5,6 +5,7 @@
  */
 
 import type { AiTextMessage, ChatToolDefinition } from "@/services/api/image";
+import { stripAgentProgressEnglish } from "@/lib/strip-agent-progress-english";
 import type { AiConfig } from "@/stores/use-config-store";
 
 export type CursorAgentChatOptions = {
@@ -189,14 +190,31 @@ export async function requestCursorAgentChat(
         }
     };
 
+    /** 桥侧增量已是去进度后的正文；再剥一次。剥空时保留已有正文，绝不回退成英文 raw。 */
+    const publish = (raw: string, { allowEmpty = false }: { allowEmpty?: boolean } = {}) => {
+        const clean = stripAgentProgressEnglish(raw);
+        if (!clean && !allowEmpty) {
+            if (assembled) onDelta(assembled);
+            return;
+        }
+        assembled = clean;
+        onDelta(assembled);
+    };
+
     const handlePayload = (payload: SsePayload) => {
         if (payload.type === "session" && payload.sessionId) {
             sessionId = String(payload.sessionId);
             return;
         }
         if (payload.type === "delta" && typeof payload.text === "string" && payload.text) {
-            assembled += payload.text;
-            onDelta(assembled);
+            // 桥已发「清洁增量」；拼到已展示正文上。若误收到英文进度块，strip 后为空则忽略。
+            const merged = stripAgentProgressEnglish(assembled + payload.text);
+            if (merged) {
+                assembled = merged;
+                onDelta(assembled);
+            } else if (!assembled) {
+                // 尚无正文：可能整段还是进度摘要，先不展示。
+            }
             return;
         }
         if (payload.type === "tool_call") {
@@ -206,8 +224,9 @@ export async function requestCursorAgentChat(
         if (payload.type === "done") {
             sawDone = true;
             if (typeof payload.text === "string" && payload.text.trim()) {
-                assembled = payload.text;
-                onDelta(assembled);
+                publish(payload.text, { allowEmpty: true });
+            } else if (assembled) {
+                publish(assembled, { allowEmpty: true });
             }
             const nextId = String(payload.agentId || "").trim();
             if (nextId) options?.onCursorAgentId?.(nextId);
@@ -259,14 +278,16 @@ export async function requestCursorAgentChat(
         }
     }
 
-    if (lastError && !assembled.trim()) throw new Error(lastError);
-    if (!assembled.trim() && !sawDone) {
+    const finalText = stripAgentProgressEnglish(assembled) || assembled.trim();
+    if (lastError && !finalText) throw new Error(lastError);
+    if (!finalText && !sawDone) {
         throw new Error(lastError || "Cursor Agent 没有返回内容");
     }
-    if (!assembled.trim()) {
+    if (!finalText) {
         const empty = "（无内容）";
         onDelta(empty);
         return empty;
     }
-    return assembled;
+    if (finalText !== assembled) onDelta(finalText);
+    return finalText;
 }

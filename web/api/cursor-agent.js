@@ -55,6 +55,75 @@ function extractAssistantText(event) {
         .join("");
 }
 
+const AB_SHOT_ANCHOR = /^\s*subject_definitions\s*:/im;
+const BOLD_TITLE_LINE = /^\*\*[^*\n]{2,120}\*\*\s*$/;
+const ENGLISH_PROGRESS_SENTENCE =
+    /^(?:Maintained|Evaluated|Aligned|Analyzed|Mapped|Incorporated|Appended|Verified|Reviewed|Integrated|Preserved|Ensured|Updated|Fixed|Resolved|Checked|Confirmed|Processed|Applied|Refactored|Implemented|Adjusted|Compared|Validated|Replaced|Cross-checked)\b/i;
+
+function latinLetterCount(text) {
+    return (String(text || "").match(/[A-Za-z]/g) || []).length;
+}
+
+function cjkCount(text) {
+    return (String(text || "").match(/[\u4e00-\u9fff]/g) || []).length;
+}
+
+/** Composer 常在答案前塞 **Title** + 英文步骤摘要；画布对话不能把这些当正文。 */
+function looksLikeAgentEnglishProgress(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return false;
+    const lines = raw
+        .split(/\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const boldTitles = lines.filter((line) => BOLD_TITLE_LINE.test(line)).length;
+    const progressSentences = lines.filter((line) => ENGLISH_PROGRESS_SENTENCE.test(line)).length;
+    const latin = latinLetterCount(raw);
+    const cjk = cjkCount(raw);
+    if (boldTitles >= 2 && progressSentences >= 1 && latin > cjk * 3) return true;
+    if (boldTitles >= 1 && progressSentences >= 2 && latin > cjk * 2) return true;
+    if (progressSentences >= 3 && latin > 80 && latin > cjk * 4) return true;
+    return false;
+}
+
+function stripLeadingEnglishProgressBlocks(text) {
+    let rest = String(text || "").replace(/^\uFEFF/, "");
+    for (let guard = 0; guard < 40; guard += 1) {
+        const match = rest.match(
+            /^\s*(\*\*[^*\n]{2,120}\*\*)\s*\n+(\S[\s\S]*?)(?=\n\s*\*\*[^*\n]+\*\*\s*\n|\n\s*subject_definitions\s*:|\s*$)/i,
+        );
+        if (!match) break;
+        const body = String(match[2] || "").trim();
+        if (!ENGLISH_PROGRESS_SENTENCE.test(body) && !looksLikeAgentEnglishProgress(`${match[1]}\n\n${body}`)) {
+            break;
+        }
+        rest = rest.slice(match[0].length);
+    }
+    return rest;
+}
+
+function stripAgentProgressEnglish(text) {
+    let t = String(text || "")
+        .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "")
+        .replace(/<\/?think\b[^>]*>/gi, "");
+    if (!t.trim()) return "";
+
+    const ab = t.search(AB_SHOT_ANCHOR);
+    if (ab > 0) {
+        const preamble = t.slice(0, ab);
+        if (looksLikeAgentEnglishProgress(preamble) || /^\s*(\*\*[^*\n]+\*\*\s*\n+)/.test(preamble)) {
+            return t.slice(ab).replace(/^\s+/, "");
+        }
+    }
+
+    t = stripLeadingEnglishProgressBlocks(t);
+    if (looksLikeAgentEnglishProgress(t)) return "";
+    return t.replace(/^\s+/, "");
+}
+
+const CURSOR_REPLY_GUARD =
+    "【强制输出规则】只用简体中文回复用户。禁止输出英文步骤摘要、思考过程、进度小标题（例如 **Preserved structural integrity** 这类 Title Case 加粗块及其后英文段落）。不要复述工具过程。直接给出最终答案正文；若答案是 AB 镜格式，从 subject_definitions: 起输出。";
+
 function closeSession(sessionId, reason) {
     const session = sessions.get(sessionId);
     if (!session) return;
@@ -274,8 +343,11 @@ export async function handleCursorAgent(req, res) {
         }
 
         // resume 后若本轮才带上技能，用 send 的 local.customTools 覆盖。
-        const run = await agent.send(prompt, hasCanvasTools ? { local: { customTools } } : undefined);
+        // 前置中文输出约束：抑制 Composer 把英文步骤摘要写进 assistant text。
+        const guardedPrompt = `${CURSOR_REPLY_GUARD}\n\n${prompt}`;
+        const run = await agent.send(guardedPrompt, hasCanvasTools ? { local: { customTools } } : undefined);
         let lastAssistant = "";
+        let lastClean = "";
         let runId = "";
 
         for await (const event of run.stream()) {
@@ -284,8 +356,12 @@ export async function handleCursorAgent(req, res) {
             if (event?.type === "assistant") {
                 const text = extractAssistantText(event);
                 if (!text) continue;
-                const delta = text.startsWith(lastAssistant) ? text.slice(lastAssistant.length) : text;
                 lastAssistant = text;
+                const clean = stripAgentProgressEnglish(text);
+                // 还在吐英文进度、正文未到：不往画布灌，避免用户看见一堆 Title Case。
+                if (!clean) continue;
+                const delta = clean.startsWith(lastClean) ? clean.slice(lastClean.length) : clean;
+                lastClean = clean;
                 if (delta) writeSse(res, { type: "delta", text: delta });
             } else if (event?.type === "tool_call") {
                 // SDK 也会发 tool_call 状态事件；真正执行走 customTools.execute → 我们另发的 tool_call。
@@ -310,15 +386,16 @@ export async function handleCursorAgent(req, res) {
                 runId: result.id || runId,
             });
         } else {
-            const finalText = String(result?.result || lastAssistant || "").trim();
-            if (finalText && finalText !== lastAssistant) {
-                const delta = finalText.startsWith(lastAssistant) ? finalText.slice(lastAssistant.length) : finalText;
+            const finalRaw = String(result?.result || lastAssistant || "").trim();
+            const finalText = stripAgentProgressEnglish(finalRaw) || stripAgentProgressEnglish(lastAssistant) || lastClean;
+            if (finalText && finalText !== lastClean) {
+                const delta = finalText.startsWith(lastClean) ? finalText.slice(lastClean.length) : finalText;
                 if (delta) writeSse(res, { type: "delta", text: delta });
-                lastAssistant = finalText;
+                lastClean = finalText;
             }
             writeSse(res, {
                 type: "done",
-                text: lastAssistant,
+                text: lastClean,
                 agentId: finalAgentId,
                 runId: result?.id || runId,
                 status: result?.status || "finished",

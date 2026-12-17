@@ -5183,6 +5183,11 @@ function readContentText(value: unknown): string {
             if (typeof part === "string") return part;
             if (!part || typeof part !== "object") return "";
             const record = part as Record<string, unknown>;
+            const type = String(record.type || "").toLowerCase();
+            // 思考块只进 reasoning，不进可见回复（否则中转把 thinking 和 text 混在 content[] 时会泄露英文推理）。
+            if (type === "thinking" || type === "reasoning" || type === "reasoning_text" || type === "reasoning_content") {
+                return "";
+            }
             if (typeof record.text === "string") return record.text;
             if (typeof record.content === "string") return record.content;
             return "";
