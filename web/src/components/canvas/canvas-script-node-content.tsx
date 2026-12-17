@@ -2309,32 +2309,6 @@ export function CanvasScriptNodeContent({
                         {oneClickLabel}
                     </button>
                 ) : null}
-                {/* 分镜表已出时：标题栏也挂故事板按钮，不用滚到表尾右下角才找得到。 */}
-                {rows.length && onBuildPipeline ? (
-                    <button
-                        type="button"
-                        className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[0.923em] font-semibold transition"
-                        style={{ borderColor: "#c026d3", color: "#a21caf", background: "rgba(192,38,211,0.16)" }}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            onBuildPipeline(node.id, undefined, {
-                                videoOnly: true,
-                                mergeEvery: shotsPerClipForPipeline,
-                                storyboardImages: true,
-                            });
-                        }}
-                        title={
-                            mergeAllShots
-                                ? t("canvas.scriptNode.pipelineStoryboardImagesHintAll")
-                                : t("canvas.scriptNode.pipelineStoryboardImagesHint", { count: shotsPerClipForPipeline })
-                        }
-                    >
-                        <ImageIcon className="size-3.5" />
-                        {t("canvas.scriptNode.pipelineStoryboardImages")}
-                    </button>
-                ) : null}
                 {/* 「一键生表生图」（用户 2026-11-20）：就在「一键视频」**下面**那颗。
                     🔴 只在分镜表**还没出来**时出现（`!rows.length`）—— 用户点名「是在未执行生成分镜前的界面里的」。
                     表一出来它就消失，接着走的是表头的「一键视频」或表体里的「一键生图」，
@@ -3451,12 +3425,16 @@ export function CanvasScriptNodeContent({
     const buildStoryboardImagesButton = onBuildPipeline ? (
         <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-semibold transition hover:opacity-100"
-            style={{ borderColor: "#c026d3", color: "#a21caf", background: "rgba(192,38,211,0.14)" }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[0.923em] font-semibold shadow-sm transition hover:opacity-100"
+            style={{ borderColor: "#c026d3", color: "#86198f", background: "rgba(192,38,211,0.22)" }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
                 event.stopPropagation();
+                if (!rows.length) {
+                    message.info(t("canvas.scriptNode.pipelineStoryboardImagesNeedRows"));
+                    return;
+                }
                 onBuildPipeline(node.id, selectedRows.size ? Array.from(selectedRows).sort((a, b) => a - b) : undefined, {
                     videoOnly: true,
                     mergeEvery: shotsPerClipForPipeline,
@@ -3464,15 +3442,30 @@ export function CanvasScriptNodeContent({
                 });
             }}
             title={
-                mergeAllShots
-                    ? t("canvas.scriptNode.pipelineStoryboardImagesHintAll")
-                    : t("canvas.scriptNode.pipelineStoryboardImagesHint", { count: shotsPerClipForPipeline })
+                !rows.length
+                    ? t("canvas.scriptNode.pipelineStoryboardImagesNeedRows")
+                    : mergeAllShots
+                      ? t("canvas.scriptNode.pipelineStoryboardImagesHintAll")
+                      : t("canvas.scriptNode.pipelineStoryboardImagesHint", { count: shotsPerClipForPipeline })
             }
         >
             <ImageIcon className="size-3.5" />
             {t("canvas.scriptNode.pipelineStoryboardImages")}
         </button>
     ) : null;
+
+    /** 标题栏正下方固定一条：不跟表尾挤、不跟芯片抢位，打开脚本节点就能看见。 */
+    const storyboardImagesActionStrip =
+        onBuildPipeline && !isRunning ? (
+            <div
+                className="mx-2 mb-1.5 flex shrink-0 flex-wrap items-center justify-end gap-1.5 rounded-xl border px-2.5 py-1.5"
+                style={{ borderColor: "#c026d3", background: "rgba(192,38,211,0.08)" }}
+                onMouseDown={stopIfInteractive}
+                onPointerDown={stopIfInteractive}
+            >
+                {buildStoryboardImagesButton}
+            </div>
+        ) : null;
 
     const pipelineVideoGenerateButton = onBuildPipeline ? (
         <button
@@ -3604,10 +3597,9 @@ export function CanvasScriptNodeContent({
                 {shotsPerClipSelector}
                 {directAssetButton}
                 {buildVideoChainButton}
+                {buildStoryboardImagesButton}
                 {pipelineVideoGenerateButton}
             </div>
-            {/* 收起态单独一行放故事板按钮，避免和芯片挤在同一行被裁掉。 */}
-            {buildStoryboardImagesButton ? <div className="flex flex-wrap items-center justify-end gap-1.5">{buildStoryboardImagesButton}</div> : null}
         </div>
     );
 
@@ -4572,6 +4564,8 @@ export function CanvasScriptNodeContent({
         >
             {header}
             {errorBanner}
+            {/* 「一键铺故事板分镜图链路」：标题栏正下方固定条，生成分镜前后都看得到（无表时点会提示先生成）。 */}
+            {storyboardImagesActionStrip}
             {/* 成片总时长等四项：紧挨标题栏「一键生表生图」下方（仅输入 / 原文视图；表体自己有一份）。 */}
             {!isRunning && !(view === "table" && rows.length) ? preGenerateOptionsStrip : null}
             {/* 收起态（`tableCollapsed`）只换「表体」这一块：表头、错误条、视图切换全都还在，

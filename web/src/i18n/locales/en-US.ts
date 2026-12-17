@@ -1062,6 +1062,7 @@ export default {
             pipelineVideoOnlyBuilt: "Built {{videos}} video node(s) covering {{shots}} shots",
             pipelineVideoChain: "Build video chain",
             pipelineStoryboardImages: "Build storyboard image chain",
+            pipelineStoryboardImagesNeedRows: "Generate the shot table first, then build the storyboard image chain.",
             pipelineStoryboardImagesHint:
                 "Same as the video chain ({{count}} shots per node), then convert each node to an image: 9:16 size, prompt prefixed with the storyboard line. No video-merge node, no auto-generate.",
             pipelineStoryboardImagesHintAll:

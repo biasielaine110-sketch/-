@@ -1070,6 +1070,7 @@ export default {
             pipelineVideoChainHint: "只铺视频节点，并按「每 {{count}} 镜合并成 1 段」切分（不看上面的视频分段档位），铺出来的视频节点自动接进一个视频合并节点；不建文本 / 图片节点、不自动生成。",
             pipelineVideoChainHintAll: "只铺视频节点，并把整表全部镜头提示词合成 1 个视频节点（不看上面的视频分段档位），自动接进一个视频合并节点；不建文本 / 图片节点、不自动生成。",
             pipelineStoryboardImages: "一键铺故事板分镜图链路",
+            pipelineStoryboardImagesNeedRows: "请先点「生成脚本」出分镜表，再铺故事板分镜图链路。",
             pipelineStoryboardImagesHint:
                 "先按「一键铺视频链路」铺出节点（每 {{count}} 镜 1 段），再转为图片节点：画幅 9:16，提示词最前面加「根据如下镜头生成故事板分镜图。」；不建视频合并、不自动生成。",
             pipelineStoryboardImagesHintAll:
