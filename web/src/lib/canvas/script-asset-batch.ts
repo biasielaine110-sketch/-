@@ -994,7 +994,11 @@ export function resolveMountedAssetDisplayName(title: unknown, prompt?: unknown)
     return formatScriptAssetDisplayName(raw || fromPrompt);
 }
 
-/** 同一 from 对上两个 to → 整条丢掉，不猜。 */
+/**
+ * 同一 from 对上两个 to：
+ *  - 优先保留更短的（角色列「林晚」优于图标题「林晚定妆正面」）；
+ *  - 一样长才整条丢掉，不猜。
+ */
 function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): ScriptAssetNameRename[] {
     const toByFrom = new Map<string, string | null>();
     for (const pair of pairs) {
@@ -1002,8 +1006,16 @@ function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): Scri
         const to = scriptNameLockName(pair.to) || String(pair.to || "").trim();
         if (!from || !to || from === to) continue;
         const existing = toByFrom.get(from);
-        if (existing === undefined) toByFrom.set(from, to);
-        else if (existing !== to) toByFrom.set(from, null);
+        if (existing === undefined) {
+            toByFrom.set(from, to);
+            continue;
+        }
+        if (existing === to) continue;
+        const existingLen = Array.from(existing).length;
+        const toLen = Array.from(to).length;
+        if (toLen < existingLen) toByFrom.set(from, to);
+        else if (toLen > existingLen) continue;
+        else toByFrom.set(from, null);
     }
     return [...toByFrom.entries()]
         .filter((entry): entry is [string, string] => typeof entry[1] === "string" && Boolean(entry[1]))
@@ -1049,10 +1061,43 @@ export function buildScriptAssetRenamesFromNameLocks(
     return dedupeScriptAssetRenames(pairs);
 }
 
+const SCRIPT_ASSET_FEMALE_ALIASES = ["女主人公", "女主角", "女一号", "女主", "女一"] as const;
+const SCRIPT_ASSET_MALE_ALIASES = ["男主人公", "男主角", "男一号", "男主", "男一"] as const;
+
+/** 一格里第一个正经资产名（跳过女主/男主占位）。 */
+function firstNonPlaceholderAssetName(cell: unknown, multi = true): string {
+    const text = typeof cell === "string" ? cell.trim() : storyScriptCellText(cell);
+    if (!text) return "";
+    const parts = multi ? splitScriptAssetNames(text) : [text];
+    for (const part of parts) {
+        const name = scriptNameLockName(part);
+        if (name && !isScriptAssetPlaceholderName(name)) return name;
+    }
+    return "";
+}
+
+/**
+ * 单行列位改名：本镜 `character_1` → 女主系，`character_2` → 男主系。
+ * 角色列已是资产名、对白/音色/音效仍写女主时，按**这一镜**的角色列改（全表角色再多也不丢）。
+ */
+export function buildRowLocalScriptAssetRenames(row: StoryScriptRow | null | undefined): ScriptAssetNameRename[] {
+    if (!row) return [];
+    const femaleName = firstNonPlaceholderAssetName(row.character_1);
+    const maleName = firstNonPlaceholderAssetName(row.character_2);
+    const pairs: ScriptAssetNameRename[] = [];
+    if (femaleName) {
+        for (const from of SCRIPT_ASSET_FEMALE_ALIASES) pairs.push({ from, to: femaleName });
+    }
+    if (maleName && maleName !== femaleName) {
+        for (const from of SCRIPT_ASSET_MALE_ALIASES) pairs.push({ from, to: maleName });
+    }
+    return dedupeScriptAssetRenames(pairs);
+}
+
 /**
  * 角色列已是资产名、但对白 / 音色 / 音效仍写「女主」时：
  * 按表内残留占位名 → 角色/场景/道具列资产名补改名表。
- * 角色优先按 character_1 → character_2 列序认女主/男主（反推稿常见对戏）。
+ * 铁律：`character_1` 首位 → 女主，`character_2` 首位 → 男主（哪怕全表有 3+ 个角色名）。
  */
 export function buildScriptAssetRenamesFromRowPlaceholders(
     rows: readonly StoryScriptRow[] | null | undefined,
@@ -1097,6 +1142,14 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
         }
         return names;
     };
+    /** 指定列（character_1 / character_2）里第一次出现的正经资产名。 */
+    const firstNameInColumn = (columnKey: string) => {
+        for (const row of list) {
+            const name = firstNonPlaceholderAssetName(row?.[columnKey]);
+            if (name) return name;
+        }
+        return "";
+    };
     const characters = namesByRole("character");
     const scenes = namesByRole("scene");
     const props = namesByRole("prop");
@@ -1113,24 +1166,17 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
     const males = characters.filter((name) => leadOf(name) === "male");
     const unknown = characters.filter((name) => !leadOf(name));
 
-    let femaleName =
-        females.length === 1
-            ? females[0]
-            : females.length === 0 && characters.length === 1
-              ? characters[0]
-              : females.length === 0 && unknown.length === 1 && males.length === 0
-                ? unknown[0]
-                : "";
-    let maleName =
-        males.length === 1
-            ? males[0]
-            : males.length === 0 && characters.length === 1
-              ? characters[0]
-              : males.length === 0 && unknown.length === 1 && females.length === 0
-                ? unknown[0]
-                : "";
+    // 列位铁律先定：反推稿 / 短剧表 character_1=女侧、character_2=男侧（多名时取格内首位）。
+    let femaleName = firstNameInColumn("character_1");
+    let maleName = firstNameInColumn("character_2");
+    if (maleName && maleName === femaleName) maleName = "";
+
+    // 性别线索可覆盖空位（图标题带女主/男主时）。
+    if (!femaleName && females.length === 1) femaleName = females[0];
+    if (!maleName && males.length === 1) maleName = males[0];
+    if (!femaleName && characters.length === 1) femaleName = characters[0];
+    if (!maleName && characters.length === 1 && characters[0] !== femaleName) maleName = characters[0];
     if (!femaleName && !maleName && unknown.length === 2 && characters.length === 2) {
-        // 列序兜底：character_1 → 女主，character_2 → 男主。
         femaleName = unknown[0];
         maleName = unknown[1];
     } else if (!femaleName && males.length === 1 && unknown.length === 1) {
@@ -1138,9 +1184,15 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
     } else if (!maleName && females.length === 1 && unknown.length === 1) {
         maleName = unknown[0];
     }
+    // 仍缺一侧：用角色名册里「另一个」顶上（单女主对戏常见）。
+    if (femaleName && !maleName) {
+        maleName = characters.find((name) => name !== femaleName) || "";
+    } else if (maleName && !femaleName) {
+        femaleName = characters.find((name) => name !== maleName) || "";
+    }
 
-    const femaleAliases = new Set(["女主人公", "女主角", "女一号", "女主", "女一"]);
-    const maleAliases = new Set(["男主人公", "男主角", "男一号", "男主", "男一"]);
+    const femaleAliases = new Set<string>(SCRIPT_ASSET_FEMALE_ALIASES);
+    const maleAliases = new Set<string>(SCRIPT_ASSET_MALE_ALIASES);
     for (const placeholder of placeholdersInText) {
         if (femaleAliases.has(placeholder) && femaleName) pairs.push({ from: placeholder, to: femaleName });
         if (maleAliases.has(placeholder) && maleName) pairs.push({ from: placeholder, to: maleName });
@@ -1243,6 +1295,7 @@ export function replaceScriptAssetNamesInText(text: string, renames: readonly Sc
 
 /**
  * 分镜表全文替换占位名 → 资产名（角色列 / 对白 / 音色 / 音效 / 站位 / 动作 / 场景 / 道具等）。
+ * 每一行先合并「本镜 character_1/2 → 女主/男主」再套全局改名表，避免全表角色一多就漏改对白。
  * 长词优先；若更长占位词（如「女主角」）顶在同一位置，则先不拆「女主」。
  */
 export function rewriteStoryScriptRowsAssetNames(
@@ -1250,9 +1303,12 @@ export function rewriteStoryScriptRowsAssetNames(
     renames: readonly ScriptAssetNameRename[],
 ): StoryScriptRow[] {
     const source = Array.isArray(rows) ? rows : [];
-    const ordered = dedupeScriptAssetRenames(renames);
-    if (!source.length || !ordered.length) return source.map((row) => ({ ...row }));
+    const global = dedupeScriptAssetRenames(renames);
+    if (!source.length) return [];
     return source.map((row) => {
+        // 行内列位优先，再叠全局（短资产名优先的 dedupe 会收冲突）。
+        const ordered = dedupeScriptAssetRenames([...buildRowLocalScriptAssetRenames(row), ...global]);
+        if (!ordered.length) return { ...row };
         const next: StoryScriptRow = { ...row, shot_no: row.shot_no, duration: row.duration };
         let changed = false;
         const keys = new Set<string>([...SCRIPT_ASSET_NAME_REWRITE_KEYS, ...Object.keys(row)]);
@@ -1277,19 +1333,13 @@ export function rewriteStoryScriptRowsAssetNames(
 export function applyScriptAssetNameRenames(input: {
     rows?: readonly StoryScriptRow[] | null;
     locks?: unknown;
-    renames: readonly ScriptAssetNameRename[];
+    renames?: readonly ScriptAssetNameRename[] | null;
 }): { rows: StoryScriptRow[]; locks: StoryScriptNameLockMap; changed: boolean } {
-    const renames = dedupeScriptAssetRenames(input.renames);
+    const renames = dedupeScriptAssetRenames(input.renames || []);
     const locksIn = normalizeStoryScriptNameLockMap(input.locks);
-    if (!renames.length) {
-        return {
-            rows: (input.rows || []).map((row) => ({ ...row })),
-            locks: locksIn,
-            changed: false,
-        };
-    }
+    // 即便全局改名表为空，也要跑一遍：每行 character_1/2 → 女主/男主 的行内映射仍能改对白/音色/音效。
     const rows = rewriteStoryScriptRowsAssetNames(input.rows, renames);
-    const locks = renameStoryScriptNameLockKeys(locksIn, renames);
+    const locks = renames.length ? renameStoryScriptNameLockKeys(locksIn, renames) : locksIn;
     const rowsChanged = JSON.stringify(input.rows || []) !== JSON.stringify(rows);
     const locksChanged = JSON.stringify(locksIn) !== JSON.stringify(locks);
     return { rows, locks, changed: rowsChanged || locksChanged };

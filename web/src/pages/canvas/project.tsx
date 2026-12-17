@@ -13851,6 +13851,18 @@ function AtelierCanvasPage() {
                 for (const [name, ids] of Object.entries(metadata.scriptNameLocks || {})) {
                     nextLocks[name] = Array.from(new Set([...(nextLocks[name] || []), ...ids]));
                 }
+                const presetId = resolveStoryScriptPresetId(item.metadata?.scriptPreset);
+                const extras = normalizeStoryScriptExtraColumns(item.metadata?.scriptExtraColumns);
+                const rowsIn = item.metadata?.scriptRows || [];
+                // 资产对齐时顺手把对白/音色/音效里的女主男主改成角色列资产名（旧表不用再重挂参考图）。
+                const renames = buildScriptAssetRenamesForTable({
+                    rows: rowsIn,
+                    locks: nextLocks,
+                    allNodes: nodesRef.current,
+                    preset: presetId,
+                    extras,
+                });
+                const renamed = applyScriptAssetNameRenames({ rows: rowsIn, locks: nextLocks, renames });
                 // 逐镜声音只做并集：自动对齐算出「这一镜该有的音色」，不抹用户刚手动挂的配音。
                 // 声音列：对齐计划给出的是「按对白校正后的整表」，必须整表替换。
                 // 以前并集写入会把「角色列误挂的凯哥/小黄」永远留在每一镜上，摘不掉。
@@ -13858,7 +13870,15 @@ function AtelierCanvasPage() {
                     ...item,
                     metadata: {
                         ...item.metadata,
-                        ...(metadata.scriptNameLocks ? { scriptNameLocks: nextLocks } : {}),
+                        ...(renamed.changed
+                            ? {
+                                  scriptRows: renamed.rows,
+                                  scriptRaw: storyScriptToMarkdown(renamed.rows, item.metadata?.scriptTitle, presetId),
+                                  scriptNameLocks: renamed.locks,
+                              }
+                            : metadata.scriptNameLocks
+                              ? { scriptNameLocks: nextLocks }
+                              : {}),
                         ...(metadata.scriptAssetRoles ? { scriptAssetRoles: { ...(item.metadata?.scriptAssetRoles || {}), ...metadata.scriptAssetRoles } } : {}),
                         ...(metadata.scriptRowAudios ? { scriptRowAudios: metadata.scriptRowAudios } : {}),
                     },
@@ -14973,6 +14993,7 @@ function AtelierCanvasPage() {
             // 都用同一张图。已有锁保留（并集），不会因为没有格子链接就被抹掉。
             let nameLocks = syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, scriptExtras);
             // 旧表：角色列已是资产名、对白/音色/音效仍写女主男主 → 铺链路前按角色列资产名改掉（A 方案）。
+            // 即便全局改名表为空也会跑：按每镜 character_1/2 行内映射女主/男主。
             {
                 const renames = buildScriptAssetRenamesForTable({
                     rows,
@@ -14981,26 +15002,24 @@ function AtelierCanvasPage() {
                     preset: presetId,
                     extras: scriptExtras,
                 });
-                if (renames.length) {
-                    const applied = applyScriptAssetNameRenames({ rows, locks: nameLocks, renames });
-                    if (applied.changed) {
-                        rows = applied.rows;
-                        nameLocks = applied.locks;
-                        const renamePatch = (item: CanvasNodeData): CanvasNodeData =>
-                            item.id === source.id
-                                ? {
-                                      ...item,
-                                      metadata: {
-                                          ...item.metadata,
-                                          scriptRows: rows,
-                                          scriptRaw: storyScriptToMarkdown(rows, item.metadata?.scriptTitle, presetId),
-                                          scriptNameLocks: nameLocks,
-                                      },
-                                  }
-                                : item;
-                        nodesRef.current = nodesRef.current.map(renamePatch);
-                        setNodes((prev) => prev.map(renamePatch));
-                    }
+                const applied = applyScriptAssetNameRenames({ rows, locks: nameLocks, renames });
+                if (applied.changed) {
+                    rows = applied.rows;
+                    nameLocks = applied.locks;
+                    const renamePatch = (item: CanvasNodeData): CanvasNodeData =>
+                        item.id === source.id
+                            ? {
+                                  ...item,
+                                  metadata: {
+                                      ...item.metadata,
+                                      scriptRows: rows,
+                                      scriptRaw: storyScriptToMarkdown(rows, item.metadata?.scriptTitle, presetId),
+                                      scriptNameLocks: nameLocks,
+                                  },
+                              }
+                            : item;
+                    nodesRef.current = nodesRef.current.map(renamePatch);
+                    setNodes((prev) => prev.map(renamePatch));
                 }
             }
             // 「资产名」查表：表里的资产名优先（名字锁就是按资产名记的），查不到就交给绑定拼装回落图片节点标题。
@@ -15969,6 +15988,7 @@ function AtelierCanvasPage() {
             roles[match.reference.nodeId] = match.role;
         }
         // 表内女主/男主（含对白 / 角色音色 / 音效）→ 资产名；名字锁键一起改。
+        // 全局表为空也跑：按每镜 character_1/2 把对白/音色/音效里的女主男主改掉。
         const renames = buildScriptAssetRenamesForTable({
             rows,
             locks,
@@ -15977,15 +15997,13 @@ function AtelierCanvasPage() {
             preset: presetId,
             extras,
         });
-        if (renames.length) {
-            const applied = applyScriptAssetNameRenames({ rows, locks, renames });
-            if (applied.changed) {
-                rows = applied.rows;
-                locks = applied.locks;
-                for (const item of mounted) {
-                    const hit = renames.find((rename) => rename.from === item.title);
-                    if (hit) item.title = hit.to;
-                }
+        const applied = applyScriptAssetNameRenames({ rows, locks, renames });
+        if (applied.changed) {
+            rows = applied.rows;
+            locks = applied.locks;
+            for (const item of mounted) {
+                const hit = renames.find((rename) => rename.from === item.title);
+                if (hit) item.title = hit.to;
             }
         }
         // 清掉「无」格脏图，并把单名字格的逐格图收成与名字锁一致（同名跨镜同一张脸）。
