@@ -17,7 +17,7 @@ import {
 } from "@/constant/story-script";
 import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { labelResourceNodeIds } from "@/lib/canvas/canvas-resource-references";
-import { buildScriptInlineAssetLockMap, withScriptCharacterAssetLocks } from "@/lib/canvas/script-asset-binding";
+import { withScriptCharacterAssetLocks } from "@/lib/canvas/script-asset-binding";
 import { stripScriptVoiceFileExtension } from "@/lib/canvas/script-voice-align";
 import { parsePictureReferenceIndex } from "@/lib/image-reference-prompt";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -103,20 +103,25 @@ export function buildAbShotPipelineVideoPrompt(
     const audios = collectAbShotAudios(orderedAssetNodeIds, allNodes, assetNameOf, options?.voiceOf);
 
     const subjectBlock = [buildAbShotSubjectDefinitions(subjects), buildAbShotAudioLock(audios)].filter(Boolean).join("\n");
-    const opening = buildAbShotOpeningStatic(kept[0], characterCount);
-    const summary = buildAbShotSummary(kept);
-    const retention = buildAbShotRetentionAnalysis(kept);
-    const detailed = buildAbShotDetailedDescription(kept, { omitBlockingComposition });
-    const bans = buildAbShotCompliance(characterCount, audios.length);
-    const soundscape = buildAbShotSoundscape(kept);
-
     /**
-     * 转 AB 镜时的正文内联锁定（用户 2026-12-18）：铺视频链路 → AB 六段式之后，
-     * 把正文里出现的角色 / 场景 / 道具名锁成 `名称（@图片N）`（编号与连线 / `<Picture N>` 同源）。
-     * 只补锁定标记，不改名、不改结构；`subject_definitions` 已有 Picture 绑定，整段跳过不叠。
+     * 正文名表必须和 subject_definitions 同源（用户 2026-12-18）：
+     * 以前走 `buildScriptInlineAssetLockMap` 会按 role 过滤，站位图 / 未分类图进了 Picture
+     * 却进不了名表，summary / retention / detailed_description 就锁不上。
+     * 这里直接从 AB subjects + 已写出的 `（名）＝<Picture N>` 建表，保证「定义里有谁，正文就能锁谁」。
      */
-    const inlineLocks = buildScriptInlineAssetLockMap(orderedAssetNodeIds, allNodes, assetNameOf, assetRoleOf);
-    const body = [
+    const inlineLocks = buildAbShotInlineAssetLocks(subjects, subjectBlock);
+    const lockProse = (text: string) => withScriptCharacterAssetLocks(text, inlineLocks);
+
+    const opening = lockProse(buildAbShotOpeningStatic(kept[0], characterCount));
+    const summary = lockProse(buildAbShotSummary(kept));
+    const retention = lockProse(buildAbShotRetentionAnalysis(kept));
+    const detailed = lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition }));
+    const bans = buildAbShotCompliance(characterCount, audios.length);
+    const soundscape = lockProse(buildAbShotSoundscape(kept));
+
+    return [
+        "subject_definitions:",
+        subjectBlock,
         opening,
         "",
         "summary:",
@@ -135,13 +140,34 @@ export function buildAbShotPipelineVideoPrompt(
         "",
         "non_diegetic_music:",
         "无。全片无任何配乐。",
-    ].join("\n");
-    const lockedBody = withScriptCharacterAssetLocks(body, inlineLocks);
-
-    return ["subject_definitions:", subjectBlock, lockedBody]
+    ]
         .join("\n")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
+}
+
+/**
+ * AB 镜正文内联锁定表：`资产名 → 图片N`，与 `<Picture N>` 编号一致。
+ *
+ * - 站位图（`blocking`）不进正文名锁（正文里很少当角色名出现）。
+ * - 额外从已生成的 subject 行解析 `（名字）＝<Picture N>`，防止名表与落盘文案不一致。
+ */
+function buildAbShotInlineAssetLocks(subjects: ReadonlyArray<AbShotSubjectLine>, subjectBlock: string): Map<string, string> {
+    const locks = new Map<string, string>();
+    const add = (rawName: string, pictureIndex: number) => {
+        const name = String(rawName || "").trim();
+        if (!name || pictureIndex < 1) return;
+        const label = `图片${pictureIndex}`;
+        if (!locks.has(name)) locks.set(name, label);
+    };
+    for (const item of subjects) {
+        if (item.role === "blocking") continue;
+        add(item.name, item.pictureIndex);
+    }
+    for (const match of String(subjectBlock || "").matchAll(/（([^）]+)）\s*＝\s*<\s*Picture\s*(\d+)\s*>/gi)) {
+        add(match[1], Number(match[2]));
+    }
+    return locks;
 }
 
 function collectAbShotSubjects(
