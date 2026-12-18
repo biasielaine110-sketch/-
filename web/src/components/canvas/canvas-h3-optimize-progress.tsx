@@ -3,7 +3,7 @@ import { Button } from "antd";
 import { Check, Loader2, Square, WandSparkles, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { getH3OptimizeQueueState, stopH3OptimizeQueue, subscribeH3OptimizeQueue, type H3OptimizeJobItem } from "@/lib/canvas/h3-optimize-runner";
+import { getH3OptimizeQueueState, stopH3OptimizeQueue, subscribeH3OptimizeQueue, type H3OptimizeJobItem, type H3OptimizeKind } from "@/lib/canvas/h3-optimize-runner";
 
 /**
  * h3 提示词优化的**后台进度卡**（右下角浮层，只在队列跑着的时候出现）。
@@ -24,7 +24,7 @@ export function CanvasH3OptimizeProgress() {
     const items = state.items.length
         ? state.items
         : state.currentId
-          ? [{ id: state.currentId, title: state.currentTitle, status: "running" as const, text: state.currentText, error: state.currentError }]
+          ? [{ id: state.currentId, title: state.currentTitle, kind: (state.currentKind || "h3") as H3OptimizeKind, status: "running" as const, text: state.currentText, error: state.currentError }]
           : [];
     return (
         <div

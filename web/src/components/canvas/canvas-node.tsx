@@ -3254,7 +3254,7 @@ function ExpandedImageCard({
                     placement="right"
                     onRetry={onRetry}
                     onDelete={onDelete}
-                    onRefetch={onRefetchVideoTask ? () => void onRefetchVideoTask(node) : undefined}
+                    onRefetch={onRefetchVideoTask ? () => void onRefetchVideoTask() : undefined}
                 />
             ) : null}
         </div>

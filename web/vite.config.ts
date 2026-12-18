@@ -271,11 +271,11 @@ function tempMediaPlugin(): Plugin {
                 request = new Request(url, { method, headers });
             } else {
                 const body = await readRequestBody(req);
-                request = new Request(url, { method, headers, body: body || undefined });
+                request = new Request(url, { method, headers, body: body ? new Uint8Array(body) : undefined });
             }
             const response = await handleTempMediaRequest(request, process.env as Record<string, string | undefined>);
             res.statusCode = response.status;
-            response.headers.forEach((value, key) => {
+            response.headers.forEach((value: string, key: string) => {
                 if (key.toLowerCase() === "transfer-encoding") return;
                 res.setHeader(key, value);
             });

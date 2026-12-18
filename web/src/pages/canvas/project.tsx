@@ -544,7 +544,7 @@ function cloneConnectionsForCopiedNodes(connections: CanvasConnection[], idMap: 
 }
 
 /** 刷新/落盘后 content 常被 scrub，只剩 storageKey —— 折叠历史必须认本地 key，否则重生成会把旧图/视频整段丢掉。 */
-function imageSlotHasRetainedMedia(image: Pick<CanvasNodeImage, "content" | "storageKey" | "thumbnailContent" | "thumbnailStorageKey"> | undefined): boolean {
+function imageSlotHasRetainedMedia(image: { content?: string; storageKey?: string; thumbnailContent?: string; thumbnailStorageKey?: string } | undefined): boolean {
     if (!image) return false;
     return Boolean(
         String(image.content || "").trim() ||
@@ -558,19 +558,20 @@ function collectSuccessfulImageHistory(node: CanvasNodeData | undefined): Canvas
     if (!node) return [];
     const listed = (node.metadata?.images || []).filter((image) => imageSlotHasRetainedMedia(image) && image.status !== NODE_STATUS_LOADING);
     if (listed.length) return listed;
-    if (!imageSlotHasRetainedMedia(node.metadata)) return [];
+    const metadata = node.metadata;
+    if (!metadata || !imageSlotHasRetainedMedia(metadata)) return [];
     return [
         {
-            id: node.metadata.primaryImageId || `legacy-${node.id}`,
+            id: metadata.primaryImageId || `legacy-${node.id}`,
             status: NODE_STATUS_SUCCESS,
-            content: node.metadata.content || "",
-            storageKey: node.metadata.storageKey || "",
-            thumbnailContent: node.metadata.thumbnailContent || "",
-            thumbnailStorageKey: node.metadata.thumbnailStorageKey || "",
-            naturalWidth: node.metadata.naturalWidth || 0,
-            naturalHeight: node.metadata.naturalHeight || 0,
-            bytes: node.metadata.bytes || 0,
-            mimeType: node.metadata.mimeType || "",
+            content: metadata.content || "",
+            storageKey: metadata.storageKey || "",
+            thumbnailContent: metadata.thumbnailContent || "",
+            thumbnailStorageKey: metadata.thumbnailStorageKey || "",
+            naturalWidth: metadata.naturalWidth || 0,
+            naturalHeight: metadata.naturalHeight || 0,
+            bytes: metadata.bytes || 0,
+            mimeType: metadata.mimeType || "",
         },
     ];
 }

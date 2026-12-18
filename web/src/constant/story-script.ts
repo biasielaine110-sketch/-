@@ -10029,7 +10029,7 @@ const NOVIDEO_LABEL_TO_KEY = (() => {
     for (const entry of NOVIDEO_LABEL_COLUMN_MAP) {
         for (const label of entry.labels) {
             const key = normalizeTemplateLabel(label);
-            if (key && !map.has(key)) map.set(key, entry.key);
+            if (key && !map.has(key)) map.set(key, String(entry.key));
         }
     }
     return map;
@@ -10367,7 +10367,7 @@ export function extractNovideoShotBlocks(sourceText: string): NovideoShotBlock[]
     const text = String(sourceText || "").trim();
     if (!text) return [];
 
-    const wrap = (blocks: Array<{ shotNo: number; text: string }>, seedOf?: (block: { shotNo: number; text: string }, index: number) => Partial<StoryScriptRow> | undefined): NovideoShotBlock[] =>
+    const wrap = (blocks: Array<{ shotNo: number; text: string; seconds?: number }>, seedOf?: (block: { shotNo: number; text: string; seconds?: number }, index: number) => Partial<StoryScriptRow> | undefined): NovideoShotBlock[] =>
         blocks
             .map((block, index) => toNovideoShotBlock(block.shotNo, block.text, seedOf?.(block, index)))
             .filter((block): block is NovideoShotBlock => Boolean(block));
@@ -10377,7 +10377,7 @@ export function extractNovideoShotBlocks(sourceText: string): NovideoShotBlock[]
         () => wrap(extractGhostVideoScriptBlocks(text)),
         () =>
             wrap(extractMashuStoryboardBlocks(text), (block) => {
-                const record = mashuRowRecord(block);
+                const record = mashuRowRecord({ shotNo: block.shotNo, seconds: block.seconds || 0, text: block.text });
                 const seed: Partial<StoryScriptRow> = {};
                 for (const key of ["dialogue", "sound", "scene", "character_action", "blocking", "lighting_mood", "visual_description", "emotion", "shot", "duration"] as const) {
                     const value = record[key];

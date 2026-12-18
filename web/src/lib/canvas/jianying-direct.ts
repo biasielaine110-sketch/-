@@ -377,8 +377,9 @@ async function pruneDraftExtras(folder: FileSystemDirectoryHandle, files: readon
 
     const entriesOf = async (dir: FileSystemDirectoryHandle) => {
         const out: Array<[string, FileSystemHandle]> = [];
-        // File System Access：`entries()` 产出 `[name, handle]`。
-        for await (const entry of dir.entries()) {
+        // File System Access：`entries()` 产出 `[name, handle]`。部分 TS DOM 类型还没带这个方法。
+        const iterable = dir as FileSystemDirectoryHandle & { entries(): AsyncIterableIterator<[string, FileSystemHandle]> };
+        for await (const entry of iterable.entries()) {
             out.push(entry);
         }
         return out;

@@ -12,7 +12,7 @@ export function settleStuckGenerationNodes(
     isActivelyGenerating: (nodeId: string) => boolean,
 ): CanvasNodeData[] {
     let changed = false;
-    const next = nodes.map((node) => {
+    const next = nodes.map((node): CanvasNodeData => {
         if (isActivelyGenerating(node.id)) return node;
         const statusLoading = node.metadata?.status === "loading";
         const images = node.metadata?.images || [];

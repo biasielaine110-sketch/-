@@ -903,7 +903,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const upscalerModel = isVideoUpscalerModel(model);
     const upscalerBaseUrl = useMemo(() => (upscalerModel ? resolveModelRequestConfig({ ...config, model }, model).baseUrl || "" : ""), [config, model, upscalerModel]);
     const upscalerResolutionChoices = useMemo(() => (upscalerModel ? upscaleResolutionOptionsFor(model, upscalerBaseUrl) : []), [model, upscalerBaseUrl, upscalerModel]);
-    const upscalerResolution = upscalerModel ? resolveUpscaleResolutionForRequest(model, resolution) : "1080p";
+    const upscalerResolution = upscalerModel ? resolveUpscaleResolutionForRequest(model, config.vquality) : "1080p";
     const fisherModeChoices: Array<{ value: FisherPipelineMode; labelKey: string }> = [
         { value: "video", labelKey: "video" },
         { value: "character", labelKey: "character" },
