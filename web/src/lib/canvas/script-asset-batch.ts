@@ -1946,7 +1946,7 @@ export function rewriteStoryScriptRowsAssetNames(
             }
             // 文案列：先改名；叠层括号只在确实出现时再压，避免无谓地碰八段换行结构。
             let text = ordered.length ? replaceScriptAssetNamesInText(original, ordered) : original;
-            if (/（([^（）\n\r]{1,4}））（\1）/.test(text) || /\S\s+[（(][^（()）\n\r]{1,4}[）)]/.test(text)) {
+            if (/（([^（）\n\r]{1,4})）（\1）/.test(text) || /\S\s+[（(][^（()）\n\r]{1,4}[）)]/.test(text)) {
                 text = collapseRepeatedScriptAssetVariantSuffix(text);
             }
             // 视频运动提示词若已被压成一行（历史 bug），按第四套八段标签补回换行。

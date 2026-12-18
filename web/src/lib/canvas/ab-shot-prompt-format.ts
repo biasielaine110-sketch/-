@@ -557,6 +557,7 @@ function buildAbShotShotBody(
 /**
  * 说话人约束：人物台词必须落在 `<d>[Chinese] … </d>` 内（口型同步用）。
  * 例：第0.50秒游僧说：<d>[Chinese] 你快要好起来了，才刷到我。</d>
+ * 铺链路事后锁定会把说话人收成 `游僧（@图片1）说`（用户 2026-12-19）。
  */
 function formatAbShotDialogue(row: StoryScriptRow | undefined, startSeconds: number): string {
     const raw = storyScriptCellText(row?.dialogue).trim();

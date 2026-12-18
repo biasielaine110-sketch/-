@@ -458,7 +458,10 @@ export function rewriteInlineLocksToImageLabels(text: string | undefined, locks:
  *    同一个本名对应**多个造型**时不补；
  *  - **名字后已是非锁定括号不动**：`妈妈（小声）：…` 不插；已有 `（@…）` / `（锁定@…）` 则改写不叠；
  *  - **冒号后仍注入**：`主角：台词` → `主角（@图片1）：台词`（用户要的「主角（@图片1）说」同口径）；
- *  - **同一行同一资产只标一次**；收尾再跑 `rewriteInlineLocksToImageLabels`。
+ *  - **同一行同一资产只标一次**；但名字后面紧跟 `说` 时必须再锁一次
+ *    （用户 2026-12-19：AB 镜 `detailed_description` 整镜挤在一行，前文已写
+ *    `游僧（@图片1）` 时，后文 `游僧说` 仍要写成 `游僧（@图片1）说`）；
+ *  - 收尾再跑 `rewriteInlineLocksToImageLabels`。
  *
  * 空锁定表 / 空提示词 → **原样返回**。
  */
@@ -525,7 +528,10 @@ export function withScriptCharacterAssetLocks(prompt: string | undefined, locks:
         const next = body.charAt(afterName);
         // 非锁定括号（语气注释 / 造型尾巴）不插；冒号仍注入。
         const isNonLockParen = next === "（" || next === "(";
-        if (isNonLockParen || markedInLine.has(hit.label)) {
+        // `XXX说`：说之前必须锁图。整镜挤在同一行时，前文可能已经标过同一资产，
+        // 「每行只标一次」不能把说话人漏掉。
+        const speaking = /^\s*说/.test(body.slice(afterName));
+        if (isNonLockParen || (markedInLine.has(hit.label) && !speaking)) {
             out += hit.name;
             index = afterName;
             continue;
