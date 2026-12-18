@@ -12717,6 +12717,7 @@ function AtelierCanvasPage() {
                         preset: presetId,
                         extras,
                         cells: node.metadata?.scriptCellAssets,
+                        roles: autoInheritPlan?.metadata?.scriptAssetRoles || node.metadata?.scriptAssetRoles,
                     });
                     return {
                         ...node,
@@ -13106,6 +13107,7 @@ function AtelierCanvasPage() {
                         preset: presetId,
                         extras,
                         cells: sourceNode.metadata?.scriptCellAssets,
+                        roles: sourceNode.metadata?.scriptAssetRoles,
                     });
                     workingRows = aligned.rows;
                     setNodes((prev) =>
@@ -13893,6 +13895,7 @@ function AtelierCanvasPage() {
                     preset: presetId,
                     extras,
                     cells: item.metadata?.scriptCellAssets,
+                    roles: item.metadata?.scriptAssetRoles,
                 });
                 const renamed = applyScriptAssetNameRenames({
                     rows: rowsIn,
@@ -13901,6 +13904,8 @@ function AtelierCanvasPage() {
                     preset: presetId,
                     extras,
                     allNodes: nodesRef.current,
+                    cells: item.metadata?.scriptCellAssets,
+                    roles: item.metadata?.scriptAssetRoles,
                 });
                 // 逐镜声音只做并集：自动对齐算出「这一镜该有的音色」，不抹用户刚手动挂的配音。
                 // 声音列：对齐计划给出的是「按对白校正后的整表」，必须整表替换。
@@ -15041,6 +15046,7 @@ function AtelierCanvasPage() {
                     preset: presetId,
                     extras: scriptExtras,
                     cells: source.metadata?.scriptCellAssets,
+                    roles: source.metadata?.scriptAssetRoles,
                 });
                 const applied = applyScriptAssetNameRenames({
                     rows,
@@ -15049,6 +15055,8 @@ function AtelierCanvasPage() {
                     preset: presetId,
                     extras: scriptExtras,
                     allNodes: nodesRef.current,
+                    cells: source.metadata?.scriptCellAssets,
+                    roles: source.metadata?.scriptAssetRoles,
                 });
                 if (applied.changed) {
                     rows = applied.rows;
@@ -16046,6 +16054,7 @@ function AtelierCanvasPage() {
             roles[match.reference.nodeId] = match.role;
         }
         // 本镜角色/场景/道具列已是资产名 → 对白/音色/音效等文案列跟它们对齐。
+        const mergedRoles = { ...(source.metadata?.scriptAssetRoles || {}), ...roles };
         const renames = buildScriptAssetRenamesForTable({
             rows,
             locks,
@@ -16054,6 +16063,7 @@ function AtelierCanvasPage() {
             preset: presetId,
             extras,
             cells,
+            roles: mergedRoles,
         });
         const applied = applyScriptAssetNameRenames({
             rows,
@@ -16062,6 +16072,8 @@ function AtelierCanvasPage() {
             preset: presetId,
             extras,
             allNodes: nodesRef.current,
+            cells,
+            roles: mergedRoles,
         });
         if (applied.changed) {
             rows = applied.rows;

@@ -1342,6 +1342,145 @@ function resolveColumnAssetNameFromCellMounts(
 }
 
 /**
+ * 从名字锁里捞角色资产名（锁键已是「林晚」而角色列还写「女主」时用）。
+ * 优先 `scriptAssetRoles === character`；没有角色分类时，排除明显场景/道具词，避免把客厅锁成女主。
+ */
+function collectCharacterAssetNamesFromLocks(
+    locks: unknown,
+    allNodes: ReadonlyArray<{ id: string; title?: string | null }> | null | undefined,
+    roles?: Record<string, string | null | undefined> | null,
+): string[] {
+    const normalized = normalizeStoryScriptNameLockMap(locks);
+    const nodeById = new Map((allNodes || []).map((node) => [node.id, node]));
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const sceneLike = /场景|客厅|卧室|街道|公路|田野|山谷|教室|办公室|厨房|卫生间|阳台|天台|走廊|公园|商店|餐厅|咖啡|酒吧|医院|车站|机场|海边|山顶|洞|屋|房|店|馆|路|桥/;
+    const propLike = /道具|手机|枪|刀|书|包|车|伞|花|信|戒指|项链|眼镜/;
+    for (const [rawName, ids] of Object.entries(normalized)) {
+        if (!ids?.length || isScriptAssetPlaceholderName(rawName)) continue;
+        const name = scriptNameLockName(rawName);
+        if (!name || seen.has(name)) continue;
+        const roleHit = ids.some((id) => resolveScriptAssetRole(roles?.[id]) === "character");
+        const roleBlocked = ids.some((id) => {
+            const role = resolveScriptAssetRole(roles?.[id]);
+            return role === "scene" || role === "prop" || role === "blocking" || role === "audio";
+        });
+        if (roleBlocked && !roleHit) continue;
+        if (!roleHit) {
+            // 无角色分类：锁键/标题带女主男主倾向才收；或短名且不像场景道具。
+            const title = String(nodeById.get(ids[0])?.title || "");
+            const lead = inferScriptCharacterLeadKind(name) || inferScriptCharacterLeadKind(title);
+            if (!lead) {
+                if (sceneLike.test(name) || propLike.test(name)) continue;
+                if (Array.from(splitScriptAssetVariant(name).base || name).length > 6) continue;
+            }
+        }
+        // 锁键是占位时用图标题；正经资产名优先用锁键（与表内写法一致）。
+        const fromTitle = resolveMountedAssetDisplayName(nodeById.get(ids[0])?.title);
+        const picked =
+            !isScriptAssetPlaceholderName(name)
+                ? name
+                : fromTitle && !isScriptAssetPlaceholderName(fromTitle)
+                  ? fromTitle
+                  : "";
+        if (!picked || seen.has(picked)) continue;
+        seen.add(picked);
+        out.push(picked);
+    }
+    return out;
+}
+
+/** 女主/男主资产名：列 → 挂图 → 占位锁 → 角色锁（含无性别时两人按序兜底）。 */
+function resolveFemaleMaleAssetNames(input: {
+    rows?: readonly StoryScriptRow[] | null;
+    locks?: unknown;
+    allNodes?: ReadonlyArray<{ id: string; title?: string | null }> | null;
+    roles?: Record<string, string | null | undefined> | null;
+    cells?: unknown;
+    extras?: readonly StoryScriptExtraColumn[] | null;
+    row?: StoryScriptRow | null;
+}): { femaleName: string; maleName: string } {
+    const list = Array.isArray(input.rows) ? input.rows : [];
+    const row = input.row;
+    let femaleName = row
+        ? firstNonPlaceholderAssetName(row.character_1) || ""
+        : "";
+    let maleName = row
+        ? firstNonPlaceholderAssetName(row.character_2) || ""
+        : "";
+    if (!femaleName) {
+        for (const item of list) {
+            femaleName = firstNonPlaceholderAssetName(item.character_1);
+            if (femaleName) break;
+        }
+    }
+    if (!maleName) {
+        for (const item of list) {
+            maleName = firstNonPlaceholderAssetName(item.character_2);
+            if (maleName) break;
+        }
+    }
+    if (maleName && maleName === femaleName) maleName = "";
+
+    const nodes = input.allNodes || [];
+    if (!femaleName && list.length) {
+        femaleName = resolveColumnAssetNameFromCellMounts(list, input.cells, "character_1", nodes, input.extras);
+    }
+    if (!maleName && list.length) {
+        const fromCells = resolveColumnAssetNameFromCellMounts(list, input.cells, "character_2", nodes, input.extras);
+        if (fromCells && fromCells !== femaleName) maleName = fromCells;
+    }
+    if (!femaleName) {
+        for (const placeholder of SCRIPT_ASSET_FEMALE_ALIASES) {
+            femaleName = resolveAssetNameFromPlaceholderLock(placeholder, input.locks, nodes);
+            if (femaleName) break;
+        }
+    }
+    if (!maleName) {
+        for (const placeholder of SCRIPT_ASSET_MALE_ALIASES) {
+            const name = resolveAssetNameFromPlaceholderLock(placeholder, input.locks, nodes);
+            if (name && name !== femaleName) {
+                maleName = name;
+                break;
+            }
+        }
+    }
+
+    const lockChars = collectCharacterAssetNamesFromLocks(input.locks, nodes, input.roles);
+    const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const leadOf = (name: string) =>
+        inferScriptCharacterLeadKind(name) ||
+        inferScriptCharacterLeadKind(String(nodeById.get(scriptNameLockIds(input.locks, name)[0])?.title || ""));
+    const females = lockChars.filter((name) => leadOf(name) === "female");
+    const males = lockChars.filter((name) => leadOf(name) === "male");
+    const unknown = lockChars.filter((name) => !leadOf(name));
+    if (!femaleName && females.length === 1) femaleName = females[0];
+    if (!maleName && males.length === 1) maleName = males[0];
+    if (!femaleName && lockChars.length === 1) femaleName = lockChars[0];
+    if (!maleName && lockChars.length === 1 && lockChars[0] !== femaleName) maleName = lockChars[0];
+    if (!femaleName && !maleName && unknown.length === 2 && lockChars.length === 2) {
+        femaleName = unknown[0];
+        maleName = unknown[1];
+    } else if (!femaleName && males.length === 1 && unknown.length === 1) {
+        femaleName = unknown[0];
+    } else if (!maleName && females.length === 1 && unknown.length === 1) {
+        maleName = unknown[0];
+    }
+    // 仍缺一侧：两个角色锁里「另一个」顶上（短剧双人戏常见，锁键已是资产名却无性别标记）。
+    if (femaleName && !maleName) {
+        maleName = lockChars.find((name) => name !== femaleName) || "";
+    } else if (maleName && !femaleName) {
+        femaleName = lockChars.find((name) => name !== maleName) || "";
+    }
+    if (!femaleName && !maleName && lockChars.length >= 2) {
+        femaleName = lockChars[0];
+        maleName = lockChars[1];
+    }
+    if (maleName && maleName === femaleName) maleName = "";
+    return { femaleName, maleName };
+}
+
+/**
  * 重生成后模型常把角色列打回「女主」：若上一版同镜已是正经资产名则保留。
  * 只动资产列，对白 / 音效等文案列仍交给后面的改名表。
  */
@@ -1411,25 +1550,24 @@ export function buildRowLocalScriptAssetRenames(
     extras?: readonly StoryScriptExtraColumn[] | null,
     locks?: unknown,
     allNodes?: ReadonlyArray<{ id: string; title?: string | null }> | null,
+    cells?: unknown,
+    roles?: Record<string, string | null | undefined> | null,
+    allRows?: readonly StoryScriptRow[] | null,
 ): ScriptAssetNameRename[] {
     if (!row) return [];
     const authority = collectRowAuthorityAssetNames(row, preset, extras);
-    let femaleName = firstNonPlaceholderAssetName(row.character_1) || authority.characters[0] || "";
-    let maleNameRaw = firstNonPlaceholderAssetName(row.character_2) || authority.characters[1] || "";
-    // 角色列还是占位名时：名字锁上挂着的图标题就是资产名。
-    if (!femaleName) {
-        for (const placeholder of SCRIPT_ASSET_FEMALE_ALIASES) {
-            femaleName = resolveAssetNameFromPlaceholderLock(placeholder, locks, allNodes);
-            if (femaleName) break;
-        }
-    }
-    if (!maleNameRaw) {
-        for (const placeholder of SCRIPT_ASSET_MALE_ALIASES) {
-            maleNameRaw = resolveAssetNameFromPlaceholderLock(placeholder, locks, allNodes);
-            if (maleNameRaw) break;
-        }
-    }
-    const maleName = maleNameRaw && maleNameRaw !== femaleName ? maleNameRaw : "";
+    const resolved = resolveFemaleMaleAssetNames({
+        row,
+        rows: allRows?.length ? allRows : [row],
+        locks,
+        allNodes,
+        roles,
+        cells,
+        extras,
+    });
+    let femaleName = firstNonPlaceholderAssetName(row.character_1) || authority.characters[0] || resolved.femaleName;
+    let maleName = firstNonPlaceholderAssetName(row.character_2) || authority.characters[1] || resolved.maleName;
+    if (maleName && maleName === femaleName) maleName = "";
     const pairs: ScriptAssetNameRename[] = [];
     if (femaleName) {
         for (const from of SCRIPT_ASSET_FEMALE_ALIASES) pairs.push({ from, to: femaleName });
@@ -1544,6 +1682,7 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
     preset?: StoryScriptPresetId | string | null,
     extras?: readonly StoryScriptExtraColumn[] | null,
     cells?: unknown,
+    roles?: Record<string, string | null | undefined> | null,
 ): ScriptAssetNameRename[] {
     const list = Array.isArray(rows) ? rows : [];
     if (!list.length) return [];
@@ -1564,7 +1703,6 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
     const namesByRole = (role: ScriptAssetRole) => {
         const names: string[] = [];
         const seen = new Set<string>();
-        // 先按列再按行：character_1 整列名字会排在 character_2 前面。
         for (const column of columns) {
             if (scriptAssetColumnRole(column.key, extras) !== role) continue;
             for (const row of list) {
@@ -1581,83 +1719,18 @@ export function buildScriptAssetRenamesFromRowPlaceholders(
         }
         return names;
     };
-    /** 指定列（character_1 / character_2）里第一次出现的正经资产名。 */
-    const firstNameInColumn = (columnKey: string) => {
-        for (const row of list) {
-            const name = firstNonPlaceholderAssetName(row?.[columnKey]);
-            if (name) return name;
-        }
-        return "";
-    };
-    const characters = namesByRole("character");
     const scenes = namesByRole("scene");
     const props = namesByRole("prop");
-    const normalized = normalizeStoryScriptNameLockMap(locks);
-    const nodeById = new Map(allNodes.map((node) => [node.id, node]));
-    const titleOf = (name: string) => {
-        const ids = scriptNameLockIds(normalized, name);
-        return ids.length ? String(nodeById.get(ids[0])?.title || "") : "";
-    };
-    const leadOf = (name: string) => inferScriptCharacterLeadKind(name) || inferScriptCharacterLeadKind(titleOf(name));
+    const { femaleName, maleName } = resolveFemaleMaleAssetNames({
+        rows: list,
+        locks,
+        allNodes,
+        roles,
+        cells,
+        extras,
+    });
 
     const pairs: ScriptAssetNameRename[] = [];
-    const females = characters.filter((name) => leadOf(name) === "female");
-    const males = characters.filter((name) => leadOf(name) === "male");
-    const unknown = characters.filter((name) => !leadOf(name));
-
-    // 列位铁律先定：反推稿 / 短剧表 character_1=女侧、character_2=男侧（多名时取格内首位）。
-    let femaleName = firstNameInColumn("character_1");
-    let maleName = firstNameInColumn("character_2");
-    if (maleName && maleName === femaleName) maleName = "";
-
-    // 性别线索可覆盖空位（图标题带女主/男主时）。
-    if (!femaleName && females.length === 1) femaleName = females[0];
-    if (!maleName && males.length === 1) maleName = males[0];
-    if (!femaleName && characters.length === 1) femaleName = characters[0];
-    if (!maleName && characters.length === 1 && characters[0] !== femaleName) maleName = characters[0];
-    if (!femaleName && !maleName && unknown.length === 2 && characters.length === 2) {
-        femaleName = unknown[0];
-        maleName = unknown[1];
-    } else if (!femaleName && males.length === 1 && unknown.length === 1) {
-        femaleName = unknown[0];
-    } else if (!maleName && females.length === 1 && unknown.length === 1) {
-        maleName = unknown[0];
-    }
-    // 仍缺一侧：用角色名册里「另一个」顶上（单女主对戏常见）。
-    if (femaleName && !maleName) {
-        maleName = characters.find((name) => name !== femaleName) || "";
-    } else if (maleName && !femaleName) {
-        femaleName = characters.find((name) => name !== maleName) || "";
-    }
-    // 角色列还是占位、但名字锁 / 逐格挂图已是资产名（重生成后常见）→ 从锁与挂图兜。
-    if (!femaleName) {
-        for (const placeholder of SCRIPT_ASSET_FEMALE_ALIASES) {
-            femaleName = resolveAssetNameFromPlaceholderLock(placeholder, locks, allNodes);
-            if (femaleName) break;
-        }
-    }
-    if (!maleName) {
-        for (const placeholder of SCRIPT_ASSET_MALE_ALIASES) {
-            maleName = resolveAssetNameFromPlaceholderLock(placeholder, locks, allNodes);
-            if (maleName) break;
-        }
-    }
-    // 锁键已是资产名（对齐后从「女主」改成了「陈烽」）：按标题性别倾向认回女/男主。
-    if (!femaleName || !maleName) {
-        for (const [name, ids] of Object.entries(normalized)) {
-            if (!ids?.length || isScriptAssetPlaceholderName(name)) continue;
-            const lead = leadOf(name);
-            if (!femaleName && lead === "female") femaleName = name;
-            if (!maleName && lead === "male") maleName = name;
-            if (femaleName && maleName) break;
-        }
-    }
-    if (!femaleName) femaleName = resolveColumnAssetNameFromCellMounts(list, cells, "character_1", allNodes, extras);
-    if (!maleName) {
-        const fromCells = resolveColumnAssetNameFromCellMounts(list, cells, "character_2", allNodes, extras);
-        if (fromCells && fromCells !== femaleName) maleName = fromCells;
-    }
-
     const femaleAliases = new Set<string>(SCRIPT_ASSET_FEMALE_ALIASES);
     const maleAliases = new Set<string>(SCRIPT_ASSET_MALE_ALIASES);
     for (const placeholder of placeholdersInText) {
@@ -1678,6 +1751,7 @@ export function buildScriptAssetRenamesForTable(input: {
     preset?: StoryScriptPresetId | string | null;
     extras?: readonly StoryScriptExtraColumn[] | null;
     cells?: unknown;
+    roles?: Record<string, string | null | undefined> | null;
 }): ScriptAssetNameRename[] {
     const pairs: ScriptAssetNameRename[] = [];
     if (input.matches?.length) pairs.push(...buildScriptAssetRenamesFromReferenceMatches(input.matches));
@@ -1690,6 +1764,7 @@ export function buildScriptAssetRenamesForTable(input: {
             input.preset,
             input.extras,
             input.cells,
+            input.roles,
         ),
     );
     // 角色列资产名 ← 对白/音色/音效里的近名错字（陈峰 → 陈烽（村装））。
@@ -1824,6 +1899,8 @@ export function rewriteStoryScriptRowsAssetNames(
     extras?: readonly StoryScriptExtraColumn[] | null,
     locks?: unknown,
     allNodes?: ReadonlyArray<{ id: string; title?: string | null }> | null,
+    cells?: unknown,
+    roles?: Record<string, string | null | undefined> | null,
 ): StoryScriptRow[] {
     const source = Array.isArray(rows) ? rows : [];
     const global = dedupeScriptAssetRenames(renames);
@@ -1834,7 +1911,7 @@ export function rewriteStoryScriptRowsAssetNames(
     return source.map((row) => {
         // 本镜资产列优先；全局表只作补充（短资产名优先的 dedupe 会收冲突）。
         const ordered = dedupeScriptAssetRenames([
-            ...buildRowLocalScriptAssetRenames(row, preset, extras, locks, allNodes),
+            ...buildRowLocalScriptAssetRenames(row, preset, extras, locks, allNodes, cells, roles, source),
             ...global,
         ]);
         const next: StoryScriptRow = { ...row, shot_no: row.shot_no, duration: row.duration };
@@ -1893,6 +1970,8 @@ export function applyScriptAssetNameRenames(input: {
     preset?: StoryScriptPresetId | string | null;
     extras?: readonly StoryScriptExtraColumn[] | null;
     allNodes?: ReadonlyArray<{ id: string; title?: string | null }> | null;
+    cells?: unknown;
+    roles?: Record<string, string | null | undefined> | null;
 }): { rows: StoryScriptRow[]; locks: StoryScriptNameLockMap; changed: boolean } {
     const renames = dedupeScriptAssetRenames(input.renames || []);
     const locksIn = normalizeStoryScriptNameLockMap(input.locks);
@@ -1904,6 +1983,8 @@ export function applyScriptAssetNameRenames(input: {
         input.extras,
         locksIn,
         input.allNodes,
+        input.cells,
+        input.roles,
     );
     const locks = renames.length ? renameStoryScriptNameLockKeys(locksIn, renames) : locksIn;
     const rowsChanged = JSON.stringify(input.rows || []) !== JSON.stringify(rows);
@@ -1922,6 +2003,7 @@ export function finalizeStoryScriptAssetNameAlignment(input: {
     preset?: StoryScriptPresetId | string | null;
     extras?: readonly StoryScriptExtraColumn[] | null;
     cells?: unknown;
+    roles?: Record<string, string | null | undefined> | null;
 }): { rows: StoryScriptRow[]; locks: StoryScriptNameLockMap; changed: boolean } {
     const preserved = preserveStoryScriptAssetColumnNames(
         input.rows,
@@ -1936,6 +2018,7 @@ export function finalizeStoryScriptAssetNameAlignment(input: {
         preset: input.preset,
         extras: input.extras,
         cells: input.cells,
+        roles: input.roles,
     });
     return applyScriptAssetNameRenames({
         rows: preserved,
@@ -1944,6 +2027,8 @@ export function finalizeStoryScriptAssetNameAlignment(input: {
         preset: input.preset,
         extras: input.extras,
         allNodes: input.allNodes,
+        cells: input.cells,
+        roles: input.roles,
     });
 }
 

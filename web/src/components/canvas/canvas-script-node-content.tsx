@@ -1028,22 +1028,31 @@ export function CanvasScriptNodeContent({
     }, [activeReferences, assetAlignSignature, extraColumns, isRunning, message, node, onAlignAssets, presetId, rows, t, voiceAlignSignature]);
     /**
      * 表内残留「女主/男主」、叠坏的 `（便服）（便服）…`、或视频提示词八段被压成一行 → 自愈。
-     * 占位词必须「独立出现」（后面不能已是括号/空格括号），避免 `女主（便服）` 被当成还要改。
      */
     const assetNameSyncBusyRef = useRef("");
     useEffect(() => {
         if (isRunning || !rows.length) return;
         const proseBlob = rows
             .map((row) =>
-                [row.dialogue, row.sound, row.character_voice, row.character_1, row.character_2, row.video_motion_prompt, row.shot_prompt]
+                [
+                    row.dialogue,
+                    row.sound,
+                    row.character_voice,
+                    row.character_1,
+                    row.character_2,
+                    row.blocking_detail,
+                    row.character_action,
+                    row.visual_description,
+                    row.video_motion_prompt,
+                    row.shot_prompt,
+                ]
                     .filter(Boolean)
                     .join("\n"),
             )
             .join("\n");
-        // 裸占位 `女主` 与占位+造型 `女主（便服）` 都要自愈（后者以前被 `(?!\s*[（(])` 挡掉，个别镜一直漏锁）。
+        // 裸占位 `女主` 与占位+造型 `女主（便服）` 都要自愈。
         const hasBarePlaceholder = /(?:女主人公|女主角|女一号|女主|女一|男主人公|男主角|男一号|男主|男一)/u.test(proseBlob);
         const hasStackedVariant = /（([^（）]{1,4})）（\1）/.test(proseBlob);
-        // 视频提示词被压成一行：同一行里出现多个 `- **标签**`。
         const hasFlattenedVideoPrompt = rows.some((row) => {
             const blob = `${row.video_motion_prompt || ""}\n${row.shot_prompt || ""}`;
             return /-\s*\*\*[^*\n]+?\*\*/.test(blob) && (blob.match(/-\s*\*\*/g) || []).length >= 2 && !/\n\s*-\s*\*\*/.test(blob);
@@ -1053,7 +1062,11 @@ export function CanvasScriptNodeContent({
             return;
         }
         const lockKeys = Object.keys(node.metadata?.scriptNameLocks || {}).sort().join(",");
-        const signature = `${rows.length}:${proseBlob.length}:${lockKeys}:${assetAlignSignature}:${hasFlattenedVideoPrompt ? 1 : 0}`;
+        const roleKeys = Object.entries(node.metadata?.scriptAssetRoles || {})
+            .map(([id, role]) => `${id}:${role}`)
+            .sort()
+            .join(",");
+        const signature = `${rows.length}:${proseBlob.length}:${lockKeys}:${roleKeys}:${assetAlignSignature}:${hasFlattenedVideoPrompt ? 1 : 0}`;
         if (assetNameSyncBusyRef.current === signature) return;
         const lockNodes = activeReferences
             .filter((reference) => reference.kind === "image")
@@ -1064,6 +1077,7 @@ export function CanvasScriptNodeContent({
                 lockNodes.push({ id, title: name });
             }
         }
+        const roles = node.metadata?.scriptAssetRoles || {};
         const renames = buildScriptAssetRenamesForTable({
             rows,
             locks: node.metadata?.scriptNameLocks,
@@ -1071,6 +1085,7 @@ export function CanvasScriptNodeContent({
             preset: presetId,
             extras: extraColumns,
             cells: node.metadata?.scriptCellAssets,
+            roles,
         });
         const applied = applyScriptAssetNameRenames({
             rows,
@@ -1079,9 +1094,16 @@ export function CanvasScriptNodeContent({
             preset: presetId,
             extras: extraColumns,
             allNodes: lockNodes,
+            cells: node.metadata?.scriptCellAssets,
+            roles,
         });
+        // 还改不动（锁/角色图尚未齐）→ 别占住 signature，等资产齐了再跑。
+        if (!applied.changed) {
+            if (hasBarePlaceholder) assetNameSyncBusyRef.current = "";
+            else assetNameSyncBusyRef.current = signature;
+            return;
+        }
         assetNameSyncBusyRef.current = signature;
-        if (!applied.changed) return;
         onConfigChange(node.id, {
             scriptRows: applied.rows,
             scriptRaw: storyScriptToMarkdown(applied.rows, node.metadata?.scriptTitle, presetId),
@@ -1093,6 +1115,7 @@ export function CanvasScriptNodeContent({
         extraColumns,
         isRunning,
         node.id,
+        node.metadata?.scriptAssetRoles,
         node.metadata?.scriptCellAssets,
         node.metadata?.scriptNameLocks,
         node.metadata?.scriptTitle,
