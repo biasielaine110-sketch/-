@@ -5797,6 +5797,24 @@ function AtelierCanvasPage() {
                             };
                         }
                     }
+                    const nextMode = nextPatch.generationMode || node.metadata?.generationMode || (node.type === CanvasNodeType.Video ? "video" : "");
+                    if (nextMode === "video" || node.type === CanvasNodeType.Video) {
+                        const mergedModel = String(nextPatch.model || node.metadata?.model || effectiveConfig.videoModel || effectiveConfig.model || "");
+                        const mergedQuality = String(nextPatch.vquality || node.metadata?.vquality || effectiveConfig.vquality || "");
+                        const mergedSeconds = String(nextPatch.seconds || node.metadata?.seconds || effectiveConfig.videoSeconds || "");
+                        if (mergedSeconds) {
+                            const clamped = String(
+                                clampVideoSecondsForModel(mergedSeconds, {
+                                    ...effectiveConfig,
+                                    model: mergedModel,
+                                    videoModel: mergedModel,
+                                    vquality: mergedQuality,
+                                    videoSeconds: mergedSeconds,
+                                }),
+                            );
+                            if (clamped !== mergedSeconds) nextPatch = { ...nextPatch, seconds: clamped };
+                        }
+                    }
                     return applyNodeConfigPatch(node, nextPatch);
                 }),
             );

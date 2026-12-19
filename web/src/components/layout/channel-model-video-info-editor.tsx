@@ -2,7 +2,7 @@ import { Button, Input, Modal } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { formatVideoModelInfoDetail, inferVideoModelInfo, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
+import { defaultDurationByResolution, formatVideoModelInfoDetail, inferVideoModelInfo, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import { normalizeChannelModelVideoInfo, type ChannelModel, type ChannelModelVideoInfo } from "@/stores/use-config-store";
 
 /**
@@ -31,11 +31,17 @@ export function ChannelModelVideoInfoEditor({
         setDraft({
             resolution: model.videoInfo?.resolution || inferred.resolution || "",
             duration: model.videoInfo?.duration || inferred.duration || "",
+            durationByResolution: defaultDurationByResolution(
+                model.videoInfo?.resolution || inferred.resolution || "",
+                model.videoInfo?.duration || inferred.duration || "",
+                model.videoInfo?.durationByResolution,
+            ),
             ratios: model.videoInfo?.ratios || inferred.ratios || "",
             eta: model.videoInfo?.eta || "",
             note: model.videoInfo?.note || "",
         });
     }, [open, model, inferred.resolution, inferred.duration, inferred.ratios]);
+    const draftResolutions = splitVideoResolutions(draft.resolution);
     const preview = useMemo(() => {
         if (!model) return "";
         return formatVideoModelInfoDetail(
@@ -87,7 +93,16 @@ export function ChannelModelVideoInfoEditor({
                     <Input
                         value={draft.resolution || ""}
                         placeholder={inferred.resolution || t("config.channelEditor.videoInfoResolutionPh")}
-                        onChange={(event) => setDraft((current) => ({ ...current, resolution: event.target.value }))}
+                        onChange={(event) =>
+                            setDraft((current) => {
+                                const resolution = event.target.value;
+                                return {
+                                    ...current,
+                                    resolution,
+                                    durationByResolution: defaultDurationByResolution(resolution, current.duration || "", current.durationByResolution),
+                                };
+                            })
+                        }
                     />
                 </label>
                 <label className="block">
@@ -95,9 +110,41 @@ export function ChannelModelVideoInfoEditor({
                     <Input
                         value={draft.duration || ""}
                         placeholder={inferred.duration || t("config.channelEditor.videoInfoDurationPh")}
-                        onChange={(event) => setDraft((current) => ({ ...current, duration: event.target.value }))}
+                        onChange={(event) =>
+                            setDraft((current) => {
+                                const duration = event.target.value;
+                                return {
+                                    ...current,
+                                    duration,
+                                    durationByResolution: defaultDurationByResolution(current.resolution || "", duration, current.durationByResolution),
+                                };
+                            })
+                        }
                     />
                 </label>
+                {draftResolutions.length > 1 ? (
+                    <div className="space-y-2">
+                        <div>
+                            <span className="block text-sm font-medium">{t("config.channelEditor.videoInfoDurationByResolution")}</span>
+                            <span className="text-xs text-stone-500">{t("config.channelEditor.videoInfoDurationByResolutionHint")}</span>
+                        </div>
+                        {draftResolutions.map((resolution) => (
+                            <label key={resolution} className="flex items-center gap-3">
+                                <span className="w-16 shrink-0 text-xs text-stone-500">{resolution}</span>
+                                <Input
+                                    value={draft.durationByResolution?.[resolution] || draft.duration || ""}
+                                    placeholder={draft.duration || inferred.duration || t("config.channelEditor.videoInfoDurationPh")}
+                                    onChange={(event) =>
+                                        setDraft((current) => ({
+                                            ...current,
+                                            durationByResolution: { ...(current.durationByResolution || {}), [resolution]: event.target.value },
+                                        }))
+                                    }
+                                />
+                            </label>
+                        ))}
+                    </div>
+                ) : null}
                 <label className="block">
                     <span className="mb-1 block text-sm font-medium">{t("config.channelEditor.videoInfoRatios")}</span>
                     <Input

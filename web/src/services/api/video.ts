@@ -21,6 +21,8 @@ import { resolveApiTransport, proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, fo
 import { publicBaseForLocalGateway } from "@/lib/local-gateway";
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { describeQuotaLock, noteModelQuotaFailure, withModelQuotaGuard } from "@/lib/model-quota-lockout";
+import { withChargedGeneration } from "@/lib/billing-client";
+import { videoChargeResolution, videoChargeSeconds } from "@/lib/billing-price";
 import { isTransientRequestError } from "@/lib/transient-request-error";
 // 传输层判定与请求体估算抽到 `net-transport`，与生图/音频共用同一口径（唯一咽喉）。
 import { PROXY_BODY_SAFE_BYTES, estimateBodyBytes, isProxiedApiUrl, isTransportFailure } from "./net-transport";
@@ -805,9 +807,18 @@ function definitiveDownloadError(message: string): Error {
 }
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
-    const task = await createVideoGenerationTask(config, prompt, references, options);
-    options?.onTaskCreated?.(task);
-    return resumeVideoGeneration(config, task, options);
+    const selectedModel = (config.model || config.videoModel).trim();
+    return withChargedGeneration(
+        modelOptionName(selectedModel),
+        "video",
+        1,
+        async () => {
+            const task = await createVideoGenerationTask(config, prompt, references, options);
+            options?.onTaskCreated?.(task);
+            return resumeVideoGeneration(config, task, options);
+        },
+        { resolution: videoChargeResolution(config.vquality), seconds: videoChargeSeconds(config.videoSeconds) },
+    );
 }
 
 /**
@@ -1914,6 +1925,14 @@ export function buildVideoUpscaleRequestBody(input: {
 
 /** 视频超分：video-upscale / Seedance / 火山 MediaKit，统一 `POST /v1/videos` + 轮询。 */
 export async function requestVideoUpscale(config: AiConfig, options: VideoUpscaleOptions): Promise<VideoGenerationResult> {
+    const selectedModel = (config.model || config.videoModel).trim();
+    return withChargedGeneration(modelOptionName(selectedModel), "video", 1, () => requestVideoUpscaleInner(config, options), {
+        resolution: videoChargeResolution(options.resolution || config.vquality),
+        seconds: videoChargeSeconds(config.videoSeconds),
+    });
+}
+
+async function requestVideoUpscaleInner(config: AiConfig, options: VideoUpscaleOptions): Promise<VideoGenerationResult> {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.videoModel);
     const modelName = modelOptionName(requestConfig.model || "video-upscale") || "video-upscale";
     assertVideoConfig(requestConfig, modelName);

@@ -12,6 +12,8 @@ import { handleCanvasBridge } from "./api/canvas-bridge.js";
 import { handleCursorAgent } from "./api/cursor-agent.js";
 import { handleMioraQueue } from "./api/miora-queue.js";
 import { handleTempMediaRequest } from "./functions/_lib/temp-media.js";
+import { authorizeProxyRequest } from "./functions/_lib/billing-api.js";
+import { getLocalBillingStore, handleLocalBilling } from "./api/billing-node.js";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 
@@ -107,6 +109,7 @@ function apiProxyPlugin(): Plugin {
                             "origin",
                             "referer",
                             "cookie",
+                            "x-nww-job",
                             "sec-fetch-site",
                             "sec-fetch-mode",
                             "sec-fetch-dest",
@@ -123,10 +126,28 @@ function apiProxyPlugin(): Plugin {
                         // still receiving gzip bytes makes JSON clients see binary garbage.
                         headers["accept-encoding"] = "identity";
                         const body = ["POST", "PUT", "PATCH"].includes(req.method || "") ? await readRequestBody(req) : undefined;
+                        const headerBag = new Headers();
+                        for (const [key, value] of Object.entries(headers)) headerBag.set(key, value);
+                        const cookie = req.headers.cookie;
+                        const billingRequest = new Request(`http://localhost${req.url || "/api-proxy"}`, {
+                            method: req.method || "GET",
+                            headers: cookie ? { cookie: Array.isArray(cookie) ? cookie.join("; ") : cookie } : undefined,
+                        });
+                        const billing = await authorizeProxyRequest(billingRequest, targetUrl, headerBag, body ? new Uint8Array(body) : undefined, getLocalBillingStore());
+                        if (!billing.ok) {
+                            res.statusCode = billing.status || 401;
+                            res.end(billing.message);
+                            return;
+                        }
+                        const outboundHeaders: Record<string, string> = {};
+                        headerBag.forEach((value, key) => {
+                            outboundHeaders[key] = value;
+                        });
+                        const outboundBody = billing.body ? (billing.body instanceof Uint8Array ? billing.body : new Uint8Array(billing.body)) : body ? new Uint8Array(body) : undefined;
                         const upstream = await outboundFetch(targetUrl, {
                             method: req.method,
-                            headers,
-                            body: body ? new Uint8Array(body) : undefined,
+                            headers: outboundHeaders,
+                            body: outboundBody ? Buffer.from(outboundBody) : undefined,
                             // 与线上代理同口径：慢模型（gpt-image-2）客户端会给到 560s，dev 这跳不能更短。
                             signal: AbortSignal.timeout(560_000),
                         });
@@ -248,6 +269,31 @@ function cursorAgentPlugin(): Plugin {
 }
 
 /** Local `/api/temp-media` — same handler as Pages/Vercel, for apipath reference rehosting. */
+function billingPlugin(): Plugin {
+    const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
+        const pathname = (req.url || "").split("?")[0] || "";
+        if (!pathname.startsWith("/api/billing")) {
+            next();
+            return;
+        }
+        void handleLocalBilling(req, res).catch((error: unknown) => {
+            if (res.headersSent) return;
+            res.statusCode = 500;
+            res.end(error instanceof Error ? error.message : String(error));
+        });
+    };
+    return {
+        name: "billing-api",
+        configureServer(server) {
+            server.middlewares.stack.unshift({ route: "", handle: handler });
+        },
+        configurePreviewServer(server) {
+            server.middlewares.stack.unshift({ route: "", handle: handler });
+        },
+    };
+}
+
+/** Local `/api/temp-media` — same handler as Pages/Vercel, for apipath reference rehosting. */
 function tempMediaPlugin(): Plugin {
     const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
         const pathname = (req.url || "").split("?")[0] || "";
@@ -332,7 +378,7 @@ function manualChunks(id: string) {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), apiProxyPlugin(), canvasBridgePlugin(), mioraQueuePlugin(), cursorAgentPlugin(), tempMediaPlugin()],
+    plugins: [react(), billingPlugin(), apiProxyPlugin(), canvasBridgePlugin(), mioraQueuePlugin(), cursorAgentPlugin(), tempMediaPlugin()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),

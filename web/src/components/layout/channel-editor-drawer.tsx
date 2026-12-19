@@ -3,10 +3,12 @@ import { Cable, Eye, EyeOff, FileCode, GripVertical, Info, ListPlus, Trash2 } fr
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { CapabilityGroupHeader } from "@/components/layout/capability-group-header";
 import { HealthDot } from "@/components/model-picker";
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { familyLabelOptions, groupModelFamilies } from "@/lib/canvas/model-family";
-import { formatVideoModelInfoDetail, formatVideoModelInfoLine, inferVideoModelInfo, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
+import { groupByCapability, readCollapsedGroups, writeCollapsedGroups } from "@/lib/model-capability-groups";
+import { defaultDurationByResolution, formatVideoModelInfoDetail, formatVideoModelInfoLine, inferVideoModelInfo, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import { channelModelHasApiOverride, encodeChannelModel, defaultBaseUrlForApiFormat, defaultConfig, guessCapability, isChannelModelEnabled, normalizeChannelModels, normalizeChannelModelVideoInfo, normalizeModelPrice, parseApiKeys, resolveChannelModelApiFormat, useConfigStore, type ApiCallFormat, type ChannelModel, type ChannelModelPrice, type ChannelModelVideoInfo, type ModelCapability, type ModelChannel, type ModelPriceUnit } from "@/stores/use-config-store";
 import { runningHubOrigin } from "@/lib/runninghub-workflow";
 import { getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
@@ -55,6 +57,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
     const [nameText, setNameText] = useState<Record<string, string>>({});
     /** 是否展开低频项（协议 / 独立 API / 调用脚本）。默认收起，一行一个模型才放得下。 */
     const [showDetail, setShowDetail] = useState(false);
+    const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:channel-editor-cap-collapsed"));
     const [, bumpHealth] = useState(0);
     /** 其它渠道的模型表：只用来算「下拉里有哪些现成分类」，不参与本渠道的保存。 */
     const allChannels = useConfigStore((state) => state.config.channels);
@@ -63,7 +66,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
         { label: "Gemini", value: "gemini" },
     ];
     const capabilityOptions: Array<{ label: string; value: ModelCapability }> = ["image", "video", "text", "audio"].map((value) => ({ label: t(`config.channelEditor.capabilities.${value}`), value: value as ModelCapability }));
-    const priceUnitOptions: Array<{ label: string; value: ModelPriceUnit }> = (["per_call", "per_second", "per_image", "per_1k_tokens"] as ModelPriceUnit[]).map((value) => ({
+    const priceUnitOptions: Array<{ label: string; value: ModelPriceUnit }> = (["per_call", "per_second", "per_image", "per_1m_tokens"] as ModelPriceUnit[]).map((value) => ({
         label: t(`config.channelEditor.priceUnits.${value}`),
         value,
     }));
@@ -91,6 +94,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             const fromIndex = current.models.findIndex((model) => model.name === fromName);
             const toIndex = current.models.findIndex((model) => model.name === toName);
             if (fromIndex < 0 || toIndex < 0) return current;
+            if (current.models[fromIndex].capability !== current.models[toIndex].capability) return current;
             const next = [...current.models];
             const [moved] = next.splice(fromIndex, 1);
             next.splice(toIndex, 0, moved);
@@ -230,7 +234,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             }),
         );
     /** 行内改某一规格字段：空串 = 删掉该覆盖，回退目录默认。 */
-    const setVideoInfoField = (name: string, field: keyof ChannelModelVideoInfo, raw: string) =>
+    const setVideoInfoField = (name: string, field: "resolution" | "duration" | "ratios" | "eta" | "note", raw: string) =>
         setModels(
             draft.models.map((model) => {
                 if (model.name !== name) return model;
@@ -238,6 +242,29 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 const value = raw.trim();
                 if (value) next[field] = value;
                 else delete next[field];
+                if (field === "resolution" || field === "duration") {
+                    const resolved = resolveVideoModelInfo({ ...model, videoInfo: next });
+                    next.durationByResolution = defaultDurationByResolution(resolved.resolution, resolved.duration, next.durationByResolution);
+                }
+                const normalized = normalizeChannelModelVideoInfo(next);
+                const entry: ChannelModel = { ...model };
+                if (normalized) entry.videoInfo = normalized;
+                else delete entry.videoInfo;
+                return entry;
+            }),
+        );
+    const setVideoInfoDurationForResolution = (name: string, resolution: string, raw: string) =>
+        setModels(
+            draft.models.map((model) => {
+                if (model.name !== name) return model;
+                const resolved = resolveVideoModelInfo(model);
+                const next = {
+                    ...(model.videoInfo || {}),
+                    durationByResolution: {
+                        ...defaultDurationByResolution(resolved.resolution, resolved.duration, model.videoInfo?.durationByResolution),
+                        [resolution]: raw.trim(),
+                    },
+                };
                 const normalized = normalizeChannelModelVideoInfo(next);
                 const entry: ChannelModel = { ...model };
                 if (normalized) entry.videoInfo = normalized;
@@ -257,6 +284,11 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                     // 已有手填优先；缺的用默认补上
                     resolution: model.videoInfo?.resolution || inferred.resolution,
                     duration: model.videoInfo?.duration || inferred.duration,
+                    durationByResolution: defaultDurationByResolution(
+                        model.videoInfo?.resolution || inferred.resolution || "",
+                        model.videoInfo?.duration || inferred.duration || "",
+                        model.videoInfo?.durationByResolution,
+                    ),
                     ratios: model.videoInfo?.ratios || inferred.ratios,
                     eta: model.videoInfo?.eta,
                     note: model.videoInfo?.note,
@@ -392,9 +424,27 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                         <span className={MODEL_COLUMNS.actions}>{t("config.channelEditor.actions")}</span>
                     </div>
 
-                    <div className="mt-1 space-y-1">
+                    <div className="mt-1 space-y-2">
                         {draft.models.length ? (
-                            draft.models.map((model) => {
+                            groupByCapability(draft.models, (model) => model.capability).map((group) => {
+                                const collapsed = Boolean(collapsedGroups[group.capability]);
+                                return (
+                                    <div key={group.capability} className="rounded-md border border-stone-200 dark:border-stone-800">
+                                        <CapabilityGroupHeader
+                                            title={t(`admin.sync${group.capability[0].toUpperCase()}${group.capability.slice(1)}`)}
+                                            count={group.items.length}
+                                            collapsed={collapsed}
+                                            onToggle={() =>
+                                                setCollapsedGroups((current) => {
+                                                    const next = { ...current, [group.capability]: !current[group.capability] };
+                                                    writeCollapsedGroups("infinite-canvas:channel-editor-cap-collapsed", next);
+                                                    return next;
+                                                })
+                                            }
+                                        />
+                                        {collapsed ? null : (
+                                            <div className="space-y-1 p-1">
+                                                {group.items.map((model) => {
                                 const enabled = isChannelModelEnabled(model);
                                 const hasOwnApi = channelModelHasApiOverride(model);
                                 const videoResolved = model.capability === "video" ? resolveVideoModelInfo(model) : null;
@@ -411,14 +461,15 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                         } ${!enabled ? "opacity-50" : ""} ${isDropTarget ? "bg-sky-50 ring-1 ring-sky-400 dark:bg-sky-950/40 dark:ring-sky-500" : ""}`}
                                     >
                                     <div className="flex items-center gap-2">
-                                        <span
+                                        <button
+                                            type="button"
                                             className={`${MODEL_COLUMNS.drag} inline-flex cursor-grab touch-none items-center text-stone-400 active:cursor-grabbing`}
                                             title={t("config.channelEditor.dragHandle")}
                                             aria-label={t("config.channelEditor.dragHandle")}
                                             {...modelDrag.handleProps(model.name)}
                                         >
                                             <GripVertical className="size-4" />
-                                        </span>
+                                        </button>
                                         <div className={`${MODEL_COLUMNS.name} flex items-center gap-1.5`}>
                                             <ChannelModelHealth draft={draft} model={model} />
                                             <Input
@@ -563,6 +614,24 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                                     onChange={(event) => setVideoInfoField(model.name, "duration", event.target.value)}
                                                 />
                                             </label>
+                                            {splitVideoResolutions(videoResolved?.resolution).length > 1 ? (
+                                                <div className="w-full space-y-1">
+                                                    <span className="block text-[10px] text-stone-400">{t("config.channelEditor.videoInfoDurationByResolution")}</span>
+                                                    <div className="flex flex-wrap gap-2">
+                                                        {splitVideoResolutions(videoResolved?.resolution).map((resolution) => (
+                                                            <label key={`${model.name}-${resolution}`} className="min-w-[7.5rem]">
+                                                                <span className="mb-0.5 block text-[10px] text-stone-400">{resolution}</span>
+                                                                <Input
+                                                                    size="small"
+                                                                    value={model.videoInfo?.durationByResolution?.[resolution] ?? videoResolved?.durationByResolution?.[resolution] ?? ""}
+                                                                    placeholder={videoResolved?.duration || t("config.channelEditor.videoInfoDurationPh")}
+                                                                    onChange={(event) => setVideoInfoDurationForResolution(model.name, resolution, event.target.value)}
+                                                                />
+                                                            </label>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            ) : null}
                                             <label className="min-w-[7.5rem] flex-1">
                                                 <span className="mb-0.5 block text-[10px] text-stone-400">{t("config.channelEditor.videoInfoEta")}</span>
                                                 <Input
@@ -604,6 +673,11 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                             ) : null}
                                         </div>
                                     ) : null}
+                                    </div>
+                                );
+                                                })}
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             })

@@ -53,6 +53,7 @@ import {
     type ModelRouteSortMode,
 } from "@/lib/canvas/model-family";
 import { formatVideoModelInfoDetail, formatVideoModelInfoLine, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
+import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
 import { ensureModelHealth, ensureModelsHealth, getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
@@ -744,7 +745,7 @@ function ModelChannelPickerPortal({
                 <div className="px-2 py-6 text-center text-[12px] opacity-60">{families.length ? t("canvas.modelPicker.noMatch") : t("canvas.modelPicker.noModels")}</div>
             )}
 
-            <div className="truncate px-1 text-[10px] opacity-45">{t("canvas.modelPicker.footerHint")}</div>
+            <div className="truncate px-1 text-[10px] opacity-45">{t(shouldForceBillingProxy() ? "canvas.modelPicker.footerHintCredits" : "canvas.modelPicker.footerHint")}</div>
         </div>,
         document.body,
     );

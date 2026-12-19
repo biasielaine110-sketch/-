@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
+import { useAccountStore } from "@/stores/use-account-store";
 
 type MobileNavDrawerProps = {
     open: boolean;
@@ -13,11 +14,13 @@ type MobileNavDrawerProps = {
 
 export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDrawerProps) {
     const { t } = useTranslation();
+    const role = useAccountStore((state) => state.user?.role);
+    const visibleTools = navigationTools.filter((tool) => (tool.slug === "config" || tool.slug === "admin" ? role === "admin" : true));
 
     return (
         <Drawer title={t("topNav.navigation")} placement="left" size={280} open={open} onClose={onClose} className="md:hidden">
             <div className="space-y-1">
-                {navigationTools.map((tool) => {
+                {visibleTools.map((tool) => {
                     const Icon = tool.icon;
                     const active = tool.slug === activeToolSlug;
                     return (

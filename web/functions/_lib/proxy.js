@@ -71,6 +71,7 @@ const SKIP_HEADERS = new Set([
     "origin",
     "referer",
     "cookie",
+    "x-nww-job",
     "sec-fetch-site",
     "sec-fetch-mode",
     "sec-fetch-dest",
@@ -124,9 +125,10 @@ async function fetchWithRetry(target, init, attempts = 3) {
 
 /**
  * @param {Request} request
+ * @param {Record<string, unknown>} [env]
  * @returns {Promise<Response>}
  */
-export async function handleProxy(request) {
+export async function handleProxy(request, env = {}) {
     if (request.method === "OPTIONS") {
         return new Response(null, {
             status: 204,
@@ -170,6 +172,16 @@ export async function handleProxy(request) {
         const bufferUpload =
             hasBody && shouldBufferBody(targetUrl.pathname, contentType, contentLength);
 
+        /** @type {ArrayBuffer | undefined} */
+        let bufferedBody;
+        if (hasBody && (bufferUpload || Number(contentLength || 0) <= UPLOAD_BUFFER_MAX)) {
+            bufferedBody = await request.arrayBuffer();
+        }
+
+        const { authorizeProxyRequest, createKvBillingStore } = await import("./billing-api.js");
+        const billing = await authorizeProxyRequest(request, targetUrl, headers, bufferedBody, createKvBillingStore(env.TEMP_MEDIA_KV));
+        if (!billing.ok) return corsErrorResponse(billing.message, billing.status, request);
+
         /** @type {RequestInit} */
         const init = {
             method,
@@ -179,12 +191,13 @@ export async function handleProxy(request) {
         };
 
         if (hasBody) {
-            if (bufferUpload) {
-                // Buffer ComfyUI /upload/image (and similar). Streaming multipart to :8443 through
-                // Cloudflare often yields HTTP 522 even when a buffered POST succeeds.
-                const buffered = await request.arrayBuffer();
-                init.body = buffered.byteLength ? buffered : undefined;
-                if (buffered.byteLength) headers.set("content-length", String(buffered.byteLength));
+            if (billing.body) {
+                const bytes = billing.body instanceof Uint8Array ? billing.body : new Uint8Array(billing.body);
+                init.body = bytes.byteLength ? bytes : undefined;
+                if (bytes.byteLength) headers.set("content-length", String(bytes.byteLength));
+            } else if (bufferedBody) {
+                init.body = bufferedBody.byteLength ? bufferedBody : undefined;
+                if (bufferedBody.byteLength) headers.set("content-length", String(bufferedBody.byteLength));
             } else {
                 init.body = request.body;
             }

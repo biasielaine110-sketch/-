@@ -16,6 +16,8 @@ import { ModelPicker } from "@/components/model-picker";
 import { CanvasFindReplaceTextArea } from "@/components/canvas/canvas-find-replace-textarea";
 import { ChannelEditorDrawer } from "@/components/layout/channel-editor-drawer";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
+import { syncAdminChannels } from "@/lib/billing-client";
+import { useAccountStore } from "@/stores/use-account-store";
 import { exportAppBackup, importAppBackup } from "@/services/backup-restore";
 import { listIndexedDbImageEntries, removeIndexedDbImages } from "@/services/image-storage";
 import { listIndexedDbMediaEntries, removeIndexedDbMedia } from "@/services/file-storage";
@@ -105,6 +107,9 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
 
     const saveConfig = (nextConfig: AiConfig) => {
         (Object.keys(nextConfig) as Array<keyof AiConfig>).forEach((key) => updateConfig(key, nextConfig[key]));
+        if (useAccountStore.getState().user?.role === "admin") {
+            void syncAdminChannels(nextConfig.channels).catch(() => {});
+        }
     };
 
     const finishConfig = () => {

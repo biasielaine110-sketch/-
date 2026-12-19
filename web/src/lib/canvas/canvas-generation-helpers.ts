@@ -3,6 +3,7 @@ import i18n from "@/i18n";
 import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
+import { clampVideoSecondsForModel } from "@/components/video-settings-panel";
 import { ensureImageThumbnail, refreshImageUrl, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { refreshMediaUrl, resolveMediaUrl } from "@/services/file-storage";
 import { isLocalMediaLibraryPermissionLost } from "@/services/local-media-library";
@@ -864,7 +865,12 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
         size: node?.metadata?.size || huimiaoVideoDefaults.size || config.size || defaultConfig.size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
-        videoSeconds: node?.metadata?.seconds || huimiaoVideoDefaults.videoSeconds || autodlVideoDefaults.videoSeconds || config.videoSeconds || defaultConfig.videoSeconds,
+        videoSeconds: (() => {
+            const seconds = node?.metadata?.seconds || huimiaoVideoDefaults.videoSeconds || autodlVideoDefaults.videoSeconds || config.videoSeconds || defaultConfig.videoSeconds;
+            if (mode !== "video") return seconds;
+            const vquality = node?.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || config.vquality || defaultConfig.vquality;
+            return String(clampVideoSecondsForModel(seconds, { ...config, model, videoModel: model, vquality, videoSeconds: seconds }));
+        })(),
         videoResolution: node?.metadata?.videoResolution || config.videoResolution || "",
         vquality: node?.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || config.vquality || defaultConfig.vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,

@@ -2,3 +2,14 @@
 CANVAS_BRIDGE_TOKEN=
 UPSTASH_REDIS_REST_URL=
 UPSTASH_REDIS_REST_TOKEN=
+
+# 注册验证码发信。本地和 Cloudflare Pages 都可以用 SMTP 465；有自有域名时也可改用 Resend。
+# QQ / 163 / 126 / yeah.net 可不填 SMTP_HOST，程序会按邮箱后缀自动识别。
+MAIL_FROM=
+SMTP_USER=
+SMTP_PASS=
+SMTP_PORT=465
+SMTP_HOST=
+RESEND_API_KEY=
+# 仅本地自测：不真实发信，验证码写到 web/.data/mail-dev.json
+MAIL_DEV_INBOX=

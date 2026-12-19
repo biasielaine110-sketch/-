@@ -1,0 +1,253 @@
+import axios from "axios";
+
+import { getActiveBillingJob, setActiveBillingJob } from "@/lib/billing-runtime";
+import { useAccountStore } from "@/stores/use-account-store";
+import type { BillingPriceMap } from "@/lib/billing-price";
+import { beginChatUsage, endChatUsage, estimateMessagesTokens, readChatUsage, CHAT_HOLD_OUTPUT_TOKENS } from "@/lib/billing-usage";
+
+export type BillingRole = "admin" | "user";
+
+export type BillingUser = {
+    id: string;
+    username: string;
+    email?: string;
+    role: BillingRole;
+    credits: number;
+    disabled: boolean;
+    createdAt: number;
+};
+
+export type BillingLedgerItem = {
+    id: string;
+    type: "grant" | "charge" | "refund";
+    amount: number;
+    balanceAfter: number;
+    model?: string;
+    kind?: string;
+    note?: string;
+    createdAt: number;
+};
+
+type BillingResponse<T> = T & { ok: boolean; error?: string };
+
+async function billingRequest<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await fetch(path, {
+        credentials: "include",
+        ...init,
+        headers: {
+            "Content-Type": "application/json",
+            ...(init?.headers || {}),
+        },
+    });
+    const payload = (await response.json().catch(() => ({}))) as BillingResponse<T>;
+    if (!response.ok || payload.ok === false) {
+        throw new Error(payload.error || `请求失败 (${response.status})`);
+    }
+    return payload;
+}
+
+export function fetchBillingMe() {
+    return billingRequest<{ user: BillingUser }>("/api/billing/me");
+}
+
+export function loginBilling(username: string, password: string) {
+    return billingRequest<{ user: BillingUser }>("/api/billing/login", {
+        method: "POST",
+        body: JSON.stringify({ username, password }),
+    });
+}
+
+export function sendRegisterCode(email: string) {
+    return billingRequest<{ cooldownSec: number }>("/api/billing/register/code", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+    });
+}
+
+export function registerBilling(username: string, password: string, email: string, code: string) {
+    return billingRequest<{ user: BillingUser }>("/api/billing/register", {
+        method: "POST",
+        body: JSON.stringify({ username, password, email, code }),
+    });
+}
+
+export function logoutBilling() {
+    return billingRequest<{ ok: true }>("/api/billing/logout", { method: "POST", body: "{}" });
+}
+
+export function fetchBillingCatalog() {
+    return billingRequest<{ channels: unknown[]; prices: Record<string, number>; publishedModels: string[]; hasServerKeys: boolean }>("/api/billing/catalog");
+}
+
+export function fetchBillingLedger() {
+    return billingRequest<{ items: BillingLedgerItem[] }>("/api/billing/ledger");
+}
+
+export function fetchAdminUsers() {
+    return billingRequest<{ users: BillingUser[] }>("/api/billing/admin/users");
+}
+
+export function grantAdminCredits(userId: string, amount: number, note?: string) {
+    return billingRequest<{ user: BillingUser }>("/api/billing/admin/grant", {
+        method: "POST",
+        body: JSON.stringify({ userId, amount, note }),
+    });
+}
+
+export function setAdminUserDisabled(userId: string, disabled: boolean) {
+    return billingRequest<{ user: BillingUser }>("/api/billing/admin/disable", {
+        method: "POST",
+        body: JSON.stringify({ userId, disabled }),
+    });
+}
+
+export function deleteAdminUser(userId: string) {
+    return billingRequest<{ ok: true }>("/api/billing/admin/delete", {
+        method: "POST",
+        body: JSON.stringify({ userId }),
+    });
+}
+
+export function setAdminUserPassword(userId: string, password: string, currentPassword?: string) {
+    return billingRequest<{ user: BillingUser }>("/api/billing/admin/password", {
+        method: "POST",
+        body: JSON.stringify({ userId, password, currentPassword }),
+    });
+}
+
+export function saveAdminPrices(prices: BillingPriceMap) {
+    return billingRequest<{ prices: BillingPriceMap }>("/api/billing/admin/prices", {
+        method: "PUT",
+        body: JSON.stringify({ prices }),
+    });
+}
+
+export function fetchAdminChannels() {
+    return billingRequest<{ channels: unknown[]; prices: BillingPriceMap; publishedModels: string[] }>("/api/billing/admin/channels");
+}
+
+export function syncAdminChannels(channels: unknown[], prices?: BillingPriceMap) {
+    return billingRequest<{ prices: BillingPriceMap }>("/api/billing/admin/channels", {
+        method: "PUT",
+        body: JSON.stringify({ channels, prices }),
+    });
+}
+
+export function saveAdminPublishedModels(publishedModels: string[], prices?: BillingPriceMap) {
+    return billingRequest<{ publishedModels: string[]; prices: BillingPriceMap }>("/api/billing/admin/published", {
+        method: "PUT",
+        body: JSON.stringify({ publishedModels, prices }),
+    });
+}
+
+export function publishedModelId(channelId: string, modelName: string) {
+    return `${channelId.trim()}::${modelName.trim()}`;
+}
+
+async function chargeGeneration(model: string, kind: "image" | "video" | "text", units: number, charge?: { resolution?: string; seconds?: number; inputTokens?: number; maxOutputTokens?: number }) {
+    return billingRequest<{ jobId: string; amount: number; credits: number }>("/api/billing/charge", {
+        method: "POST",
+        body: JSON.stringify({
+            model,
+            kind,
+            units,
+            resolution: charge?.resolution,
+            seconds: charge?.seconds,
+            inputTokens: charge?.inputTokens,
+            maxOutputTokens: charge?.maxOutputTokens,
+        }),
+    });
+}
+
+async function finishGeneration(jobId: string) {
+    return billingRequest<{ credits: number }>("/api/billing/finish", {
+        method: "POST",
+        body: JSON.stringify({ jobId }),
+    });
+}
+
+async function refundGeneration(jobId: string, reason: string) {
+    return billingRequest<{ credits: number }>("/api/billing/refund", {
+        method: "POST",
+        body: JSON.stringify({ jobId, reason }),
+    });
+}
+
+async function settleGeneration(jobId: string, usage: { inputTokens: number; outputTokens: number; estimated?: boolean }) {
+    return billingRequest<{ credits: number; amount: number }>("/api/billing/settle", {
+        method: "POST",
+        body: JSON.stringify({ jobId, ...usage }),
+    });
+}
+
+function isAdminAccount() {
+    return useAccountStore.getState().user?.role === "admin";
+}
+
+export async function withChargedChat<T>(model: string, messages: unknown, run: () => Promise<T>, outputText?: () => string): Promise<T> {
+    if (getActiveBillingJob()) return run();
+    if (isAdminAccount()) return run();
+    const inputTokens = estimateMessagesTokens(messages);
+    const charged = await chargeGeneration(model, "text", 1, { inputTokens, maxOutputTokens: CHAT_HOLD_OUTPUT_TOKENS });
+    setActiveBillingJob(charged.jobId);
+    beginChatUsage();
+    window.dispatchEvent(new Event("nww-billing-refresh"));
+    try {
+        const result = await run();
+        const usage = readChatUsage({ messages, outputText: outputText?.() ?? (typeof result === "string" ? result : "") });
+        await settleGeneration(charged.jobId, usage).catch(() => {});
+        return result;
+    } catch (error) {
+        await refundGeneration(charged.jobId, error instanceof Error ? error.message : "failed").catch(() => {});
+        throw error;
+    } finally {
+        endChatUsage();
+        setActiveBillingJob("");
+        window.dispatchEvent(new Event("nww-billing-refresh"));
+    }
+}
+
+export async function withChargedGeneration<T>(model: string, kind: "image" | "video", units: number, run: () => Promise<T>, charge?: { resolution?: string; seconds?: number }): Promise<T> {
+    if (isAdminAccount()) return run();
+    const charged = await chargeGeneration(model, kind, units, charge);
+    setActiveBillingJob(charged.jobId);
+    window.dispatchEvent(new Event("nww-billing-refresh"));
+    try {
+        const result = await run();
+        await finishGeneration(charged.jobId).catch(() => {});
+        return result;
+    } catch (error) {
+        await refundGeneration(charged.jobId, error instanceof Error ? error.message : "failed").catch(() => {});
+        throw error;
+    } finally {
+        setActiveBillingJob("");
+        window.dispatchEvent(new Event("nww-billing-refresh"));
+    }
+}
+
+export function installBillingRequestPatches() {
+    if (typeof window === "undefined") return;
+    const marker = window as Window & { __nwwBillingPatched?: boolean };
+    if (marker.__nwwBillingPatched) return;
+    marker.__nwwBillingPatched = true;
+
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+        const jobId = getActiveBillingJob();
+        if (!jobId) return nativeFetch(input, init);
+        const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+        if (!headers.has("X-Nww-Job")) headers.set("X-Nww-Job", jobId);
+        if (input instanceof Request) return nativeFetch(new Request(input, { ...init, headers, credentials: init?.credentials ?? input.credentials }));
+        return nativeFetch(input, { ...init, headers, credentials: init?.credentials ?? "include" });
+    };
+
+    axios.interceptors.request.use((config) => {
+        const jobId = getActiveBillingJob();
+        if (jobId) {
+            config.headers = config.headers || {};
+            config.headers["X-Nww-Job"] = jobId;
+        }
+        config.withCredentials = true;
+        return config;
+    });
+}

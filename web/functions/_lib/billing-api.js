@@ -1,0 +1,1194 @@
+/**
+ * 账户 / 积分 / 定价 / 渠道密钥的服务端处理。
+ *
+ * 第一期范围：
+ * - 普通用户用邮箱验证码注册并自设密码；管理员由服务端预置，不开放管理员注册
+ * - 只有管理员能给账户加减积分、改模型积分价、同步渠道和 Key
+ * - 普通用户生图 / 生视频 / 对话按模型单价在服务端扣积分；失败退回；续查不扣
+ * - 管理员生成不扣积分
+ * - 渠道 Key 只存在服务端，代理代发时注入，不回给普通用户
+ *
+ * 存储适配器只要实现 read() / write(state)。本地 Vite 用文件，Pages 用 KV。
+ */
+
+const STATE_VERSION = 1;
+const SESSION_COOKIE = "nww_session";
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const JOB_TTL_MS = 3 * 60 * 60 * 1000;
+const PBKDF2_ITERATIONS = 100000;
+const LEDGER_LIMIT = 5000;
+const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_CODE_TTL_MS = 10 * 60 * 1000;
+const EMAIL_CODE_COOLDOWN_MS = 60 * 1000;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+
+/**
+ * @typedef {{
+ *   read: () => Promise<BillingState>,
+ *   write: (state: BillingState) => Promise<void>,
+ * }} BillingStore
+ *
+ * @typedef {{
+ *   version: number,
+ *   users: BillingUser[],
+ *   sessions: BillingSession[],
+ *   prices: Record<string, number | { amount: number, unit?: string, byResolution?: Record<string, number>, outputAmount?: number }>,
+ *   ledger: BillingLedgerEntry[],
+ *   jobs: BillingJob[],
+ *   channels: unknown[],
+ *   publishedModels: string[],
+ *   catalogUpdatedAt: number,
+ *   emailCodes: BillingEmailCode[],
+ * }} BillingState
+ *
+ * @typedef {{
+ *   id: string,
+ *   username: string,
+ *   passwordHash: string,
+ *   salt: string,
+ *   role: "admin" | "user",
+ *   credits: number,
+ *   createdAt: number,
+ *   disabled: boolean,
+ *   email?: string,
+ *   emailVerified?: boolean,
+ * }} BillingUser
+
+/**
+ * @typedef {{
+ *   email: string,
+ *   codeHash: string,
+ *   salt: string,
+ *   expiresAt: number,
+ *   sentAt: number,
+ *   attempts: number,
+ * }} BillingEmailCode
+ *
+ * @typedef {{ token: string, userId: string, expiresAt: number }} BillingSession
+ *
+ * @typedef {{
+ *   id: string,
+ *   userId: string,
+ *   type: "grant" | "charge" | "refund",
+ *   amount: number,
+ *   balanceAfter: number,
+ *   model?: string,
+ *   kind?: string,
+ *   jobId?: string,
+ *   note?: string,
+ *   actorId?: string,
+ *   createdAt: number,
+ * }} BillingLedgerEntry
+ *
+ * @typedef {{
+ *   id: string,
+ *   userId: string,
+ *   model: string,
+ *   kind: string,
+ *   amount: number,
+ *   holdAmount?: number,
+ *   unit?: string,
+ *   inputAmount?: number,
+ *   outputAmount?: number,
+ *   status: "open" | "done" | "refunded",
+ *   createdAt: number,
+ *   expiresAt: number,
+ * }} BillingJob
+ */
+
+export function emptyBillingState() {
+    return {
+        version: STATE_VERSION,
+        users: [],
+        sessions: [],
+        prices: {},
+        ledger: [],
+        jobs: [],
+        channels: [],
+        publishedModels: [],
+        catalogUpdatedAt: 0,
+        emailCodes: [],
+    };
+}
+
+function jsonResponse(body, status = 200, extraHeaders = {}) {
+    return new Response(JSON.stringify(body), {
+        status,
+        headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...extraHeaders,
+        },
+    });
+}
+
+function errorResponse(message, status) {
+    return jsonResponse({ ok: false, error: message }, status);
+}
+
+function randomId(bytes = 16) {
+    const buf = new Uint8Array(bytes);
+    crypto.getRandomValues(buf);
+    return [...buf].map((item) => item.toString(16).padStart(2, "0")).join("");
+}
+
+function toHex(buffer) {
+    return [...new Uint8Array(buffer)].map((item) => item.toString(16).padStart(2, "0")).join("");
+}
+
+function timingSafeEqual(left, right) {
+    const a = String(left || "");
+    const b = String(right || "");
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0;
+}
+
+async function hashPassword(password, salt) {
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits(
+        { name: "PBKDF2", salt: encoder.encode(salt), iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
+        key,
+        256,
+    );
+    return toHex(bits);
+}
+
+function readCookie(request, name) {
+    const raw = request.headers.get("cookie") || "";
+    const parts = raw.split(";");
+    for (const part of parts) {
+        const index = part.indexOf("=");
+        if (index < 0) continue;
+        const key = part.slice(0, index).trim();
+        if (key === name) return decodeURIComponent(part.slice(index + 1).trim());
+    }
+    return "";
+}
+
+function sessionCookie(token, request, maxAgeSec) {
+    const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
+    return `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`;
+}
+
+function clearSessionCookie(request) {
+    const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
+    return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
+}
+
+function roundCredits(value) {
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return 0;
+    return Math.round(amount * 1e8) / 1e8;
+}
+
+function roundPriceAmount(value) {
+    const amount = Number(value);
+    if (!Number.isFinite(amount)) return 0;
+    return Math.round(amount * 10000) / 10000;
+}
+
+function isTokenPriceUnit(unit) {
+    return unit === "per_1m_tokens" || unit === "per_1k_tokens";
+}
+
+function toMillionTokenAmount(amount, unit) {
+    return unit === "per_1k_tokens" ? roundPriceAmount(amount * 1000) : roundPriceAmount(amount);
+}
+
+function publicUser(user) {
+    return {
+        id: user.id,
+        username: user.username,
+        email: String(user.email || ""),
+        role: user.role,
+        credits: roundCredits(user.credits),
+        disabled: Boolean(user.disabled),
+        createdAt: user.createdAt,
+    };
+}
+
+function normalizeState(raw) {
+    const base = emptyBillingState();
+    if (!raw || typeof raw !== "object") return base;
+    return {
+        version: STATE_VERSION,
+        users: Array.isArray(raw.users) ? raw.users.map((user) => ({ ...user, credits: roundCredits(user?.credits) })) : [],
+        sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
+        prices: normalizePriceMap(raw.prices),
+        ledger: Array.isArray(raw.ledger) ? raw.ledger : [],
+        jobs: Array.isArray(raw.jobs) ? raw.jobs : [],
+        channels: Array.isArray(raw.channels) ? raw.channels : [],
+        publishedModels: Array.isArray(raw.publishedModels) ? raw.publishedModels.map((item) => String(item || "").trim()).filter(Boolean) : [],
+        catalogUpdatedAt: Number(raw.catalogUpdatedAt) || 0,
+        emailCodes: Array.isArray(raw.emailCodes) ? raw.emailCodes : [],
+    };
+}
+
+function publishedModelId(channelId, modelName) {
+    return `${String(channelId || "").trim()}::${String(modelName || "").trim()}`;
+}
+
+function publishedModelSet(state) {
+    return new Set(state.publishedModels || []);
+}
+
+function isPublishedModel(state, modelName) {
+    const name = String(modelName || "").trim();
+    if (!name) return false;
+    const published = publishedModelSet(state);
+    if (!published.size) return false;
+    for (const channel of state.channels) {
+        if (!channel || !Array.isArray(channel.models)) continue;
+        for (const model of channel.models) {
+            if (String(model?.name || "").trim() !== name) continue;
+            if (published.has(publishedModelId(channel.id, model.name))) return true;
+        }
+    }
+    return published.has(name);
+}
+
+function filterPublishedChannels(channels, publishedModels) {
+    const published = new Set(publishedModels || []);
+    return (Array.isArray(channels) ? channels : [])
+        .map((channel) => {
+            if (!channel || typeof channel !== "object") return null;
+            const models = Array.isArray(channel.models)
+                ? channel.models.filter((model) => published.has(publishedModelId(channel.id, model?.name)))
+                : [];
+            if (!models.length) return null;
+            return { ...channel, models };
+        })
+        .filter(Boolean);
+}
+
+function prunePublishedModels(state) {
+    const valid = new Set();
+    for (const channel of state.channels) {
+        if (!channel || !Array.isArray(channel.models)) continue;
+        for (const model of channel.models) {
+            valid.add(publishedModelId(channel.id, model?.name));
+        }
+    }
+    state.publishedModels = (state.publishedModels || []).filter((item) => valid.has(item));
+}
+
+function pruneState(state, now) {
+    state.sessions = state.sessions.filter((item) => item && item.expiresAt > now);
+    for (const job of state.jobs) {
+        if (job.status === "open" && job.expiresAt <= now) {
+            refundJobInPlace(state, job, "timeout");
+        }
+    }
+    state.jobs = state.jobs.filter((job) => job.status === "open" || now - job.createdAt < 7 * 24 * 60 * 60 * 1000);
+    if (state.ledger.length > LEDGER_LIMIT) state.ledger = state.ledger.slice(-LEDGER_LIMIT);
+    state.emailCodes = (state.emailCodes || []).filter((item) => item && item.expiresAt > now);
+}
+
+async function setUserPassword(user, password) {
+    const salt = randomId(16);
+    user.salt = salt;
+    user.passwordHash = await hashPassword(password, salt);
+}
+
+function findUser(state, userId) {
+    return state.users.find((item) => item.id === userId) || null;
+}
+
+function findUserByName(state, username) {
+    const key = String(username || "").trim().toLowerCase();
+    return state.users.find((item) => item.username.toLowerCase() === key) || null;
+}
+
+function normalizeEmail(value) {
+    return String(value || "").trim().toLowerCase();
+}
+
+function findUserByEmail(state, email) {
+    const key = normalizeEmail(email);
+    if (!key) return null;
+    return state.users.find((item) => normalizeEmail(item.email) === key) || null;
+}
+
+function findUserByLogin(state, login) {
+    return findUserByName(state, login) || findUserByEmail(state, login);
+}
+
+function randomEmailCode() {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return String(buf[0] % 1000000).padStart(6, "0");
+}
+
+function sessionUser(state, request) {
+    const token = readCookie(request, SESSION_COOKIE);
+    if (!token) return null;
+    const session = state.sessions.find((item) => item.token === token);
+    if (!session) return null;
+    const user = findUser(state, session.userId);
+    if (!user || user.disabled) return null;
+    return user;
+}
+
+function appendLedger(state, entry) {
+    state.ledger.push(entry);
+    if (state.ledger.length > LEDGER_LIMIT) state.ledger = state.ledger.slice(-LEDGER_LIMIT);
+}
+
+function refundJobInPlace(state, job, note) {
+    if (!job || job.status !== "open") return;
+    const user = findUser(state, job.userId);
+    job.status = "refunded";
+    if (!user) return;
+    user.credits = roundCredits(user.credits + job.amount);
+    appendLedger(state, {
+        id: randomId(8),
+        userId: user.id,
+        type: "refund",
+        amount: job.amount,
+        balanceAfter: user.credits,
+        model: job.model,
+        kind: job.kind,
+        jobId: job.id,
+        note: note || "refund",
+        createdAt: Date.now(),
+    });
+}
+
+function normalizeResolutionKey(value) {
+    const raw = String(value || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, "");
+    if (!raw) return "";
+    if (raw === "1k" || raw === "2k" || raw === "3k" || raw === "4k") return raw;
+    const pixel = raw.match(/^(\d{3,5})x(\d{3,5})$/);
+    if (pixel) {
+        const longest = Math.max(Number(pixel[1]), Number(pixel[2]));
+        if (longest >= 3000) return "4k";
+        if (longest >= 1800) return "2k";
+        return "1k";
+    }
+    const numbered = raw.match(/^(\d{3,4})p?$/);
+    if (numbered) return `${numbered[1]}p`;
+    return raw;
+}
+
+function normalizePriceEntry(value) {
+    if (value && typeof value === "object") {
+        const rawUnit = value.unit;
+        const unit = rawUnit === "per_second" ? "per_second" : isTokenPriceUnit(rawUnit) ? "per_1m_tokens" : "per_call";
+        const amount = isTokenPriceUnit(rawUnit) ? toMillionTokenAmount(value.amount, rawUnit) : roundPriceAmount(value.amount);
+        const outputAmount = isTokenPriceUnit(rawUnit) ? toMillionTokenAmount(value.outputAmount, rawUnit) : roundPriceAmount(value.outputAmount);
+        const byResolution = {};
+        if (value.byResolution && typeof value.byResolution === "object") {
+            for (const [key, item] of Object.entries(value.byResolution)) {
+                const resolution = normalizeResolutionKey(key);
+                const price = roundPriceAmount(item);
+                if (resolution && price > 0) byResolution[resolution] = price;
+            }
+        }
+        const extras = Object.values(byResolution);
+        if (amount <= 0 && outputAmount <= 0 && !extras.length) return null;
+        if (unit === "per_call" && !extras.length) return amount;
+        return {
+            amount: amount > 0 ? amount : outputAmount > 0 ? outputAmount : Math.min(...extras),
+            unit,
+            ...(unit === "per_1m_tokens" && outputAmount > 0 ? { outputAmount } : {}),
+            ...(extras.length ? { byResolution } : {}),
+        };
+    }
+    const amount = roundPriceAmount(value);
+    return amount > 0 ? amount : null;
+}
+
+function normalizePriceMap(source) {
+    if (!source || typeof source !== "object") return {};
+    const next = {};
+    for (const [name, value] of Object.entries(source)) {
+        const key = String(name || "").trim();
+        const entry = normalizePriceEntry(value);
+        if (key && entry != null) next[key] = entry;
+    }
+    return next;
+}
+
+function priceAmount(entry, resolution) {
+    if (entry == null) return 0;
+    if (typeof entry === "number") return entry > 0 ? entry : 0;
+    const key = normalizeResolutionKey(resolution);
+    const specific = key && entry.byResolution ? roundPriceAmount(entry.byResolution[key]) : 0;
+    if (specific > 0) return specific;
+    const fallback = roundPriceAmount(entry.amount);
+    if (fallback > 0) return fallback;
+    const extras = Object.values(entry.byResolution || {}).map((item) => roundPriceAmount(item)).filter((item) => item > 0);
+    return extras.length ? Math.min(...extras) : 0;
+}
+
+function priceUnit(entry) {
+    if (entry && typeof entry === "object" && entry.unit === "per_second") return "per_second";
+    if (entry && typeof entry === "object" && isTokenPriceUnit(entry.unit)) return "per_1m_tokens";
+    return "per_call";
+}
+
+function tokenPrices(entry) {
+    const inputAmount = priceAmount(entry);
+    const outputAmount = entry && typeof entry === "object" ? roundPriceAmount(entry.outputAmount) : 0;
+    return {
+        inputAmount,
+        outputAmount: outputAmount > 0 ? outputAmount : inputAmount,
+    };
+}
+
+function tokenChargeAmount(inputAmount, outputAmount, inputTokens, outputTokens) {
+    const input = roundPriceAmount(inputAmount) * (Math.max(0, Number(inputTokens) || 0) / 1_000_000);
+    const output = roundPriceAmount(outputAmount) * (Math.max(0, Number(outputTokens) || 0) / 1_000_000);
+    return roundCredits(input + output);
+}
+
+function catalogCreditPrice(entry) {
+    if (entry == null) return null;
+    const unit = priceUnit(entry);
+    const byResolution = entry && typeof entry === "object" && entry.byResolution ? entry.byResolution : {};
+    const outputAmount = unit === "per_1m_tokens" && entry && typeof entry === "object" ? roundPriceAmount(entry.outputAmount) : 0;
+    const amounts = [typeof entry === "number" ? entry : roundPriceAmount(entry.amount), outputAmount, ...Object.values(byResolution).map((item) => roundPriceAmount(item))].filter((item) => item > 0);
+    if (!amounts.length) return null;
+    const min = Math.min(...amounts);
+    const max = Math.max(...amounts);
+    return {
+        amount: min,
+        unit,
+        currency: "积分",
+        ...(max > min ? { amountMax: max } : {}),
+        ...(unit === "per_1m_tokens" && outputAmount > 0 ? { outputAmount } : {}),
+        ...(Object.keys(byResolution).length ? { byResolution } : {}),
+    };
+}
+
+function creditsPrice(state, model, resolution) {
+    const key = String(model || "").trim();
+    if (!key) return 0;
+    return priceAmount(state.prices[key], resolution);
+}
+
+function stripChannelSecrets(channel) {
+    if (!channel || typeof channel !== "object") return channel;
+    const models = Array.isArray(channel.models)
+        ? channel.models.map((model) => {
+              if (!model || typeof model !== "object") return model;
+              const next = { ...model };
+              delete next.apiKey;
+              delete next.apiKeys;
+              return next;
+          })
+        : [];
+    return {
+        ...channel,
+        apiKey: "",
+        apiKeys: [],
+        models,
+    };
+}
+
+function applyCreditPrices(channels, prices) {
+    return (Array.isArray(channels) ? channels : []).map((channel) => {
+        if (!channel || typeof channel !== "object") return channel;
+        const models = Array.isArray(channel.models)
+            ? channel.models.map((model) => {
+                  if (!model || typeof model !== "object") return model;
+                  const price = catalogCreditPrice(prices?.[model.name]);
+                  const next = { ...model };
+                  if (price) next.price = price;
+                  else delete next.price;
+                  return next;
+              })
+            : [];
+        return { ...channel, models };
+    });
+}
+
+function channelHost(url) {
+    try {
+        return new URL(String(url || "").trim()).host.toLowerCase();
+    } catch {
+        return "";
+    }
+}
+
+function collectChannelKeys(channel) {
+    const keys = [];
+    const push = (value) => {
+        const key = String(value || "").trim();
+        if (key && !keys.includes(key)) keys.push(key);
+    };
+    if (!channel || typeof channel !== "object") return keys;
+    push(channel.apiKey);
+    if (Array.isArray(channel.apiKeys)) channel.apiKeys.forEach(push);
+    if (Array.isArray(channel.models)) {
+        for (const model of channel.models) {
+            if (!model || typeof model !== "object") continue;
+            push(model.apiKey);
+            if (Array.isArray(model.apiKeys)) model.apiKeys.forEach(push);
+        }
+    }
+    return keys;
+}
+
+export function matchChannelApiKey(channels, targetUrl) {
+    const host = channelHost(targetUrl);
+    if (!host || !Array.isArray(channels)) return "";
+    for (const channel of channels) {
+        const hosts = [channelHost(channel?.baseUrl)];
+        if (Array.isArray(channel?.models)) {
+            for (const model of channel.models) hosts.push(channelHost(model?.baseUrl));
+        }
+        if (!hosts.includes(host)) continue;
+        const keys = collectChannelKeys(channel);
+        if (keys[0]) return keys[0];
+    }
+    return "";
+}
+
+export function isBilledUpstreamPath(pathname) {
+    const path = String(pathname || "").toLowerCase();
+    if (path.includes("/audio") || path.includes("/speech") || path.includes("/tts") || path.includes("/suno")) return false;
+    if (path.includes("/chat/") || /\/responses\b/.test(path)) return true;
+    if (/\/(images?|videos?|edits|generations|upscale)\b/.test(path)) return true;
+    if (path.includes("/task/") || path.includes("/openapi/") || path.includes("/comfy")) return true;
+    if (path.includes("/mj") || path.includes("midjourney") || path.includes("/media/generations")) return true;
+    return false;
+}
+
+export function isPollUpstreamPath(pathname) {
+    const path = String(pathname || "").toLowerCase();
+    if (/\/(query|status|outputs|result|results)\b/.test(path)) return true;
+    if (/\/(jobs?|tasks?)\/[^/]+/.test(path)) return true;
+    if (/\/videos\/[^/]+$/.test(path)) return true;
+    if (path.includes("/v2/query") || path.includes("/task/openapi/status") || path.includes("/task/openapi/outputs")) return true;
+    return false;
+}
+
+function emptyAuthHeader(value) {
+    const text = String(value || "").trim();
+    if (!text) return true;
+    if (/^Bearer\s*$/i.test(text)) return true;
+    if (/^Bearer\s+(undefined|null)$/i.test(text)) return true;
+    return false;
+}
+
+function injectJsonApiKey(bodyBytes, apiKey) {
+    if (!apiKey || !bodyBytes || !bodyBytes.byteLength) return bodyBytes;
+    try {
+        const text = new TextDecoder().decode(bodyBytes);
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return bodyBytes;
+        let changed = false;
+        if ("apiKey" in parsed && !String(parsed.apiKey || "").trim()) {
+            parsed.apiKey = apiKey;
+            changed = true;
+        }
+        if ("api_key" in parsed && !String(parsed.api_key || "").trim()) {
+            parsed.api_key = apiKey;
+            changed = true;
+        }
+        if (!changed) return bodyBytes;
+        return new TextEncoder().encode(JSON.stringify(parsed));
+    } catch {
+        return bodyBytes;
+    }
+}
+
+/**
+ * 代理代发前：校验登录，生图/生视频 POST 必须持有未结算扣费任务，并注入管理员 Key。
+ *
+ * @param {Request} request
+ * @param {URL} targetUrl
+ * @param {Headers} headers
+ * @param {ArrayBuffer | Uint8Array | undefined} body
+ * @param {BillingStore} store
+ */
+export async function authorizeProxyRequest(request, targetUrl, headers, body, store) {
+    return enqueueBilling(() => authorizeProxyRequestInner(request, targetUrl, headers, body, store));
+}
+
+async function authorizeProxyRequestInner(request, targetUrl, headers, body, store) {
+    const state = normalizeState(await store.read());
+    const now = Date.now();
+    pruneState(state, now);
+    await store.write(state);
+
+    const user = sessionUser(state, request);
+    if (!user) return { ok: false, status: 401, message: "请先登录" };
+
+    const method = (request.method || "GET").toUpperCase();
+    const billed = ["POST", "PUT", "PATCH"].includes(method) && isBilledUpstreamPath(targetUrl.pathname) && !isPollUpstreamPath(targetUrl.pathname);
+    if (billed && user.role !== "admin") {
+        const openJob = state.jobs.find((job) => job.userId === user.id && job.status === "open" && job.expiresAt > now);
+        if (!openJob) return { ok: false, status: 402, message: "请先通过积分校验再生成" };
+    }
+
+    const apiKey = matchChannelApiKey(state.channels, targetUrl.toString());
+    if (apiKey) {
+        if (emptyAuthHeader(headers.get("authorization"))) headers.set("authorization", `Bearer ${apiKey}`);
+        if (!String(headers.get("x-api-key") || "").trim()) headers.set("x-api-key", apiKey);
+        if (!String(headers.get("x-goog-api-key") || "").trim()) headers.set("x-goog-api-key", apiKey);
+    }
+    headers.delete("x-nww-job");
+    headers.delete("cookie");
+
+    let nextBody = body;
+    const contentType = String(headers.get("content-type") || "");
+    if (apiKey && nextBody && contentType.includes("application/json")) {
+        const bytes = nextBody instanceof Uint8Array ? nextBody : new Uint8Array(nextBody);
+        const injected = injectJsonApiKey(bytes, apiKey);
+        nextBody = injected;
+        headers.set("content-length", String(injected.byteLength));
+    }
+
+    return { ok: true, headers, body: nextBody, user };
+}
+
+async function ensureAdmin(state, env) {
+    if (state.users.some((user) => user.role === "admin")) return false;
+    const username = String(env?.ADMIN_USERNAME || "admin").trim() || "admin";
+    const password = String(env?.ADMIN_PASSWORD || "admin123456");
+    const salt = randomId(16);
+    state.users.push({
+        id: randomId(8),
+        username,
+        passwordHash: await hashPassword(password, salt),
+        salt,
+        role: "admin",
+        credits: 0,
+        createdAt: Date.now(),
+        disabled: false,
+    });
+    return true;
+}
+
+async function readJson(request) {
+    try {
+        return await request.json();
+    } catch {
+        return {};
+    }
+}
+
+function billingPath(request) {
+    const url = new URL(request.url);
+    return url.pathname.replace(/\/+$/, "") || "/";
+}
+
+let billingQueue = Promise.resolve();
+
+/**
+ * @template T
+ * @param {() => Promise<T> | T} task
+ * @returns {Promise<T>}
+ */
+function enqueueBilling(task) {
+    const run = billingQueue.then(task, task);
+    billingQueue = run.then(
+        () => undefined,
+        () => undefined,
+    );
+    return /** @type {Promise<T>} */ (run);
+}
+
+/**
+ * @param {Request} request
+ * @param {BillingStore} store
+ * @param {Record<string, string | undefined>} [env]
+ */
+export async function handleBillingRequest(request, store, env = {}) {
+    return enqueueBilling(() => handleBillingRequestInner(request, store, env));
+}
+
+/**
+ * @param {Request} request
+ * @param {BillingStore} store
+ * @param {Record<string, string | undefined>} [env]
+ */
+async function handleBillingRequestInner(request, store, env = {}) {
+    if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: { "Access-Control-Allow-Headers": "content-type", "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS" } });
+    }
+
+    const state = normalizeState(await store.read());
+    const now = Date.now();
+    pruneState(state, now);
+    const bootstrapped = await ensureAdmin(state, env);
+    if (bootstrapped) {
+        console.warn("[billing] bootstrap admin created; change ADMIN_PASSWORD after first login");
+    }
+
+    const path = billingPath(request);
+    const method = (request.method || "GET").toUpperCase();
+
+    try {
+        if (path === "/api/billing/health" && method === "GET") {
+            await store.write(state);
+            return jsonResponse({ ok: true });
+        }
+
+        if (path === "/api/billing/register/code" && method === "POST") {
+            const body = await readJson(request);
+            const email = normalizeEmail(body.email);
+            if (!EMAIL_RE.test(email)) return errorResponse("请填写有效邮箱", 400);
+            if (findUserByEmail(state, email)) return errorResponse("该邮箱已注册", 409);
+            const current = (state.emailCodes || []).find((item) => item.email === email);
+            if (current && now - current.sentAt < EMAIL_CODE_COOLDOWN_MS) {
+                await store.write(state);
+                return errorResponse("验证码已发送，请稍后再试", 429);
+            }
+            const { sendRegisterCodeEmail } = await import("./billing-mail.js");
+            const code = randomEmailCode();
+            try {
+                await sendRegisterCodeEmail(env, { to: email, code });
+            } catch (error) {
+                await store.write(state);
+                return errorResponse(error instanceof Error ? error.message : "验证码发送失败", 503);
+            }
+            const salt = randomId(8);
+            state.emailCodes = (state.emailCodes || []).filter((item) => item.email !== email);
+            state.emailCodes.push({
+                email,
+                salt,
+                codeHash: await hashPassword(code, salt),
+                expiresAt: now + EMAIL_CODE_TTL_MS,
+                sentAt: now,
+                attempts: 0,
+            });
+            await store.write(state);
+            return jsonResponse({ ok: true, cooldownSec: Math.round(EMAIL_CODE_COOLDOWN_MS / 1000) });
+        }
+
+        if (path === "/api/billing/register" && method === "POST") {
+            const body = await readJson(request);
+            const username = String(body.username || "").trim();
+            const password = String(body.password || "");
+            const email = normalizeEmail(body.email);
+            const code = String(body.code || "").trim();
+            if (!USERNAME_RE.test(username)) return errorResponse("用户名需为 3–32 位字母、数字或下划线", 400);
+            if (!EMAIL_RE.test(email)) return errorResponse("请填写有效邮箱", 400);
+            if (!/^\d{6}$/.test(code)) return errorResponse("请填写 6 位邮箱验证码", 400);
+            if (password.length < 6) return errorResponse("密码至少 6 位", 400);
+            if (findUserByName(state, username)) return errorResponse("用户名已被占用", 409);
+            if (findUserByEmail(state, email)) return errorResponse("该邮箱已注册", 409);
+            const pending = (state.emailCodes || []).find((item) => item.email === email);
+            if (!pending || pending.expiresAt <= now) {
+                await store.write(state);
+                return errorResponse("验证码无效或已过期，请重新获取", 400);
+            }
+            const hashedCode = await hashPassword(code, pending.salt);
+            if (!timingSafeEqual(hashedCode, pending.codeHash)) {
+                pending.attempts = Number(pending.attempts || 0) + 1;
+                if (pending.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+                    state.emailCodes = state.emailCodes.filter((item) => item.email !== email);
+                }
+                await store.write(state);
+                return errorResponse("验证码不对", 400);
+            }
+            const salt = randomId(16);
+            const user = {
+                id: randomId(8),
+                username,
+                email,
+                emailVerified: true,
+                passwordHash: await hashPassword(password, salt),
+                salt,
+                role: "user",
+                credits: 0,
+                createdAt: now,
+                disabled: false,
+            };
+            state.users.push(user);
+            state.emailCodes = (state.emailCodes || []).filter((item) => item.email !== email);
+            const token = randomId(24);
+            state.sessions.push({ token, userId: user.id, expiresAt: now + SESSION_TTL_MS });
+            await store.write(state);
+            return jsonResponse({ ok: true, user: publicUser(user) }, 200, { "Set-Cookie": sessionCookie(token, request, Math.floor(SESSION_TTL_MS / 1000)) });
+        }
+
+        if (path === "/api/billing/login" && method === "POST") {
+            const body = await readJson(request);
+            const username = String(body.username || body.login || "").trim();
+            const password = String(body.password || "");
+            const user = findUserByLogin(state, username);
+            if (!user || user.disabled) return errorResponse("用户名或密码不对", 401);
+            const hashed = await hashPassword(password, user.salt);
+            if (!timingSafeEqual(hashed, user.passwordHash)) return errorResponse("用户名或密码不对", 401);
+            const token = randomId(24);
+            state.sessions.push({ token, userId: user.id, expiresAt: now + SESSION_TTL_MS });
+            await store.write(state);
+            return jsonResponse({ ok: true, user: publicUser(user) }, 200, { "Set-Cookie": sessionCookie(token, request, Math.floor(SESSION_TTL_MS / 1000)) });
+        }
+
+        if (path === "/api/billing/logout" && method === "POST") {
+            const token = readCookie(request, SESSION_COOKIE);
+            state.sessions = state.sessions.filter((item) => item.token !== token);
+            await store.write(state);
+            return jsonResponse({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(request) });
+        }
+
+        const user = sessionUser(state, request);
+
+        if (path === "/api/billing/me" && method === "GET") {
+            await store.write(state);
+            if (!user) return errorResponse("未登录", 401);
+            return jsonResponse({ ok: true, user: publicUser(user) });
+        }
+
+        if (!user) {
+            await store.write(state);
+            return errorResponse("请先登录", 401);
+        }
+
+        if (path === "/api/billing/ledger" && method === "GET") {
+            await store.write(state);
+            const items = state.ledger.filter((item) => item.userId === user.id).slice(-100).reverse();
+            return jsonResponse({ ok: true, items });
+        }
+
+        if (path === "/api/billing/catalog" && method === "GET") {
+            await store.write(state);
+            const source = user.role === "admin" ? state.channels : filterPublishedChannels(state.channels, state.publishedModels);
+            const channels = user.role === "admin" ? source : applyCreditPrices(source.map(stripChannelSecrets), state.prices);
+            return jsonResponse({
+                ok: true,
+                channels,
+                prices: state.prices,
+                publishedModels: state.publishedModels,
+                catalogUpdatedAt: state.catalogUpdatedAt,
+                hasServerKeys: state.channels.some((channel) => collectChannelKeys(channel).length > 0),
+            });
+        }
+
+        if (path === "/api/billing/charge" && method === "POST") {
+            if (user.role === "admin") {
+                await store.write(state);
+                return jsonResponse({ ok: true, jobId: "", amount: 0, credits: roundCredits(user.credits) });
+            }
+            const body = await readJson(request);
+            const model = String(body.model || "").trim();
+            const rawKind = String(body.kind || "").trim();
+            const kind = rawKind === "video" ? "video" : rawKind === "text" ? "text" : "image";
+            const units = Math.max(1, Math.min(15, Math.round(Number(body.units) || 1)));
+            if (!isPublishedModel(state, model)) {
+                await store.write(state);
+                return errorResponse("该模型尚未同步到服务端，暂不可用", 400);
+            }
+            const price = creditsPrice(state, model, body.resolution);
+            if (!price) {
+                await store.write(state);
+                return errorResponse("管理员尚未给该模型设置积分价格", 400);
+            }
+            const seconds = Math.max(1, Math.min(180, Math.round(Number(body.seconds) || 1)));
+            const unit = priceUnit(state.prices[model]);
+            let amount = 0;
+            let holdAmount = 0;
+            let inputAmount = 0;
+            let outputAmount = 0;
+            let note = "";
+            if (kind === "text" && unit === "per_1m_tokens") {
+                const tokens = tokenPrices(state.prices[model]);
+                inputAmount = tokens.inputAmount;
+                outputAmount = tokens.outputAmount;
+                const inputTokens = Math.max(1, Math.min(2_000_000, Math.round(Number(body.inputTokens) || 1)));
+                const maxOutputTokens = Math.max(1, Math.min(128_000, Math.round(Number(body.maxOutputTokens) || 4096)));
+                amount = tokenChargeAmount(inputAmount, outputAmount, inputTokens, maxOutputTokens);
+                if (amount <= 0) amount = roundCredits(Math.max(inputAmount, outputAmount) / 1_000_000);
+                holdAmount = amount;
+                note = `预扣 ${inputTokens}+${maxOutputTokens} tokens`;
+            } else {
+                const multiplier = kind === "video" && unit === "per_second" ? seconds : units;
+                amount = roundCredits(price * multiplier);
+            }
+            if (roundCredits(user.credits) < amount) {
+                await store.write(state);
+                return errorResponse("积分不足", 402);
+            }
+            user.credits = roundCredits(user.credits - amount);
+            const job = {
+                id: randomId(8),
+                userId: user.id,
+                model,
+                kind,
+                amount,
+                holdAmount: holdAmount || amount,
+                unit,
+                inputAmount,
+                outputAmount,
+                status: "open",
+                createdAt: now,
+                expiresAt: now + JOB_TTL_MS,
+            };
+            state.jobs.push(job);
+            appendLedger(state, {
+                id: randomId(8),
+                userId: user.id,
+                type: "charge",
+                amount: -amount,
+                balanceAfter: user.credits,
+                model,
+                kind,
+                jobId: job.id,
+                ...(note ? { note } : {}),
+                createdAt: now,
+            });
+            await store.write(state);
+            return jsonResponse({ ok: true, jobId: job.id, amount, credits: user.credits });
+        }
+
+        if (path === "/api/billing/settle" && method === "POST") {
+            const body = await readJson(request);
+            const job = state.jobs.find((item) => item.id === String(body.jobId || "") && item.userId === user.id);
+            if (!job || job.status !== "open") {
+                await store.write(state);
+                return jsonResponse({ ok: true, credits: user.credits, amount: job?.amount || 0 });
+            }
+            if (job.kind === "text" && (job.unit === "per_1m_tokens" || job.unit === "per_1k_tokens")) {
+                const inputTokens = Math.max(0, Math.min(2_000_000, Math.round(Number(body.inputTokens) || 0)));
+                const outputTokens = Math.max(0, Math.min(2_000_000, Math.round(Number(body.outputTokens) || 0)));
+                const inputAmount = job.unit === "per_1k_tokens" ? roundPriceAmount(job.inputAmount * 1000) : job.inputAmount;
+                const outputAmount = job.unit === "per_1k_tokens" ? roundPriceAmount(job.outputAmount * 1000) : job.outputAmount;
+                const actual = tokenChargeAmount(inputAmount, outputAmount, Math.max(1, inputTokens), outputTokens);
+                const hold = roundCredits(job.holdAmount || job.amount);
+                const delta = roundCredits(hold - actual);
+                if (delta > 0) {
+                    user.credits = roundCredits(user.credits + delta);
+                    appendLedger(state, {
+                        id: randomId(8),
+                        userId: user.id,
+                        type: "refund",
+                        amount: delta,
+                        balanceAfter: user.credits,
+                        model: job.model,
+                        kind: job.kind,
+                        jobId: job.id,
+                        note: `${inputTokens} in / ${outputTokens} out${body.estimated ? " · 估算" : ""}`,
+                        createdAt: now,
+                    });
+                } else if (delta < 0) {
+                    const extra = roundCredits(-delta);
+                    const payable = Math.min(extra, roundCredits(user.credits));
+                    if (payable > 0) {
+                        user.credits = roundCredits(user.credits - payable);
+                        appendLedger(state, {
+                            id: randomId(8),
+                            userId: user.id,
+                            type: "charge",
+                            amount: -payable,
+                            balanceAfter: user.credits,
+                            model: job.model,
+                            kind: job.kind,
+                            jobId: job.id,
+                            note: `补扣 ${inputTokens} in / ${outputTokens} out${body.estimated ? " · 估算" : ""}`,
+                            createdAt: now,
+                        });
+                    }
+                    job.amount = roundCredits(hold + payable);
+                }
+                if (delta >= 0) job.amount = actual;
+                job.inputTokens = inputTokens;
+                job.outputTokens = outputTokens;
+            }
+            job.status = "done";
+            await store.write(state);
+            return jsonResponse({ ok: true, credits: user.credits, amount: job.amount });
+        }
+
+        if (path === "/api/billing/finish" && method === "POST") {
+            const body = await readJson(request);
+            const job = state.jobs.find((item) => item.id === String(body.jobId || "") && item.userId === user.id);
+            if (job && job.status === "open") job.status = "done";
+            await store.write(state);
+            return jsonResponse({ ok: true, credits: user.credits });
+        }
+
+        if (path === "/api/billing/refund" && method === "POST") {
+            const body = await readJson(request);
+            const job = state.jobs.find((item) => item.id === String(body.jobId || "") && item.userId === user.id);
+            refundJobInPlace(state, job, String(body.reason || "failed"));
+            await store.write(state);
+            return jsonResponse({ ok: true, credits: user.credits });
+        }
+
+        if (user.role !== "admin") {
+            await store.write(state);
+            return errorResponse("只有管理员可以执行此操作", 403);
+        }
+
+        if (path === "/api/billing/admin/users" && method === "GET") {
+            await store.write(state);
+            return jsonResponse({ ok: true, users: state.users.map(publicUser) });
+        }
+
+        if (path === "/api/billing/admin/grant" && method === "POST") {
+            const body = await readJson(request);
+            const target = findUser(state, String(body.userId || "")) || findUserByName(state, String(body.username || ""));
+            const amount = roundCredits(body.amount);
+            if (!target) return errorResponse("用户不存在", 404);
+            if (target.role === "admin") return errorResponse("只能给子账号调整积分", 400);
+            if (!amount) return errorResponse("积分变动不能为 0", 400);
+            if (roundCredits(target.credits + amount) < 0) return errorResponse("扣减后积分不能为负", 400);
+            target.credits = roundCredits(target.credits + amount);
+            appendLedger(state, {
+                id: randomId(8),
+                userId: target.id,
+                type: "grant",
+                amount,
+                balanceAfter: target.credits,
+                note: String(body.note || "").trim() || (amount > 0 ? "admin-grant" : "admin-deduct"),
+                actorId: user.id,
+                createdAt: now,
+            });
+            await store.write(state);
+            return jsonResponse({ ok: true, user: publicUser(target) });
+        }
+
+        if (path === "/api/billing/admin/disable" && method === "POST") {
+            const body = await readJson(request);
+            const target = findUser(state, String(body.userId || ""));
+            if (!target) return errorResponse("用户不存在", 404);
+            if (target.role === "admin") return errorResponse("不能停用管理员", 400);
+            target.disabled = Boolean(body.disabled);
+            if (target.disabled) state.sessions = state.sessions.filter((item) => item.userId !== target.id);
+            await store.write(state);
+            return jsonResponse({ ok: true, user: publicUser(target) });
+        }
+
+        if (path === "/api/billing/admin/delete" && method === "POST") {
+            const body = await readJson(request);
+            const target = findUser(state, String(body.userId || ""));
+            if (!target) return errorResponse("用户不存在", 404);
+            if (target.role === "admin") return errorResponse("不能删除管理员", 400);
+            state.users = state.users.filter((item) => item.id !== target.id);
+            state.sessions = state.sessions.filter((item) => item.userId !== target.id);
+            state.jobs = state.jobs.filter((item) => item.userId !== target.id);
+            state.ledger = state.ledger.filter((item) => item.userId !== target.id);
+            await store.write(state);
+            return jsonResponse({ ok: true });
+        }
+
+        if (path === "/api/billing/admin/password" && method === "POST") {
+            const body = await readJson(request);
+            const target = findUser(state, String(body.userId || "")) || user;
+            const password = String(body.password || "");
+            if (!target) return errorResponse("用户不存在", 404);
+            if (password.length < 6) return errorResponse("密码至少 6 位", 400);
+            if (target.id === user.id) {
+                const currentPassword = String(body.currentPassword || "");
+                const hashed = await hashPassword(currentPassword, user.salt);
+                if (!timingSafeEqual(hashed, user.passwordHash)) return errorResponse("当前密码不对", 400);
+            } else if (target.role === "admin") {
+                return errorResponse("不能直接改其他管理员密码", 400);
+            }
+            await setUserPassword(target, password);
+            const token = readCookie(request, SESSION_COOKIE);
+            state.sessions = state.sessions.filter((item) => item.userId !== target.id || (target.id === user.id && item.token === token));
+            await store.write(state);
+            return jsonResponse({ ok: true, user: publicUser(target) });
+        }
+
+        if (path === "/api/billing/admin/prices" && method === "GET") {
+            await store.write(state);
+            return jsonResponse({ ok: true, prices: state.prices });
+        }
+
+        if (path === "/api/billing/admin/prices" && method === "PUT") {
+            const body = await readJson(request);
+            state.prices = normalizePriceMap(body.prices);
+            await store.write(state);
+            return jsonResponse({ ok: true, prices: state.prices });
+        }
+
+        if (path === "/api/billing/admin/channels" && method === "GET") {
+            await store.write(state);
+            return jsonResponse({ ok: true, channels: state.channels, prices: state.prices, publishedModels: state.publishedModels });
+        }
+
+        if (path === "/api/billing/admin/published" && method === "PUT") {
+            const body = await readJson(request);
+            if (!Array.isArray(body.publishedModels)) return errorResponse("同步模型列表无效", 400);
+            state.publishedModels = body.publishedModels.map((item) => String(item || "").trim()).filter(Boolean);
+            prunePublishedModels(state);
+            if (body.prices && typeof body.prices === "object") {
+                const next = { ...state.prices };
+                for (const [model, value] of Object.entries(body.prices)) {
+                    const name = String(model || "").trim();
+                    if (!name) continue;
+                    const entry = normalizePriceEntry(value);
+                    if (entry != null) next[name] = entry;
+                    else delete next[name];
+                }
+                state.prices = next;
+            }
+            state.catalogUpdatedAt = now;
+            await store.write(state);
+            return jsonResponse({ ok: true, publishedModels: state.publishedModels, prices: state.prices, catalogUpdatedAt: state.catalogUpdatedAt });
+        }
+
+        if (path === "/api/billing/admin/channels" && method === "PUT") {
+            const body = await readJson(request);
+            if (!Array.isArray(body.channels)) return errorResponse("渠道数据无效", 400);
+            state.channels = body.channels;
+            prunePublishedModels(state);
+            state.catalogUpdatedAt = now;
+            if (body.prices && typeof body.prices === "object") {
+                for (const [model, value] of Object.entries(body.prices)) {
+                    const name = String(model || "").trim();
+                    const entry = normalizePriceEntry(value);
+                    if (!name || entry == null) continue;
+                    state.prices[name] = entry;
+                }
+            } else {
+                for (const channel of state.channels) {
+                    if (!channel || !Array.isArray(channel.models)) continue;
+                    for (const model of channel.models) {
+                        const name = String(model?.name || "").trim();
+                        const amount = roundPriceAmount(model?.price?.amount);
+                        if (name && amount > 0 && !state.prices[name]) state.prices[name] = amount;
+                    }
+                }
+            }
+            await store.write(state);
+            return jsonResponse({ ok: true, catalogUpdatedAt: state.catalogUpdatedAt, prices: state.prices });
+        }
+
+        await store.write(state);
+        return errorResponse("接口不存在", 404);
+    } catch (error) {
+        await store.write(state).catch(() => {});
+        return errorResponse(error instanceof Error ? error.message : String(error), 500);
+    }
+}
+
+export function createMemoryBillingStore(initial) {
+    let state = normalizeState(initial || emptyBillingState());
+    return {
+        async read() {
+            return normalizeState(state);
+        },
+        async write(next) {
+            state = normalizeState(next);
+        },
+    };
+}
+
+export function createKvBillingStore(kv, key = "billing:v1") {
+    return {
+        async read() {
+            if (!kv) return emptyBillingState();
+            const raw = await kv.get(key, "json");
+            return normalizeState(raw);
+        },
+        async write(state) {
+            if (!kv) throw new Error("billing KV is not bound");
+            await kv.put(key, JSON.stringify(normalizeState(state)));
+        },
+    };
+}

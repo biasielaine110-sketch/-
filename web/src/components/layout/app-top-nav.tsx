@@ -8,6 +8,7 @@ import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { cn } from "@/lib/utils";
 import { useConfigStore } from "@/stores/use-config-store";
+import { useAccountStore } from "@/stores/use-account-store";
 
 /**
  * 配置面板（含渠道编辑、CodeMirror 脚本编辑器、技能 / Agent / 备份等 tab）整整 ~1400 行，
@@ -21,13 +22,15 @@ export function AppTopNav() {
     const { pathname } = useLocation();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
     const isConfigOpen = useConfigStore((state) => state.isConfigOpen);
+    const role = useAccountStore((state) => state.user?.role);
+    const visibleTools = navigationTools.filter((tool) => (tool.slug === "config" || tool.slug === "admin" ? role === "admin" : true));
     const [configMounted, setConfigMounted] = useState(false);
     useEffect(() => {
         if (isConfigOpen) setConfigMounted(true);
     }, [isConfigOpen]);
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
     const slug = pathname.split("/").filter(Boolean)[0];
-    const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
+    const activeToolSlug = visibleTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
 
     return (
         <>
@@ -57,7 +60,7 @@ export function AppTopNav() {
                             </button>
 
                             <nav className="hide-scrollbar ml-8 hidden h-14 min-w-0 items-center gap-7 overflow-x-auto md:flex">
-                                {navigationTools.map((tool) => {
+                                {visibleTools.map((tool) => {
                                     const Icon = tool.icon;
                                     const active = tool.slug === activeToolSlug;
                                     return (

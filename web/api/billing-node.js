@@ -1,0 +1,97 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { handleBillingRequest } from "../functions/_lib/billing-api.js";
+import { createFileBillingStore } from "./billing-file-store.js";
+
+const store = createFileBillingStore();
+const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+function readEnvFile(file) {
+    if (!existsSync(file)) return {};
+    const values = {};
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const index = trimmed.indexOf("=");
+        if (index < 0) continue;
+        values[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim();
+    }
+    return values;
+}
+
+function readEnv() {
+    const fileEnv = { ...readEnvFile(resolve(webDir, ".env")), ...readEnvFile(resolve(webDir, ".env.local")), ...readEnvFile(resolve(webDir, ".dev.vars")) };
+    return {
+        ADMIN_USERNAME: process.env.ADMIN_USERNAME || fileEnv.ADMIN_USERNAME,
+        ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || fileEnv.ADMIN_PASSWORD,
+        MAIL_FROM: process.env.MAIL_FROM || fileEnv.MAIL_FROM,
+        MAIL_DEV_INBOX: process.env.MAIL_DEV_INBOX || fileEnv.MAIL_DEV_INBOX,
+        RESEND_API_KEY: process.env.RESEND_API_KEY || fileEnv.RESEND_API_KEY,
+        SMTP_HOST: process.env.SMTP_HOST || fileEnv.SMTP_HOST,
+        SMTP_PORT: process.env.SMTP_PORT || fileEnv.SMTP_PORT,
+        SMTP_USER: process.env.SMTP_USER || fileEnv.SMTP_USER,
+        SMTP_PASS: process.env.SMTP_PASS || fileEnv.SMTP_PASS,
+    };
+}
+
+export function getLocalBillingStore() {
+    return store;
+}
+
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @returns {Promise<Request>}
+ */
+export async function incomingToRequest(req) {
+    const host = req.headers.host || "localhost";
+    const url = `http://${host}${req.url || "/"}`;
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(req.headers || {})) {
+        if (value == null) continue;
+        if (Array.isArray(value)) value.forEach((item) => headers.append(key, String(item)));
+        else headers.set(key, String(value));
+    }
+    const method = req.method || "GET";
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+        return new Request(url, { method, headers });
+    }
+    const chunks = [];
+    await new Promise((resolve, reject) => {
+        req.on("data", (chunk) => chunks.push(chunk));
+        req.on("end", resolve);
+        req.on("error", reject);
+    });
+    const body = chunks.length ? Buffer.concat(chunks) : undefined;
+    return new Request(url, { method, headers, body: body ? new Uint8Array(body) : undefined });
+}
+
+/**
+ * @param {import('node:http').ServerResponse} res
+ * @param {Response} response
+ */
+export async function writeNodeResponse(res, response) {
+    res.statusCode = response.status;
+    const cookies = typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : [];
+    response.headers.forEach((value, key) => {
+        if (key.toLowerCase() === "set-cookie") return;
+        res.setHeader(key, value);
+    });
+    if (cookies.length) res.setHeader("Set-Cookie", cookies);
+    else {
+        const single = response.headers.get("set-cookie");
+        if (single) res.setHeader("Set-Cookie", single);
+    }
+    res.end(Buffer.from(await response.arrayBuffer()));
+}
+
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ */
+export async function handleLocalBilling(req, res) {
+    const request = await incomingToRequest(req);
+    const response = await handleBillingRequest(request, store, readEnv());
+    await writeNodeResponse(res, response);
+}

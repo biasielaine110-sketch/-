@@ -733,7 +733,8 @@ const PRICE_UNIT_SUFFIX: Record<string, string> = {
     per_call: "次",
     per_second: "秒",
     per_image: "张",
-    per_1k_tokens: "1K tokens",
+    per_1k_tokens: "M tokens",
+    per_1m_tokens: "M tokens",
 };
 
 /** 金额格式化：小数位按量级给，整数不带 `.00`（`0.2` → `0.2`，`2.5` → `2.5`，`1350` → `1350`）。 */
@@ -750,8 +751,17 @@ export function formatModelPrice(price?: ChannelModelPrice): string {
     if (!price || !Number.isFinite(price.amount) || price.amount <= 0) return "";
     const suffix = PRICE_UNIT_SUFFIX[price.unit] || "次";
     const currency = String(price.currency || "").trim() || "¥";
-    // 自定义单位（如「灵点」）后面要空格，货币符号不用。
-    const head = currency === "¥" || currency === "$" ? `${currency}${formatPriceAmount(price.amount)}` : `${formatPriceAmount(price.amount)} ${currency}`;
+    const outputAmount = Number(price.outputAmount);
+    const max = Number(price.amountMax);
+    const formatAmount = (amount: number) =>
+        price.unit === "per_1m_tokens" || price.unit === "per_1k_tokens" ? String(Number(amount.toFixed(4))) : formatPriceAmount(amount);
+    const amountText =
+        (price.unit === "per_1m_tokens" || price.unit === "per_1k_tokens") && Number.isFinite(outputAmount) && outputAmount > 0 && outputAmount !== price.amount
+            ? `${formatAmount(price.amount)}/${formatAmount(outputAmount)}`
+            : Number.isFinite(max) && max > price.amount
+              ? `${formatAmount(price.amount)}–${formatAmount(max)}`
+              : formatAmount(price.amount);
+    const head = currency === "¥" || currency === "$" ? `${currency}${amountText}` : `${amountText} ${currency}`;
     return `${head}/${suffix}`;
 }
 

@@ -16,7 +16,8 @@ import {
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { normalizeSubtitleCropMode } from "@/lib/video-subtitle-crop";
 import { isZhenzhenMuseVideoModel } from "@/services/api/video";
-import { modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { channelModelEntry, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { durationForVideoResolution, parseVideoDurationSpec, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import {
     FISHER_LORA_STRENGTH_OPTIONS,
     isMinimaxH3FisherWorkflowId,
@@ -683,9 +684,61 @@ export function sizeChoicesForFlags(flags: VideoSettingFlags, model = "", resolu
     return sizeOptions;
 }
 
+function videoInfoForConfig(config: AiConfig) {
+    const value = config.model || config.videoModel || "";
+    const entry = channelModelEntry(config, value);
+    return resolveVideoModelInfo(entry || modelOptionName(value));
+}
+
+function resolutionKey(value: string) {
+    const raw = String(value || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, "");
+    const numbered = raw.match(/^(\d{3,4})p?/);
+    if (numbered) return `${numbered[1]}p`;
+    if (raw === "1k" || raw === "2k" || raw === "3k" || raw === "4k") return raw;
+    return raw;
+}
+
+function constrainResolutionChoices(config: AiConfig, choices: Array<{ value: string; label: string }>) {
+    const allowed = splitVideoResolutions(videoInfoForConfig(config).resolution);
+    if (!allowed.length || !choices.length) return choices;
+    const allowedSet = new Set(allowed.map((item) => resolutionKey(item)));
+    const matched = choices.filter((item) => allowedSet.has(resolutionKey(item.value)) || allowedSet.has(resolutionKey(item.label)));
+    if (matched.length) return matched;
+    return allowed.map((value) => ({ value, label: value }));
+}
+
+function durationSpecForConfig(config: AiConfig) {
+    const info = videoInfoForConfig(config);
+    return parseVideoDurationSpec(durationForVideoResolution(info, config.vquality));
+}
+
+function constrainSecondChoices(config: AiConfig, choices: number[]) {
+    const spec = durationSpecForConfig(config);
+    if (!spec.min && !spec.max && !spec.choices.length) return choices;
+    if (spec.choices.length) {
+        if (!choices.length) return spec.choices;
+        const allowed = new Set(spec.choices);
+        const matched = choices.filter((item) => allowed.has(item));
+        return matched.length ? matched : spec.choices;
+    }
+    if (!choices.length) return choices;
+    const matched = choices.filter((item) => item >= spec.min && item <= spec.max);
+    return matched.length ? matched : choices;
+}
+
+function constrainSecondsMax(config: AiConfig, max: number) {
+    const spec = durationSpecForConfig(config);
+    if (!spec.max) return max;
+    if (!max) return spec.max;
+    return Math.min(max, spec.max);
+}
+
 /** 给外部（批量设置）用：某个视频配置下可选的分辨率档位。 */
 export function videoResolutionChoicesFor(config: AiConfig): Array<{ value: string; label: string }> {
-    return resolutionChoicesForFlags(resolveVideoSettingFlags(config), config.model || config.videoModel || "");
+    return constrainResolutionChoices(config, resolutionChoicesForFlags(resolveVideoSettingFlags(config), config.model || config.videoModel || ""));
 }
 
 /** 给外部（批量设置）用：某个视频配置下可选的画面比例。 */
@@ -747,7 +800,7 @@ export function secondsMaxForFlags(flags: VideoSettingFlags, model = "", resolut
 export function videoSecondsChoicesFor(config: AiConfig): number[] {
     const model = config.model || config.videoModel || "";
     if (isZhenzhenMuseVideoModel(model) || isApimartMuseVideoModel(model)) return [];
-    return secondsChoicesForFlags(resolveVideoSettingFlags(config), model, apipathCatalogResolutionValue(model, config.vquality || ""));
+    return constrainSecondChoices(config, secondsChoicesForFlags(resolveVideoSettingFlags(config), model, apipathCatalogResolutionValue(model, config.vquality || "")));
 }
 
 /**
@@ -761,8 +814,8 @@ export function videoSecondsMaxFor(config: AiConfig): number {
     const model = config.model || config.videoModel || "";
     if (isZhenzhenMuseVideoModel(model) || isApimartMuseVideoModel(model)) return 0;
     const flags = resolveVideoSettingFlags(config);
-    if (flags.h3Comfy) return autodlH3DurationMax(model);
-    return secondsMaxForFlags(flags, model, apipathCatalogResolutionValue(model, config.vquality || ""));
+    if (flags.h3Comfy) return constrainSecondsMax(config, autodlH3DurationMax(model));
+    return constrainSecondsMax(config, secondsMaxForFlags(flags, model, apipathCatalogResolutionValue(model, config.vquality || "")));
 }
 
 /**
@@ -895,7 +948,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
             alive = false;
         };
     }, [aimaskerRequestConfig]);
-    const qualityChoices = useMemo(() => resolutionChoicesForFlags(flags, model), [flags, model, huimiaoCatalogTick, aimaskerCatalogTick]);
+    const qualityChoices = useMemo(() => constrainResolutionChoices(config, resolutionChoicesForFlags(flags, model)), [config, flags, model, huimiaoCatalogTick, aimaskerCatalogTick]);
     /**
      * 超分模型：清晰度改成超分档位（720p/1080p/…），点「生成」走超分 API（接入参考视频或本节点成片）。
      * 同时也能在「视频工具 → 超分」里跑同一套模型。
@@ -925,11 +978,11 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     );
 
     if (h3Comfy) {
-        const resolutionChoices = autodlH3ResolutionOptions(model);
+        const resolutionChoices = constrainResolutionChoices(config, autodlH3ResolutionOptions(model).map((value) => ({ value, label: autodlH3ResolutionDisplay(value) }))).map((item) => item.value);
         const resolution = normalizeAutodlH3Resolution(config.vquality, model);
-        const durationMax = autodlH3DurationMax(model);
+        const durationMax = constrainSecondsMax(config, autodlH3DurationMax(model));
         const seconds = normalizeAutodlH3Duration(config.videoSeconds, model);
-        const durationChoices = autodlH3DurationOptions(model);
+        const durationChoices = constrainSecondChoices(config, autodlH3DurationOptions(model));
         return (
             <ImageSettingsTheme theme={theme}>
                 <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
@@ -1260,10 +1313,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                     onConfigChange("vquality", item.value);
                                     // 通联分级时长：降到窄档（月牙 720p 最多 10s）时，把超出的秒数收回来，
                                     // 不然摘要上写着「720p · 20s」，提交却被吸附成 10s。
+                                    let nextSeconds = seconds;
                                     if (apipathCatalog) {
-                                        const capped = apipathCatalogDurationValue(model, seconds, item.value);
-                                        if (String(capped) !== String(seconds)) onConfigChange("videoSeconds", String(capped));
+                                        nextSeconds = String(apipathCatalogDurationValue(model, seconds, item.value));
                                     }
+                                    const capped = String(clampVideoSecondsForModel(nextSeconds, { ...config, vquality: item.value, videoSeconds: nextSeconds }));
+                                    if (capped !== String(seconds)) onConfigChange("videoSeconds", capped);
                                 }}
                             >
                                 {item.label}
@@ -1320,7 +1375,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     ) : (
                     <>
                     <div className="grid grid-cols-3 gap-2.5">
-                        {secondsChoicesForFlags(flags, model, apipathResolution).map((value) => (
+                        {constrainSecondChoices(config, secondsChoicesForFlags(flags, model, apipathResolution)).map((value) => (
                             <OptionPill
                                 key={value}
                                 selected={seconds === String(value)}
@@ -1341,7 +1396,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <NumberInput
                             value={seconds}
                             min={1}
-                            max={secondsMaxForFlags(flags, model, apipathResolution)}
+                            max={constrainSecondsMax(config, secondsMaxForFlags(flags, model, apipathResolution))}
                             theme={theme}
                             onChange={(value) => {
                                 const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, value, apipathResolution) : "";
@@ -1476,6 +1531,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
 }
 
 export function videoSettingsSummary(config: AiConfig) {
+    const clampedSeconds = String(clampVideoSecondsForModel(config.videoSeconds, config));
+    if (clampedSeconds !== String(config.videoSeconds || "")) config = { ...config, videoSeconds: clampedSeconds };
     const model = config.model || config.videoModel || "";
     if (isAutodlH3ComfyVideoModel(model, resolveModelRequestConfig(config, model).baseUrl)) {
         return `${autodlH3ResolutionLabel(config.vquality, model)} · ${normalizeAutodlH3Duration(config.videoSeconds, model)}s`;

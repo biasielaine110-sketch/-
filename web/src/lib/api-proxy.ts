@@ -8,6 +8,7 @@
 
 import { upgradeLocalGatewayUrl } from "@/lib/local-gateway";
 import { localNetworkAccessState } from "@/lib/local-network-access";
+import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import { CONFIG_STORE_KEY, buildApiUrl, type ApiTransport } from "@/stores/use-config-store";
 
 /**
@@ -162,6 +163,8 @@ export function proxyApiUrl(directUrl: string, transport?: ApiTransport | null):
         // 没登记过公开入口的本机/内网地址：必须浏览器直连。塞进 `/api/proxy` 只会得到 403
         // （边缘节点在云端，永远到不了用户自己的机器）。
         if (isLocalNetworkHost(target.host)) return normalized;
+        // 普通用户没有 Key，直连上游必然 401；一律走同源代理，由服务端注入管理员 Key。
+        if (shouldForceBillingProxy()) return buildProxyUrl(normalized);
         if (resolveApiTransport(transport) === "direct") return normalized;
         // CORS-open CN hosts are unreachable from the serverless edge — go direct.
         if (isDirectCorsHost(target.host)) return normalized;
@@ -180,6 +183,7 @@ export function proxyMediaUrl(directUrl: string): string {
         if (target.protocol !== "http:" && target.protocol !== "https:") return normalized;
         // 本机/内网地址：边缘代理打不到，硬塞进去只会得到 403。必须浏览器直连。
         if (isLocalNetworkHost(target.host)) return normalized;
+        if (shouldForceBillingProxy()) return buildProxyUrl(normalized);
         // CORS-open CN hosts are unreachable from the serverless edge — go direct.
         if (isDirectCorsHost(target.host)) return normalized;
         return buildProxyUrl(normalized);

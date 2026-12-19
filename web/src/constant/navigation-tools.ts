@@ -1,4 +1,4 @@
-import { Clapperboard, Images, Maximize2, Settings2 } from "lucide-react";
+import { Clapperboard, Images, Maximize2, Settings2, Shield } from "lucide-react";
 
 export const navigationTools = [
     {
@@ -16,6 +16,10 @@ export const navigationTools = [
     {
         slug: "config",
         icon: Settings2,
+    },
+    {
+        slug: "admin",
+        icon: Shield,
     },
 ] as const;
 

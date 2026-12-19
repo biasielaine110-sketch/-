@@ -16,6 +16,9 @@ import { compressBodyImagesForProxy, compressReferenceDataUrl, dataUrlToFile, is
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { isMioraQueueBaseUrl, mediaUrlToDataUrl, runMioraGeneration } from "@/lib/miora-queue";
 import { withModelQuotaGuard } from "@/lib/model-quota-lockout";
+import { withChargedChat, withChargedGeneration } from "@/lib/billing-client";
+import { imageChargeResolution } from "@/lib/billing-price";
+import { noteChatUsageFromPayload, noteEstimatedChatTurn } from "@/lib/billing-usage";
 import { isMioraImageFamilyModel, isUnsupportedImageSizeError, resolveMioraImageSize } from "@/constant/image-size-presets";
 import { uploadTemporaryPublicImage, uploadTemporaryPublicImageFromDataUrl } from "@/lib/temp-public-image";
 import { isSiteTempMediaConfiguredError, uploadSiteTempMedia } from "@/lib/site-temp-media";
@@ -335,6 +338,7 @@ type ResponseApiPayload = {
     error?: { message?: string };
     code?: number;
     msg?: string;
+    usage?: Record<string, unknown>;
 };
 type ResponseStreamState = { buffer: string; text: string; payload?: ResponseApiPayload; error?: string };
 
@@ -377,8 +381,9 @@ type GeminiPayload = {
     models?: Array<{ name?: string }>;
     error?: { message?: string };
     promptFeedback?: { blockReason?: string };
+    usageMetadata?: Record<string, unknown>;
 };
-type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string };
+type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string; payload?: GeminiPayload };
 type RequestOptions = {
     signal?: AbortSignal;
     /** 异步任务已建单（开始轮询前）—— 画布可落库 task id，刷新后「重新取回成片」。 */
@@ -2815,6 +2820,11 @@ function parseMidjourneyImagineImages(payload: ImageApiResponse, parentTaskId: s
 
 /** Manual Midjourney Upscale (U1–U4). Billing uses the upscale path SKU. */
 export async function requestMidjourneyUpscale(config: AiConfig, parentTaskId: string, index: number, options?: RequestOptions) {
+    const model = modelOptionName(config.model || config.imageModel);
+    return withChargedGeneration(model, "image", 1, () => requestMidjourneyUpscaleInner(config, parentTaskId, index, options), { resolution: imageChargeResolution(config) });
+}
+
+async function requestMidjourneyUpscaleInner(config: AiConfig, parentTaskId: string, index: number, options?: RequestOptions) {
     const requestConfig = resolveImageRequestConfig(config);
     const safeIndex = Math.max(1, Math.min(4, Math.floor(index) || 1));
     if (isHfsyMjImagineModel(requestConfig) || (isHfsyApiBaseUrl(requestConfig.baseUrl) && isMidjourneyModel(requestConfig.model))) {
@@ -3396,7 +3406,10 @@ async function requestStreamingResponse(config: AiConfig, body: Record<string, u
     if (!response.body) {
         const payload = (await response.json()) as ResponseApiPayload;
         validateResponsePayload(payload);
-        return parseToolResponse(payload);
+        noteChatUsageFromPayload(payload);
+        const result = parseToolResponse(payload);
+        noteEstimatedChatTurn(body.input, result.content);
+        return result;
     }
 
     const reader = response.body.getReader();
@@ -3410,9 +3423,14 @@ async function requestStreamingResponse(config: AiConfig, body: Record<string, u
     }
     consumeResponseStreamText(state, decoder.decode(), onDelta, true);
     if (state.error) throw new Error(state.error);
-    if (!state.payload) return { content: state.text, toolCalls: [] };
+    if (!state.payload) {
+        noteEstimatedChatTurn(body.input, state.text);
+        return { content: state.text, toolCalls: [] };
+    }
     validateResponsePayload(state.payload);
+    noteChatUsageFromPayload(state.payload);
     const result = parseToolResponse(state.payload);
+    noteEstimatedChatTurn(body.input, state.text || result.content);
     return { ...result, content: state.text || result.content };
 }
 
@@ -3613,7 +3631,10 @@ async function requestGeminiStreamingResponse(config: AiConfig, rawBody: Record<
     }
     if (!response.body) {
         const payload = (await response.json()) as GeminiPayload;
-        return parseGeminiToolResponse(payload);
+        noteChatUsageFromPayload(payload);
+        const result = parseGeminiToolResponse(payload);
+        noteEstimatedChatTurn(body.contents, result.content);
+        return result;
     }
 
     const reader = response.body.getReader();
@@ -3628,6 +3649,8 @@ async function requestGeminiStreamingResponse(config: AiConfig, rawBody: Record<
         }
         consumeGeminiStreamText(state, decoder.decode(), onDelta, true);
         if (state.error) throw new Error(state.error);
+        noteChatUsageFromPayload(state.payload);
+        noteEstimatedChatTurn(body.contents, state.text);
         return { content: state.text, toolCalls: state.toolCalls };
     } catch (error) {
         // If the edge closes an otherwise valid SSE response before any payload arrives,
@@ -3648,7 +3671,11 @@ async function requestGeminiNonStreamingResponse(config: AiConfig, rawBody: Reco
         signal: options?.signal,
     });
     if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
-    return parseGeminiToolResponse((await response.json()) as GeminiPayload);
+    const payload = (await response.json()) as GeminiPayload;
+    noteChatUsageFromPayload(payload);
+    const result = parseGeminiToolResponse(payload);
+    noteEstimatedChatTurn(body.contents, result.content);
+    return result;
 }
 
 function shouldFallbackGeminiStream(response: Response, message: string) {
@@ -3689,12 +3716,14 @@ function consumeGeminiStreamBlock(block: string, state: GeminiStreamState, onDel
         .join("\n")
         .trim();
     if (!data || data === "[DONE]") return;
-    const result = parseGeminiToolResponse(JSON.parse(data) as GeminiPayload);
+    const payload = JSON.parse(data) as GeminiPayload;
+    const result = parseGeminiToolResponse(payload);
     if (result.content) {
         state.text += result.content;
         onDelta?.(state.text);
     }
     state.toolCalls.push(...result.toolCalls);
+    if (payload.usageMetadata) state.payload = payload;
 }
 
 function parseGeminiToolResponse(payload: GeminiPayload): ToolResponseResult {
@@ -4069,7 +4098,9 @@ async function requestJusuanhubImages(
 
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
     // 今日额度已用完的模型：提交前就拦住（省一次白跑，也不必让上游再拒一遍）。
-    return withModelQuotaGuard(config, config.model || config.imageModel, () => requestGenerationInner(config, prompt, options));
+    const model = modelOptionName(config.model || config.imageModel);
+    const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    return withChargedGeneration(model, "image", units, () => withModelQuotaGuard(config, config.model || config.imageModel, () => requestGenerationInner(config, prompt, options)), { resolution: imageChargeResolution(config) });
 }
 
 async function requestGenerationInner(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
@@ -4239,7 +4270,9 @@ async function requestGenerationInner(config: AiConfig, prompt: string, options?
 }
 
 export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage, options?: RequestOptions): Promise<GeneratedImageResult[]> {
-    return withModelQuotaGuard(config, config.model || config.imageModel, () => requestEditInner(config, prompt, references, mask, options));
+    const model = modelOptionName(config.model || config.imageModel);
+    const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    return withChargedGeneration(model, "image", units, () => withModelQuotaGuard(config, config.model || config.imageModel, () => requestEditInner(config, prompt, references, mask, options)), { resolution: imageChargeResolution(config) });
 }
 
 async function requestEditInner(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage, options?: RequestOptions): Promise<GeneratedImageResult[]> {
@@ -4554,6 +4587,11 @@ export function isEmptyChatAnswer(text: string) {
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: ChatRequestOptions) {
+    const model = modelOptionName(config.model || config.textModel);
+    return withChargedChat(model, messages, () => requestImageQuestionInner(config, messages, onDelta, options));
+}
+
+async function requestImageQuestionInner(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: ChatRequestOptions) {
     // 所有文本通道统一剥英文步骤摘要（Gemini 中转 / Cursor Agent 都会在正文前塞 **Title** + 英文段）。
     const publishDelta = wrapOnDeltaStripAgentProgress(onDelta);
     const finalizeAnswer = (raw: string) => {
@@ -4966,9 +5004,11 @@ async function requestChatCompletionsTurn(
         });
         if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
         const payload = (await response.json()) as Record<string, unknown>;
+        noteChatUsageFromPayload(payload);
         const message = readChatCompletionMessage(payload);
         const content = readContentText(message?.content);
         if (content) onDelta(content);
+        noteEstimatedChatTurn(messages, content);
         const toolCalls = readChatCompletionToolCalls(message);
         const reasoning = readChatCompletionReasoning(message);
         // A 200 with neither text nor tool calls is an upstream hiccup, not "the model said nothing".
@@ -5043,8 +5083,10 @@ async function requestStreamingChatCompletions(config: AiConfig, messages: Respo
     if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
     if (!response.body) {
         const payload = (await response.json()) as Record<string, unknown>;
+        noteChatUsageFromPayload(payload);
         const content = readChatCompletionContent(payload);
         if (content) onDelta?.(content);
+        noteEstimatedChatTurn(messages, content);
         return { content, toolCalls: [] };
     }
 
@@ -5067,6 +5109,7 @@ async function requestStreamingChatCompletions(config: AiConfig, messages: Respo
             if (!data || data === "[DONE]") continue;
             try {
                 const payload = JSON.parse(data) as Record<string, unknown>;
+                noteChatUsageFromPayload(payload);
                 const delta = readChatCompletionDelta(payload);
                 if (!delta) continue;
                 text += delta;
@@ -5076,6 +5119,7 @@ async function requestStreamingChatCompletions(config: AiConfig, messages: Respo
             }
         }
     }
+    noteEstimatedChatTurn(messages, text);
     return { content: text, toolCalls: [] };
 }
 

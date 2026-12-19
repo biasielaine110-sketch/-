@@ -12,6 +12,7 @@ import { isNativeComfyUiBaseUrl, parseComfyApiWorkflow } from "@/lib/comfyui-nat
 import { isMioraQueueBaseUrl } from "@/lib/miora-queue";
 // model-family 对 store 只有 `import type`，运行时无环；标色清洗放在这里，导入配置也一起过一遍。
 import { normalizeFamilyColors, normalizeRouteColors } from "@/lib/canvas/model-family";
+import { canEditSystemConfig, isBillingCatalogReady } from "@/lib/billing-runtime";
 
 export type { TextPromptEntry };
 
@@ -20,8 +21,8 @@ export type ApiTransport = "direct" | "proxy";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 export type ReasoningEffort = "auto" | "low" | "medium" | "high" | "xhigh";
 
-/** 计价单位：按次 / 按秒 / 按张 / 按千 token。 */
-export type ModelPriceUnit = "per_call" | "per_second" | "per_image" | "per_1k_tokens";
+/** 计价单位：按次 / 按秒 / 按张 / 按百万 token。旧数据里的 per_1k_tokens 会在归一化时换成 M。 */
+export type ModelPriceUnit = "per_call" | "per_second" | "per_image" | "per_1k_tokens" | "per_1m_tokens";
 
 /**
  * 手工填的模型单价（用户 2026-12-07 要求）。
@@ -35,6 +36,12 @@ export type ChannelModelPrice = {
     unit: ModelPriceUnit;
     /** 默认人民币；个别渠道按「点」计价时可以写 `"灵点"` 这种自定义单位名。 */
     currency?: string;
+    /** 分辨率价高于默认价时，选择器显示区间上限。 */
+    amountMax?: number;
+    /** 按分辨率覆盖的单价；缺省档位回落到 `amount`。 */
+    byResolution?: Record<string, number>;
+    /** 对话输出单价（积分 / 1M tokens）；缺省时与 `amount` 同价。 */
+    outputAmount?: number;
 };
 
 /**
@@ -46,6 +53,8 @@ export type ChannelModelVideoInfo = {
     resolution?: string;
     /** 如 `4–45s` */
     duration?: string;
+    /** 各分辨率可生成的时长；缺省档位回落到 `duration`。 */
+    durationByResolution?: Record<string, string>;
     /** 如 `16:9 · 9:16 · 1:1` */
     ratios?: string;
     /** 生成耗时备注，如 `约 3–8 分钟`（仅手填） */
@@ -561,7 +570,21 @@ function isAiConfigReady(config: AiConfig, model: string) {
     if (isNativeComfyUiBaseUrl(request.baseUrl) || parseComfyApiWorkflow(script)) return true;
     // WorkBuddy local queue uses built-in ImageGen / VideoGen — no API key.
     if (isMioraQueueBaseUrl(request.baseUrl)) return true;
-    return Boolean(request.apiKey.trim());
+    if (request.apiKey.trim()) return true;
+    // 普通用户拿不到 Key：渠道和模型由服务端目录下发，真正调用时由代理注入管理员 Key。
+    return isBillingCatalogReady() && Boolean(request.baseUrl.trim());
+}
+
+let billingChannelSnapshot: ModelChannel[] | null = null;
+
+export function snapshotChannelsForBilling() {
+    if (!billingChannelSnapshot) billingChannelSnapshot = useConfigStore.getState().config.channels;
+}
+
+export function restoreChannelsFromBillingSnapshot() {
+    if (!billingChannelSnapshot) return;
+    useConfigStore.getState().updateConfig("channels", billingChannelSnapshot);
+    billingChannelSnapshot = null;
 }
 
 export const useConfigStore = create<ConfigStore>()(
@@ -579,14 +602,19 @@ export const useConfigStore = create<ConfigStore>()(
                     },
                 })),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
-            openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => set({ isConfigOpen: true, shouldPromptContinue, configTab }),
+            openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => {
+                if (!canEditSystemConfig()) return;
+                set({ isConfigOpen: true, shouldPromptContinue, configTab });
+            },
             setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen }),
             clearPromptContinue: () => set({ shouldPromptContinue: false }),
         }),
         {
             name: CONFIG_STORE_KEY,
             version: 8,
-            partialize: (state) => ({ config: state.config }),
+            partialize: (state) => ({
+                config: billingChannelSnapshot ? { ...state.config, channels: billingChannelSnapshot, models: modelOptionsFromChannels(billingChannelSnapshot) } : state.config,
+            }),
             migrate: (persisted, version) => {
                 const state = (persisted || {}) as Partial<ConfigStore> & { config?: Partial<AiConfig> };
                 // v1 briefly defaulted apiTransport to "direct", which broke CORS for most relays.
@@ -749,12 +777,30 @@ export function useEffectiveConfig() {
  */
 export function normalizeModelPrice(price: Partial<ChannelModelPrice> | null | undefined): ChannelModelPrice | undefined {
     if (!price) return undefined;
-    const amount = Number(price.amount);
-    if (!Number.isFinite(amount) || amount <= 0) return undefined;
+    const rawUnit = price.unit;
     const unit: ModelPriceUnit =
-        price.unit === "per_second" || price.unit === "per_image" || price.unit === "per_1k_tokens" ? price.unit : "per_call";
+        rawUnit === "per_second" || rawUnit === "per_image" ? rawUnit : rawUnit === "per_1k_tokens" || rawUnit === "per_1m_tokens" ? "per_1m_tokens" : "per_call";
+    const scale = rawUnit === "per_1k_tokens" ? 1000 : 1;
+    const amount = Number(price.amount) * scale;
+    if (!Number.isFinite(amount) || amount <= 0) return undefined;
     const currency = String(price.currency || "").trim() || undefined;
-    return currency ? { amount, unit, currency } : { amount, unit };
+    const byResolution: Record<string, number> = {};
+    for (const [key, value] of Object.entries(price.byResolution || {})) {
+        const resolution = String(key || "").trim();
+        const nextAmount = Number(value);
+        if (!resolution || !Number.isFinite(nextAmount) || nextAmount <= 0) continue;
+        byResolution[resolution] = nextAmount;
+    }
+    const amountMax = Number(price.amountMax);
+    const outputAmount = Number(price.outputAmount) * scale;
+    return {
+        amount,
+        unit,
+        ...(currency ? { currency } : {}),
+        ...(Number.isFinite(amountMax) && amountMax > amount ? { amountMax } : {}),
+        ...(unit === "per_1m_tokens" && Number.isFinite(outputAmount) && outputAmount > 0 ? { outputAmount } : {}),
+        ...(Object.keys(byResolution).length ? { byResolution } : {}),
+    };
 }
 
 export function normalizeChannelModelVideoInfo(info: Partial<ChannelModelVideoInfo> | null | undefined): ChannelModelVideoInfo | undefined {
@@ -765,8 +811,15 @@ export function normalizeChannelModelVideoInfo(info: Partial<ChannelModelVideoIn
     const ratios = String(info.ratios || "").trim();
     const eta = String(info.eta || "").trim();
     const note = String(info.note || "").trim();
+    const durationByResolution: Record<string, string> = {};
+    for (const [key, value] of Object.entries(info.durationByResolution || {})) {
+        const resolutionKey = String(key || "").trim();
+        const durationValue = String(value || "").trim();
+        if (resolutionKey && durationValue) durationByResolution[resolutionKey] = durationValue;
+    }
     if (resolution) next.resolution = resolution;
     if (duration) next.duration = duration;
+    if (Object.keys(durationByResolution).length) next.durationByResolution = durationByResolution;
     if (ratios) next.ratios = ratios;
     if (eta) next.eta = eta;
     if (note) next.note = note;

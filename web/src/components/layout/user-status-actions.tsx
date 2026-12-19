@@ -1,11 +1,16 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { Tooltip } from "antd";
-import { Keyboard, Settings2 } from "lucide-react";
+import { Keyboard, LogOut, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 
+import { CreditsLedgerModal } from "@/components/layout/credits-ledger-modal";
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { changeAppLocale, type AppLocale } from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { logoutBilling } from "@/lib/billing-client";
+import { applyBillingSession } from "@/lib/billing-session";
+import { useAccountStore } from "@/stores/use-account-store";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -20,16 +25,42 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const user = useAccountStore((state) => state.user);
+    const [ledgerOpen, setLedgerOpen] = useState(false);
     const canvasTheme = canvasThemes[theme];
     const naturalIconClass = "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-stone-600 transition-colors hover:bg-black/5 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-white/10 dark:hover:text-white [&_svg]:size-4";
     const iconStyle: CSSProperties | undefined = variant === "canvas" ? { color: canvasTheme.node.text } : undefined;
     const locale = i18n.resolvedLanguage as AppLocale;
     const nextLocale = locale === "zh-CN" ? "en-US" : "zh-CN";
     const languageLabel = t("topNav.switchLanguage", { language: t(nextLocale === "zh-CN" ? "locale.zhCN" : "locale.enUS") });
+    const isAdmin = user?.role === "admin";
 
     return (
         <div className="inline-flex shrink-0 items-center gap-1">
-            {showConfig ? (
+            {user ? (
+                isAdmin ? (
+                    <span className="mr-1 max-w-[9rem] truncate text-xs text-stone-500 dark:text-stone-400" title={user.username}>
+                        {user.username}
+                    </span>
+                ) : (
+                    <button
+                        type="button"
+                        className="mr-1 max-w-[9rem] truncate text-xs text-stone-500 transition-colors hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100"
+                        title={t("account.ledgerOpen")}
+                        onClick={() => setLedgerOpen(true)}
+                    >
+                        {user.username} · {Number(user.credits).toLocaleString(undefined, { maximumFractionDigits: 8 })}
+                        {t("account.creditsUnit")}
+                    </button>
+                )
+            ) : null}
+            {isAdmin ? null : <CreditsLedgerModal open={ledgerOpen} onClose={() => setLedgerOpen(false)} />}
+            {isAdmin ? (
+                <Link to="/admin" className="px-1 text-xs text-stone-500 hover:text-stone-950 dark:hover:text-stone-100">
+                    {t("navigation.admin")}
+                </Link>
+            ) : null}
+            {showConfig && isAdmin ? (
                 <button type="button" className={naturalIconClass} style={iconStyle} onClick={() => openConfigDialog(false)} aria-label={t("navigation.config")} title={t("navigation.config")}>
                     <Settings2 className="size-4" />
                 </button>
@@ -43,6 +74,22 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
             {onOpenShortcuts ? (
                 <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenShortcuts} aria-label={t("topNav.shortcuts")} title={t("topNav.shortcuts")}>
                     <Keyboard className="size-4" />
+                </button>
+            ) : null}
+            {user ? (
+                <button
+                    type="button"
+                    className={naturalIconClass}
+                    style={iconStyle}
+                    onClick={() => {
+                        void logoutBilling()
+                            .catch(() => {})
+                            .then(() => applyBillingSession(null));
+                    }}
+                    aria-label={t("account.logout")}
+                    title={t("account.logout")}
+                >
+                    <LogOut className="size-4" />
                 </button>
             ) : null}
         </div>

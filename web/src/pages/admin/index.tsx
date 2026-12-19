@@ -1,0 +1,809 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { App, Button, Checkbox, Input, InputNumber, Modal, Segmented, Select, Switch, Table } from "antd";
+import { GripVertical } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Navigate } from "react-router-dom";
+
+import { CapabilityGroupHeader } from "@/components/layout/capability-group-header";
+import { useOrderDrag } from "@/hooks/use-order-drag";
+import { deleteAdminUser, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, publishedModelId, saveAdminPublishedModels, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
+import { adminPriceResolutions, capabilitySupportsResolutionPrice, priceHasResolutionSplit, readPriceEntry, readTokenPrice, roundCreditAmount, type BillingPriceEntry, type BillingPriceMap, type BillingPriceUnit } from "@/lib/billing-price";
+import { defaultDurationByResolution, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
+import { groupByCapability, readCollapsedGroups, reorderIds, writeCollapsedGroups } from "@/lib/model-capability-groups";
+import { useAccountStore } from "@/stores/use-account-store";
+import { isChannelEnabled, isChannelModelEnabled, modelOptionsFromChannels, normalizeChannelModelVideoInfo, useConfigStore, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+
+type AdminVideoSpecDraft = {
+    resolution: string;
+    duration: string;
+    durationByResolution: Record<string, string>;
+};
+
+type AdminModelRow = {
+    id: string;
+    channelId: string;
+    channelName: string;
+    name: string;
+    capability: ModelCapability;
+    channelEnabled: boolean;
+    modelEnabled: boolean;
+};
+
+function videoSpecDraftFromModel(model: ChannelModel): AdminVideoSpecDraft {
+    const info = resolveVideoModelInfo(model);
+    return {
+        resolution: info.resolution,
+        duration: info.duration,
+        durationByResolution: defaultDurationByResolution(info.resolution, info.duration, info.durationByResolution),
+    };
+}
+
+function buildVideoSpecDrafts(channels: ModelChannel[]) {
+    const next: Record<string, AdminVideoSpecDraft> = {};
+    for (const channel of channels) {
+        for (const model of channel.models) {
+            if (model.capability !== "video" || !model.name.trim()) continue;
+            next[`${channel.id}::${model.name.trim()}`] = videoSpecDraftFromModel(model);
+        }
+    }
+    return next;
+}
+
+export default function AdminPage() {
+    const { t } = useTranslation();
+    const { message } = App.useApp();
+    const user = useAccountStore((state) => state.user);
+    const configChannels = useConfigStore((state) => state.config.channels);
+    const [users, setUsers] = useState<BillingUser[]>([]);
+    const [prices, setPrices] = useState<BillingPriceMap>({});
+    const pricesRef = useRef<BillingPriceMap>({});
+    const [splitPriceIds, setSplitPriceIds] = useState<Record<string, boolean>>({});
+    const [videoSpecs, setVideoSpecs] = useState<Record<string, AdminVideoSpecDraft>>({});
+    const [published, setPublished] = useState<string[]>([]);
+    const [grantUserId, setGrantUserId] = useState("");
+    const [grantAmount, setGrantAmount] = useState<number>(100);
+    const [query, setQuery] = useState("");
+    const [capability, setCapability] = useState<"all" | ModelCapability>("all");
+    const [channelId, setChannelId] = useState("");
+    const [showHidden, setShowHidden] = useState(false);
+    const [currentPassword, setCurrentPassword] = useState("");
+    const [adminPassword, setAdminPassword] = useState("");
+    const [passwordUser, setPasswordUser] = useState<BillingUser | null>(null);
+    const [userPassword, setUserPassword] = useState("");
+    const [deleteUser, setDeleteUser] = useState<BillingUser | null>(null);
+    const [syncCollapsed, setSyncCollapsed] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:admin-sync-cap-collapsed"));
+    const [priceCollapsed, setPriceCollapsed] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:admin-price-cap-collapsed"));
+
+    const rows = useMemo(() => {
+        const list: AdminModelRow[] = [];
+        for (const channel of configChannels) {
+            for (const model of channel.models) {
+                const name = model.name.trim();
+                if (!name) continue;
+                list.push({
+                    id: publishedModelId(channel.id, name),
+                    channelId: channel.id,
+                    channelName: channel.name || channel.id,
+                    name,
+                    capability: model.capability,
+                    channelEnabled: isChannelEnabled(channel),
+                    modelEnabled: isChannelModelEnabled(model),
+                });
+            }
+        }
+        return list;
+    }, [configChannels]);
+
+    const visibleRows = useMemo(() => {
+        const keyword = query.trim().toLowerCase();
+        return rows.filter((row) => {
+            if (channelId && row.channelId !== channelId) return false;
+            if (capability !== "all" && row.capability !== capability) return false;
+            if (!showHidden) {
+                if (!row.channelEnabled && row.channelId !== channelId) return false;
+                if (!row.modelEnabled) return false;
+            }
+            if (!keyword) return true;
+            return `${row.channelName} ${row.name}`.toLowerCase().includes(keyword);
+        });
+    }, [capability, channelId, query, rows, showHidden]);
+
+    const visibleGroups = useMemo(() => {
+        const groups: Array<{ channelId: string; channelName: string; channelEnabled: boolean; rows: AdminModelRow[] }> = [];
+        for (const channel of configChannels) {
+            const channelRows = visibleRows.filter((row) => row.channelId === channel.id);
+            if (!channelRows.length) continue;
+            groups.push({
+                channelId: channel.id,
+                channelName: channel.name || channel.id,
+                channelEnabled: isChannelEnabled(channel),
+                rows: channelRows,
+            });
+        }
+        return groups;
+    }, [configChannels, visibleRows]);
+
+    const publishedSet = useMemo(() => new Set(published), [published]);
+    const publishedRows = useMemo(() => {
+        const rowById = new Map(rows.map((row) => [row.id, row]));
+        return published.map((id) => rowById.get(id)).filter((row): row is AdminModelRow => Boolean(row));
+    }, [published, rows]);
+    const publishedGroups = useMemo(() => groupByCapability(publishedRows, (row) => row.capability), [publishedRows]);
+    const syncCapabilityGroups = useMemo(
+        () =>
+            groupByCapability(visibleRows, (row) => row.capability).map((group) => ({
+                capability: group.capability,
+                channels: visibleGroups
+                    .map((channel) => ({ ...channel, rows: channel.rows.filter((row) => row.capability === group.capability) }))
+                    .filter((channel) => channel.rows.length > 0),
+            })),
+        [visibleGroups, visibleRows],
+    );
+    const subAccounts = users.filter((item) => item.role !== "admin");
+    const channelOptions = useMemo(
+        () => [
+            { value: "", label: t("admin.syncChannelAll") },
+            ...configChannels.map((channel) => ({
+                value: channel.id,
+                label: isChannelEnabled(channel) ? channel.name || channel.id : `${channel.name || channel.id}（${t("config.channels.disabled")}）`,
+            })),
+        ],
+        [configChannels, t],
+    );
+
+    const reload = async () => {
+        const [userPayload, channelPayload] = await Promise.all([fetchAdminUsers(), fetchAdminChannels()]);
+        setUsers(userPayload.users);
+        pricesRef.current = channelPayload.prices || {};
+        setPrices(pricesRef.current);
+        setSplitPriceIds(Object.fromEntries(Object.entries(pricesRef.current).map(([name, entry]) => [name, priceHasResolutionSplit(entry)])));
+        setVideoSpecs(buildVideoSpecDrafts(useConfigStore.getState().config.channels));
+        setPublished(channelPayload.publishedModels || []);
+        const nextSubAccounts = userPayload.users.filter((item) => item.role !== "admin");
+        setGrantUserId((current) => (nextSubAccounts.some((item) => item.id === current) ? current : nextSubAccounts[0]?.id || ""));
+    };
+
+    useEffect(() => {
+        if (user?.role !== "admin") return;
+        void reload().catch((error) => message.error(error instanceof Error ? error.message : t("admin.loadFailed")));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [user?.role]);
+
+    const persistChannels = (updater: (channels: ModelChannel[]) => ModelChannel[]) => {
+        const store = useConfigStore.getState();
+        const next = updater(store.config.channels);
+        store.updateConfig("channels", next);
+        store.updateConfig("models", modelOptionsFromChannels(next));
+        void syncAdminChannels(next).catch((error) => message.error(error instanceof Error ? error.message : t("admin.syncFailed")));
+    };
+
+    const syncDrag = useOrderDrag((fromId, toId) => {
+        const from = rows.find((row) => row.id === fromId);
+        const to = rows.find((row) => row.id === toId);
+        if (!from || !to || from.channelId !== to.channelId || from.capability !== to.capability) return;
+        persistChannels((channels) =>
+            channels.map((channel) => {
+                if (channel.id !== from.channelId) return channel;
+                const names = channel.models.map((model) => model.name);
+                const nextNames = reorderIds(names, from.name, to.name);
+                const byName = new Map(channel.models.map((model) => [model.name, model]));
+                return { ...channel, models: nextNames.map((name) => byName.get(name)).filter((model): model is ChannelModel => Boolean(model)) };
+            }),
+        );
+    });
+    const priceDrag = useOrderDrag((fromId, toId) => {
+        const from = publishedRows.find((row) => row.id === fromId);
+        const to = publishedRows.find((row) => row.id === toId);
+        if (!from || !to || from.capability !== to.capability) return;
+        setPublished((current) => {
+            const next = reorderIds(current, fromId, toId);
+            void saveAdminPublishedModels(next, pricesRef.current).catch((error) => message.error(error instanceof Error ? error.message : t("admin.priceFailed")));
+            return next;
+        });
+    });
+
+    if (user?.role !== "admin") return <Navigate to="/" replace />;
+
+    const togglePublished = (id: string, checked: boolean) => {
+        setPublished((current) => (checked ? [...new Set([...current, id])] : current.filter((item) => item !== id)));
+    };
+
+    const togglePublishedIds = (ids: string[], checked: boolean) => {
+        setPublished((current) => (checked ? [...new Set([...current, ...ids])] : current.filter((item) => !ids.includes(item))));
+    };
+
+    const setChannelVisible = (id: string, enabled: boolean) => {
+        persistChannels((channels) => channels.map((channel) => (channel.id === id ? { ...channel, enabled: enabled ? undefined : false } : channel)));
+    };
+
+    const setModelVisible = (id: string, name: string, enabled: boolean) => {
+        persistChannels((channels) =>
+            channels.map((channel) =>
+                channel.id === id
+                    ? {
+                          ...channel,
+                          models: channel.models.map((model) => (model.name === name ? { ...model, enabled: enabled ? undefined : false } : model)),
+                      }
+                    : channel,
+            ),
+        );
+    };
+
+    const toggleCollapsed = (scope: "sync" | "price", capability: ModelCapability) => {
+        const setter = scope === "sync" ? setSyncCollapsed : setPriceCollapsed;
+        const storageKey = scope === "sync" ? "infinite-canvas:admin-sync-cap-collapsed" : "infinite-canvas:admin-price-cap-collapsed";
+        setter((current) => {
+            const next = { ...current, [capability]: !current[capability] };
+            writeCollapsedGroups(storageKey, next);
+            return next;
+        });
+    };
+
+    const writePrice = (name: string, entry: BillingPriceEntry) => {
+        pricesRef.current = { ...pricesRef.current, [name]: entry };
+        setPrices(pricesRef.current);
+    };
+
+    const updatePriceAmount = (name: string, value: number | string | null) => {
+        const current = readPriceEntry(pricesRef.current[name]);
+        const amount = roundCreditAmount(value);
+        writePrice(name, current.unit === "per_second" || Object.keys(current.byResolution).length ? { amount, unit: current.unit, byResolution: current.byResolution } : amount);
+    };
+
+    const updatePriceUnit = (name: string, unit: BillingPriceUnit) => {
+        const current = readPriceEntry(pricesRef.current[name]);
+        writePrice(name, unit === "per_second" || Object.keys(current.byResolution).length ? { amount: current.amount, unit, byResolution: current.byResolution } : current.amount);
+    };
+
+    const updateResolutionPrice = (name: string, resolution: string, value: number | string | null) => {
+        const current = readPriceEntry(pricesRef.current[name]);
+        writePrice(name, {
+            amount: current.amount,
+            unit: current.unit,
+            byResolution: { ...current.byResolution, [resolution]: roundCreditAmount(value) },
+        });
+    };
+
+    const updateVideoSpec = (id: string, patch: Partial<AdminVideoSpecDraft>) => {
+        setVideoSpecs((current) => {
+            const prev = current[id] || { resolution: "", duration: "", durationByResolution: {} };
+            const next = { ...prev, ...patch };
+            if (patch.resolution != null) {
+                next.durationByResolution = defaultDurationByResolution(next.resolution, next.duration, next.durationByResolution);
+            }
+            return { ...current, [id]: next };
+        });
+    };
+
+    const updateVideoSpecDuration = (id: string, resolution: string, duration: string) => {
+        setVideoSpecs((current) => {
+            const prev = current[id] || { resolution: "", duration: "", durationByResolution: {} };
+            return {
+                ...current,
+                [id]: {
+                    ...prev,
+                    durationByResolution: { ...prev.durationByResolution, [resolution]: duration },
+                },
+            };
+        });
+    };
+
+    const setResolutionSplit = (name: string, resolutions: string[], enabled: boolean) => {
+        const current = readPriceEntry(pricesRef.current[name]);
+        setSplitPriceIds((prev) => ({ ...prev, [name]: enabled }));
+        if (!enabled) {
+            writePrice(name, current.unit === "per_second" ? { amount: current.amount, unit: current.unit } : current.amount);
+            return;
+        }
+        const byResolution = Object.fromEntries(resolutions.map((resolution) => [resolution, current.byResolution[resolution] || current.amount]));
+        writePrice(name, { amount: current.amount, unit: current.unit, byResolution });
+    };
+
+    const applyVideoSpecsToChannels = (channels: ModelChannel[]) =>
+        channels.map((channel) => ({
+            ...channel,
+            models: channel.models.map((model) => {
+                if (model.capability !== "video") return model;
+                const draft = videoSpecs[`${channel.id}::${model.name}`];
+                if (!draft) return model;
+                const videoInfo = normalizeChannelModelVideoInfo({
+                    ...(model.videoInfo || {}),
+                    resolution: draft.resolution,
+                    duration: draft.duration,
+                    durationByResolution: draft.durationByResolution,
+                });
+                const next = { ...model };
+                if (videoInfo) next.videoInfo = videoInfo;
+                else delete next.videoInfo;
+                return next;
+            }),
+        }));
+
+    const savePublished = async () => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        const nextChannels = applyVideoSpecsToChannels(configChannels);
+        const store = useConfigStore.getState();
+        store.updateConfig("channels", nextChannels);
+        store.updateConfig("models", modelOptionsFromChannels(nextChannels));
+        await syncAdminChannels(nextChannels);
+        const nextPrices = { ...pricesRef.current };
+        for (const row of rows) {
+            if (row.capability !== "text" || !published.includes(row.id)) continue;
+            const token = readTokenPrice(nextPrices[row.name]);
+            if (token.inputAmount > 0 || token.outputAmount > 0) {
+                nextPrices[row.name] = { amount: token.inputAmount || token.outputAmount, unit: "per_1m_tokens", outputAmount: token.outputAmount || token.inputAmount };
+            }
+        }
+        pricesRef.current = nextPrices;
+        const payload = await saveAdminPublishedModels(published, pricesRef.current);
+        setPublished(payload.publishedModels);
+        pricesRef.current = payload.prices || {};
+        setPrices(pricesRef.current);
+        setSplitPriceIds(Object.fromEntries(Object.entries(pricesRef.current).map(([name, entry]) => [name, priceHasResolutionSplit(entry)])));
+        setVideoSpecs(buildVideoSpecDrafts(nextChannels));
+    };
+
+    const adjustCredits = (sign: 1 | -1) => {
+        const amount = Math.round((Number(grantAmount) || 0) * 10000) / 10000;
+        if (!grantUserId || amount <= 0) return;
+        void grantAdminCredits(grantUserId, sign * amount)
+            .then(() => reload())
+            .then(() => message.success(t("admin.grantOk")))
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.grantFailed")));
+    };
+
+    const saveAdminPassword = () => {
+        if (adminPassword.length < 6) {
+            message.error(t("admin.passwordMin"));
+            return;
+        }
+        if (!user?.id) return;
+        void setAdminUserPassword(user.id, adminPassword, currentPassword)
+            .then(() => {
+                setCurrentPassword("");
+                setAdminPassword("");
+                message.success(t("admin.passwordOk"));
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.passwordFailed")));
+    };
+
+    const saveSubAccountPassword = () => {
+        if (!passwordUser) return;
+        if (userPassword.length < 6) {
+            message.error(t("admin.passwordMin"));
+            return;
+        }
+        void setAdminUserPassword(passwordUser.id, userPassword)
+            .then(() => {
+                setPasswordUser(null);
+                setUserPassword("");
+                message.success(t("admin.passwordOk"));
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.passwordFailed")));
+    };
+
+    const confirmDeleteUser = () => {
+        if (!deleteUser) return;
+        void deleteAdminUser(deleteUser.id)
+            .then(() => reload())
+            .then(() => {
+                setDeleteUser(null);
+                message.success(t("admin.deleteUserOk"));
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.deleteUserFailed")));
+    };
+
+    return (
+        <main className="h-full overflow-y-auto bg-background">
+            <div className="mx-auto flex max-w-6xl flex-col gap-8 px-6 py-6">
+                <div>
+                    <h1 className="text-xl font-semibold text-stone-950 dark:text-stone-100">{t("admin.title")}</h1>
+                    <p className="mt-1 text-sm text-stone-500">{t("admin.description")}</p>
+                </div>
+
+                <section className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <h2 className="text-sm font-medium">{t("admin.passwordTitle")}</h2>
+                    <p className="mt-1 text-xs text-stone-500">{t("admin.passwordHint")}</p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <Input.Password className="max-w-xs" value={currentPassword} placeholder={t("admin.currentPassword")} autoComplete="current-password" onChange={(event) => setCurrentPassword(event.target.value)} />
+                        <Input.Password className="max-w-xs" value={adminPassword} placeholder={t("admin.newPassword")} autoComplete="new-password" onChange={(event) => setAdminPassword(event.target.value)} />
+                        <Button type="primary" onClick={saveAdminPassword}>
+                            {t("admin.savePassword")}
+                        </Button>
+                    </div>
+                </section>
+
+                <section className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <h2 className="text-sm font-medium">{t("admin.grantTitle")}</h2>
+                    <p className="mt-1 text-xs text-stone-500">{t("admin.grantHint")}</p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <select className="h-8 rounded-md border border-stone-300 bg-transparent px-2 text-sm dark:border-stone-700" value={grantUserId} onChange={(event) => setGrantUserId(event.target.value)}>
+                            {subAccounts.map((item) => (
+                                <option key={item.id} value={item.id}>
+                                    {item.username} ({Number(item.credits).toLocaleString(undefined, { maximumFractionDigits: 4 })})
+                                </option>
+                            ))}
+                        </select>
+                        <InputNumber min={0.01} step={0.01} value={grantAmount} onChange={(value) => setGrantAmount(Math.round((Number(value) || 0) * 10000) / 10000)} />
+                        <Button type="primary" disabled={!grantUserId} onClick={() => adjustCredits(1)}>
+                            {t("admin.grant")}
+                        </Button>
+                        <Button disabled={!grantUserId} onClick={() => adjustCredits(-1)}>
+                            {t("admin.deduct")}
+                        </Button>
+                    </div>
+                    <Table
+                        className="mt-4"
+                        rowKey="id"
+                        size="small"
+                        pagination={false}
+                        dataSource={users}
+                        columns={[
+                            { title: t("account.username"), dataIndex: "username" },
+                            { title: t("account.email"), dataIndex: "email", render: (value: string) => value || "—" },
+                            { title: t("admin.role"), dataIndex: "role" },
+                            {
+                                title: t("account.credits"),
+                                dataIndex: "credits",
+                                render: (value: number, record: BillingUser) => (record.role === "admin" ? t("account.adminNoCredits") : Number(value).toLocaleString(undefined, { maximumFractionDigits: 4 })),
+                            },
+                            {
+                                title: t("admin.status"),
+                                render: (_, record) => (record.disabled ? t("admin.disabled") : t("admin.active")),
+                            },
+                            {
+                                title: t("admin.actions"),
+                                render: (_, record) =>
+                                    record.role === "admin" ? null : (
+                                        <div className="flex flex-wrap gap-2">
+                                            <Button
+                                                size="small"
+                                                onClick={() => {
+                                                    setPasswordUser(record);
+                                                    setUserPassword("");
+                                                }}
+                                            >
+                                                {t("admin.setPassword")}
+                                            </Button>
+                                            <Button
+                                                size="small"
+                                                onClick={() => {
+                                                    void setAdminUserDisabled(record.id, !record.disabled)
+                                                        .then(() => reload())
+                                                        .catch((error) => message.error(error instanceof Error ? error.message : t("admin.loadFailed")));
+                                                }}
+                                            >
+                                                {record.disabled ? t("admin.enable") : t("admin.disable")}
+                                            </Button>
+                                            <Button size="small" danger onClick={() => setDeleteUser(record)}>
+                                                {t("admin.deleteUser")}
+                                            </Button>
+                                        </div>
+                                    ),
+                            },
+                        ]}
+                    />
+                </section>
+
+                <section className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <h2 className="text-sm font-medium">{t("admin.syncTitle")}</h2>
+                        <Button
+                            type="primary"
+                            onClick={() => {
+                                void savePublished()
+                                    .then(() => message.success(t("admin.syncOk")))
+                                    .catch((error) => message.error(error instanceof Error ? error.message : t("admin.syncFailed")));
+                            }}
+                        >
+                            {t("admin.saveSync")}
+                        </Button>
+                    </div>
+                    <p className="mt-1 text-xs text-stone-500">{t("admin.syncHint")}</p>
+                    <p className="mt-1 text-xs text-stone-500">{t("admin.groupCollapseHint")}</p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <Input allowClear className="max-w-xs" value={query} placeholder={t("admin.syncSearch")} onChange={(event) => setQuery(event.target.value)} />
+                        <Select className="min-w-44" value={channelId} options={channelOptions} onChange={(value) => setChannelId(value)} showSearch optionFilterProp="label" />
+                        <Segmented
+                            value={capability}
+                            onChange={(value) => setCapability(value as "all" | ModelCapability)}
+                            options={[
+                                { label: t("admin.syncAll"), value: "all" },
+                                { label: t("admin.syncImage"), value: "image" },
+                                { label: t("admin.syncVideo"), value: "video" },
+                                { label: t("admin.syncText"), value: "text" },
+                                { label: t("admin.syncAudio"), value: "audio" },
+                            ]}
+                        />
+                        <Checkbox checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)}>
+                            {t("admin.syncShowHidden")}
+                        </Checkbox>
+                        <Button
+                            size="small"
+                            onClick={() => setPublished((current) => [...new Set([...current, ...visibleRows.map((row) => row.id)])])}
+                        >
+                            {t("admin.syncSelectVisible")}
+                        </Button>
+                        <Button size="small" onClick={() => setPublished((current) => current.filter((id) => !visibleRows.some((row) => row.id === id)))}>
+                            {t("admin.syncClearVisible")}
+                        </Button>
+                        <span className="text-xs text-stone-500">{t("admin.syncCount", { selected: published.length, visible: visibleRows.length, total: rows.length })}</span>
+                    </div>
+                    <div className="mt-3 max-h-[32rem] space-y-2 overflow-y-auto rounded-lg border border-stone-200 p-2 dark:border-stone-800">
+                        {syncCapabilityGroups.length ? (
+                            syncCapabilityGroups.map((capabilityGroup) => {
+                                const collapsed = Boolean(syncCollapsed[capabilityGroup.capability]);
+                                const capabilityCount = capabilityGroup.channels.reduce((sum, channel) => sum + channel.rows.length, 0);
+                                return (
+                                    <div key={capabilityGroup.capability} className="rounded-md border border-stone-200 dark:border-stone-800">
+                                        <CapabilityGroupHeader
+                                            title={t(`admin.sync${capabilityGroup.capability[0].toUpperCase()}${capabilityGroup.capability.slice(1)}`)}
+                                            count={capabilityCount}
+                                            collapsed={collapsed}
+                                            onToggle={() => toggleCollapsed("sync", capabilityGroup.capability)}
+                                        />
+                                        {collapsed
+                                            ? null
+                                            : capabilityGroup.channels.map((group) => {
+                                                  const ids = group.rows.map((row) => row.id);
+                                                  const selectedCount = ids.filter((id) => publishedSet.has(id)).length;
+                                                  return (
+                                                      <div key={`${capabilityGroup.capability}-${group.channelId}`} className={`mx-2 mb-2 rounded-md border border-stone-200 dark:border-stone-800 ${group.channelEnabled ? "" : "opacity-70"}`}>
+                                                          <div className="flex items-center gap-2 border-b border-stone-200 px-2 py-1.5 dark:border-stone-800">
+                                                              <Checkbox
+                                                                  checked={selectedCount === ids.length}
+                                                                  indeterminate={selectedCount > 0 && selectedCount < ids.length}
+                                                                  onChange={(event) => togglePublishedIds(ids, event.target.checked)}
+                                                              />
+                                                              <span className={`min-w-0 flex-1 truncate text-sm font-medium ${group.channelEnabled ? "" : "line-through text-stone-400"}`}>{group.channelName}</span>
+                                                              <span className="shrink-0 text-xs text-stone-400">{t("config.channels.modelCount", { count: group.rows.length })}</span>
+                                                              <Switch
+                                                                  size="small"
+                                                                  checked={group.channelEnabled}
+                                                                  onChange={(checked) => setChannelVisible(group.channelId, checked)}
+                                                                  checkedChildren={t("config.channels.enabled")}
+                                                                  unCheckedChildren={t("config.channels.disabled")}
+                                                                  title={group.channelEnabled ? t("config.channels.disableTitle") : t("config.channels.enableTitle")}
+                                                              />
+                                                          </div>
+                                                          <div className="space-y-0.5 p-1">
+                                                              {group.rows.map((row) => {
+                                                                  const dragging = syncDrag.draggingId === row.id;
+                                                                  const isDropTarget = syncDrag.dragOverId === row.id && Boolean(syncDrag.draggingId);
+                                                                  return (
+                                                                      <div
+                                                                          key={row.id}
+                                                                          {...syncDrag.rowProps(row.id)}
+                                                                          className={`flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-stone-50 dark:hover:bg-stone-900 ${row.modelEnabled ? "" : "opacity-60"} ${dragging ? "opacity-50" : ""} ${isDropTarget ? "bg-sky-50 ring-1 ring-sky-400 dark:bg-sky-950/40 dark:ring-sky-500" : ""}`}
+                                                                      >
+                                                                          <button
+                                                                              type="button"
+                                                                              className="inline-flex cursor-grab touch-none items-center text-stone-400 active:cursor-grabbing"
+                                                                              title={t("config.channelEditor.dragHandle")}
+                                                                              aria-label={t("config.channelEditor.dragHandle")}
+                                                                              {...syncDrag.handleProps(row.id)}
+                                                                          >
+                                                                              <GripVertical className="size-4" />
+                                                                          </button>
+                                                                          <Checkbox checked={publishedSet.has(row.id)} onChange={(event) => togglePublished(row.id, event.target.checked)} />
+                                                                          <span className={`min-w-0 flex-1 truncate text-sm ${row.modelEnabled ? "" : "line-through text-stone-400"}`}>{row.name}</span>
+                                                                          <Switch
+                                                                              size="small"
+                                                                              checked={row.modelEnabled}
+                                                                              onChange={(checked) => setModelVisible(row.channelId, row.name, checked)}
+                                                                              checkedChildren={t("config.channelEditor.enabled")}
+                                                                              unCheckedChildren={t("config.channelEditor.disabled")}
+                                                                              title={row.modelEnabled ? t("config.channelEditor.disableTitle") : t("config.channelEditor.enableTitle")}
+                                                                          />
+                                                                      </div>
+                                                                  );
+                                                              })}
+                                                          </div>
+                                                      </div>
+                                                  );
+                                              })}
+                                    </div>
+                                );
+                            })
+                        ) : (
+                            <div className="px-2 py-6 text-center text-xs text-stone-500">{t("admin.syncEmpty")}</div>
+                        )}
+                    </div>
+                </section>
+
+                <section className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <div className="flex items-center justify-between gap-3">
+                        <h2 className="text-sm font-medium">{t("admin.priceTitle")}</h2>
+                        <Button
+                            type="primary"
+                            onClick={() => {
+                                void savePublished()
+                                    .then(() => message.success(t("admin.priceOk")))
+                                    .catch((error) => message.error(error instanceof Error ? error.message : t("admin.priceFailed")));
+                            }}
+                        >
+                            {t("admin.savePrices")}
+                        </Button>
+                    </div>
+                    <p className="mt-1 text-xs text-stone-500">{t("admin.priceHint")}</p>
+                    <p className="mt-1 text-xs text-stone-500">{t("admin.groupCollapseHint")}</p>
+                    <div className="mt-3 space-y-3">
+                        {publishedGroups.length ? (
+                            publishedGroups.map((group) => {
+                                const collapsed = Boolean(priceCollapsed[group.capability]);
+                                return (
+                                    <div key={group.capability} className="rounded-lg border border-stone-200 dark:border-stone-800">
+                                        <CapabilityGroupHeader
+                                            title={t(`admin.sync${group.capability[0].toUpperCase()}${group.capability.slice(1)}`)}
+                                            count={group.items.length}
+                                            collapsed={collapsed}
+                                            onToggle={() => toggleCollapsed("price", group.capability)}
+                                        />
+                                        {collapsed ? null : (
+                                            <div className="space-y-3 p-2">
+                                                {group.items.map((row) => {
+                                const model = configChannels.find((channel) => channel.id === row.channelId)?.models.find((item) => item.name === row.name) as ChannelModel | undefined;
+                                const parsed = readPriceEntry(prices[row.name]);
+                                const tokenPrice = readTokenPrice(prices[row.name]);
+                                const spec = videoSpecs[row.id] || (model ? videoSpecDraftFromModel(model) : undefined);
+                                const resolutions = spec ? splitVideoResolutions(spec.resolution) : model ? adminPriceResolutions(model) : [];
+                                const split = Boolean(splitPriceIds[row.name]);
+                                const unitLabel = parsed.unit === "per_second" ? t("admin.creditsPerSecond") : t("admin.creditsPerCall");
+                                const dragging = priceDrag.draggingId === row.id;
+                                const isDropTarget = priceDrag.dragOverId === row.id && Boolean(priceDrag.draggingId);
+                                return (
+                                    <div
+                                        key={row.id}
+                                        {...priceDrag.rowProps(row.id)}
+                                        className={`rounded-lg border border-stone-200 p-3 dark:border-stone-800 ${dragging ? "opacity-50" : ""} ${isDropTarget ? "bg-sky-50 ring-1 ring-sky-400 dark:bg-sky-950/40 dark:ring-sky-500" : ""}`}
+                                    >
+                                        <div className="flex flex-wrap items-center gap-3">
+                                            <button
+                                                type="button"
+                                                className="inline-flex cursor-grab touch-none items-center text-stone-400 active:cursor-grabbing"
+                                                title={t("config.channelEditor.dragHandle")}
+                                                aria-label={t("config.channelEditor.dragHandle")}
+                                                {...priceDrag.handleProps(row.id)}
+                                            >
+                                                <GripVertical className="size-4" />
+                                            </button>
+                                            <div className="min-w-0 flex-1 truncate text-sm">
+                                                {row.name}
+                                                <span className="ml-2 text-xs text-stone-400">{row.channelName}</span>
+                                            </div>
+                                            {row.capability === "text" ? (
+                                                <>
+                                                    <InputNumber
+                                                        min={0}
+                                                        step={0.0001}
+                                                        precision={4}
+                                                        value={tokenPrice.inputAmount || 0}
+                                                        onChange={(value) =>
+                                                            writePrice(row.name, {
+                                                                amount: roundCreditAmount(value),
+                                                                unit: "per_1m_tokens",
+                                                                outputAmount: tokenPrice.outputAmount,
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="text-xs text-stone-500">{t("admin.creditsPer1kInput")}</span>
+                                                    <InputNumber
+                                                        min={0}
+                                                        step={0.0001}
+                                                        precision={4}
+                                                        value={tokenPrice.outputAmount || 0}
+                                                        onChange={(value) =>
+                                                            writePrice(row.name, {
+                                                                amount: tokenPrice.inputAmount,
+                                                                unit: "per_1m_tokens",
+                                                                outputAmount: roundCreditAmount(value),
+                                                            })
+                                                        }
+                                                    />
+                                                    <span className="text-xs text-stone-500">{t("admin.creditsPer1kOutput")}</span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    {row.capability === "video" ? (
+                                                        <Segmented
+                                                            size="small"
+                                                            value={parsed.unit === "per_second" ? "per_second" : "per_call"}
+                                                            onChange={(value) => updatePriceUnit(row.name, value as BillingPriceUnit)}
+                                                            options={[
+                                                                { label: t("admin.pricePerCall"), value: "per_call" },
+                                                                { label: t("admin.pricePerSecond"), value: "per_second" },
+                                                            ]}
+                                                        />
+                                                    ) : null}
+                                                    <InputNumber min={0} step={0.01} value={parsed.amount || 0} onChange={(value) => updatePriceAmount(row.name, value)} />
+                                                    <span className="text-xs text-stone-500">{unitLabel}</span>
+                                                </>
+                                            )}
+                                        </div>
+                                        {row.capability === "video" && spec ? (
+                                            <div className="mt-2 space-y-2">
+                                                <div className="text-xs text-stone-500">{t("admin.priceVideoSpecs")}</div>
+                                                <p className="text-[11px] text-stone-400">{t("admin.priceVideoSpecsHint")}</p>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="w-16 shrink-0 text-xs text-stone-500">{t("admin.priceVideoResolution")}</span>
+                                                    <Input
+                                                        className="max-w-md"
+                                                        value={spec.resolution}
+                                                        placeholder="480p·720p·1080p"
+                                                        onChange={(event) => updateVideoSpec(row.id, { resolution: event.target.value })}
+                                                    />
+                                                </div>
+                                                {resolutions.map((resolution) => (
+                                                    <div key={`${row.id}-${resolution}-duration`} className="flex items-center gap-3 pl-0">
+                                                        <span className="w-16 shrink-0 text-xs text-stone-500">{resolution}</span>
+                                                        <Input
+                                                            className="max-w-xs"
+                                                            value={spec.durationByResolution[resolution] || spec.duration}
+                                                            placeholder={t("admin.priceVideoDuration")}
+                                                            onChange={(event) => updateVideoSpecDuration(row.id, resolution, event.target.value)}
+                                                        />
+                                                        <span className="text-xs text-stone-500">{t("admin.priceVideoDuration")}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        ) : null}
+                                        {capabilitySupportsResolutionPrice(row.capability) && resolutions.length ? (
+                                            <div className="mt-2 space-y-2">
+                                                <Checkbox checked={split} onChange={(event) => setResolutionSplit(row.name, resolutions, event.target.checked)}>
+                                                    {split ? t("admin.priceSplitResolution") : t("admin.priceSameResolution")}
+                                                </Checkbox>
+                                                {split
+                                                    ? resolutions.map((resolution) => (
+                                                          <div key={resolution} className="flex items-center gap-3 pl-6">
+                                                              <span className="w-16 shrink-0 text-xs text-stone-500">{resolution}</span>
+                                                              <InputNumber min={0} step={0.01} value={parsed.byResolution[resolution] || parsed.amount || 0} onChange={(value) => updateResolutionPrice(row.name, resolution, value)} />
+                                                              <span className="text-xs text-stone-500">{unitLabel}</span>
+                                                          </div>
+                                                      ))
+                                                    : null}
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        ) : (
+                            <div className="text-xs text-stone-500">{t("admin.priceNeedSync")}</div>
+                        )}
+                    </div>
+                </section>
+            </div>
+            <Modal
+                title={t("admin.setPasswordTitle")}
+                open={Boolean(passwordUser)}
+                onCancel={() => {
+                    setPasswordUser(null);
+                    setUserPassword("");
+                }}
+                onOk={saveSubAccountPassword}
+                okText={t("admin.savePassword")}
+                destroyOnHidden
+            >
+                <p className="mb-3 text-xs text-stone-500">
+                    {passwordUser?.username} · {t("admin.setPasswordHint")}
+                </p>
+                <Input.Password value={userPassword} placeholder={t("admin.newPassword")} autoComplete="new-password" onChange={(event) => setUserPassword(event.target.value)} />
+            </Modal>
+            <Modal
+                title={t("admin.deleteUserTitle")}
+                open={Boolean(deleteUser)}
+                onCancel={() => setDeleteUser(null)}
+                onOk={confirmDeleteUser}
+                okText={t("admin.deleteUser")}
+                okButtonProps={{ danger: true }}
+                destroyOnHidden
+            >
+                <p className="text-sm text-stone-600 dark:text-stone-300">{t("admin.deleteUserConfirm", { name: deleteUser?.username || "" })}</p>
+            </Modal>
+        </main>
+    );
+}
