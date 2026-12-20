@@ -52,14 +52,40 @@ export async function applyBillingSession(user: BillingUser | null) {
         restoreChannelsFromBillingSnapshot();
         setBillingRuntime({ forceProxy: false, catalogReady: true, systemConfigEditable: true });
         const localChannels = useConfigStore.getState().config.channels;
-        const localHasKeys = localChannels.some((channel) => Boolean(channel.apiKey?.trim() || channel.apiKeys?.length || channel.models.some((model) => model.apiKey?.trim() || model.apiKeys?.length)));
         const remote = await fetchAdminChannels().catch(() => null);
         setBillingCatalogPrices(remote?.prices);
         const remoteChannels = asChannels(remote?.channels);
-        const remoteHasKeys = remoteChannels.some((channel) => Boolean(channel.apiKey?.trim() || channel.apiKeys?.length || channel.models?.some((model) => model.apiKey?.trim() || model.apiKeys?.length)));
-        if (!localHasKeys && remoteHasKeys) {
-            applyCatalogChannels(remoteChannels);
-        } else if (localChannels.length) {
+
+        if (remoteChannels.length) {
+            // 服务端有配置 → 以服务端为准合并进本地（保留本地未同步的渠道/模型 Key）。
+            // 🔴 绝不在登录时把本地渠道 PUT 回服务端：换浏览器打开时旧 localStorage 会把
+            // 在别的机器上添加并发布的模型整个回滚（PUT admin/channels 还会
+            // prunePublishedModels 删掉对不上的已发布条目）——这正是
+            // 「管理员明明添加了生图模型、普通用户还是看不到」的服务端成因。
+            // 本地要上传改动走配置面板 / 管理页的显式保存，不在登录时偷跑。
+            const keyOf = new Map(localChannels.map((channel) => [channel.id, channel]));
+            const merged = remoteChannels.map((channel) => {
+                const local = keyOf.get(channel.id);
+                if (!local) return channel;
+                const hasLocalKeys = Boolean(local.apiKey?.trim() || local.apiKeys?.length);
+                const localModelKeys = new Map(local.models.map((model) => [model.name, model]));
+                return {
+                    ...channel,
+                    ...(hasLocalKeys ? { apiKey: local.apiKey, apiKeys: local.apiKeys } : {}),
+                    models: (channel.models || []).map((model) => {
+                        const localModel = localModelKeys.get(model.name);
+                        const hasModelKey = Boolean(localModel?.apiKey?.trim() || localModel?.apiKeys?.length);
+                        return hasModelKey ? { ...model, apiKey: localModel!.apiKey, apiKeys: localModel!.apiKeys } : model;
+                    }),
+                };
+            });
+            // 本地有、服务端没有的渠道（可能是刚在别处填了 Key 还没保存）追加在后，
+            // 不丢任何本地新渠道；它们要上服务端走配置面板的显式保存。
+            const remoteIds = new Set(remoteChannels.map((channel) => channel.id));
+            const extra = localChannels.filter((channel) => !remoteIds.has(channel.id));
+            applyCatalogChannels([...merged, ...extra]);
+        } else if (localChannels.some((channel) => Boolean(channel.apiKey?.trim() || channel.apiKeys?.length || channel.models.some((model) => model.apiKey?.trim() || model.apiKeys?.length))) && localChannels.length) {
+            // 只在服务端还没有任何渠道时才用本地配置做「首次播种」。
             await syncAdminChannels(localChannels).catch(() => {});
         }
         return;

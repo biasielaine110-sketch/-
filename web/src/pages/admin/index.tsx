@@ -170,6 +170,35 @@ export default function AdminPage() {
         pricesRef.current = loaded;
         setBillingCatalogPrices(loaded);
         setPrices(loaded);
+        // 🔴 管理页的行数据必须以「服务端渠道」为准：把服务端返回的渠道写回本地 store，
+        // 否则同步列表画在本浏览器的旧 localStorage 上 —— 换浏览器打开时，你以为在编辑
+        // 线上配置，实际一保存就把别的机器添加的模型整个覆盖掉（用户 2026-12-20 实测）。
+        // 本地若有渠道/模型级 Key（可能还没同步过），保留本地的 Key 字段再采纳远端结构，
+        // 避免刚在渠道编辑器里填的 Key 被服务端返回的空值冲掉。
+        const remoteChannels = (channelPayload.channels || []) as ModelChannel[];
+        if (remoteChannels.length) {
+            const store = useConfigStore.getState();
+            const localChannels = store.config.channels;
+            const keyOf = new Map(localChannels.map((channel) => [channel.id, channel]));
+            const merged = remoteChannels.map((channel) => {
+                const local = keyOf.get(channel.id);
+                if (!local) return channel;
+                // 只有本地确实持有 Key 才保留，否则照抄远端（远端是权威数据源）。
+                const hasLocalKeys = Boolean(local.apiKey?.trim() || local.apiKeys?.length);
+                const localModelKeys = new Map(local.models.map((model) => [model.name, model]));
+                return {
+                    ...channel,
+                    ...(hasLocalKeys ? { apiKey: local.apiKey, apiKeys: local.apiKeys } : {}),
+                    models: (channel.models || []).map((model) => {
+                        const localModel = localModelKeys.get(model.name);
+                        const hasModelKey = Boolean(localModel?.apiKey?.trim() || localModel?.apiKeys?.length);
+                        return hasModelKey ? { ...model, apiKey: localModel!.apiKey, apiKeys: localModel!.apiKeys } : model;
+                    }),
+                };
+            });
+            store.updateConfig("channels", merged);
+            store.updateConfig("models", modelOptionsFromChannels(merged));
+        }
         setSplitPriceIds(Object.fromEntries(rows.map((row) => [row.id, priceHasResolutionSplit(readRowPrice(row))])));
         setVideoSpecs(buildVideoSpecDrafts(useConfigStore.getState().config.channels));
         setPublished(channelPayload.publishedModels || []);
