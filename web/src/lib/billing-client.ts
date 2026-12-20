@@ -75,10 +75,13 @@ export function logoutBilling() {
     return billingRequest<{ ok: true }>("/api/billing/logout", { method: "POST", body: "{}" });
 }
 
+export type BillingModelColors = { family: Record<string, string>; route: Record<string, string> };
+
 export function fetchBillingCatalog() {
     return billingRequest<{
         channels: unknown[];
         prices: BillingPriceMap;
+        modelColors?: BillingModelColors;
         publishedModels: string[];
         hasServerKeys: boolean;
         catalogUpdatedAt?: number;
@@ -192,10 +195,18 @@ export function fetchAdminChannels() {
     return billingRequest<{ channels: unknown[]; prices: BillingPriceMap; publishedModels: string[] }>("/api/billing/admin/channels");
 }
 
-export function syncAdminChannels(channels: unknown[], prices?: BillingPriceMap) {
+export function syncAdminChannels(channels: unknown[], prices?: BillingPriceMap, modelColors?: BillingModelColors) {
     return billingRequest<{ prices: BillingPriceMap }>("/api/billing/admin/channels", {
         method: "PUT",
-        body: JSON.stringify({ channels, prices }),
+        body: JSON.stringify({ channels, prices, modelColors }),
+    });
+}
+
+/** 管理员：单独保存模型标色（点色板即上传，不随渠道全量保存）。 */
+export function saveAdminModelColors(modelColors: BillingModelColors) {
+    return billingRequest<{ modelColors: BillingModelColors }>("/api/billing/admin/model-colors", {
+        method: "PUT",
+        body: JSON.stringify({ modelColors }),
     });
 }
 

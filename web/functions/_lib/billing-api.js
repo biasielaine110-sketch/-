@@ -121,6 +121,9 @@ export function emptyBillingState() {
         jobs: [],
         channels: [],
         publishedModels: [],
+        // 管理员的模型标色（同步给普通用户，2026-12-20 用户第 02 条）。
+        // family: `capability::familyKey` -> #rrggbb；route: `capability::channelId::modelName` -> #rrggbb。
+        modelColors: { family: {}, route: {} },
         catalogUpdatedAt: 0,
         emailCodes: [],
         redeemCodes: [],
@@ -239,11 +242,33 @@ function normalizeState(raw) {
         jobs: Array.isArray(raw.jobs) ? raw.jobs : [],
         channels: Array.isArray(raw.channels) ? raw.channels : [],
         publishedModels: Array.isArray(raw.publishedModels) ? raw.publishedModels.map((item) => String(item || "").trim()).filter(Boolean) : [],
+        modelColors: normalizeModelColors(raw.modelColors),
         catalogUpdatedAt: Number(raw.catalogUpdatedAt) || 0,
         emailCodes: Array.isArray(raw.emailCodes) ? raw.emailCodes : [],
         redeemCodes: Array.isArray(raw.redeemCodes) ? raw.redeemCodes.map(normalizeRedeemCode).filter(Boolean) : [],
         redeemLinks: Array.isArray(raw.redeemLinks) ? raw.redeemLinks.map(normalizeRedeemLink).filter(Boolean) : [],
     };
+}
+
+/**
+ * 模型标色表清洗（管理员标色同步给普通用户，2026-12-20 用户第 02 条）。
+ * 只保留「键非空 + 值是 #rrggbb」，颜色统一小写——与前端 `normalizeFamilyColors` 同口径，
+ * 否则手改 API 会把任意字符串塞进 style（注入风险 + 低对比看不见）。
+ */
+function normalizeModelColors(raw) {
+    const clean = (input) => {
+        const result = {};
+        if (!input || typeof input !== "object") return result;
+        for (const [key, value] of Object.entries(input)) {
+            const trimmedKey = String(key || "").trim();
+            const color = String(value || "").trim().toLowerCase();
+            if (!trimmedKey || !/^#[0-9a-f]{6}$/.test(color)) continue;
+            result[trimmedKey] = color;
+        }
+        return result;
+    };
+    const source = raw && typeof raw === "object" ? raw : {};
+    return { family: clean(source.family), route: clean(source.route) };
 }
 
 /** 卡密统一格式：去空白、转大写、去掉分隔符，避免用户输错大小写或空格。 */
@@ -365,7 +390,10 @@ function catalogFingerprint(state) {
         });
         return `${channel.id}/${channel.enabled === false ? 0 : 1}/${models.join(",")}`;
     });
-    return hashCatalogText(JSON.stringify({ published, prices, channels }));
+    // 标色也算目录内容：管理员改色后普通账户要能自动刷出来（2026-12-20 用户第 02 条）。
+    const modelColors = normalizeModelColors(state.modelColors);
+    const colorsKey = (table) => Object.keys(table).sort().map((key) => `${key}=${table[key]}`).join(",");
+    return hashCatalogText(JSON.stringify({ published, prices, channels, colors: [colorsKey(modelColors.family), colorsKey(modelColors.route)].join("|") }));
 }
 
 /** 目录版本令牌：时间戳 + 内容指纹。前端只做字符串比对，任何变化（含未推进时间戳的写入）都能发现。 */
@@ -1096,10 +1124,13 @@ async function handleBillingRequestInner(request, store, env = {}) {
             await store.write(state);
             const source = user.role === "admin" ? state.channels : filterPublishedChannels(state.channels, state.publishedModels);
             const channels = user.role === "admin" ? source : applyCreditPrices(source.map(stripChannelSecrets), state.prices);
+            // 标色只发给普通用户（管理员本地的标色就是自己的，不需要回灌）。
+            const modelColors = user.role === "admin" ? { family: {}, route: {} } : normalizeModelColors(state.modelColors);
             return jsonResponse({
                 ok: true,
                 channels,
                 prices: state.prices,
+                modelColors,
                 publishedModels: state.publishedModels,
                 catalogUpdatedAt: state.catalogUpdatedAt,
                 catalogToken: catalogToken(state),
@@ -1457,6 +1488,10 @@ async function handleBillingRequestInner(request, store, env = {}) {
             state.channels = body.channels;
             prunePublishedModels(state);
             state.catalogUpdatedAt = now;
+            // 渠道保存顺带同步标色（管理页「保存」是全量上传的主路径）。
+            if (body.modelColors && typeof body.modelColors === "object") {
+                state.modelColors = normalizeModelColors(body.modelColors);
+            }
             if (body.prices && typeof body.prices === "object") {
                 for (const [model, value] of Object.entries(body.prices)) {
                     const name = String(model || "").trim();
@@ -1478,6 +1513,15 @@ async function handleBillingRequestInner(request, store, env = {}) {
             }
             await store.write(state);
             return jsonResponse({ ok: true, catalogUpdatedAt: state.catalogUpdatedAt, prices: state.prices });
+        }
+
+        // 独立的标色保存：点一下色板就上传，不必全量发渠道（2026-12-20 用户第 02 条）。
+        if (path === "/api/billing/admin/model-colors" && method === "PUT") {
+            const body = await readJson(request);
+            state.modelColors = normalizeModelColors(body.modelColors);
+            state.catalogUpdatedAt = now;
+            await store.write(state);
+            return jsonResponse({ ok: true, modelColors: state.modelColors, catalogUpdatedAt: state.catalogUpdatedAt });
         }
 
         await store.write(state);

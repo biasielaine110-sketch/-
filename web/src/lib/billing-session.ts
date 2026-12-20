@@ -1,5 +1,5 @@
 import { fetchAdminChannels, fetchBillingCatalog, fetchBillingMe, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
-import { setBillingCatalogPrices, setBillingRuntime } from "@/lib/billing-runtime";
+import { setBillingCatalogPrices, setBillingModelColors, setBillingRuntime } from "@/lib/billing-runtime";
 import { catalogPriceFromEntry, findBillingPriceEntry, type BillingPriceMap } from "@/lib/billing-price";
 import { modelOptionsFromChannels, restoreChannelsFromBillingSnapshot, snapshotChannelsForBilling, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
 import { useAccountStore } from "@/stores/use-account-store";
@@ -44,6 +44,7 @@ export async function applyBillingSession(user: BillingUser | null) {
         appliedCatalogToken = null;
         restoreChannelsFromBillingSnapshot();
         setBillingCatalogPrices({});
+        setBillingModelColors({ family: {}, route: {} });
         setBillingRuntime({ forceProxy: false, catalogReady: false, systemConfigEditable: true });
         return;
     }
@@ -106,6 +107,8 @@ export async function refreshBillingCatalog(): Promise<string | undefined> {
         try {
             const catalog = await fetchBillingCatalog();
             setBillingCatalogPrices(catalog.prices as BillingPriceMap);
+            // 管理员标色随目录下发（普通用户只读展示；2026-12-20 用户第 02 条）。
+            setBillingModelColors(catalog.modelColors);
             applyCatalogChannels(applyCreditPrices(asChannels(catalog.channels), catalog.prices as BillingPriceMap));
             setBillingRuntime({ catalogReady: Boolean(catalog.channels?.length) });
             // 基线：优先用服务端令牌；旧版服务端只回 catalogUpdatedAt 时用它兜底，

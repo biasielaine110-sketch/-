@@ -8,6 +8,9 @@ let activeJobId = "";
 let systemConfigEditable = true;
 let catalogPrices: BillingPriceMap = {};
 const catalogPriceListeners = new Set<() => void>();
+/** 管理员标色（服务端下发，普通用户只读展示；2026-12-20 用户第 02 条）。 */
+let catalogModelColors: { family: Record<string, string>; route: Record<string, string> } = { family: {}, route: {} };
+const catalogModelColorListeners = new Set<() => void>();
 
 export function setBillingRuntime(next: { forceProxy?: boolean; catalogReady?: boolean; systemConfigEditable?: boolean }) {
     if (typeof next.forceProxy === "boolean") forceProxy = next.forceProxy;
@@ -28,6 +31,26 @@ export function subscribeBillingCatalogPrices(listener: () => void) {
     catalogPriceListeners.add(listener);
     return () => {
         catalogPriceListeners.delete(listener);
+    };
+}
+
+/** 服务端下发的管理员标色表写入（目录每次到达都覆盖）。 */
+export function setBillingModelColors(next: { family?: Record<string, string>; route?: Record<string, string> } | undefined) {
+    catalogModelColors = {
+        family: next?.family && typeof next.family === "object" ? next.family : {},
+        route: next?.route && typeof next.route === "object" ? next.route : {},
+    };
+    catalogModelColorListeners.forEach((listener) => listener());
+}
+
+export function getBillingModelColors() {
+    return catalogModelColors;
+}
+
+export function subscribeBillingModelColors(listener: () => void) {
+    catalogModelColorListeners.add(listener);
+    return () => {
+        catalogModelColorListeners.delete(listener);
     };
 }
 

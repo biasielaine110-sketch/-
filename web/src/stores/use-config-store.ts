@@ -631,7 +631,12 @@ export const useConfigStore = create<ConfigStore>()(
             name: CONFIG_STORE_KEY,
             version: 8,
             partialize: (state) => ({
-                config: billingChannelSnapshot ? { ...state.config, channels: billingChannelSnapshot, models: modelOptionsFromChannels(billingChannelSnapshot) } : state.config,
+                // 🔴 持久化永远写「当前生效的 channels」。以前这里在普通用户登录期间写
+                // billingChannelSnapshot（登录前的本地旧渠道），导致刷新后 rehydrate 出的
+                // channels 里没有服务端目录模型 → merge 里 normalizeModelOptionValue 把用户
+                // 偏好选的目录模型清成 "" → 「个人偏好一刷新就复原」。快照只留在内存里
+                // （退出登录时 restoreChannelsFromBillingSnapshot 恢复），不进 localStorage。
+                config: state.config,
             }),
             migrate: (persisted, version) => {
                 const state = (persisted || {}) as Partial<ConfigStore> & { config?: Partial<AiConfig> };
@@ -955,7 +960,11 @@ export function normalizeModelOptionValue(value: string | undefined, channels: M
     const decoded = decodeChannelModel(model);
     if (decoded) {
         const channel = channels.find((item) => item.id === decoded.channelId);
-        return channel && channel.models.some((item) => item.name === decoded.model) ? model : "";
+        // 🔴 渠道暂时不在（普通用户目录异步到达的空档）→ 保留原值而不是清空：
+        // 清空会把用户「个人偏好」里选好的模型在刷新瞬间抹掉（目录随后到达也救不回来）。
+        // 只有「渠道在、但模型确实被管理员下架」这一种情况才清成 ""。
+        if (!channel) return model;
+        return channel.models.some((item) => item.name === decoded.model) ? model : "";
     }
     const channel = channels.find((item) => item.models.some((entry) => entry.name === model)) || channels[0];
     return channel && channel.models.some((item) => item.name === model) ? encodeChannelModel(channel.id, model) : model;

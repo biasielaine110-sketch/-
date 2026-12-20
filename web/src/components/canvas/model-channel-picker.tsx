@@ -17,7 +17,7 @@
  * 画布容器带 `transform: scale()`，任何在容器内 absolute 定位的浮层都会被缩放/裁切。
  * 与 `canvas-style-picker` / `canvas-image-settings-popover` 同一套做法。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Button, Input, Tooltip } from "antd";
 import { Check, ChevronRight, GripVertical, ListChecks, Palette, Search } from "lucide-react";
@@ -54,7 +54,7 @@ import {
 } from "@/lib/canvas/model-family";
 import { formatVideoModelInfoDetail, formatVideoModelInfoLine, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
 import { catalogPriceFromEntry, findBillingPriceEntry, imageChargeResolution, priceForResolution, videoChargeResolution } from "@/lib/billing-price";
-import { getBillingCatalogPrices, shouldForceBillingProxy, subscribeBillingCatalogPrices } from "@/lib/billing-runtime";
+import { canEditSystemConfig, getBillingCatalogPrices, getBillingModelColors, shouldForceBillingProxy, subscribeBillingCatalogPrices, subscribeBillingModelColors } from "@/lib/billing-runtime";
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
 import { ensureModelHealth, ensureModelsHealth, getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
@@ -62,6 +62,16 @@ import { useConfigStore, type AiConfig, type ChannelModel, type ModelCapability 
 import { useThemeStore } from "@/stores/use-theme-store";
 
 export type ModelChannelPickerPlacement = "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
+
+/**
+ * 管理员标色上传（2026-12-20 用户第 02 条）：点色板即全量同步服务端，普通用户从目录拿到。
+ * 失败静默 —— 标色是装饰性数据，不该为它打断操作；下次再点色板会重新上传。
+ */
+function syncModelColorsToServer(modelColors: { family: Record<string, string>; route: Record<string, string> }) {
+    void import("@/lib/billing-client")
+        .then(({ saveAdminModelColors }) => saveAdminModelColors(modelColors))
+        .catch(() => {});
+}
 
 type ModelChannelPickerProps = {
     config: AiConfig;
@@ -231,10 +241,25 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
      *
      * 🔴 直接订阅 store，不只依赖 `config` 入参：点完色板要**立刻**在按钮和面板里生效，
      * 不能等父级因为别的原因重渲染（那种「点了没反应、关掉再开才变色」最容易挨骂）。
+     *
+     * 🔴 管理员标色同步（2026-12-20 用户第 02 条）：服务端下发的标色作为**基底**，
+     * 本地标色覆盖其上 —— 管理员自己看本地（点色板立即生效，随后同步服务端），
+     * 普通用户看服务端下发的那份。合并口径：本地有值用本地，否则用服务端。
      */
-    const familyColors = useConfigStore((state) => state.config.modelFamilyColors);
-    const routeColors = useConfigStore((state) => state.config.modelRouteColors);
+    const localFamilyColors = useConfigStore((state) => state.config.modelFamilyColors);
+    const localRouteColors = useConfigStore((state) => state.config.modelRouteColors);
     const updateConfig = useConfigStore((state) => state.updateConfig);
+    // 服务端标色表：普通用户由目录下发；管理员也可能从别处改过色，一样合并展示。
+    const serverFamilyColors = useSyncExternalStore(subscribeBillingModelColors, getBillingModelColors).family;
+    const serverRouteColors = useSyncExternalStore(subscribeBillingModelColors, getBillingModelColors).route;
+    const familyColors = useMemo(
+        () => ({ ...(serverFamilyColors || {}), ...(localFamilyColors || {}) }),
+        [localFamilyColors, serverFamilyColors],
+    );
+    const routeColors = useMemo(
+        () => ({ ...(serverRouteColors || {}), ...(localRouteColors || {}) }),
+        [localRouteColors, serverRouteColors],
+    );
     const setFamilyColor = useCallback(
         (key: string, color: string) => {
             if (!key) return;
@@ -243,8 +268,9 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
             if (isFamilyColorValue(color)) next[key] = color.trim().toLowerCase();
             else delete next[key];
             updateConfig("modelFamilyColors", next);
+            if (canEditSystemConfig()) syncModelColorsToServer({ family: next, route: routeColors || {} });
         },
-        [familyColors, updateConfig],
+        [familyColors, routeColors, updateConfig],
     );
     /**
      * 单条线路标色（2026-12-07 二次修正：用户要「单独的分类**或者单独的模型**」标色，
@@ -258,8 +284,9 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
             if (isFamilyColorValue(color)) next[key] = color.trim().toLowerCase();
             else delete next[key];
             updateConfig("modelRouteColors", next);
+            if (canEditSystemConfig()) syncModelColorsToServer({ family: familyColors || {}, route: next });
         },
-        [capability, routeColors, updateConfig],
+        [capability, familyColors, routeColors, updateConfig],
     );
 
     // 拖拽顺序按能力分开存；切到另一种能力（生图 ↔ 视频）要重新读，不能串。
