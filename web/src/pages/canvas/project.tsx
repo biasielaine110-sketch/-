@@ -5142,6 +5142,15 @@ function AtelierCanvasPage() {
                 return;
             }
 
+            // D = 出片工作流节点（用户 2026-12-20）。
+            // ⚠️ D 之前**没有**被占用（Q/E/W/R/T/Z/V/B/F/G/C/X 各有各的），所以这里不会抢键。
+            // 注意别和 Ctrl/Cmd+D（浏览器书签）混淆：那条走 `isModifierShortcut`，上面已提前 return。
+            if (!isModifierShortcut && !event.altKey && !event.shiftKey && key === "d") {
+                event.preventDefault();
+                createNode(CanvasNodeType.ProduceWorkflow);
+                return;
+            }
+
             if (!isModifierShortcut && !event.altKey && !event.shiftKey && key === "f") {
                 event.preventDefault();
                 // 未选节点：视角回到画布原点中心（与缩放控件「重置」同一口径）。

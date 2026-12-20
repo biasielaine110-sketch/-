@@ -2977,6 +2977,15 @@ export function CanvasScriptNodeContent({
      * **没写过 = 默认 3 镜开启**（用户 2026-11-14），再点同一颗 = 写关闭哨兵 1。
      * 数字档位数组遍历；「全镜」单独一颗（文案不同，不进 OPTIONS）。
      */
+    /**
+     * 「每几镜合一个视频」芯片的**底色**：跟模型选择按钮同一套深色底（用户 2026-12-20）。
+     *
+     * 以前这些芯片是「透明底 + 灰字」，夹在「视频画幅 / 风格 / 模型」那排控件里，
+     * 看上去像普通文字标签，不像一档设置项。模型选择器（`ModelChannelPicker`）的触发钮
+     * 用的是 `triggerFill`：深色主题 `#141414`、浅色主题 `#ffffff` ——
+     * 这里沿用同一套色值，两类控件在标题栏里才像同一族。
+     */
+    const shotsPerClipFill = theme.node.fill === "#292524" ? "#141414" : "#ffffff";
     const renderShotsPerClipChip = (count: number, opts: { compact?: boolean } = {}) => {
         const on = compactShotsPerClip === count;
         const all = count === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL;
@@ -2991,15 +3000,15 @@ export function CanvasScriptNodeContent({
                     opts.compact
                         ? {
                               borderColor: on ? theme.node.activeStroke : theme.node.stroke,
-                              background: on ? `${theme.node.text}1a` : "transparent",
+                              background: shotsPerClipFill,
                               color: theme.node.text,
-                              opacity: on ? 1 : 0.7,
+                              opacity: on ? 1 : 0.8,
                           }
                         : {
                               borderColor: on ? theme.toolbar.activeText : theme.node.stroke,
                               color: on ? theme.toolbar.activeText : theme.node.text,
-                              background: on ? `${theme.toolbar.activeText}14` : "transparent",
-                              opacity: on ? 1 : 0.7,
+                              background: shotsPerClipFill,
+                              opacity: on ? 1 : 0.8,
                           }
                 }
                 aria-pressed={on}
@@ -3038,15 +3047,15 @@ export function CanvasScriptNodeContent({
                     opts.compact
                         ? {
                               borderColor: on ? theme.node.activeStroke : theme.node.stroke,
-                              background: on ? `${theme.node.text}1a` : "transparent",
+                              background: shotsPerClipFill,
                               color: theme.node.text,
-                              opacity: on ? 1 : 0.7,
+                              opacity: on ? 1 : 0.8,
                           }
                         : {
                               borderColor: on ? theme.toolbar.activeText : theme.node.stroke,
                               color: on ? theme.toolbar.activeText : theme.node.text,
-                              background: on ? `${theme.toolbar.activeText}14` : "transparent",
-                              opacity: on ? 1 : 0.7,
+                              background: shotsPerClipFill,
+                              opacity: on ? 1 : 0.8,
                           }
                 }
                 title={t("canvas.scriptNode.shotsPerClipCustomHint", { max: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX })}
@@ -3631,7 +3640,9 @@ export function CanvasScriptNodeContent({
                 {pipelineVideoGenerateButton}
                 {directAssetButton}
                 {buildVideoChainButton}
-                {buildStoryboardImagesButton}
+                {/* 「一键铺故事板分镜图链路」**不在这里**（用户 2026-12-20）：
+                    它只长在标题栏正下方那条固定条里，收起态 / 表体不再重复一颗 ——
+                    同一个动作在同一个节点上摆三遍，用户分不清哪颗才是真的。 */}
             </div>
         </div>
     );
@@ -4471,8 +4482,6 @@ export function CanvasScriptNodeContent({
                             {renderShotsPerClipCustomInput()}
                         </div>
                     ) : null}
-                    {/* 故事板分镜图单独一行：避免被格式开关 / 每 N 镜芯片挤到折行外看不见。 */}
-                    {buildStoryboardImagesButton ? <div className="flex max-w-full flex-wrap items-center justify-end gap-1.5">{buildStoryboardImagesButton}</div> : null}
                     {/* 「视频分段」：紧贴在「一键铺链路」下面（用户 2026-11-07 点名）。
                         它不改节点内容、改的是**这次怎么铺**（几镜合成一段），所以和铺链路按钮放在一起。
                         ⚠️「生图比例」已按用户要求从节点上移除（2026-11-12）：比例在「AI 生成」弹窗里选，
@@ -4518,9 +4527,11 @@ export function CanvasScriptNodeContent({
                                 : t("canvas.scriptNode.pipelineBuildSelected")}
                         </button>
                     ) : null}
-                    {/* 右下角末行：批量生成 → 铺视频链路并生成 → 直接生图 → 故事板分镜图。
-                        「一键铺视频链路并生成」在「一键直接生图」左边（用户 2026-12-18）。 */}
-                    {onDirectGenerateAssets || onBuildPipeline || (onBatchGenerateAssets && batchAssetItems.length) || buildStoryboardImagesButton ? (
+                    {/* 右下角末行：批量生成 → 铺视频链路并生成 → 直接生图。
+                        「一键铺视频链路并生成」在「一键直接生图」左边（用户 2026-12-18）。
+                        ⚠️「一键铺故事板分镜图链路」**不在这一行**：它只长在标题栏正下方那条固定条里
+                        （用户 2026-12-20），这里再摆一颗就成了同一个动作两处入口。 */}
+                    {onDirectGenerateAssets || onBuildPipeline || (onBatchGenerateAssets && batchAssetItems.length) ? (
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
                             {/* 「一键批量生成」：把表里的角色 / 场景 / 道具一次铺成右侧整齐的图片网格
                                 （可勾选跳过 / 只生一类）。位置在「一键直接生图」左边。 */}
@@ -4543,7 +4554,6 @@ export function CanvasScriptNodeContent({
                             ) : null}
                             {pipelineVideoGenerateButton}
                             {directAssetButton}
-                            {buildStoryboardImagesButton}
                         </div>
                     ) : null}
                 </div>

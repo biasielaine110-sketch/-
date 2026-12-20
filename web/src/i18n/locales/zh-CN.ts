@@ -2428,6 +2428,7 @@ export default {
             createScript: "新建脚本生成器（分镜脚本表）",
             createReverseVideo: "新建反推视频节点",
             createVideoMerge: "新建视频合并节点",
+            createProduceWorkflow: "新建出片工作流节点",
             focusNode: "定位选中节点；未选节点时回到画布中心",
             selectNodeToFocus: "选中多个节点时请先只留一个，再按 F 定位；未选节点按 F 会回到画布中心",
             resetNodeSize: "图片：像素缩小到 99% 并覆盖原图；视频：缩放到 60%（生成一个新视频节点）",
