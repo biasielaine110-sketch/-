@@ -2820,7 +2820,8 @@ function parseMidjourneyImagineImages(payload: ImageApiResponse, parentTaskId: s
 
 /** Manual Midjourney Upscale (U1–U4). Billing uses the upscale path SKU. */
 export async function requestMidjourneyUpscale(config: AiConfig, parentTaskId: string, index: number, options?: RequestOptions) {
-    const model = modelOptionName(config.model || config.imageModel);
+    // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名` 而不是裸模型名。
+    const model = config.model || config.imageModel;
     return withChargedGeneration(model, "image", 1, () => requestMidjourneyUpscaleInner(config, parentTaskId, index, options), { resolution: imageChargeResolution(config) });
 }
 
@@ -4098,7 +4099,8 @@ async function requestJusuanhubImages(
 
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
     // 今日额度已用完的模型：提交前就拦住（省一次白跑，也不必让上游再拒一遍）。
-    const model = modelOptionName(config.model || config.imageModel);
+    // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
+    const model = config.model || config.imageModel;
     const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     return withChargedGeneration(model, "image", units, () => withModelQuotaGuard(config, config.model || config.imageModel, () => requestGenerationInner(config, prompt, options)), { resolution: imageChargeResolution(config) });
 }
@@ -4270,7 +4272,8 @@ async function requestGenerationInner(config: AiConfig, prompt: string, options?
 }
 
 export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage, options?: RequestOptions): Promise<GeneratedImageResult[]> {
-    const model = modelOptionName(config.model || config.imageModel);
+    // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
+    const model = config.model || config.imageModel;
     const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     return withChargedGeneration(model, "image", units, () => withModelQuotaGuard(config, config.model || config.imageModel, () => requestEditInner(config, prompt, references, mask, options)), { resolution: imageChargeResolution(config) });
 }
@@ -4587,7 +4590,8 @@ export function isEmptyChatAnswer(text: string) {
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: ChatRequestOptions) {
-    const model = modelOptionName(config.model || config.textModel);
+    // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
+    const model = config.model || config.textModel;
     return withChargedChat(model, messages, () => requestImageQuestionInner(config, messages, onDelta, options));
 }
 

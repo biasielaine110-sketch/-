@@ -15,6 +15,41 @@ export type BillingPriceEntry =
 
 export type BillingPriceMap = Record<string, BillingPriceEntry>;
 
+/**
+ * 价格表 key 的解析：`渠道ID::模型名` → 拆成两段；裸模型名 → channelId 为空。
+ *
+ * 🔴 价格表为什么要带渠道（2026-12-20 用户第 01 条）：
+ * 同一个模型名可以挂在多条渠道上（不同线路、不同成本），价格必须能分开设，
+ * 否则同名模型会互相覆盖。裸模型名是**旧数据格式**，这里保留作回退。
+ */
+export function parseBillingPriceKey(key: string): { channelId: string; modelName: string } {
+    const raw = String(key || "").trim();
+    if (!raw) return { channelId: "", modelName: "" };
+    const index = raw.indexOf("::");
+    if (index < 0) return { channelId: "", modelName: raw };
+    return { channelId: raw.slice(0, index).trim(), modelName: raw.slice(index + 2).trim() };
+}
+
+/** 渠道级价格 key：`渠道ID::模型名`（与「同步模型列表」用的是同一套 id）。 */
+export function billingPriceKey(channelId: string, modelName: string) {
+    return `${String(channelId || "").trim()}::${String(modelName || "").trim()}`;
+}
+
+/**
+ * 取某个渠道某个模型的价格条目。
+ *
+ * 优先级：`渠道ID::模型名`（渠道级，最精确）→ 裸模型名（旧数据回退）。
+ * **不猜**别的渠道的价格 —— 那正是「同名互相覆盖」的病根。
+ */
+export function findBillingPriceEntry(prices: BillingPriceMap | undefined, channelId: string, modelName: string): BillingPriceEntry | undefined {
+    if (!prices) return undefined;
+    const name = String(modelName || "").trim();
+    if (!name) return undefined;
+    const scoped = prices[billingPriceKey(channelId, name)];
+    if (scoped !== undefined) return scoped;
+    return prices[name];
+}
+
 export const TOKEN_PRICE_UNIT = "per_1m_tokens" as const;
 export const TOKENS_PER_MILLION = 1_000_000;
 

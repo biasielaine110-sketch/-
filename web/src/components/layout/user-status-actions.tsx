@@ -1,10 +1,11 @@
 import { useState, type CSSProperties } from "react";
 import { Tooltip } from "antd";
-import { Keyboard, LogOut, Settings2 } from "lucide-react";
+import { Keyboard, LogOut, Settings2, SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
 import { CreditsLedgerModal } from "@/components/layout/credits-ledger-modal";
+import { UserPreferencesModal } from "@/components/layout/user-preferences-modal";
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { changeAppLocale, type AppLocale } from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -25,6 +26,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const openPreferencesDialog = useConfigStore((state) => state.openPreferencesDialog);
     const user = useAccountStore((state) => state.user);
     const [ledgerOpen, setLedgerOpen] = useState(false);
     const canvasTheme = canvasThemes[theme];
@@ -65,6 +67,20 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                     <Settings2 className="size-4" />
                 </button>
             ) : null}
+            {showConfig && !isAdmin ? (
+                <Tooltip title={t("topNav.preferences")} mouseEnterDelay={0.2}>
+                    <button
+                        type="button"
+                        className={naturalIconClass}
+                        style={iconStyle}
+                        onClick={openPreferencesDialog}
+                        aria-label={t("topNav.preferences")}
+                    >
+                        <SlidersHorizontal className="size-4" />
+                    </button>
+                </Tooltip>
+            ) : null}
+            {isAdmin ? null : <UserPreferencesModal />}
             <Tooltip title={languageLabel} mouseEnterDelay={0.2}>
                 <button type="button" className={`${naturalIconClass} text-[11px] font-semibold tracking-tight`} style={iconStyle} onClick={() => void changeAppLocale(nextLocale)} aria-label={languageLabel}>
                     {locale === "zh-CN" ? "中" : "EN"}

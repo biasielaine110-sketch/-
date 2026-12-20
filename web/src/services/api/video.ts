@@ -809,7 +809,8 @@ function definitiveDownloadError(message: string): Error {
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
     const selectedModel = (config.model || config.videoModel).trim();
     return withChargedGeneration(
-        modelOptionName(selectedModel),
+        // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
+        selectedModel,
         "video",
         1,
         async () => {
@@ -1926,7 +1927,8 @@ export function buildVideoUpscaleRequestBody(input: {
 /** 视频超分：video-upscale / Seedance / 火山 MediaKit，统一 `POST /v1/videos` + 轮询。 */
 export async function requestVideoUpscale(config: AiConfig, options: VideoUpscaleOptions): Promise<VideoGenerationResult> {
     const selectedModel = (config.model || config.videoModel).trim();
-    return withChargedGeneration(modelOptionName(selectedModel), "video", 1, () => requestVideoUpscaleInner(config, options), {
+    // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
+    return withChargedGeneration(selectedModel, "video", 1, () => requestVideoUpscaleInner(config, options), {
         resolution: videoChargeResolution(options.resolution || config.vquality),
         seconds: videoChargeSeconds(config.videoSeconds),
     });

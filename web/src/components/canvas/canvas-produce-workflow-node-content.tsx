@@ -2,8 +2,19 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Input } from "antd";
 import { Clapperboard, Film, Image as ImageIcon, Link2, Pause, ScrollText } from "lucide-react";
 
+import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { produceWorkflowStageLabel, readProduceWorkflow, type ProduceWorkflowInputs } from "@/lib/canvas/produce-workflow";
+import {
+    groupProduceShotsForVideo,
+    normalizeProduceMergeSeconds,
+    normalizeProduceMergeShots,
+    PRODUCE_MERGE_SECONDS_OPTIONS,
+    PRODUCE_MERGE_SHOTS_OPTIONS,
+    produceVideoLayoutSignature,
+    produceWorkflowStageLabel,
+    readProduceWorkflow,
+    type ProduceWorkflowInputs,
+} from "@/lib/canvas/produce-workflow";
 import type { ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
@@ -51,6 +62,25 @@ export function CanvasProduceWorkflowNodeContent({
         onConfigChange(node.id, { produceWorkflow: { ...readProduceWorkflow(node.metadata), brief: value } });
     };
 
+    const patchWorkflowConfig = (patch: Record<string, unknown>) => {
+        onConfigChange(node.id, { produceWorkflow: { ...readProduceWorkflow(node.metadata), ...patch } });
+    };
+
+    const mergeMode = state.videoMergeMode === "seconds" ? "seconds" : "shots";
+    const shotsPerVideo = normalizeProduceMergeShots(state.shotsPerVideo);
+    const secondsPerVideo = normalizeProduceMergeSeconds(state.secondsPerVideo);
+    const videoGroups = useMemo(() => groupProduceShotsForVideo(state), [state]);
+    const videoGroupCount = videoGroups.length;
+    const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === produceVideoLayoutSignature(videoGroups);
+    const chipFill = theme.node.fill === "#292524" ? "#141414" : "#ffffff";
+    const chipBase = "inline-flex h-6 items-center rounded-full border px-2 text-[11px] transition";
+    const chipStyle = (active: boolean): React.CSSProperties => ({
+        borderColor: active ? theme.node.activeStroke : theme.node.stroke,
+        background: chipFill,
+        color: active ? theme.node.activeStroke : theme.node.text,
+        opacity: active ? 1 : 0.72,
+    });
+
     return (
         <div
             className="flex h-full w-full flex-col gap-2 p-3 text-[13px]"
@@ -69,6 +99,94 @@ export function CanvasProduceWorkflowNodeContent({
                 <div>文本：{textModelLabel || "未配置"}</div>
                 <div>生图：{imageModelLabel || "未配置"}</div>
                 <div>视频：{videoModelLabel || "未配置"}</div>
+            </div>
+
+            {/**
+             * 风格选择（用户 2026-12-20 第 02 条）。
+             * 选中的风格会落到资产图 / 视频节点的 `metadata.styleTemplateId`，
+             * 生成时由 `composeStyledPrompt` 追加到提示词尾部。
+             */}
+            <div className="flex items-center gap-2 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
+                <span className="shrink-0 text-[11px] opacity-60">风格</span>
+                <CanvasStylePicker
+                    value={state.styleTemplateId || undefined}
+                    onChange={(styleTemplateId) => onConfigChange(node.id, { produceWorkflow: { ...readProduceWorkflow(node.metadata), styleTemplateId: styleTemplateId || "" } })}
+                    buttonClassName="!h-7 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-2.5 !text-[11px]"
+                    placement="topLeft"
+                />
+            </div>
+
+            {/**
+             * 第 6 步铺视频链路前的「合镜」设置：按镜数（几个镜头合一个视频）或按秒数（15/30/45 秒一段）。
+             * 改动只影响铺链路时生成的视频节点分组，不会触发任何生成。
+             */}
+            <div className="flex flex-col gap-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
+                <div className="flex items-center justify-between text-[11px] opacity-70">
+                    <span>视频合镜</span>
+                    <span>{state.shots?.length ? `共 ${state.shots.length} 镜 → ${videoGroupCount} 段` : "分镜写出后可调"}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                    <button
+                        type="button"
+                        className={chipBase}
+                        style={chipStyle(mergeMode === "shots")}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            patchWorkflowConfig({ videoMergeMode: "shots" });
+                        }}
+                    >
+                        按镜数
+                    </button>
+                    {PRODUCE_MERGE_SHOTS_OPTIONS.map((count) => (
+                        <button
+                            key={count}
+                            type="button"
+                            className={chipBase}
+                            style={chipStyle(mergeMode === "shots" && shotsPerVideo === count)}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                patchWorkflowConfig({ videoMergeMode: "shots", shotsPerVideo: count });
+                            }}
+                        >
+                            {count} 镜合 1
+                        </button>
+                    ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                    <button
+                        type="button"
+                        className={chipBase}
+                        style={chipStyle(mergeMode === "seconds")}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            patchWorkflowConfig({ videoMergeMode: "seconds" });
+                        }}
+                    >
+                        按秒数
+                    </button>
+                    {PRODUCE_MERGE_SECONDS_OPTIONS.map((seconds) => (
+                        <button
+                            key={seconds}
+                            type="button"
+                            className={chipBase}
+                            style={chipStyle(mergeMode === "seconds" && secondsPerVideo === seconds)}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                patchWorkflowConfig({ videoMergeMode: "seconds", secondsPerVideo: seconds });
+                            }}
+                        >
+                            {seconds} 秒一段
+                        </button>
+                    ))}
+                </div>
             </div>
 
             <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>
@@ -107,11 +225,20 @@ export function CanvasProduceWorkflowNodeContent({
                 <Button size="small" disabled={running || !state.assetsConfirmed} onClick={() => onRun(node.id, "shots")}>
                     5 写分镜
                 </Button>
-                <Button size="small" icon={<Film size={12} />} disabled={running || !state.shots?.length || !state.assetsConfirmed} onClick={() => onRun(node.id, "generateVideos")}>
-                    6 确认并生成视频
+                <Button size="small" icon={<Link2 size={12} />} disabled={running || !state.shots?.length || !state.assetsConfirmed} onClick={() => onRun(node.id, "layoutVideos")}>
+                    6 铺视频链路（{state.shots?.length ? videoGroupCount : 0} 段）
+                </Button>
+                <Button
+                    size="small"
+                    icon={<Film size={12} />}
+                    disabled={running || !state.videoNodeIds?.length || !state.assetsConfirmed || !layoutFresh}
+                    title={state.videoNodeIds?.length && !layoutFresh ? "合镜设置已变化，请先重新点「铺视频链路」" : undefined}
+                    onClick={() => onRun(node.id, "generateVideos")}
+                >
+                    7 确认生成视频
                 </Button>
                 <Button size="small" disabled={running || !state.videoNodeIds?.length} onClick={() => onRun(node.id, "merge")}>
-                    7 创建视频合并
+                    8 创建视频合并
                 </Button>
             </div>
 

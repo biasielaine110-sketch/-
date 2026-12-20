@@ -21,10 +21,26 @@ export type ProduceWorkflowStage =
     | "assets_ready"
     | "planning_shots"
     | "shots_ready"
+    | "laying_out_videos"
+    | "videos_planned"
     | "generating_videos"
     | "videos_ready"
     | "merged"
     | "error";
+
+/** 视频镜头合并方式：按镜数合并 / 按目标秒数合并。 */
+export type ProduceWorkflowVideoMergeMode = "shots" | "seconds";
+
+export type ProduceWorkflowVideoGroup = {
+    /** 该段包含哪些镜头（保序）。 */
+    shots: ProduceWorkflowShot[];
+    /** 合并后的提示词（单镜就是原提示词）。 */
+    prompt: string;
+    /** 合并后的目标时长（秒）；单镜沿用该镜秒数。 */
+    seconds: string;
+    /** 单镜 / 多镜合并的展示标题。 */
+    title: string;
+};
 
 export type ProduceWorkflowAsset = {
     role: "character" | "scene" | "prop";
@@ -55,6 +71,18 @@ export type CanvasProduceWorkflowState = {
     assets?: ProduceWorkflowAsset[];
     shots?: ProduceWorkflowShot[];
     assetsConfirmed?: boolean;
+    /** 第 6 步「铺视频链路」时每个视频节点合并几个镜头 / 凑多少秒。 */
+    videoMergeMode?: ProduceWorkflowVideoMergeMode;
+    shotsPerVideo?: number;
+    secondsPerVideo?: number;
+    /** 最近一次铺视频链路时的分组签名：改了合镜设置但还没重新铺链路时，阻止直接生成。 */
+    videoLayoutKey?: string;
+    /**
+     * 风格模板 id（用户 2026-12-20 第 02 条：出片工作流要能选风格）。
+     *
+     * 空 = 不指定；生图 / 生视频节点会自动落到各自的 `metadata.styleTemplateId`。
+     */
+    styleTemplateId?: string;
 };
 
 export type ProduceWorkflowInputs = {
@@ -72,7 +100,9 @@ const STAGE_LABEL: Record<ProduceWorkflowStage, string> = {
     generating_assets: "正在生成资产图",
     assets_ready: "资产图已出，待你确认",
     planning_shots: "正在写分镜",
-    shots_ready: "分镜已就绪，待确认出视频",
+    shots_ready: "分镜已就绪，待铺视频链路",
+    laying_out_videos: "正在铺视频链路",
+    videos_planned: "视频链路已铺好，待确认生成",
     generating_videos: "正在生成视频",
     videos_ready: "分段视频已出",
     merged: "已建视频合并",
@@ -100,6 +130,11 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         assets: Array.isArray(raw.assets) ? raw.assets.filter(isAsset) : [],
         shots: Array.isArray(raw.shots) ? raw.shots.filter(isShot) : [],
         assetsConfirmed: raw.assetsConfirmed === true,
+        videoMergeMode: raw.videoMergeMode === "seconds" ? "seconds" : "shots",
+        shotsPerVideo: normalizeProduceMergeShots(raw.shotsPerVideo),
+        secondsPerVideo: normalizeProduceMergeSeconds(raw.secondsPerVideo),
+        videoLayoutKey: typeof raw.videoLayoutKey === "string" ? raw.videoLayoutKey : "",
+        styleTemplateId: typeof raw.styleTemplateId === "string" ? raw.styleTemplateId : "",
     };
 }
 
@@ -231,7 +266,7 @@ export function buildProduceAssetMessages(input: { brief: string; script: string
                 "你是画布出片工作流的资产提示词整理员。只输出 JSON，不要解释。",
                 '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
                 "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
-                "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是胸部以上特写或半身，正面，脸大且清楚；下半部分是同一人全身站立，从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
+                "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是左右并排的两个半身视图，左边是正面半身定妆（胸部以上，脸大且清楚），右边是同一人的半身剧照（带电影感构图、光影和情绪氛围）；下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，均从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
                 "场景、道具各出一条，size 用 16:9。",
                 "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
                 "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
@@ -266,7 +301,7 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
 }
 
 const CHARACTER_VIEW_TAIL =
-    /(?:[\s·・\-—|/｜]*)(?:特写定妆|近景三视图|全身三视图|角色设定图?|定妆照?|半身照?|全身照?|三视图|特写|近景|半身|全身)$/u;
+    /(?:[\s·・\-—|/｜]*)(?:半身剧照|特写定妆|近景三视图|全身三视图|角色设定图?|定妆照?|半身照?|全身照?|三视图|剧照|特写|近景|半身|全身)$/u;
 
 export function produceAssetOwnerKey(title: string) {
     const raw = String(title || "").trim();
@@ -278,9 +313,9 @@ export function buildProduceCharacterSheetPrompt(name: string, appearance: strin
     const detail = String(appearance || "").trim();
     return [
         `角色「${name}」设定图，竖版9:16构图，浅灰纯色背景。`,
-        "画面上半部分是胸部以上特写或半身，正面，脸要大且清楚，五官完整，发型清楚。",
-        "画面下半部分是同一人全身站立，从头到脚完整入画，双脚可见。",
-        "上下必须是同一个人、同一套服装、同一发型，禁止换脸，禁止多人，禁止把正侧背横排成三视图。",
+        "画面上半部分左右并排两个半身视图：左边是正面半身定妆，胸部以上，脸要大且清楚，五官完整，发型清楚；右边是同一人的半身剧照，带电影感构图、戏剧化光影和情绪氛围。",
+        "画面下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，三个视图都从头到脚完整入画，双脚可见。",
+        "所有视图必须是同一个人、同一套服装、同一发型、同一体型，禁止换脸，禁止多人。",
         detail ? `外形与服装：${detail}。` : "",
         "无文字，无边框，无水印。",
     ]
@@ -289,7 +324,28 @@ export function buildProduceCharacterSheetPrompt(name: string, appearance: strin
 }
 
 function isCharacterSheetPrompt(prompt: string) {
+    return /上半/.test(prompt) && /下半|全身/.test(prompt) && /侧面/.test(prompt) && /背面/.test(prompt) && /剧照/.test(prompt) && /设定图|角色设定/.test(prompt);
+}
+
+/** 旧版角色设定图提示词：上半只有正面半身、下半只有正面全身。 */
+function isLegacyCharacterSheetPrompt(prompt: string) {
     return /上半/.test(prompt) && /下半|全身/.test(prompt) && /设定图|角色设定/.test(prompt);
+}
+
+/** 把旧版设定图提示词原地补成「上半加半身剧照、下半加侧/背全身」的新版，保留原有外形与服装描写。 */
+function upgradeProduceCharacterSheetPrompt(prompt: string) {
+    let next = prompt.replace(/[，,]?\s*禁止把正侧背横排成三视图[，,。；;]?/gu, "。");
+    // 旧版「下半部分只有一个正面全身」与新版「正/侧/背三视图」冲突，先改掉这一句再补新增视图。
+    if (!/正侧背|三视图/.test(next)) {
+        next = next.replace(/画面下半部分(?:是)?同一人全身站立/gu, "画面下半部分是三视图");
+    }
+    next = next.replace(/[，,]+\s*。/gu, "。").replace(/。。+/gu, "。").trim();
+    const additions = [
+        /剧照/.test(next) ? "" : "画面上半部分除正面半身外，再增加一个同一人的半身剧照，带电影感构图、戏剧化光影和情绪氛围。",
+        /侧面/.test(next) && /背面/.test(next) ? "" : "画面下半部分除正面全身外，再增加侧面全身和背面全身，均从头到脚完整入画、双脚可见。",
+    ].filter(Boolean);
+    if (!additions.length) return next;
+    return `${next.replace(/[。\s]*$/u, "。")}${additions.join("")}`;
 }
 
 export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWorkflowAsset[] {
@@ -318,13 +374,16 @@ export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWo
     }
 
     const collapsedCharacters = characters.map((item) => {
+        const single = item.prompts.length === 1 ? item.prompts[0] : "";
+        const upgraded = single && isLegacyCharacterSheetPrompt(single) ? upgradeProduceCharacterSheetPrompt(single) : "";
+        const keepSheet = Boolean(single && isCharacterSheetPrompt(single));
+        const keepUpgraded = !keepSheet && Boolean(upgraded && isCharacterSheetPrompt(upgraded));
         const appearance = item.prompts.join("；");
-        const keepSheet = item.prompts.length === 1 && isCharacterSheetPrompt(item.prompts[0]);
         return {
             role: "character" as const,
             title: item.key,
             size: "9:16",
-            prompt: keepSheet ? item.prompts[0] : buildProduceCharacterSheetPrompt(item.key, appearance),
+            prompt: keepSheet ? single : keepUpgraded ? upgraded : buildProduceCharacterSheetPrompt(item.key, appearance),
         };
     });
 
@@ -347,6 +406,75 @@ export function formatProduceShotPlan(shots: ProduceWorkflowShot[]) {
             return `${shot.no}. ${shot.title} · ${shot.seconds}秒\n${shot.prompt}${assets}`;
         })
         .join("\n\n");
+}
+
+export const PRODUCE_MERGE_SHOTS_OPTIONS = [1, 2, 3, 4, 6] as const;
+export const PRODUCE_MERGE_SECONDS_OPTIONS = [15, 30, 45] as const;
+
+export function normalizeProduceMergeShots(value: unknown) {
+    const raw = Math.round(Number(value) || 0);
+    return raw >= 1 && raw <= 24 ? raw : 1;
+}
+
+export function normalizeProduceMergeSeconds(value: unknown) {
+    const raw = Math.round(Number(value) || 0);
+    return raw >= 1 && raw <= 120 ? raw : 15;
+}
+
+function shotSeconds(shot: ProduceWorkflowShot) {
+    const raw = Number(String(shot.seconds || "").replace(/[^\d.]/g, ""));
+    return Number.isFinite(raw) && raw > 0 ? raw : 5;
+}
+
+function buildMergedProducePrompt(shots: ProduceWorkflowShot[]) {
+    if (shots.length === 1) return shots[0].prompt;
+    return [`多镜头连续片段（共 ${shots.length} 镜）：`, ...shots.map((shot) => `- **第${shot.no}镜**\n${shot.prompt}`)].join("\n\n");
+}
+
+export function mergeProduceShotsShots(shots: ProduceWorkflowShot[], perVideo: number): ProduceWorkflowVideoGroup[] {
+    const size = Math.max(1, Math.round(Number(perVideo) || 1));
+    const groups: ProduceWorkflowVideoGroup[] = [];
+    for (let index = 0; index < shots.length; index += size) {
+        const members = shots.slice(index, index + size);
+        const seconds = Math.max(1, Math.round(members.reduce((sum, shot) => sum + shotSeconds(shot), 0)));
+        const title = members.length > 1 ? `第${members[0].no}–${members[members.length - 1].no}镜 · 视频（${members.length} 镜合并）` : members[0].title || `镜头${members[0].no}`;
+        groups.push({ shots: members, prompt: buildMergedProducePrompt(members), seconds: String(seconds), title });
+    }
+    return groups;
+}
+
+export function mergeProduceShotsBySeconds(shots: ProduceWorkflowShot[], targetSeconds: number): ProduceWorkflowVideoGroup[] {
+    const target = Math.max(1, Math.round(Number(targetSeconds) || 15));
+    const groups: ProduceWorkflowVideoGroup[] = [];
+    let current: ProduceWorkflowShot[] = [];
+    let acc = 0;
+    const flush = () => {
+        if (!current.length) return;
+        const members = current;
+        const seconds = Math.max(1, Math.round(acc));
+        const title = members.length > 1 ? `第${members[0].no}–${members[members.length - 1].no}镜 · 视频（${members.length} 镜 / ${seconds}秒）` : members[0].title || `镜头${members[0].no}`;
+        groups.push({ shots: members, prompt: buildMergedProducePrompt(members), seconds: String(seconds), title });
+        current = [];
+        acc = 0;
+    };
+    for (const shot of shots) {
+        current.push(shot);
+        acc += shotSeconds(shot);
+        if (acc >= target) flush();
+    }
+    flush();
+    return groups;
+}
+
+export function groupProduceShotsForVideo(state: Pick<CanvasProduceWorkflowState, "shots" | "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo">): ProduceWorkflowVideoGroup[] {
+    const shots = state.shots || [];
+    if (!shots.length) return [];
+    if (state.videoMergeMode === "seconds") return mergeProduceShotsBySeconds(shots, normalizeProduceMergeSeconds(state.secondsPerVideo));
+    return mergeProduceShotsShots(shots, normalizeProduceMergeShots(state.shotsPerVideo));
+}
+
+export function produceVideoLayoutSignature(groups: readonly ProduceWorkflowVideoGroup[]) {
+    return JSON.stringify(groups.map((group) => [group.title, group.seconds, group.prompt]));
 }
 
 export function lastAssistantText(node: CanvasNodeData | undefined) {

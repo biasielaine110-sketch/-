@@ -161,6 +161,7 @@ export function CanvasChatContent({
     const [citeExtras, setCiteExtras] = useState<CanvasResourceReference[]>([]);
     const globalConfig = useConfigStore((state) => state.config);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const openPreferencesDialog = useConfigStore((state) => state.openPreferencesDialog);
     const installedPacks = useChatSkillPacksStore((state) => state.packs);
     const upsertPack = useChatSkillPacksStore((state) => state.upsert);
     const setSkillAlias = useChatSkillPacksStore((state) => state.setAlias);
@@ -954,7 +955,7 @@ export function CanvasChatContent({
                                 value={textModel}
                                 onChange={(model) => {
                                     if (isCursorAgentModel(model) && !String(globalConfig.cursorApiKey || "").trim()) {
-                                        openConfigDialog(true, "preferences");
+                                        openPreferencesDialog();
                                         return;
                                     }
                                     onModelChange(node.id, model);

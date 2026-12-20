@@ -393,12 +393,17 @@ export const defaultConfig: AiConfig = {
 type ConfigStore = {
     config: AiConfig;
     isConfigOpen: boolean;
+    /** 普通用户的独立「个人偏好」弹窗开关（不依赖管理员配置权限）。 */
+    isUserPreferencesOpen: boolean;
     configTab: ConfigTabKey;
     shouldPromptContinue: boolean;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => void;
+    /** 打开偏好设置：管理员走完整配置面板，普通用户走独立的个人偏好弹窗。 */
+    openPreferencesDialog: () => void;
     setConfigDialogOpen: (isOpen: boolean) => void;
+    setUserPreferencesOpen: (isOpen: boolean) => void;
     clearPromptContinue: () => void;
 };
 
@@ -592,6 +597,7 @@ export const useConfigStore = create<ConfigStore>()(
         (set, get) => ({
             config: defaultConfig,
             isConfigOpen: false,
+            isUserPreferencesOpen: false,
             configTab: "channels",
             shouldPromptContinue: false,
             updateConfig: (key, value) =>
@@ -603,10 +609,22 @@ export const useConfigStore = create<ConfigStore>()(
                 })),
             isAiConfigReady: (config, model) => isAiConfigReady(config, model),
             openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => {
-                if (!canEditSystemConfig()) return;
+                if (!canEditSystemConfig()) {
+                    // 普通用户不能改站点渠道，但「模型未就绪」这类提示应把他带到个人偏好去选默认模型。
+                    if (shouldPromptContinue) set({ isUserPreferencesOpen: true });
+                    return;
+                }
                 set({ isConfigOpen: true, shouldPromptContinue, configTab });
             },
+            openPreferencesDialog: () => {
+                if (canEditSystemConfig()) {
+                    set({ isConfigOpen: true, shouldPromptContinue: false, configTab: "preferences" });
+                    return;
+                }
+                set({ isUserPreferencesOpen: true });
+            },
             setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen }),
+            setUserPreferencesOpen: (isUserPreferencesOpen) => set({ isUserPreferencesOpen }),
             clearPromptContinue: () => set({ shouldPromptContinue: false }),
         }),
         {

@@ -22,7 +22,7 @@ export function CanvasTextPromptPicker({ onSelect, onOpenPreferences, size = "de
     const [open, setOpen] = useState(false);
     const [gateOpen, setGateOpen] = useState(false);
     const textPrompts = useConfigStore((state) => state.config.textPrompts || []);
-    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const openPreferencesDialog = useConfigStore((state) => state.openPreferencesDialog);
     // Entries switched off in preferences stay saved but are hidden from this picker.
     const visiblePrompts = textPrompts.filter(isTextPromptEnabled);
 
@@ -76,7 +76,7 @@ export function CanvasTextPromptPicker({ onSelect, onOpenPreferences, size = "de
             onClick: () => {
                 setOpen(false);
                 if (onOpenPreferences) onOpenPreferences();
-                else openConfigDialog(false, "preferences");
+                else openPreferencesDialog();
             },
         },
     ];

@@ -921,6 +921,15 @@ export type CanvasNodeMetadata = {
         assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
         shots?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[] }>;
         assetsConfirmed?: boolean;
+        videoMergeMode?: "shots" | "seconds";
+        shotsPerVideo?: number;
+        secondsPerVideo?: number;
+        videoLayoutKey?: string;
+        /**
+         * 风格模板 id（用户 2026-12-20 第 02 条：出片工作流要能选风格）。
+         * 空 = 不指定；生图 / 生视频节点会自动落各自的 `metadata.styleTemplateId`。
+         */
+        styleTemplateId?: string;
     };
     mochianiConfig?: {
         modelKey?: string;

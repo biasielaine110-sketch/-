@@ -155,10 +155,12 @@ export default function AdminPage() {
     const reload = async () => {
         const [userPayload, channelPayload] = await Promise.all([fetchAdminUsers(), fetchAdminChannels()]);
         setUsers(userPayload.users);
-        pricesRef.current = channelPayload.prices || {};
-        setBillingCatalogPrices(pricesRef.current);
-        setPrices(pricesRef.current);
-        setSplitPriceIds(Object.fromEntries(Object.entries(pricesRef.current).map(([name, entry]) => [name, priceHasResolutionSplit(entry)])));
+        // 旧数据是裸模型名做 key → 迁移成渠道级 key（同名模型不同渠道才能分开定价）。
+        const loaded = migrateLegacyPrices(channelPayload.prices || {});
+        pricesRef.current = loaded;
+        setBillingCatalogPrices(loaded);
+        setPrices(loaded);
+        setSplitPriceIds(Object.fromEntries(rows.map((row) => [row.id, priceHasResolutionSplit(readRowPrice(row))])));
         setVideoSpecs(buildVideoSpecDrafts(useConfigStore.getState().config.channels));
         setPublished(channelPayload.publishedModels || []);
         const nextSubAccounts = userPayload.users.filter((item) => item.role !== "admin");
@@ -253,6 +255,35 @@ export default function AdminPage() {
         setPrices(pricesRef.current);
     };
 
+    /**
+     * 把旧数据（裸模型名做 key）迁移成渠道级 key（`渠道ID::模型名`）。
+     *
+     * 🔴 为什么必须迁移（2026-12-20 用户第 01 条）：价格表原本只按模型名做 key，
+     * 同一模型挂在多条渠道上时后写的会覆盖先写的。渠道级 key 才能给每条线路单独定价。
+     *
+     * 迁移只在「该渠道还没自己的价、但存在同名裸价」时才搬 —— 渠道级价优先级更高，不会被覆盖。
+     */
+    const migrateLegacyPrices = (source: BillingPriceMap): BillingPriceMap => {
+        const next = { ...source };
+        let changed = false;
+        for (const row of rows) {
+            const scopedKey = row.id;
+            if (next[scopedKey] !== undefined) continue;
+            const legacy = next[row.name];
+            if (legacy === undefined) continue;
+            next[scopedKey] = legacy;
+            changed = true;
+        }
+        return changed ? next : source;
+    };
+
+    /** 取某行（渠道+模型）的价格条目：优先渠道级，旧数据回退到裸模型名。 */
+    const readRowPrice = (row: AdminModelRow): BillingPriceEntry | undefined => {
+        const scoped = pricesRef.current[row.id];
+        if (scoped !== undefined) return scoped;
+        return pricesRef.current[row.name];
+    };
+
     const updatePriceAmount = (name: string, value: number | string | null) => {
         const current = readPriceEntry(pricesRef.current[name]);
         const amount = roundCreditAmount(value);
@@ -307,7 +338,6 @@ export default function AdminPage() {
         const byResolution = Object.fromEntries(resolutions.map((resolution) => [resolution, current.byResolution[resolution] || current.amount]));
         writePrice(name, { amount: current.amount, unit: current.unit, byResolution });
     };
-
     const applyVideoSpecsToChannels = (channels: ModelChannel[]) =>
         channels.map((channel) => ({
             ...channel,
@@ -338,9 +368,10 @@ export default function AdminPage() {
         const nextPrices = { ...pricesRef.current };
         for (const row of rows) {
             if (row.capability !== "text" || !published.includes(row.id)) continue;
-            const token = readTokenPrice(nextPrices[row.name]);
+            // 文本模型价归一成 token 价：按渠道级 key 存（`渠道ID::模型名`）。
+            const token = readTokenPrice(nextPrices[row.id] ?? nextPrices[row.name]);
             if (token.inputAmount > 0 || token.outputAmount > 0) {
-                nextPrices[row.name] = { amount: token.inputAmount || token.outputAmount, unit: "per_1m_tokens", outputAmount: token.outputAmount || token.inputAmount };
+                nextPrices[row.id] = { amount: token.inputAmount || token.outputAmount, unit: "per_1m_tokens", outputAmount: token.outputAmount || token.inputAmount };
             }
         }
         pricesRef.current = nextPrices;
@@ -349,7 +380,7 @@ export default function AdminPage() {
         pricesRef.current = payload.prices || {};
         setBillingCatalogPrices(pricesRef.current);
         setPrices(pricesRef.current);
-        setSplitPriceIds(Object.fromEntries(Object.entries(pricesRef.current).map(([name, entry]) => [name, priceHasResolutionSplit(entry)])));
+        setSplitPriceIds(Object.fromEntries(rows.map((row) => [row.id, priceHasResolutionSplit(readRowPrice(row))])));
         setVideoSpecs(buildVideoSpecDrafts(nextChannels));
     };
 
@@ -653,11 +684,11 @@ export default function AdminPage() {
                                             <div className="space-y-3 p-2">
                                                 {group.items.map((row) => {
                                 const model = configChannels.find((channel) => channel.id === row.channelId)?.models.find((item) => item.name === row.name) as ChannelModel | undefined;
-                                const parsed = readPriceEntry(prices[row.name]);
-                                const tokenPrice = readTokenPrice(prices[row.name]);
-                                const spec = videoSpecs[row.id] || (model ? videoSpecDraftFromModel(model) : undefined);
-                                const resolutions = spec ? splitVideoResolutions(spec.resolution) : model ? adminPriceResolutions(model) : [];
-                                const split = Boolean(splitPriceIds[row.name]);
+const parsed = readPriceEntry(readRowPrice(row));
+                                                const tokenPrice = readTokenPrice(readRowPrice(row));
+                                                const spec = videoSpecs[row.id] || (model ? videoSpecDraftFromModel(model) : undefined);
+                                                const resolutions = spec ? splitVideoResolutions(spec.resolution) : model ? adminPriceResolutions(model) : [];
+                                                const split = Boolean(splitPriceIds[row.id]);
                                 const unitLabel = parsed.unit === "per_second" ? t("admin.creditsPerSecond") : t("admin.creditsPerCall");
                                 const dragging = priceDrag.draggingId === row.id;
                                 const isDropTarget = priceDrag.dragOverId === row.id && Boolean(priceDrag.draggingId);
@@ -689,7 +720,7 @@ export default function AdminPage() {
                                                         precision={4}
                                                         value={tokenPrice.inputAmount || 0}
                                                         onChange={(value) =>
-                                                            writePrice(row.name, {
+                                                            writePrice(row.id, {
                                                                 amount: roundCreditAmount(value),
                                                                 unit: "per_1m_tokens",
                                                                 outputAmount: tokenPrice.outputAmount,
@@ -703,7 +734,7 @@ export default function AdminPage() {
                                                         precision={4}
                                                         value={tokenPrice.outputAmount || 0}
                                                         onChange={(value) =>
-                                                            writePrice(row.name, {
+                                                            writePrice(row.id, {
                                                                 amount: tokenPrice.inputAmount,
                                                                 unit: "per_1m_tokens",
                                                                 outputAmount: roundCreditAmount(value),
@@ -718,14 +749,14 @@ export default function AdminPage() {
                                                         <Segmented
                                                             size="small"
                                                             value={parsed.unit === "per_second" ? "per_second" : "per_call"}
-                                                            onChange={(value) => updatePriceUnit(row.name, value as BillingPriceUnit)}
+                                                            onChange={(value) => updatePriceUnit(row.id, value as BillingPriceUnit)}
                                                             options={[
                                                                 { label: t("admin.pricePerCall"), value: "per_call" },
                                                                 { label: t("admin.pricePerSecond"), value: "per_second" },
                                                             ]}
                                                         />
                                                     ) : null}
-                                                    <InputNumber min={0} step={0.01} value={parsed.amount || 0} onChange={(value) => updatePriceAmount(row.name, value)} />
+                                                    <InputNumber min={0} step={0.01} value={parsed.amount || 0} onChange={(value) => updatePriceAmount(row.id, value)} />
                                                     <span className="text-xs text-stone-500">{unitLabel}</span>
                                                 </>
                                             )}
@@ -759,14 +790,14 @@ export default function AdminPage() {
                                         ) : null}
                                         {capabilitySupportsResolutionPrice(row.capability) && resolutions.length ? (
                                             <div className="mt-2 space-y-2">
-                                                <Checkbox checked={split} onChange={(event) => setResolutionSplit(row.name, resolutions, event.target.checked)}>
+                                                <Checkbox checked={split} onChange={(event) => setResolutionSplit(row.id, resolutions, event.target.checked)}>
                                                     {split ? t("admin.priceSplitResolution") : t("admin.priceSameResolution")}
                                                 </Checkbox>
                                                 {split
                                                     ? resolutions.map((resolution) => (
                                                           <div key={resolution} className="flex items-center gap-3 pl-6">
                                                               <span className="w-16 shrink-0 text-xs text-stone-500">{resolution}</span>
-                                                              <InputNumber min={0} step={0.01} value={parsed.byResolution[resolution] || parsed.amount || 0} onChange={(value) => updateResolutionPrice(row.name, resolution, value)} />
+                                                              <InputNumber min={0} step={0.01} value={parsed.byResolution[resolution] || parsed.amount || 0} onChange={(value) => updateResolutionPrice(row.id, resolution, value)} />
                                                               <span className="text-xs text-stone-500">{unitLabel}</span>
                                                           </div>
                                                       ))

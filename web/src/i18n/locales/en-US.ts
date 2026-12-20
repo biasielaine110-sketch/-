@@ -2631,6 +2631,7 @@ export default {
         syncFailed: "Failed to save synced models",
     },
     topNav: {
+        preferences: "Personal preferences",
         openMenu: "Open navigation menu",
         menu: "Navigation menu",
         navigation: "Navigation",
@@ -2907,6 +2908,8 @@ export default {
             disableTitle: "Temporarily disable this provider (keeps it in the list)",
         },
         preferences: {
+            modalTitle: "Personal preferences",
+            modalDescription: "Stored in this browser only. Site providers and admin pricing are untouched.",
             interface: "Interface",
             language: "Display language",
             languageDescription: "Change the language used by the interface and components.",

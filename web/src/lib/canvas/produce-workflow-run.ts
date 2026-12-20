@@ -17,9 +17,11 @@ import {
     collectProduceWorkflowInputs,
     formatProduceAssetPlan,
     formatProduceShotPlan,
+    groupProduceShotsForVideo,
     parseProduceAssets,
     parseProduceShots,
     produceAssetOwnerKey,
+    produceVideoLayoutSignature,
     readProduceWorkflow,
     textNodeBody,
     type CanvasProduceWorkflowState,
@@ -38,7 +40,7 @@ import { videoMergeClipFromNode } from "@/lib/canvas/video-merge";
 import type { AiTextMessage } from "@/services/api/image";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasVideoMergeClip } from "@/types/canvas";
 
-export type ProduceWorkflowAction = "script" | "assets" | "generateAssets" | "confirmAssets" | "shots" | "generateVideos" | "merge";
+export type ProduceWorkflowAction = "script" | "assets" | "generateAssets" | "confirmAssets" | "shots" | "layoutVideos" | "generateVideos" | "merge";
 
 export type ProduceWorkflowRunDeps = {
     getNodes: () => CanvasNodeData[];
@@ -60,6 +62,8 @@ export type ProduceWorkflowRunDeps = {
 };
 
 const GAP = 96;
+/** 资产图并发批次：一拨最多同时出 10 张（用户 2026-12-20 晚间）。 */
+export const PRODUCE_ASSET_GENERATE_BATCH = 10;
 
 function nodeById(nodes: CanvasNodeData[], id?: string) {
     return id ? nodes.find((node) => node.id === id) : undefined;
@@ -205,12 +209,13 @@ function upsertTextNode(input: {
     return { nodeId: created.id, nodes, connections };
 }
 
-async function waitSettled(getNodes: () => CanvasNodeData[], nodeId: string) {
-    for (let i = 0; i < 40; i += 1) {
+async function waitSettled(getNodes: () => CanvasNodeData[], nodeId: string, timeoutMs = 2000) {
+    const deadline = Date.now() + Math.max(50, timeoutMs);
+    while (Date.now() < deadline) {
         const node = getNodes().find((item) => item.id === nodeId);
         const status = node?.metadata?.status;
         if (status === "success" || status === "error") return node;
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await new Promise((resolve) => setTimeout(resolve, 100));
     }
     return getNodes().find((item) => item.id === nodeId);
 }
@@ -283,6 +288,11 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
     const inputs = collectProduceWorkflowInputs(nodeId, deps.getNodes(), deps.getConnections());
     const brief = (state.brief || "").trim();
     const linkedIds = [...inputs.texts, ...inputs.images, ...inputs.videos].map((item) => item.id);
+    /**
+     * 风格模板（用户 2026-12-20 第 02 条）：节点上选的风格会落到新建的资产图 / 视频节点上，
+     * 生成时由 `composeStyledPrompt` 追加进提示词尾部（生图与生视频都吃这一份）。
+     */
+    const styleTemplateId = (state.styleTemplateId || "").trim();
 
     const fail = (error: string) => {
         deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
@@ -475,7 +485,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                     status: assetsChanged ? "idle" : node.metadata?.status,
                                 },
                             },
-                            { prompt: asset.prompt, composerContent: asset.prompt, size: asset.size },
+                            { prompt: asset.prompt, composerContent: asset.prompt, size: asset.size, styleTemplateId: styleTemplateId || undefined },
                         );
                         return {
                             ...sized,
@@ -495,6 +505,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                 promptSyncAt: Date.now(),
                                 status: "idle",
                                 size: asset.size,
+                                ...(styleTemplateId ? { styleTemplateId } : {}),
                             }),
                             { size: asset.size },
                         ),
@@ -523,24 +534,41 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             deps.commitGraph(nodes, connections);
             deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], assets });
-            for (let index = 0; index < assets.length; index += 1) {
+            const assetDoneCount = () => assetNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length;
+            for (let index = 0; index < assets.length; index += PRODUCE_ASSET_GENERATE_BATCH) {
                 if (paused(deps)) {
-                    markPaused(deps, nodeId, "generating_assets", `已暂停出资产图。已完成 ${assetNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length}/${assets.length}，可再次点击「确认并生成资产图」继续。`);
+                    markPaused(deps, nodeId, "generating_assets", `已暂停出资产图。已完成 ${assetDoneCount()}/${assets.length}，可再次点击「确认并生成资产图」继续。`);
                     return;
                 }
-                const asset = assets[index];
-                const imageId = assetNodeIds[index];
-                deps.patchWorkflow(nodeId, { statusText: `正在生成资产 ${index + 1}/${assets.length}：${asset.title}` });
-                if (resumeAssets && mediaReady(nodeById(deps.getNodes(), imageId))) continue;
-                deps.setActiveNode?.(imageId);
-                await deps.generateNode(imageId, "image", asset.prompt);
+                const batch = assets
+                    .map((asset, assetIndex) => ({ asset, imageId: assetNodeIds[assetIndex], order: assetIndex }))
+                    .slice(index, index + PRODUCE_ASSET_GENERATE_BATCH)
+                    .filter((item) => item.imageId && !(resumeAssets && mediaReady(nodeById(deps.getNodes(), item.imageId))));
+                if (!batch.length) continue;
+                const rangeFrom = index + 1;
+                const rangeTo = Math.min(assets.length, index + PRODUCE_ASSET_GENERATE_BATCH);
+                deps.patchWorkflow(nodeId, {
+                    statusText: `正在批量生成资产图 第 ${rangeFrom}–${rangeTo} 张 / 共 ${assets.length} 张：${batch.map((item) => item.asset.title).join("、")}`,
+                });
+                const failures: string[] = [];
+                await Promise.all(
+                    batch.map(async (item) => {
+                        deps.setActiveNode?.(item.imageId);
+                        try {
+                            await deps.generateNode(item.imageId, "image", item.asset.prompt);
+                            const settled = await waitSettled(deps.getNodes, item.imageId, 30_000);
+                            if (!mediaReady(settled)) failures.push(item.asset.title);
+                        } catch {
+                            failures.push(item.asset.title);
+                        }
+                    }),
+                );
                 if (paused(deps)) {
-                    markPaused(deps, nodeId, "generating_assets", `已暂停出资产图。已完成 ${assetNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length}/${assets.length}，可再次点击「确认并生成资产图」继续。`);
+                    markPaused(deps, nodeId, "generating_assets", `已暂停出资产图。已完成 ${assetDoneCount()}/${assets.length}，可再次点击「确认并生成资产图」继续。`);
                     return;
                 }
-                const done = await waitSettled(deps.getNodes, imageId);
-                if (!mediaReady(done)) {
-                    fail(`资产「${asset.title}」生成失败。`);
+                if (failures.length) {
+                    fail(`资产「${failures.join("、")}」生成失败。`);
                     return;
                 }
             }
@@ -637,8 +665,128 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 stage: "shots_ready",
                 shotPlanNodeId: written.nodeId,
                 shots,
+                videoLayoutKey: "",
                 error: "",
-                statusText: `已写出 ${shots.length} 镜。确认后再生成视频。`,
+                statusText: `已写出 ${shots.length} 镜。先选合镜方式，再点「铺视频链路」查看提示词，没问题后再生成视频。`,
+            });
+            return;
+        }
+
+        if (action === "layoutVideos") {
+            if (!state.assetsConfirmed) {
+                fail("请先确认资产图。");
+                return;
+            }
+            const shots = state.shots || [];
+            if (!shots.length) {
+                fail("还没有分镜。");
+                return;
+            }
+            const groups = groupProduceShotsForVideo(state);
+            if (!groups.length) {
+                fail("还没有可铺的视频镜头。");
+                return;
+            }
+            deps.patchWorkflow(nodeId, { stage: "laying_out_videos", error: "", statusText: `正在铺视频链路（${groups.length} 段 / ${shots.length} 镜）…` });
+            const videoNodeIds: string[] = [];
+            const videoSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+            const assets = state.assets || [];
+            const assetNodeIds = state.assetNodeIds || [];
+            const previousIds = state.videoNodeIds || [];
+            const previousNodes = previousIds.map((id) => nodeById(deps.getNodes(), id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Video));
+            const usedPrevious = new Set<string>();
+            const anchor = nodeById(deps.getNodes(), state.shotPlanNodeId) || workflow;
+            let nodes = deps.getNodes();
+            let connections = deps.getConnections();
+            const baseSlot = (() => {
+                const [slot] = placeRight(anchor, [videoSpec], nodes.filter((node) => !previousIds.includes(node.id)));
+                return slot;
+            })();
+            const assetConnections = (targetId: string, matchedAssetIds: string[], connections: CanvasConnection[], nodes: CanvasNodeData[]) => {
+                let next = connections;
+                for (const assetId of assetNodeIds) {
+                    if (!matchedAssetIds.includes(assetId)) next = disconnect(assetId, targetId, next);
+                }
+                for (const assetId of matchedAssetIds) next = connect(assetId, targetId, nodes, next);
+                return next;
+            };
+            for (let index = 0; index < groups.length; index += 1) {
+                if (paused(deps)) {
+                    markPaused(deps, nodeId, "shots_ready", "已暂停铺视频链路。可再次点击「铺视频链路」继续。");
+                    return;
+                }
+                const group = groups[index];
+                const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.title === group.title || node.metadata?.prompt === group.prompt));
+                const matchedAssetIds = matchGroupAssetNodeIds(group.shots, assets, assetNodeIds);
+                const position = { x: baseSlot.x, y: baseSlot.y + index * (videoSpec.height + 36) };
+                if (existing) {
+                    usedPrevious.add(existing.id);
+                    const layoutChanged = existing.title !== group.title || existing.metadata?.prompt !== group.prompt || existing.metadata?.seconds !== group.seconds;
+                    const reuseWidth = existing.width || videoSpec.width;
+                    const reuseHeight = existing.height || videoSpec.height;
+                    nodes = nodes.map((node) =>
+                        node.id === existing.id
+                            ? {
+                                  ...node,
+                                  title: group.title,
+                                  position: { x: position.x - reuseWidth / 2, y: position.y - reuseHeight / 2 },
+                                  metadata: {
+                                      ...node.metadata,
+                                      prompt: group.prompt,
+                                      composerContent: group.prompt,
+                                      promptSyncAt: Date.now(),
+                                      seconds: group.seconds,
+                                      styleTemplateId: styleTemplateId || undefined,
+                                      ...(layoutChanged
+                                          ? {
+                                                content: "",
+                                                storageKey: undefined,
+                                                thumbnailContent: "",
+                                                thumbnailStorageKey: undefined,
+                                                status: "idle" as const,
+                                                errorDetails: undefined,
+                                            }
+                                          : {}),
+                                  },
+                              }
+                            : node,
+                    );
+                    videoNodeIds.push(existing.id);
+                } else {
+                    const created = {
+                        ...createCanvasNode(CanvasNodeType.Video, position, {
+                            prompt: group.prompt,
+                            composerContent: group.prompt,
+                            promptSyncAt: Date.now(),
+                            status: "idle",
+                            seconds: group.seconds,
+                            ...(styleTemplateId ? { styleTemplateId } : {}),
+                        }),
+                        title: group.title,
+                    };
+                    nodes = [...nodes, created];
+                    connections = assetConnections(created.id, matchedAssetIds, connections, nodes);
+                    videoNodeIds.push(created.id);
+                }
+                deps.commitGraph(nodes, connections);
+                deps.patchWorkflow(nodeId, { videoNodeIds: [...videoNodeIds] });
+            }
+            const leftoverIds = previousIds.filter((id) => !usedPrevious.has(id));
+            const cleaned = dropNodes(leftoverIds, nodes, connections);
+            nodes = cleaned.nodes;
+            connections = cleaned.connections;
+            for (let index = 0; index < groups.length; index += 1) {
+                const videoId = videoNodeIds[index];
+                if (!videoId) continue;
+                connections = assetConnections(videoId, matchGroupAssetNodeIds(groups[index].shots, assets, assetNodeIds), connections, nodes);
+            }
+            deps.commitGraph(nodes, connections);
+            deps.patchWorkflow(nodeId, {
+                stage: "videos_planned",
+                videoNodeIds,
+                videoLayoutKey: produceVideoLayoutSignature(groups),
+                error: "",
+                statusText: `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
             });
             return;
         }
@@ -654,63 +802,70 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 return;
             }
             if (!deps.ensureReady("video")) return;
+            const groups = groupProduceShotsForVideo(state);
+            const plannedIds = state.videoNodeIds || [];
+            const plannedNodes = plannedIds.map((id) => nodeById(deps.getNodes(), id));
+            const hasPlanned = plannedIds.length > 0 && plannedNodes.every((node) => Boolean(node && node.type === CanvasNodeType.Video));
+            if (!hasPlanned) {
+                fail("请先点「铺视频链路」，检查合并后的提示词与时长后再生成视频。");
+                return;
+            }
+            const layoutMatches =
+                state.videoLayoutKey === produceVideoLayoutSignature(groups) &&
+                plannedNodes.length === groups.length &&
+                plannedNodes.every((node, index) => node?.metadata?.seconds === groups[index].seconds && node?.metadata?.composerContent === groups[index].prompt);
+            if (!layoutMatches) {
+                fail("视频合镜设置或提示词已变化，请先重新点「铺视频链路」核对后再生成视频。");
+                return;
+            }
             deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: "正在用默认视频模型出片…" });
             const resumeVideos = state.stage === "generating_videos";
             const videoNodeIds: string[] = [];
-            const videoSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
             const assets = state.assets || [];
             const assetNodeIds = state.assetNodeIds || [];
-            for (let index = 0; index < shots.length; index += 1) {
+            const videoSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+            for (let index = 0; index < groups.length; index += 1) {
                 if (paused(deps)) {
-                    markPaused(deps, nodeId, "generating_videos", `已暂停出视频。已完成 ${videoNodeIds.length}/${shots.length}，可再次点击「确认并生成视频」继续。`);
+                    markPaused(deps, nodeId, "generating_videos", `已暂停出视频。已完成 ${videoNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length}/${groups.length}，可再次点击「确认并生成视频」继续。`);
                     return;
                 }
-                const shot = shots[index];
-                deps.patchWorkflow(nodeId, { statusText: `正在生成视频 ${index + 1}/${shots.length}：${shot.title}` });
+                const group = groups[index];
                 const existingId = state.videoNodeIds?.[index];
                 const existing = nodeById(deps.getNodes(), existingId);
                 let videoId = existing && existing.type === CanvasNodeType.Video ? existing.id : "";
-                const matchedAssetIds = matchAssetNodeIds(shot, assets, assetNodeIds);
                 if (!videoId) {
                     const [slot] = placeRight(nodeById(deps.getNodes(), state.shotPlanNodeId) || workflow, [videoSpec], deps.getNodes());
                     const created = {
                         ...createCanvasNode(CanvasNodeType.Video, { x: slot.x, y: slot.y + index * (videoSpec.height + 36) }, {
-                            prompt: shot.prompt,
-                            composerContent: shot.prompt,
+                            prompt: group.prompt,
+                            composerContent: group.prompt,
                             promptSyncAt: Date.now(),
                             status: "idle",
-                            seconds: shot.seconds,
+                            seconds: group.seconds,
+                            ...(styleTemplateId ? { styleTemplateId } : {}),
                         }),
-                        title: shot.title || `镜头${shot.no}`,
+                        title: group.title,
                     };
                     const nodes = [...deps.getNodes(), created];
                     let connections = deps.getConnections();
+                    const matchedAssetIds = matchGroupAssetNodeIds(group.shots, assets, assetNodeIds);
                     for (const assetId of matchedAssetIds) connections = connect(assetId, created.id, nodes, connections);
                     deps.commitGraph(nodes, connections);
                     videoId = created.id;
-                } else {
-                    const nodes = deps.getNodes().map((node) =>
-                        node.id === videoId
-                            ? { ...node, title: shot.title || node.title, metadata: { ...node.metadata, prompt: shot.prompt, composerContent: shot.prompt, seconds: shot.seconds } }
-                            : node,
-                    );
-                    let connections = deps.getConnections();
-                    if (state.shotPlanNodeId) connections = disconnect(state.shotPlanNodeId, videoId, connections);
-                    for (const assetId of matchedAssetIds) connections = connect(assetId, videoId, nodes, connections);
-                    deps.commitGraph(nodes, connections);
                 }
                 videoNodeIds.push(videoId);
                 deps.patchWorkflow(nodeId, { videoNodeIds: [...videoNodeIds] });
                 if (resumeVideos && mediaReady(nodeById(deps.getNodes(), videoId))) continue;
                 deps.setActiveNode?.(videoId);
-                await deps.generateNode(videoId, "video", shot.prompt);
+                deps.patchWorkflow(nodeId, { statusText: `正在生成视频 ${index + 1}/${groups.length}：${group.title}` });
+                await deps.generateNode(videoId, "video", group.prompt);
                 if (paused(deps)) {
-                    markPaused(deps, nodeId, "generating_videos", `已暂停出视频。已完成 ${videoNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length}/${shots.length}，可再次点击「确认并生成视频」继续。`);
+                    markPaused(deps, nodeId, "generating_videos", `已暂停出视频。已完成 ${videoNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length}/${groups.length}，可再次点击「确认并生成视频」继续。`);
                     return;
                 }
                 const done = await waitSettled(deps.getNodes, videoId);
                 if (!mediaReady(done)) {
-                    fail(`镜头「${shot.title}」生成失败。`);
+                    fail(`镜头「${group.title}」生成失败。`);
                     return;
                 }
             }
@@ -769,4 +924,23 @@ function matchAssetNodeIds(shot: ProduceWorkflowShot, assets: ProduceWorkflowAss
         .filter((item) => item.id && (wanted.size === 0 || wanted.has(item.asset.title) || (item.asset.role === "character" && wantedKeys.has(produceAssetOwnerKey(item.asset.title)))))
         .map((item) => item.id as string);
     return matched.length ? matched : assetNodeIds.filter(Boolean);
+}
+
+/** 合并镜头段的资产连线：只连这几镜点名的资产；都没点名时才退回全部资产。 */
+function matchGroupAssetNodeIds(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], assetNodeIds: string[]) {
+    const withTitles = shots.filter((shot) => shot.assetTitles.some((title) => title.trim()));
+    if (!withTitles.length) return assetNodeIds.filter(Boolean);
+    const matched: string[] = [];
+    for (const shot of withTitles) {
+        const wanted = new Set(shot.assetTitles.map((title) => title.trim()).filter(Boolean));
+        const wantedKeys = new Set([...wanted].map((title) => produceAssetOwnerKey(title)));
+        assets.forEach((asset, index) => {
+            const id = assetNodeIds[index];
+            if (!id) return;
+            if (wanted.has(asset.title) || (asset.role === "character" && wantedKeys.has(produceAssetOwnerKey(asset.title)))) {
+                if (!matched.includes(id)) matched.push(id);
+            }
+        });
+    }
+    return matched;
 }

@@ -53,7 +53,7 @@ import {
     type ModelRouteSortMode,
 } from "@/lib/canvas/model-family";
 import { formatVideoModelInfoDetail, formatVideoModelInfoLine, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
-import { catalogPriceFromEntry, imageChargeResolution, priceForResolution, videoChargeResolution } from "@/lib/billing-price";
+import { catalogPriceFromEntry, findBillingPriceEntry, imageChargeResolution, priceForResolution, videoChargeResolution } from "@/lib/billing-price";
 import { getBillingCatalogPrices, shouldForceBillingProxy, subscribeBillingCatalogPrices } from "@/lib/billing-runtime";
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
@@ -181,7 +181,8 @@ function overlayCatalogFamilyPrices(families: ModelFamily[]) {
     return families.map((family) => ({
         ...family,
         routes: family.routes.map((route) => {
-            const catalogPrice = catalogPriceFromEntry(prices[route.modelName]);
+            // 按渠道取价：同名模型在不同渠道单价不同（用户 2026-12-20 第 01 条）。
+            const catalogPrice = catalogPriceFromEntry(findBillingPriceEntry(prices, route.channelId, route.modelName));
             return catalogPrice ? { ...route, price: catalogPrice } : route;
         }),
     }));

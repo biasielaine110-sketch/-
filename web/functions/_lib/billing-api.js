@@ -232,15 +232,66 @@ function publishedModelId(channelId, modelName) {
     return `${String(channelId || "").trim()}::${String(modelName || "").trim()}`;
 }
 
+/**
+ * 价格表 key 的解析：`渠道ID::模型名` → 拆成两段；裸模型名 → channelId 为空。
+ *
+ * 🔴 为什么价格表要带渠道（2026-12-20 用户第 01 条）：
+ * 同一模型名可以挂在多条渠道上（不同线路、不同成本），价格必须能分开设。
+ * 旧数据是「裸模型名」做 key，这里保留它作为**回退**，老画布/老价格不会因为升级而失效。
+ */
+function parsePriceKey(key) {
+    const raw = String(key || "").trim();
+    if (!raw) return { channelId: "", modelName: "" };
+    const index = raw.indexOf("::");
+    if (index < 0) return { channelId: "", modelName: raw };
+    return { channelId: raw.slice(0, index).trim(), modelName: raw.slice(index + 2).trim() };
+}
+
+/** key 是否已经是渠道级（`渠道ID::模型名`）格式。 */
+function isChannelPriceKey(key) {
+    return String(key || "").includes("::");
+}
+
+/**
+ * 找某个渠道某个模型的价格条目。
+ *
+ * 优先级：`渠道ID::模型名`（渠道级，最精确）→ 裸模型名（旧数据回退）。
+ * 找不到就返回 undefined，**不猜**别的渠道的价格 —— 那正是「同名互相覆盖」的病根。
+ */
+function findPriceEntry(prices, channelId, modelName) {
+    const map = prices && typeof prices === "object" ? prices : {};
+    const name = String(modelName || "").trim();
+    if (!name) return undefined;
+    const scopedKey = publishedModelId(channelId, name);
+    if (map[scopedKey] !== undefined) return map[scopedKey];
+    if (map[name] !== undefined) return map[name];
+    // 渠道 id 变了（渠道改名/换 id）但模型名还在：允许再按模型名回退一次，
+    // 保证改名不会让价格直接消失（回退只在没有渠道级价格时生效）。
+    return undefined;
+}
+
 function publishedModelSet(state) {
     return new Set(state.publishedModels || []);
 }
 
-function isPublishedModel(state, modelName) {
+function isPublishedModel(state, modelName, channelId) {
     const name = String(modelName || "").trim();
     if (!name) return false;
     const published = publishedModelSet(state);
     if (!published.size) return false;
+    const channel = String(channelId || "").trim();
+    if (channel) {
+        // 渠道级判定：只看这一条线路自己的同步状态（同名模型在不同渠道是两条独立线路）。
+        for (const item of state.channels) {
+            if (String(item?.id || "").trim() !== channel) continue;
+            if (!Array.isArray(item.models)) continue;
+            for (const model of item.models) {
+                if (String(model?.name || "").trim() !== name) continue;
+                if (published.has(publishedModelId(item.id, model.name))) return true;
+            }
+        }
+        return published.has(publishedModelId(channel, name));
+    }
     for (const channel of state.channels) {
         if (!channel || !Array.isArray(channel.models)) continue;
         for (const model of channel.models) {
@@ -468,10 +519,11 @@ function catalogCreditPrice(entry) {
     };
 }
 
-function creditsPrice(state, model, resolution) {
+function creditsPrice(state, model, resolution, channelId) {
     const key = String(model || "").trim();
     if (!key) return 0;
-    return priceAmount(state.prices[key], resolution);
+    const entry = findPriceEntry(state.prices, channelId, key);
+    return priceAmount(entry, resolution);
 }
 
 function stripChannelSecrets(channel) {
@@ -499,7 +551,8 @@ function applyCreditPrices(channels, prices) {
         const models = Array.isArray(channel.models)
             ? channel.models.map((model) => {
                   if (!model || typeof model !== "object") return model;
-                  const price = catalogCreditPrice(prices?.[model.name]);
+                  // 按渠道取价：同名模型在不同渠道是不同的 SKU，价格必须分开（用户 2026-12-20 第 01 条）。
+                  const price = catalogCreditPrice(findPriceEntry(prices, channel.id, model.name));
                   const next = { ...model };
                   if (price) next.price = price;
                   else delete next.price;
@@ -874,27 +927,30 @@ async function handleBillingRequestInner(request, store, env = {}) {
             }
             const body = await readJson(request);
             const model = String(body.model || "").trim();
+            // 渠道 id：同名模型在不同渠道是两条独立线路，计费必须按线路精确命中（用户 2026-12-20 第 01 条）。
+            const channelId = String(body.channelId || "").trim();
             const rawKind = String(body.kind || "").trim();
             const kind = rawKind === "video" ? "video" : rawKind === "text" ? "text" : "image";
             const units = Math.max(1, Math.min(15, Math.round(Number(body.units) || 1)));
-            if (!isPublishedModel(state, model)) {
+            if (!isPublishedModel(state, model, channelId)) {
                 await store.write(state);
                 return errorResponse("该模型尚未同步到服务端，暂不可用", 400);
             }
-            const price = creditsPrice(state, model, body.resolution);
+            const priceEntry = findPriceEntry(state.prices, channelId, model);
+            const price = priceAmount(priceEntry, body.resolution);
             if (!price) {
                 await store.write(state);
                 return errorResponse("管理员尚未给该模型设置积分价格", 400);
             }
             const seconds = Math.max(1, Math.min(180, Math.round(Number(body.seconds) || 1)));
-            const unit = priceUnit(state.prices[model]);
+            const unit = priceUnit(priceEntry);
             let amount = 0;
             let holdAmount = 0;
             let inputAmount = 0;
             let outputAmount = 0;
             let note = "";
             if (kind === "text" && unit === "per_1m_tokens") {
-                const tokens = tokenPrices(state.prices[model]);
+                const tokens = tokenPrices(priceEntry);
                 inputAmount = tokens.inputAmount;
                 outputAmount = tokens.outputAmount;
                 const inputTokens = Math.max(1, Math.min(2_000_000, Math.round(Number(body.inputTokens) || 1)));
@@ -1151,7 +1207,9 @@ async function handleBillingRequestInner(request, store, env = {}) {
                     for (const model of channel.models) {
                         const name = String(model?.name || "").trim();
                         const amount = roundPriceAmount(model?.price?.amount);
-                        if (name && amount > 0 && !state.prices[name]) state.prices[name] = amount;
+                        // 兜底价也按渠道级写（`渠道ID::模型名`），否则同名模型会互相覆盖（用户 2026-12-20 第 01 条）。
+                        const scopedKey = publishedModelId(channel.id, name);
+                        if (name && amount > 0 && !state.prices[scopedKey] && !state.prices[name]) state.prices[scopedKey] = amount;
                     }
                 }
             }

@@ -144,13 +144,15 @@ export function publishedModelId(channelId: string, modelName: string) {
     return `${channelId.trim()}::${modelName.trim()}`;
 }
 
-async function chargeGeneration(model: string, kind: "image" | "video" | "text", units: number, charge?: { resolution?: string; seconds?: number; inputTokens?: number; maxOutputTokens?: number }) {
+async function chargeGeneration(model: string, kind: "image" | "video" | "text", units: number, charge?: { resolution?: string; seconds?: number; inputTokens?: number; maxOutputTokens?: number; channelId?: string }) {
     return billingRequest<{ jobId: string; amount: number; credits: number }>("/api/billing/charge", {
         method: "POST",
         body: JSON.stringify({
             model,
             kind,
             units,
+            // 渠道 id：同名模型在不同渠道是两条独立线路，计费必须按线路精确命中（用户 2026-12-20 第 01 条）。
+            channelId: charge?.channelId,
             resolution: charge?.resolution,
             seconds: charge?.seconds,
             inputTokens: charge?.inputTokens,
@@ -184,11 +186,36 @@ function isAdminAccount() {
     return useAccountStore.getState().user?.role === "admin";
 }
 
+/**
+ * 计费用的模型标识。
+ *
+ * 🔴 为什么要带渠道（2026-12-20 用户第 01 条）：同一模型名可能挂在多条渠道上，
+ * 它们的单价不同。计费时必须带上渠道（`channelId::model`），否则服务端只能按模型名找价，
+ * 就又回到「同名互相覆盖」的老问题。`channelId` 为空时退回旧的裸模型名（向后兼容）。
+ */
+export type BillingChargeModel = {
+    /** 渠道 id（`channelId::model` 形式时才有）。 */
+    channelId?: string;
+    /** 裸模型名。 */
+    model: string;
+};
+
+/** 从 `channelId::model` 或裸模型名解析出计费用的模型标识。 */
+export function resolveBillingChargeModel(value: string): BillingChargeModel {
+    const raw = String(value || "").trim();
+    const index = raw.indexOf("::");
+    if (index < 0) return { model: raw };
+    const channelId = raw.slice(0, index).trim();
+    const model = raw.slice(index + 2).trim();
+    return { model, ...(channelId ? { channelId } : {}) };
+}
+
 export async function withChargedChat<T>(model: string, messages: unknown, run: () => Promise<T>, outputText?: () => string): Promise<T> {
     if (getActiveBillingJob()) return run();
     if (isAdminAccount()) return run();
     const inputTokens = estimateMessagesTokens(messages);
-    const charged = await chargeGeneration(model, "text", 1, { inputTokens, maxOutputTokens: CHAT_HOLD_OUTPUT_TOKENS });
+    const target = resolveBillingChargeModel(model);
+    const charged = await chargeGeneration(target.model, "text", 1, { channelId: target.channelId, inputTokens, maxOutputTokens: CHAT_HOLD_OUTPUT_TOKENS });
     setActiveBillingJob(charged.jobId);
     beginChatUsage();
     window.dispatchEvent(new Event("nww-billing-refresh"));
@@ -209,7 +236,8 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
 
 export async function withChargedGeneration<T>(model: string, kind: "image" | "video", units: number, run: () => Promise<T>, charge?: { resolution?: string; seconds?: number }): Promise<T> {
     if (isAdminAccount()) return run();
-    const charged = await chargeGeneration(model, kind, units, charge);
+    const target = resolveBillingChargeModel(model);
+    const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });
     setActiveBillingJob(charged.jobId);
     window.dispatchEvent(new Event("nww-billing-refresh"));
     try {

@@ -2638,6 +2638,7 @@ export default {
         syncFailed: "保存同步失败",
     },
     topNav: {
+        preferences: "个人偏好设置",
         openMenu: "打开导航菜单",
         menu: "导航菜单",
         navigation: "导航",
@@ -2914,6 +2915,8 @@ export default {
             disableTitle: "暂时关闭该渠道（不删除）",
         },
         preferences: {
+            modalTitle: "个人偏好设置",
+            modalDescription: "只保存在当前浏览器，不会改动站点渠道与管理员价格。",
             interface: "界面偏好",
             language: "界面语言",
             languageDescription: "切换应用界面及组件语言。",

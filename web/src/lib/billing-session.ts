@@ -1,6 +1,6 @@
 import { fetchAdminChannels, fetchBillingCatalog, fetchBillingMe, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
 import { setBillingCatalogPrices, setBillingRuntime } from "@/lib/billing-runtime";
-import { catalogPriceFromEntry, type BillingPriceMap } from "@/lib/billing-price";
+import { catalogPriceFromEntry, findBillingPriceEntry, type BillingPriceMap } from "@/lib/billing-price";
 import { modelOptionsFromChannels, restoreChannelsFromBillingSnapshot, snapshotChannelsForBilling, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
 import { useAccountStore } from "@/stores/use-account-store";
 
@@ -12,7 +12,8 @@ function applyCreditPrices(channels: ModelChannel[], prices: BillingPriceMap | u
     return channels.map((channel) => ({
         ...channel,
         models: (channel.models || []).map((model) => {
-            const price = catalogPriceFromEntry(prices?.[model.name]);
+            // 按渠道取价：同名模型在不同渠道是不同的 SKU，价格必须分开（用户 2026-12-20 第 01 条）。
+            const price = catalogPriceFromEntry(findBillingPriceEntry(prices, channel.id, model.name));
             const next = { ...model };
             if (price) next.price = price;
             else delete next.price;
