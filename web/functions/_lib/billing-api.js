@@ -920,6 +920,13 @@ async function handleBillingRequestInner(request, store, env = {}) {
             });
         }
 
+        // 轻量目录版本号：普通账户轮询这个接口比对 catalogUpdatedAt，变化了才重拉完整 catalog。
+        // 只回一个数字，避免每次轮询都下发全量渠道 / 价格。管理员保存价格或同步模型都会推进 catalogUpdatedAt。
+        if (path === "/api/billing/catalog-version" && method === "GET") {
+            await store.write(state);
+            return jsonResponse({ ok: true, catalogUpdatedAt: state.catalogUpdatedAt });
+        }
+
         if (path === "/api/billing/charge" && method === "POST") {
             if (user.role === "admin") {
                 await store.write(state);

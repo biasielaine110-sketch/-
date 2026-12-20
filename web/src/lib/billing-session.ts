@@ -57,10 +57,19 @@ export async function applyBillingSession(user: BillingUser | null) {
 
     snapshotChannelsForBilling();
     setBillingRuntime({ forceProxy: true, catalogReady: false, systemConfigEditable: false });
+    await refreshBillingCatalog();
+}
+
+/**
+ * 只重拉目录（渠道 + 价格）并应用，不动账户快照、不改 forceProxy。
+ * 供已登录的普通账户在管理员改价 / 改发布列表后自动同步；管理员本地配置不受影响。
+ */
+export async function refreshBillingCatalog(): Promise<number | undefined> {
     const catalog = await fetchBillingCatalog();
     setBillingCatalogPrices(catalog.prices as BillingPriceMap);
     applyCatalogChannels(applyCreditPrices(asChannels(catalog.channels), catalog.prices as BillingPriceMap));
     setBillingRuntime({ catalogReady: Boolean(catalog.channels?.length) });
+    return catalog.catalogUpdatedAt;
 }
 
 export async function refreshBillingUser() {

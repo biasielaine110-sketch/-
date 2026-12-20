@@ -76,7 +76,18 @@ export function logoutBilling() {
 }
 
 export function fetchBillingCatalog() {
-    return billingRequest<{ channels: unknown[]; prices: Record<string, number>; publishedModels: string[]; hasServerKeys: boolean }>("/api/billing/catalog");
+    return billingRequest<{
+        channels: unknown[];
+        prices: BillingPriceMap;
+        publishedModels: string[];
+        hasServerKeys: boolean;
+        catalogUpdatedAt?: number;
+    }>("/api/billing/catalog");
+}
+
+/** 轻量目录版本探测：只回一个时间戳，普通账户轮询比对，变化了才重拉完整 catalog。 */
+export function fetchBillingCatalogVersion() {
+    return billingRequest<{ catalogUpdatedAt: number }>("/api/billing/catalog-version");
 }
 
 export function fetchBillingLedger() {

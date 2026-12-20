@@ -4,6 +4,7 @@ import { Button, Input } from "antd";
 import { ArrowRight, KeyRound, Mail, ShieldCheck, UserRound } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { useBillingCatalogSync } from "@/hooks/use-billing-catalog-sync";
 import { AuthLoading, AuthShell } from "@/components/layout/auth-shell";
 import { loginBilling, registerBilling, sendRegisterCode } from "@/lib/billing-client";
 import { applyBillingSession, bootstrapBillingSession } from "@/lib/billing-session";
@@ -14,6 +15,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
     const { t } = useTranslation();
     const user = useAccountStore((state) => state.user);
     const ready = useAccountStore((state) => state.ready);
+    useBillingCatalogSync(user?.role);
     const [mode, setMode] = useState<"login" | "register">("login");
     const [username, setUsername] = useState("");
     const [email, setEmail] = useState("");
