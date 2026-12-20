@@ -131,7 +131,8 @@ const VERSION_20 = /(?:^|[^0-9.])2[.\-_]0(?![0-9])/;
  * | 视频 `2.0` | seedance 2.0 fast |
  * | 视频 `超分` | 超分 |
  * | 视频 `muse` | muse |
- * | 文本 `gemini-4-*`（neon/argon/…） | gemini 4 |
+ * | 文本名含 `gemini` | gemini |
+ * | 文本名含 `deepseek` | deepseek |
  * | 生图 `gpt` | gpt |
  * | 生图 `gemini` | gemini |
  * | 生图 `muse` | muse |
@@ -176,13 +177,9 @@ export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
     { capabilities: ["video"], patterns: [/muse/], familyKey: "muse", label: "muse" },
 
     // ---------------------------------- 文本 ----------------------------------
-    // Gemini 4（neon / argon / carbon / hydrogen，toapis 2026-12 目录）：单独成族，别和 3.x flash 混在一起。
-    {
-        capabilities: ["text"],
-        patterns: [/gemini[\s._-]*4[\s._-]*(neon|argon|carbon|hydrogen)/i, /^gemini-4-/i],
-        familyKey: "gemini4",
-        label: "gemini 4",
-    },
+    // 窗口里选对话模型时：名字里带 gemini 的都进 gemini 组，带 deepseek 的都进 deepseek 组。
+    { capabilities: ["text"], patterns: [/gemini/], familyKey: "gemini", label: "gemini" },
+    { capabilities: ["text"], patterns: [/deepseek/], familyKey: "deepseek", label: "deepseek" },
 
     // ---------------------------------- 生图 ----------------------------------
     { capabilities: ["image"], patterns: [/gpt/], familyKey: "gpt", label: "gpt" },
@@ -363,7 +360,7 @@ export function groupModelFamilies(
                 channelName: channel.name,
                 modelName: model.name,
                 label: modelDisplayName(model),
-                price: model.price && model.price.amount > 0 ? model.price : undefined,
+                price: model.price && (model.price.amount > 0 || Number(model.price.outputAmount) > 0) ? model.price : undefined,
             });
         }
     }
@@ -748,19 +745,27 @@ export function formatPriceAmount(amount: number) {
 
 /** `¥2.5/次`、`2.5 灵点/次`、`¥0.2/秒`；没填返回空串（UI 自己显示「未填价格」）。 */
 export function formatModelPrice(price?: ChannelModelPrice): string {
-    if (!price || !Number.isFinite(price.amount) || price.amount <= 0) return "";
+    if (!price) return "";
+    const tokenUnit = price.unit === "per_1m_tokens" || price.unit === "per_1k_tokens";
+    const outputAmount = Number(price.outputAmount);
+    const hasTokenPrice = tokenUnit && ((Number.isFinite(price.amount) && price.amount > 0) || (Number.isFinite(outputAmount) && outputAmount > 0));
+    if (!hasTokenPrice && (!Number.isFinite(price.amount) || price.amount <= 0)) return "";
     const suffix = PRICE_UNIT_SUFFIX[price.unit] || "次";
     const currency = String(price.currency || "").trim() || "¥";
-    const outputAmount = Number(price.outputAmount);
     const max = Number(price.amountMax);
-    const formatAmount = (amount: number) =>
-        price.unit === "per_1m_tokens" || price.unit === "per_1k_tokens" ? String(Number(amount.toFixed(4))) : formatPriceAmount(amount);
+    const formatAmount = (amount: number) => (tokenUnit ? String(Number(amount.toFixed(4))) : formatPriceAmount(amount));
+    const inputAmount = Number.isFinite(price.amount) && price.amount > 0 ? price.amount : outputAmount;
+    const splitAmounts = Object.values(price.byResolution || {})
+        .map((value) => Number(value))
+        .filter((value) => Number.isFinite(value) && value > 0);
+    const rangeMin = splitAmounts.length ? Math.min(inputAmount, ...splitAmounts) : inputAmount;
+    const rangeMax = splitAmounts.length ? Math.max(Number.isFinite(max) ? max : inputAmount, inputAmount, ...splitAmounts) : max;
     const amountText =
-        (price.unit === "per_1m_tokens" || price.unit === "per_1k_tokens") && Number.isFinite(outputAmount) && outputAmount > 0 && outputAmount !== price.amount
-            ? `${formatAmount(price.amount)}/${formatAmount(outputAmount)}`
-            : Number.isFinite(max) && max > price.amount
-              ? `${formatAmount(price.amount)}–${formatAmount(max)}`
-              : formatAmount(price.amount);
+        tokenUnit && Number.isFinite(outputAmount) && outputAmount > 0 && outputAmount !== inputAmount
+            ? `${formatAmount(inputAmount)}/${formatAmount(outputAmount)}`
+            : Number.isFinite(rangeMax) && rangeMax > rangeMin
+              ? `${formatAmount(rangeMin)}–${formatAmount(rangeMax)}`
+              : formatAmount(inputAmount);
     const head = currency === "¥" || currency === "$" ? `${currency}${amountText}` : `${amountText} ${currency}`;
     return `${head}/${suffix}`;
 }

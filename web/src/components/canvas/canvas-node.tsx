@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { App, Dropdown } from "antd";
-import { BookOpen, ChevronDown, ChevronRight, Clapperboard, Clock, Combine, Copy, Download, FolderSearch, Grid2x2, Group, Highlighter, Image as ImageIcon, Maximize2, MessageSquareText, Minus, Music2, Pause, Play, Plus, Puzzle, RefreshCw, ScrollText, Square, Star, Trash2, Video, Wand2 } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, Clapperboard, Clock, Combine, Copy, Download, FolderSearch, Grid2x2, Group, Highlighter, Image as ImageIcon, Maximize2, MessageSquareText, Minus, Music2, Pause, Play, Plus, Puzzle, RefreshCw, ScrollText, Square, Star, Trash2, Video, Wand2, Workflow } from "lucide-react";
 
 import { CanvasDisplayImage, CANVAS_DISPLAY_MAX_EDGE } from "@/lib/canvas/canvas-display-image";
 import { CanvasLazyMedia } from "@/lib/canvas/canvas-lazy-media";
@@ -762,6 +762,7 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Script && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.ReverseVideo && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Mochiani && props.renderNodeContent) return props.renderNodeContent(props.node);
+    if (props.node.type === CanvasNodeType.ProduceWorkflow && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Chat) return <ChatNodeContent {...props} />;
     if (
         props.isBatchRoot ||
@@ -852,6 +853,7 @@ const nodeContentRenderers = {
     [CanvasNodeType.Script]: EmptyScriptContent,
     [CanvasNodeType.ReverseVideo]: EmptyReverseVideoContent,
     [CanvasNodeType.Mochiani]: EmptyMochianiContent,
+    [CanvasNodeType.ProduceWorkflow]: EmptyProduceWorkflowContent,
 } satisfies Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>;
 
 function EmptyMochianiContent({ theme }: NodeContentRendererProps) {
@@ -860,6 +862,16 @@ function EmptyMochianiContent({ theme }: NodeContentRendererProps) {
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
             <Clapperboard className="size-7 opacity-35" />
             <span className="text-sm">{t("canvas.nodeTypes.mochiani")}</span>
+        </div>
+    );
+}
+
+function EmptyProduceWorkflowContent({ theme }: NodeContentRendererProps) {
+    const { t } = useTranslation();
+    return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
+            <Workflow className="size-7 opacity-35" />
+            <span className="text-sm">{t("canvas.nodeTypes.produceWorkflow")}</span>
         </div>
     );
 }

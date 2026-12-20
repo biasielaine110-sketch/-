@@ -480,6 +480,7 @@ export function CanvasNodeVideoToolsDialog({ open, videoUrl, videoStorageKey, co
                                                     className="w-full"
                                                     onMissingConfig={onMissingConfig}
                                                     placeholder={t("canvas.videoTools.upscaleModel")}
+                                                    resolution={resolution}
                                                 />
                                             </div>
                                             <div className="space-y-2">

@@ -2455,7 +2455,7 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
         if (jobStage === "blocked") return { icon: <CircleAlert size={18} style={{ color: "#fbbf24" }} />, text: "预检没通过 —— 原因看下面的任务状态", color: "#fbbf24" };
         if (jobStage === "error") return { icon: <CircleAlert size={18} style={{ color: "#f87171" }} />, text: "这次没成 —— 原因看下面的任务状态", color: "#f87171" };
         if (jobStage === "cancelled") return { icon: <Video size={18} className="opacity-40" />, text: "已停止，可以重新生成一版", color: theme.node.placeholder };
-        return { icon: <Video size={18} className="opacity-40" />, text: "生成完成后在这里预览（也能「放到画布」变成视频节点）", color: theme.node.placeholder };
+        return { icon: <Video size={18} className="opacity-40" />, text: "生成完成后在这里预览", color: theme.node.placeholder };
     })();
     /**
      * 预览地址：**本机副本优先**，其次远程地址，最后快照里记下的那个（桥查不到任务时还能播）。
@@ -2652,11 +2652,10 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                     {importLoading ? (
                         <div className="flex items-center gap-1.5 py-2 text-[11px] opacity-50">
                             <Loader2 size={11} className="animate-spin" /> 正在读 MochiAni 那边的清单……
-                            <span className="opacity-60">页面被切到后台会读不到，切到前台再点「列表」</span>
                         </div>
                     ) : !importItems.length ? (
                         <div className="py-2 text-[11px] leading-snug opacity-45">
-                            没有可回传的内容。漫剧编辑器要先在那边生成素材 / 分镜图 / 分镜视频；读完记得把对应页签切到前台。
+                            没有可回传的内容
                         </div>
                     ) : (
                         <>
@@ -2756,9 +2755,6 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                                     onPressEnter={(event) => changeBridge((event.target as HTMLInputElement).value)}
                                     placeholder={DEFAULT_BRIDGE}
                                 />
-                            </div>
-                            <div className="text-[10px] leading-snug opacity-45">
-                                填「跑 tools/mochiani-bridge 的那个进程」的地址，不是网页地址。本机用 127.0.0.1:17399；别的电脑要用就填桥所在机器的公网地址（如 https://xxx.ts.net/?token=你的令牌）。
                             </div>
                         </div>
                     ) : (
@@ -3033,10 +3029,6 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                                         </div>
                                     );
                                 })}
-                                <div className="text-[10px] leading-snug opacity-40">
-                                    这里不用填也行：把连进来的图片节点标题改成角色/场景/道具名，桥会按标题自动建素材并挂图；
-                                    或在提示词里写「@图片1 为男主」。
-                                </div>
                                 <label className="flex flex-col gap-0.5">
                                     <span className="text-[10px] opacity-45">配音（角色名：台词，一行一条）</span>
                                     <Input.TextArea
@@ -3058,12 +3050,7 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                                     />
                                 </label>
                             </div>
-                        ) : (
-                            <div className="mt-1 text-[10px] leading-snug opacity-40">
-                                不填就只发提示词，出场人物 / 场景 / 道具交给 MochiAni 按分镜自己解析；
-                                连线图片的节点标题是角色/场景/道具名时，桥按标题自动建素材并挂图。
-                            </div>
-                        )}
+                        ) : null}
                     </div>
                 ) : null}
 
@@ -3171,11 +3158,6 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
                             </Upload>
                         ) : null}
                     </div>
-                    {!linkedMedia.length ? (
-                        <div className="mt-1 text-[10px] leading-snug opacity-40">
-                            选中本节点按 X，再点图片 / 视频 / 音频节点 —— 连进来的素材会出现在这里，预检时一起传进 MochiAni 当参考。
-                        </div>
-                    ) : null}
                     </div>
                 )}
 

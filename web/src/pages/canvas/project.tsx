@@ -219,6 +219,9 @@ import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { CanvasMochianiPanel } from "@/components/canvas/canvas-mochiani-panel";
 import { CanvasMochianiNodeContent, prewarmMochianiBridge } from "@/components/canvas/canvas-mochiani-node-content";
 import { CanvasReverseVideoNodeContent, type ReverseVideoLinkedText } from "@/components/canvas/canvas-reverse-video-node-content";
+import { CanvasProduceWorkflowNodeContent } from "@/components/canvas/canvas-produce-workflow-node-content";
+import { collectProduceWorkflowInputs, readProduceWorkflow, type CanvasProduceWorkflowState } from "@/lib/canvas/produce-workflow";
+import { runProduceWorkflowAction, type ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
@@ -880,6 +883,10 @@ function AtelierCanvasPage() {
         }
     }, []);
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+    const produceWorkflowBusyRef = useRef(new Set<string>());
+    const [produceWorkflowBusyIds, setProduceWorkflowBusyIds] = useState<Set<string>>(new Set());
+    const produceWorkflowAbortRef = useRef(new Map<string, AbortController>());
+    const produceWorkflowActiveNodeRef = useRef(new Map<string, string>());
     const [connectingParams, setConnectingParams] = useState<ConnectionHandle | null>(null);
     const [connectionTargetNodeId, setConnectionTargetNodeId] = useState<string | null>(null);
     const [pendingConnectionCreate, setPendingConnectionCreate] = useState<PendingConnectionCreate | null>(null);
@@ -17992,6 +17999,81 @@ function AtelierCanvasPage() {
         ],
     );
 
+    const handleProduceWorkflowPause = useCallback(
+        (nodeId: string) => {
+            produceWorkflowAbortRef.current.get(nodeId)?.abort();
+            const activeId = produceWorkflowActiveNodeRef.current.get(nodeId);
+            if (activeId) stopGenerationForNode(activeId);
+        },
+        [stopGenerationForNode],
+    );
+
+    const handleProduceWorkflowRun = useCallback(
+        (nodeId: string, action: ProduceWorkflowAction) => {
+            if (produceWorkflowBusyRef.current.has(nodeId)) return;
+            produceWorkflowBusyRef.current.add(nodeId);
+            setProduceWorkflowBusyIds(new Set(produceWorkflowBusyRef.current));
+            const controller = new AbortController();
+            produceWorkflowAbortRef.current.set(nodeId, controller);
+            const textModel = resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
+            const imageModel = resolveModelForCapability(effectiveConfig, effectiveConfig.imageModel, "image");
+            const videoModel = resolveModelForCapability(effectiveConfig, effectiveConfig.videoModel, "video");
+            void runProduceWorkflowAction(nodeId, action, {
+                getNodes: () => nodesRef.current,
+                getConnections: () => connectionsRef.current,
+                commitGraph: (nextNodes, nextConnections) => {
+                    nodesRef.current = nextNodes;
+                    connectionsRef.current = nextConnections;
+                    setNodes(nextNodes);
+                    setConnections(nextConnections);
+                },
+                patchWorkflow: (id, patch: Partial<CanvasProduceWorkflowState>) => {
+                    const apply = (node: CanvasNodeData): CanvasNodeData =>
+                        node.id === id ? { ...node, metadata: { ...node.metadata, produceWorkflow: { ...readProduceWorkflow(node.metadata), ...patch } } } : node;
+                    // 用函数式更新，避免对话节点刚写完剧本时，工作流状态回写把 Chat 的 success 盖回 loading。
+                    setNodes((prev) => prev.map(apply));
+                },
+                generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
+                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }),
+                askText: async (id, messages, onDelta, signal) => {
+                    const source = nodesRef.current.find((node) => node.id === id);
+                    const textConfig = buildGenerationConfig(effectiveConfig, source, "text");
+                    if (!isAiConfigReady(textConfig, textConfig.model)) {
+                        openConfigDialog(true);
+                        throw new Error("请先配置可用的文本模型");
+                    }
+                    return requestImageQuestion(textConfig, messages, onDelta || (() => undefined), { signal: signal || controller.signal });
+                },
+                ensureReady: (mode) => {
+                    const model = mode === "text" ? textModel : mode === "image" ? imageModel : videoModel;
+                    const probe = { metadata: { model, generationMode: mode } } as CanvasNodeData;
+                    const config = buildGenerationConfig(effectiveConfig, probe, mode);
+                    if (!isAiConfigReady(config, config.model)) {
+                        openConfigDialog(true);
+                        return false;
+                    }
+                    return true;
+                },
+                shouldPause: () => controller.signal.aborted,
+                signal: controller.signal,
+                setActiveNode: (id) => {
+                    produceWorkflowActiveNodeRef.current.set(nodeId, id);
+                },
+                textModel,
+                imageModel,
+                textModelLabel: textModel ? modelOptionLabel(effectiveConfig, textModel) : "",
+                imageModelLabel: imageModel ? modelOptionLabel(effectiveConfig, imageModel) : "",
+                videoModelLabel: videoModel ? modelOptionLabel(effectiveConfig, videoModel) : "",
+            }).finally(() => {
+                produceWorkflowBusyRef.current.delete(nodeId);
+                produceWorkflowAbortRef.current.delete(nodeId);
+                produceWorkflowActiveNodeRef.current.delete(nodeId);
+                setProduceWorkflowBusyIds(new Set(produceWorkflowBusyRef.current));
+            });
+        },
+        [effectiveConfig, handleGenerateNode, isAiConfigReady, openConfigDialog, sendChatMessage],
+    );
+
     const handleDirectorExport = useCallback(
         (directorNodeId: string) => async (kind: "image" | "video", blob: Blob) => {
             const director = nodesRef.current.find((node) => node.id === directorNodeId);
@@ -18133,6 +18215,24 @@ function AtelierCanvasPage() {
                     />
                 );
             }
+            if (contentNode.type === CanvasNodeType.ProduceWorkflow) {
+                const textModel = resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
+                const imageModel = resolveModelForCapability(effectiveConfig, effectiveConfig.imageModel, "image");
+                const videoModel = resolveModelForCapability(effectiveConfig, effectiveConfig.videoModel, "video");
+                return (
+                    <CanvasProduceWorkflowNodeContent
+                        node={contentNode}
+                        inputs={collectProduceWorkflowInputs(contentNode.id, nodes, connections)}
+                        textModelLabel={textModel ? modelOptionLabel(effectiveConfig, textModel) : ""}
+                        imageModelLabel={imageModel ? modelOptionLabel(effectiveConfig, imageModel) : ""}
+                        videoModelLabel={videoModel ? modelOptionLabel(effectiveConfig, videoModel) : ""}
+                        busy={produceWorkflowBusyIds.has(contentNode.id)}
+                        onConfigChange={handleConfigNodeChange}
+                        onRun={handleProduceWorkflowRun}
+                        onPause={handleProduceWorkflowPause}
+                    />
+                );
+            }
             if (contentNode.type === CanvasNodeType.Mochiani) {
                 return (
                     <CanvasMochianiNodeContent
@@ -18253,7 +18353,12 @@ function AtelierCanvasPage() {
             isNodeGenerating,
             reverseVideoGenModel,
             reverseVideoModel,
+            produceWorkflowBusyIds,
+            connections,
+            effectiveConfig,
             handleConfigNodeChange,
+            handleProduceWorkflowPause,
+            handleProduceWorkflowRun,
             handleReverseScriptPromptFlagsChange,
             handleReverseVideoRun,
             runMergeNode,

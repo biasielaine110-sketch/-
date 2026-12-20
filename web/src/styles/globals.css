@@ -371,6 +371,18 @@
     }
 
     /* Chat window: closed model box matches the 20px UI, dropdown list stays default. */
+    .canvas-chat-shell .canvas-model-channel-trigger.ant-btn {
+        height: 44px !important;
+        font-size: 20px !important;
+        font-weight: 500 !important;
+    }
+
+    .canvas-chat-shell .canvas-model-channel-trigger-name {
+        font-size: 20px !important;
+        font-weight: 500 !important;
+        line-height: 1.2 !important;
+    }
+
     .canvas-chat-shell .canvas-composer-model-picker.ant-select {
         height: 44px !important;
         font-size: 20px !important;

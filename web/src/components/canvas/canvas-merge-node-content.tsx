@@ -299,8 +299,6 @@ export function CanvasMergeNodeContent({ node, inputs, isRunning, onConfigChange
                     </div>
                 </div>
 
-                <p className="mt-2 text-[11px] leading-4 opacity-50">{t("canvas.mergeNode.hint")}</p>
-
                 <Button type="primary" block className="mt-2" disabled={!canMerge} icon={isRunning ? <LoaderCircle className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />} onClick={() => onMerge(node.id)}>
                     {isRunning ? t("canvas.node.generating") : t("canvas.editors.mergeConfirm")}
                 </Button>

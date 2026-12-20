@@ -467,10 +467,7 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
             </div>
 
             <div className="flex min-h-0 flex-1 cursor-default flex-col gap-2" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
-                <div className="flex items-center justify-between gap-1.5">
-                    <span className="min-w-0 flex-1 truncate text-[11px] opacity-55" title={t("canvas.videoMerge.pickViaConnect")}>
-                        {t("canvas.videoMerge.pickViaConnect")}
-                    </span>
+                <div className="flex items-center justify-end gap-1.5">
                     <Tooltip title={t("canvas.videoMerge.clear")}>
                         <Button size="small" icon={<X className="size-3.5" />} disabled={!clips.length} onClick={clearClips} />
                     </Tooltip>
@@ -645,7 +642,6 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                                             <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-70">
                                                 {formatMergeClock(playheadSec)} / {formatMergeClock(playTotalSec)}
                                             </span>
-                                            <span className="min-w-0 flex-1 truncate text-right text-[10px] opacity-45">{t("canvas.videoMerge.playAllHint")}</span>
                                         </div>
                                         {/* 贯通进度条：整条 = 一条，段与段只在这里按真实长度首尾相接 */}
                                         <div

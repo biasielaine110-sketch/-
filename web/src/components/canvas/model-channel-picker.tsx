@@ -53,7 +53,8 @@ import {
     type ModelRouteSortMode,
 } from "@/lib/canvas/model-family";
 import { formatVideoModelInfoDetail, formatVideoModelInfoLine, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
-import { shouldForceBillingProxy } from "@/lib/billing-runtime";
+import { catalogPriceFromEntry, imageChargeResolution, priceForResolution, videoChargeResolution } from "@/lib/billing-price";
+import { getBillingCatalogPrices, shouldForceBillingProxy, subscribeBillingCatalogPrices } from "@/lib/billing-runtime";
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
 import { ensureModelHealth, ensureModelsHealth, getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
@@ -83,7 +84,66 @@ type ModelChannelPickerProps = {
      *    统一放在左栏顶部的「特殊入口」区，点一下直接写回值。
      */
     extraOptions?: Array<{ value: string; label: string; title?: string }>;
+    /**
+     * 对话窗口整体是 20px 字号；紧凑档给生图 / 生视频节点用，舒适档给对话窗口用，
+     * 避免 13px / 10px 的选择器贴在 20px 界面里显得过小。
+     */
+    size?: ModelChannelPickerSize;
+    /** 未手动标色时，对话窗口表面模型名用的默认强调色。 */
+    fallbackColor?: string;
+    /**
+     * 当前计费分辨率。传入后按这一档显示单价；不传时生图 / 生视频会从 config 读取。
+     * 传空串表示还没选定分辨率，继续显示区间价。
+     */
+    resolution?: string;
 };
+
+type ModelChannelPickerSize = "compact" | "comfortable";
+
+const PICKER_UI = {
+    compact: {
+        panelWidth: 640,
+        triggerButton: "!h-8",
+        triggerText: "",
+        triggerMeta: "text-[10px]",
+        searchSize: "small" as const,
+        extra: "px-2.5 py-1 text-[12px] leading-5",
+        name: "text-[13px] leading-5",
+        meta: "text-[10px] leading-4",
+        price: "text-[11px] leading-4",
+        hint: "text-[10px] leading-4",
+        section: "text-[11px] leading-5",
+        empty: "text-[12px]",
+        icon: "size-3.5",
+        check: "size-3.5",
+        palette: "size-5",
+        rowPad: "px-1.5 py-1.5",
+        routePad: "px-2 py-1.5",
+        leftCol: "w-[40%]",
+        metaWrap: "truncate",
+    },
+    comfortable: {
+        panelWidth: 800,
+        triggerButton: "!h-11 !text-[20px] !font-medium",
+        triggerText: "text-[20px] font-medium leading-[1.2]",
+        triggerMeta: "text-[16px]",
+        searchSize: "middle" as const,
+        extra: "px-3 py-1.5 text-[16px] leading-6",
+        name: "text-[16px] leading-6",
+        meta: "text-[13px] leading-5",
+        price: "text-[14px] leading-5",
+        hint: "text-[13px] leading-5",
+        section: "text-[15px] leading-6",
+        empty: "text-[16px]",
+        icon: "size-4",
+        check: "size-4",
+        palette: "size-6",
+        rowPad: "px-2 py-2",
+        routePad: "px-2.5 py-2",
+        leftCol: "w-[46%]",
+        metaWrap: "whitespace-normal break-words",
+    },
+} as const;
 
 /**
  * 面板总宽（2026-12-07 用户：「模型选择的时候显示不全，稍微宽一些」）。
@@ -91,10 +151,41 @@ type ModelChannelPickerProps = {
  * 🔴 原来 468：左栏 46% 吃掉 215px，右栏扣掉健康点 + 价格 + 色板 + 勾选只剩约 100px，
  *    `minimax-h3-comfyi-turbo` / `minimax_h3_zm_*` 这类长名字全被截成 `...`，看不出选的是哪条。
  *    改 600（+132）并把左栏收到 40%，右栏能给模型名留到约 190px（≈27 个字符）。
- *    小屏仍受下面 `Math.min(PANEL_WIDTH, window.innerWidth - 24)` 保护，不会撑出视口。
+ *    小屏仍受下面 `Math.min(panelWidth, window.innerWidth - 24)` 保护，不会撑出视口。
  */
-/** 比原先再宽一点：右栏要放下「720p · 4–45s · 约3分钟」摘要，别再截成省略号。 */
-const PANEL_WIDTH = 640;
+/** 比原先再宽一点：右栏要放下「720p · 4–45s · 约3分钟」摘要，别再截成省略号。紧凑档 640，对话舒适档 740。 */
+
+/** 登录后的积分价优先：管理员本地渠道可能还留着渠道标价，对话选择器也要按后台配置显示。 */
+function pickerChargeResolution(capability: ModelCapability, config: AiConfig, resolution?: string) {
+    if (resolution !== undefined) {
+        const raw = String(resolution || "").trim();
+        if (!raw) return "";
+        return capability === "image" ? imageChargeResolution({ quality: raw, size: raw }) : videoChargeResolution(raw);
+    }
+    if (capability === "video") return videoChargeResolution(config.vquality);
+    if (capability === "image") return imageChargeResolution(config);
+    return "";
+}
+
+function applyResolutionFamilyPrices(families: ModelFamily[], resolution: string) {
+    if (!resolution) return families;
+    return families.map((family) => ({
+        ...family,
+        routes: family.routes.map((route) => ({ ...route, price: priceForResolution(route.price, resolution) })),
+    }));
+}
+
+function overlayCatalogFamilyPrices(families: ModelFamily[]) {
+    const prices = getBillingCatalogPrices();
+    if (!prices || !Object.keys(prices).length) return families;
+    return families.map((family) => ({
+        ...family,
+        routes: family.routes.map((route) => {
+            const catalogPrice = catalogPriceFromEntry(prices[route.modelName]);
+            return catalogPrice ? { ...route, price: catalogPrice } : route;
+        }),
+    }));
+}
 
 function lookupChannelModel(config: AiConfig, route: Pick<ModelFamilyRoute, "channelId" | "modelName">): ChannelModel | undefined {
     const channel = (config.channels || []).find((item) => item.id === route.channelId);
@@ -118,9 +209,13 @@ function familyVideoInfoLine(config: AiConfig, capability: ModelCapability, fami
     return "";
 }
 
-export function ModelChannelPicker({ config, value, onChange, capability, className, buttonClassName, buttonStyle, placeholder, onMissingConfig, placement = "topLeft", extraOptions }: ModelChannelPickerProps) {
+export function ModelChannelPicker({ config, value, onChange, capability, className, buttonClassName, buttonStyle, placeholder, onMissingConfig, placement = "topLeft", extraOptions, size = "compact", fallbackColor, resolution }: ModelChannelPickerProps) {
+    const ui = PICKER_UI[size];
     const { t } = useTranslation();
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const colorTheme = useThemeStore((state) => state.theme);
+    const theme = canvasThemes[colorTheme];
+    /** 与反推视频节点分辨率下拉同一套深色底，模型名不再贴在节点底色上。 */
+    const triggerFill = colorTheme === "dark" ? "#141414" : "#ffffff";
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
     const [open, setOpen] = useState(false);
@@ -128,7 +223,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
     const [query, setQuery] = useState("");
     const [activeKey, setActiveKey] = useState("");
     const [order, setOrder] = useState<string[]>(() => readFamilyOrder(capability));
-    const [, bump] = useState(0);
+    const [pickerTick, bump] = useState(0);
 
     /**
      * 模型族标色（2026-12-07 用户：「能对某个模型的字体手动给颜色，好分辨哪个是标注过的」）。
@@ -169,13 +264,15 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
     // 拖拽顺序按能力分开存；切到另一种能力（生图 ↔ 视频）要重新读，不能串。
     useEffect(() => setOrder(readFamilyOrder(capability)), [capability]);
 
-    const grouped = useMemo(() => groupModelFamilies(config.channels, capability), [capability, config.channels]);
+    const chargeResolution = pickerChargeResolution(capability, config, resolution);
+    const grouped = useMemo(() => applyResolutionFamilyPrices(overlayCatalogFamilyPrices(groupModelFamilies(config.channels, capability)), chargeResolution), [capability, chargeResolution, config.channels, pickerTick]);
     const families = useMemo(() => applyFamilyOrder(grouped, order), [grouped, order]);
     const located = useMemo(() => locateModelFamily(families, value || ""), [families, value]);
 
     // 健康点 / 额度锁都是外部状态，订阅一次就够（选择器里每条线路都要跟着变色）。
     useEffect(() => subscribeModelHealth(() => bump((tick) => tick + 1)), []);
     useEffect(() => subscribeQuotaLocks(() => bump((tick) => tick + 1)), []);
+    useEffect(() => subscribeBillingCatalogPrices(() => bump((tick) => tick + 1)), []);
 
     // 当前选中的线路一定先探一次（与旧 ModelPicker 同口径），否则下拉里全是灰点。
     useEffect(() => {
@@ -243,7 +340,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
      * 标过色的模型，按钮上的模型名也跟着变色 —— 不打开选择器也能一眼认出「这条是我标注过的」。
      * 🔴 走 `resolveModelColor`：**单条线路色优先于族色**，否则给某一家渠道单独标的色会被族色盖掉。
      */
-    const triggerColor = extraOption ? "" : located ? resolveModelColor(routeColors, familyColors, capability, located.route.value, located.family.key) : "";
+    const triggerColor = extraOption ? "" : (located ? resolveModelColor(routeColors, familyColors, capability, located.route.value, located.family.key) : "") || fallbackColor || "";
     // 多渠道时把当前渠道名带在按钮上：用户一眼能看出「我这条跑在哪家」。
     const triggerChannel = extraOption ? "" : located && routeCount > 1 ? located.route.channelName : "";
 
@@ -279,6 +376,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                 routeColors={routeColors}
                 onSetRouteColor={setRouteColor}
                 extraOptions={extraOptions}
+                size={size}
             />
         ) : null;
 
@@ -288,8 +386,8 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                 <Button
                     size="small"
                     type="text"
-                    className={cn("!h-8 min-w-0 max-w-full !justify-start !rounded-full !px-2.5", buttonClassName)}
-                    style={{ background: theme.node.fill, color: theme.node.text, ...buttonStyle }}
+                    className={cn("canvas-model-channel-trigger", ui.triggerButton, "min-w-0 max-w-full !justify-start !rounded-full !border !px-2.5", buttonClassName)}
+                    style={{ background: triggerFill, color: theme.node.text, borderColor: theme.node.stroke, ...buttonStyle }}
                     title={`${t("canvas.modelPicker.triggerHint")}${triggerChannel ? `：${triggerChannel}` : ""}`}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
@@ -297,11 +395,11 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                 >
                     <span className="flex min-w-0 items-center gap-1.5">
                         <HealthDot status={located ? getModelHealth(modelHealthKey(config, located.route.value, capability)).status : "idle"} />
-                        <span className="truncate" style={{ color: triggerColor || undefined }}>
+                        <span className={cn("canvas-model-channel-trigger-name truncate", ui.triggerText)} style={{ color: triggerColor || undefined }}>
                             {triggerText}
                         </span>
-                        {triggerChannel ? <span className="max-w-[5.5rem] truncate text-[10px] opacity-55">· {triggerChannel}</span> : null}
-                        {currentPrice ? <span className="shrink-0 text-[10px] opacity-65">{currentPrice}</span> : null}
+                        {triggerChannel ? <span className={cn("max-w-[7rem] truncate opacity-55", ui.triggerMeta)}>· {triggerChannel}</span> : null}
+                        {currentPrice ? <span className={cn("shrink-0 opacity-65", ui.triggerMeta)}>{currentPrice}</span> : null}
                     </span>
                 </Button>
             </span>
@@ -338,6 +436,7 @@ function ModelChannelPickerPortal({
     routeColors,
     onSetRouteColor,
     extraOptions,
+    size = "compact",
 }: {
     panelRef: RefObject<HTMLDivElement | null>;
     buttonRect: DOMRect;
@@ -359,8 +458,10 @@ function ModelChannelPickerPortal({
     routeColors?: ModelRouteColors;
     onSetRouteColor: (routeValue: string, color: string) => void;
     extraOptions?: Array<{ value: string; label: string; title?: string }>;
+    size?: ModelChannelPickerSize;
 }) {
     const { t } = useTranslation();
+    const ui = PICKER_UI[size];
     const visible = families.filter((family) => matchModelFamily(family, query));
     const active = visible.find((family) => family.key === activeKey) || visible[0] || null;
     const queryText = String(query || "").trim().toLowerCase();
@@ -416,7 +517,7 @@ function ModelChannelPickerPortal({
     }, [onReorder, overKey]);
 
     // 面板高度按上下剩余空间算，但不低于 260（和图片设置面板同一口径）。
-    const width = Math.min(PANEL_WIDTH, Math.max(320, window.innerWidth - 24));
+    const width = Math.min(ui.panelWidth, Math.max(320, window.innerWidth - 24));
     const gap = 8;
     const margin = 12;
     const alignRight = placement.endsWith("Right");
@@ -471,16 +572,17 @@ function ModelChannelPickerPortal({
         >
             <div className="flex items-center gap-1.5">
                 <Input
-                    size="small"
+                    size={ui.searchSize}
                     allowClear
                     value={query}
                     onChange={(event) => onQueryChange(event.target.value)}
                     placeholder={t("canvas.modelPicker.searchPlaceholder")}
-                    prefix={<Search className="size-3.5 opacity-50" />}
+                    prefix={<Search className={cn(ui.icon, "opacity-50")} />}
+                    className={size === "comfortable" ? "!text-[16px]" : undefined}
                 />
                 <Tooltip title={t("canvas.modelPicker.checkAll")}>
-                    <Button size="small" type="text" className="!size-7 shrink-0 !rounded-full !p-0" onClick={checkAll} aria-label={t("canvas.modelPicker.checkAll")}>
-                        <ListChecks className={cn("size-3.5", checking && "animate-pulse text-amber-500")} />
+                    <Button size="small" type="text" className={cn("shrink-0 !rounded-full !p-0", size === "comfortable" ? "!size-9" : "!size-7")} onClick={checkAll} aria-label={t("canvas.modelPicker.checkAll")}>
+                        <ListChecks className={cn(ui.icon, checking && "animate-pulse text-amber-500")} />
                     </Button>
                 </Tooltip>
             </div>
@@ -495,14 +597,15 @@ function ModelChannelPickerPortal({
                                 type="button"
                                 title={option.title}
                                 className={cn(
-                                    "inline-flex min-w-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] leading-5 transition-colors hover:bg-stone-500/10",
+                                    "inline-flex min-w-0 items-center gap-1 rounded-full border transition-colors hover:bg-stone-500/10",
+                                    ui.extra,
                                     selected && "border-sky-400/70 bg-sky-500/10",
                                 )}
                                 style={{ borderColor: theme.node.stroke, color: theme.node.text }}
                                 onClick={() => onChooseExtra(option.value)}
                             >
                                 <span className="truncate">{option.label}</span>
-                                {selected ? <Check className="size-3 shrink-0 text-sky-500" /> : null}
+                                {selected ? <Check className={cn(ui.check, "shrink-0 text-sky-500")} /> : null}
                             </button>
                         );
                     })}
@@ -512,7 +615,7 @@ function ModelChannelPickerPortal({
             {visible.length ? (
                 <div className="flex min-h-0 flex-1 gap-2">
                     {/* 左栏：模型族（点=只看右边，拖=排序）。40% 是给右栏模型名让位（见 PANEL_WIDTH 注释）。 */}
-                    <div className="thin-scrollbar w-[40%] shrink-0 overflow-y-auto pr-1">
+                    <div className={cn("thin-scrollbar shrink-0 overflow-y-auto pr-1", ui.leftCol)}>
                         {visible.map((family) => {
                             const isActive = family.key === active?.key;
                             const current = family.routes.some((route) => route.value === currentValue);
@@ -538,7 +641,8 @@ function ModelChannelPickerPortal({
                                             onActivate(family.key);
                                         }}
                                         className={cn(
-                                            "flex w-full min-w-0 cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-stone-500/10",
+                                            "flex w-full min-w-0 cursor-pointer items-center gap-1 rounded-lg text-left transition-colors hover:bg-stone-500/10",
+                                            ui.rowPad,
                                             isActive && "bg-sky-500/10 hover:bg-sky-500/10",
                                             dragKey === family.key && "opacity-45",
                                             overKey === family.key && "ring-1 ring-sky-400/60",
@@ -554,23 +658,23 @@ function ModelChannelPickerPortal({
                                             dragMovedRef.current = false;
                                         }}
                                     >
-                                        <GripVertical className="size-3.5 opacity-45" />
+                                        <GripVertical className={cn(ui.icon, "opacity-45")} />
                                     </span>
                                     <span className="min-w-0 flex-1">
-                                        <span className="block truncate text-[13px] leading-5" style={{ color: familyColor || undefined }}>
+                                        <span className={cn("block truncate", ui.name)} style={{ color: familyColor || undefined }}>
                                             {family.label}
                                         </span>
-                                        <span className="block truncate text-[10px] leading-4 opacity-55">
+                                        <span className={cn("block opacity-55", ui.meta, ui.metaWrap)}>
                                             {t("canvas.modelPicker.routeCount", { count: family.routes.length })}
                                             {cheapest?.price ? ` · ${formatModelPrice(cheapest.price)}` : ""}
                                         </span>
                                         {familyInfoLine ? (
-                                            <span className="block truncate text-[10px] leading-4 opacity-55" title={familyInfoLine}>
+                                            <span className={cn("block truncate opacity-55", ui.meta)} title={familyInfoLine}>
                                                 {familyInfoLine}
                                             </span>
                                         ) : null}
                                     </span>
-                                    {current ? <Check className="size-3.5 shrink-0 text-sky-500" /> : null}
+                                    {current ? <Check className={cn(ui.check, "shrink-0 text-sky-500")} /> : null}
                                     {/* 🔴 分类标色入口（2026-12-07 用户：想给标注过的模型上色好辨认）。
                                         这里必须是独立可点区域：外层行是 role=button，色板按钮 stopPropagation 免切族。
                                         ⚠️ 2026-12-07 二次修正：这是**整组**标色，单条线路的标色在右栏每行里。 */}
@@ -581,7 +685,8 @@ function ModelChannelPickerPortal({
                                             aria-label={t("canvas.modelPicker.setColor")}
                                             aria-expanded={colorOpen}
                                             className={cn(
-                                                "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-stone-500/20",
+                                                "flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-stone-500/20",
+                                                ui.palette,
                                                 colorOpen && "bg-stone-500/20",
                                                 familyColor ? "" : "text-stone-400",
                                             )}
@@ -592,10 +697,10 @@ function ModelChannelPickerPortal({
                                                 setColorOpenKey(colorOpen ? "" : family.key);
                                             }}
                                         >
-                                            <Palette className="size-3.5" />
+                                            <Palette className={ui.icon} />
                                         </span>
                                     </Tooltip>
-                                    <ChevronRight className={cn("size-3.5 shrink-0 opacity-30", isActive && "opacity-70")} />
+                                    <ChevronRight className={cn(ui.icon, "shrink-0 opacity-30", isActive && "opacity-70")} />
                                     </div>
                                     {colorOpen ? (
                                         <ColorSwatchRow
@@ -613,15 +718,15 @@ function ModelChannelPickerPortal({
                                 </div>
                             );
                         })}
-                        <div className="px-1 pb-1 pt-1 text-[10px] leading-4 opacity-45">{t("canvas.modelPicker.dragHint")}</div>
+                        <div className={cn("px-1 pb-1 pt-1 opacity-45", ui.hint)}>{t("canvas.modelPicker.dragHint")}</div>
                     </div>
                     {/* 右栏：该族的线路（点这里才生效）；默认按价格从低到高，可切排序。 */}
                     <div className="thin-scrollbar min-w-0 flex-1 overflow-y-auto border-l border-stone-500/20 pl-2">
                         {active ? (
                             <>
-                                <div className="mb-0.5 truncate px-1 text-[11px] leading-5 opacity-70" style={{ color: readFamilyColor(familyColors, active.key) || undefined }}>{active.label}</div>
+                                <div className={cn("mb-0.5 truncate px-1 opacity-70", ui.section)} style={{ color: readFamilyColor(familyColors, active.key) || undefined }}>{active.label}</div>
                                 <div className="mb-1 flex flex-wrap items-center gap-1 px-1">
-                                    <span className="text-[10px] leading-4 opacity-45">{t("canvas.modelPicker.pickRouteHint")}</span>
+                                    <span className={cn("opacity-45", ui.hint)}>{t("canvas.modelPicker.pickRouteHint")}</span>
                                     <span className="ml-auto inline-flex flex-wrap justify-end gap-0.5">
                                         {MODEL_ROUTE_SORT_MODES.map((mode) => {
                                             const on = routeSortMode === mode;
@@ -630,7 +735,8 @@ function ModelChannelPickerPortal({
                                                     key={mode}
                                                     type="button"
                                                     className={cn(
-                                                        "rounded-full border px-1.5 py-0.5 text-[10px] leading-4 transition-colors",
+                                                        "rounded-full border px-1.5 py-0.5 transition-colors",
+                                                        ui.hint,
                                                         on ? "border-sky-400/70 bg-sky-500/15 text-sky-600" : "border-transparent opacity-55 hover:opacity-90",
                                                     )}
                                                     style={on ? undefined : { color: theme.node.text }}
@@ -676,7 +782,8 @@ function ModelChannelPickerPortal({
                                                     onChoose(route);
                                                 }}
                                                 className={cn(
-                                                    "flex w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-stone-500/10",
+                                                    "flex w-full min-w-0 items-center gap-1.5 rounded-lg text-left transition-colors hover:bg-stone-500/10",
+                                                    ui.routePad,
                                                     !lock && "cursor-pointer",
                                                     selected && "bg-sky-500/10 hover:bg-sky-500/10",
                                                     lock && "cursor-not-allowed opacity-45",
@@ -687,15 +794,15 @@ function ModelChannelPickerPortal({
                                                 <span className="min-w-0 flex-1">
                                                     {/* 🔴 模型名大、渠道名小（2026-12-07 用户：以前是反的，
                                                         渠道名 13px 抢了主视线，看不出自己选的是哪个模型）。 */}
-                                                    <span className="block truncate text-[13px] leading-5" style={{ color: rowColor || undefined }}>{route.label}</span>
-                                                    <span className="block truncate text-[10px] leading-4 opacity-55">{route.channelName}</span>
+                                                    <span className={cn("block truncate", ui.name)} style={{ color: rowColor || undefined }}>{route.label}</span>
+                                                    <span className={cn("block truncate opacity-55", ui.meta)}>{route.channelName}</span>
                                                     {videoInfo.line ? (
-                                                        <span className="block truncate text-[10px] leading-4 opacity-70">{videoInfo.line}</span>
+                                                        <span className={cn("block truncate opacity-70", ui.meta)}>{videoInfo.line}</span>
                                                     ) : null}
                                                 </span>
                                                 <span className="shrink-0 text-right">
-                                                    {price ? <span className="block whitespace-nowrap text-[11px] leading-4">{price}</span> : null}
-                                                    {lock ? <span className="block whitespace-nowrap text-[10px] leading-4 text-amber-600">{t("canvas.modelPicker.locked")}</span> : null}
+                                                    {price ? <span className={cn("block whitespace-nowrap", ui.price)}>{price}</span> : null}
+                                                    {lock ? <span className={cn("block whitespace-nowrap text-amber-600", ui.meta)}>{t("canvas.modelPicker.locked")}</span> : null}
                                                 </span>
                                                 {/* 🔴 单条线路标色入口：用户要的是「单独的模型」能单独标，不受整组色影响。 */}
                                                 <Tooltip title={t("canvas.modelPicker.setModelColor")}>
@@ -705,7 +812,8 @@ function ModelChannelPickerPortal({
                                                         aria-label={t("canvas.modelPicker.setModelColor")}
                                                         aria-expanded={rowColorOpen}
                                                         className={cn(
-                                                            "flex size-5 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-stone-500/20",
+                                                            "flex shrink-0 items-center justify-center rounded-full transition-colors hover:bg-stone-500/20",
+                                                            ui.palette,
                                                             rowColorOpen && "bg-stone-500/20",
                                                             routeColor ? "" : "text-stone-400",
                                                         )}
@@ -716,10 +824,10 @@ function ModelChannelPickerPortal({
                                                             setRouteColorOpenKey(rowColorOpen ? "" : route.value);
                                                         }}
                                                     >
-                                                        <Palette className="size-3.5" />
+                                                        <Palette className={ui.icon} />
                                                     </span>
                                                 </Tooltip>
-                                                {selected ? <Check className="size-3.5 shrink-0 text-sky-500" /> : null}
+                                                {selected ? <Check className={cn(ui.check, "shrink-0 text-sky-500")} /> : null}
                                             </div>
                                             {rowColorOpen ? (
                                                 <ColorSwatchRow
@@ -742,10 +850,10 @@ function ModelChannelPickerPortal({
                     </div>
                 </div>
             ) : visibleExtras.length ? null : (
-                <div className="px-2 py-6 text-center text-[12px] opacity-60">{families.length ? t("canvas.modelPicker.noMatch") : t("canvas.modelPicker.noModels")}</div>
+                <div className={cn("px-2 py-6 text-center opacity-60", ui.empty)}>{families.length ? t("canvas.modelPicker.noMatch") : t("canvas.modelPicker.noModels")}</div>
             )}
 
-            <div className="truncate px-1 text-[10px] opacity-45">{t(shouldForceBillingProxy() ? "canvas.modelPicker.footerHintCredits" : "canvas.modelPicker.footerHint")}</div>
+            <div className={cn("truncate px-1 opacity-45", ui.hint)}>{t(shouldForceBillingProxy() ? "canvas.modelPicker.footerHintCredits" : "canvas.modelPicker.footerHint")}</div>
         </div>,
         document.body,
     );

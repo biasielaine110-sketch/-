@@ -3,10 +3,10 @@ import { App, Button, Checkbox, Input, InputNumber, Modal, Select, Tag } from "a
 import { Ban, BookOpen, CircleAlert, Clapperboard, Cpu, FileText, Film, Images, Layers, Link2, Loader2, MapPinned, SlidersHorizontal, Sparkles, Video, Wand2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, describeReverseVideoStages, normalizeReverseVideoTarget, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
-import { DEFAULT_EPISODE_SECONDS, DEFAULT_EPISODE_SOURCE_TYPE, DEFAULT_NOVEL_CHARS_PER_EPISODE, EPISODE_DEFAULT_REQUIREMENT, EPISODE_SECONDS_MAX, EPISODE_SECONDS_MIN, EPISODE_SPLIT_SKILL_LABEL, NOVEL_CHARS_BASE_SECONDS, novelCharsForEpisodeSeconds, planNovelSplit, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, type EpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
+import { videoChargeResolution } from "@/lib/billing-price";
+import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, normalizeReverseVideoTarget, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
+import { DEFAULT_EPISODE_SECONDS, DEFAULT_EPISODE_SOURCE_TYPE, EPISODE_DEFAULT_REQUIREMENT, EPISODE_SECONDS_MAX, EPISODE_SECONDS_MIN, EPISODE_SPLIT_SKILL_LABEL, novelCharsForEpisodeSeconds, planNovelSplit, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, type EpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 import { asScriptSchemeId, SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
 import { SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
@@ -17,6 +17,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, CanvasNodeMetadata, CanvasReverseVideoTarget } from "@/types/canvas";
 import { CanvasSizePicker } from "./canvas-size-picker";
 import { CanvasStylePicker } from "./canvas-style-picker";
+import { ModelChannelPicker } from "./model-channel-picker";
 
 /**
  * 「反推视频」命令集合**节点**的内容区。
@@ -247,7 +248,6 @@ export function CanvasReverseVideoNodeContent({
      */
     const chosenReverseModel = String(node.metadata?.reverseVideoChatModel || "").trim();
     const effectiveReverseModel = chosenReverseModel || reverseModelDefault || "";
-    const effectiveReverseModelLabel = effectiveReverseModel ? modelOptionLabel(globalConfig, effectiveReverseModel) : "";
     /**
      * 写回：**整体覆盖** `reverseVideoTarget`（`applyNodeConfigPatch` 是浅合并，只 patch 一个键会把其它几个抹掉）。
      * `normalizeReverseVideoTarget` 顺手把空串键删掉 = 「跟随全局」，同时把秒数夹到合法区间。
@@ -493,8 +493,6 @@ export function CanvasReverseVideoNodeContent({
         },
         [patchTarget],
     );
-    /** 02 / 03 弹窗里那行「本次会执行：…」的文案（与真正传给执行器的是同一份级联结果）。 */
-    const stagePlanLabel = useMemo(() => describeReverseVideoStages(stages), [stages]);
     /**
      * 02 / 03 弹窗里的「执行方案」选项（用户 2026-11-10）。
      *
@@ -504,8 +502,6 @@ export function CanvasReverseVideoNodeContent({
      * 空值 = 不表态，仍按默认判定（第四套 · 境界原版优先），与「手点新建脚本节点」完全一致。
      */
     const schemeOptions = useMemo(() => [{ value: "", label: t("canvas.scriptNode.reverseSchemeFollow") }, ...SCRIPT_SCHEME_IDS.map((id) => ({ value: id, label: t(`canvas.scriptNode.scheme_${id}`) }))], [t]);
-    /** 当前选中的方案（空 = 默认），只用于文案。 */
-    const chosenSchemeLabel = target.scriptScheme ? t(`canvas.scriptNode.scheme_${target.scriptScheme}`) : t("canvas.scriptNode.reverseSchemeFollow");
     /**
      * 02 / 03 要求框的**默认文案**（2026-11-12 口径）。
      *
@@ -734,13 +730,11 @@ export function CanvasReverseVideoNodeContent({
                                     </Tag>
                                 </div>
                                 <div className="mt-0.5 truncate text-[11px] opacity-45">{attached.url}</div>
-                                {attachSource === "connection" ? <div className="mt-0.5 text-[11px] opacity-55">下面 01 / 02 / 03 可用（断开那根线 = 取消接入）</div> : null}
                             </div>
                         </div>
                     ) : (
                         <div className="text-[11px] leading-relaxed" style={{ color: "#f59e0b" }}>
-                            还没接入视频：把画布上的视频节点连到本节点左侧，或点右上角「接入视频」从列表里挑 / 粘贴链接。
-                            <div className="mt-1 opacity-60">{videos.length ? `画布上可选的视频：${videos.length} 个` : "画布上还没有视频节点"}</div>
+                            还没接入视频
                         </div>
                     )}
 
@@ -771,12 +765,9 @@ export function CanvasReverseVideoNodeContent({
                     {/* 参考图：02 / 03 带进对话（`@图片N`），分镜表出来后按相近名挂角色/场景/道具（对不上再兜底） */}
                     {referenceImages?.length ? (
                         <div className="mt-2 rounded-md px-2 py-1.5" style={{ border: softBorder }}>
-                            <div className="flex items-start gap-1.5 text-[11px] leading-relaxed opacity-70">
-                                <Images size={11} className="mt-0.5 shrink-0" />
-                                <span className="min-w-0 flex-1">
-                                    参考图 {referenceImages.length} 张：执行 02 / 03 时会一起带进 AI 对话（{referenceImages.map((_, index) => imageReferenceLabel(index)).slice(0, 3).join("、")}
-                                    {referenceImages.length > 3 ? "…" : ""}，按连线顺序）。相近名优先挂到角色 / 场景 / 道具；对不上时角色作男主或女主、道具作主要产品主题与主道具、场景作主场景，已挂上的不再单独生成资产图。
-                                </span>
+                            <div className="flex items-center gap-1.5 text-[11px] opacity-70">
+                                <Images size={11} className="shrink-0" />
+                                <span className="min-w-0 flex-1">参考图 {referenceImages.length} 张</span>
                             </div>
                             <div className="mt-1 flex flex-wrap gap-1">
                                 {referenceImages.map((item) => (
@@ -794,9 +785,7 @@ export function CanvasReverseVideoNodeContent({
                     <div className="rounded-md px-2.5 py-1.5" style={{ border: softBorder }}>
                         <div className="flex items-start gap-1.5 text-[11px] leading-relaxed opacity-75">
                             <Link2 size={11} className="mt-0.5 shrink-0" />
-                            <span className="min-w-0 flex-1">
-                                已加入同一个资产池：之后拆出来 / 建出来的集共用同名资产图，谁先生成过就直接挂那一张（不再重复生图）。
-                            </span>
+                            <span className="min-w-0 flex-1">已加入资产池</span>
                             <button
                                 type="button"
                                 className="shrink-0 text-[11px] underline-offset-2 opacity-60 hover:opacity-100 hover:underline"
@@ -817,7 +806,6 @@ export function CanvasReverseVideoNodeContent({
                     <div className="flex items-center gap-1.5 text-[11px]">
                         <Sparkles size={11} className="shrink-0 opacity-70" />
                         <span className="min-w-0 flex-1 font-medium opacity-80">反推技能</span>
-                        <span className="shrink-0 text-[10px] opacity-45">01 / 02 / 03 用它</span>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         {VIDEO_REVERSE_SKILL_OPTIONS.map((item) => {
@@ -848,9 +836,6 @@ export function CanvasReverseVideoNodeContent({
                             );
                         })}
                     </div>
-                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        只换「用哪个技能反推」——只输出正文（02 复刻同款 / 03 同类型新故事）、中文、时长与出片参数这些约束一条不变。切换前请确认技能库里装着它，没装会直接报错，不会悄悄换另一个技能跑。04 不受这里影响：它固定用「{EPISODE_SPLIT_SKILL_LABEL}」拆集。
-                    </div>
                 </div>
 
                 {/* ④ 反推模型（用户 2026-11-12 第 05 条）：「反推视频的那个模型也需要能够选择」。
@@ -861,17 +846,17 @@ export function CanvasReverseVideoNodeContent({
                     <div className="flex items-center gap-1.5 text-[11px]">
                         <Cpu size={11} className="shrink-0 opacity-70" />
                         <span className="min-w-0 flex-1 font-medium opacity-80">反推模型</span>
-                        <span className="shrink-0 text-[10px] opacity-45">01 / 02 / 03 都用它</span>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <ModelPicker
-                            config={globalConfig}
+                        <ModelChannelPicker
+                            config={{ ...globalConfig, model: effectiveReverseModel }}
                             value={effectiveReverseModel || undefined}
                             onChange={(model) => onConfigChange(node.id, { reverseVideoChatModel: model })}
                             capability="text"
-                            placeholder="反推模型（默认 gemini-3.8-flash (toapis)）"
+                            placeholder="反推模型"
                             onMissingConfig={() => openConfigDialog(true)}
-                            className="max-w-[220px]"
+                            className="max-w-[280px]"
+                            buttonClassName="!h-7"
                         />
                         {chosenReverseModel ? (
                             <button
@@ -887,9 +872,6 @@ export function CanvasReverseVideoNodeContent({
                             </button>
                         ) : null}
                     </div>
-                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        只影响「看片反推」这一步（真正跑反推的那个 AI 对话节点），默认 gemini-3.8-flash（toapis 渠道）。生视频用什么模型在下面的「生成设置」里选，两者互不覆盖。
-                    </div>
                 </div>
 
                 {/* ⑤ 生成设置（用户 2026-11-09）：风格 / 模型 / 秒数 / 比例 / 分辨率 */}
@@ -897,7 +879,6 @@ export function CanvasReverseVideoNodeContent({
                     <div className="flex items-center gap-1.5 text-[11px]">
                         <SlidersHorizontal size={11} className="shrink-0 opacity-70" />
                         <span className="min-w-0 flex-1 font-medium opacity-80">生成设置</span>
-                        <span className="shrink-0 text-[10px] opacity-45">02 / 03 按这套走</span>
                     </div>
                     {/* 第一行：风格 + 视频模型（控件与视频节点的提示词面板同一套） */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -905,18 +886,20 @@ export function CanvasReverseVideoNodeContent({
                         {/* 视频模型：最后一项「MochiAni 生视频节点」= 换引擎（用户 2026-11-10 第 02 条）。
                             选它之后 02 / 03 的「一键视频」铺出来的是 MochiAni 窗口，而不是普通视频节点；
                             两个选择分开存（`model` / `videoEngine`），来回切不互相冲掉。 */}
-                        <ModelPicker
-                            config={globalConfig}
+                        <ModelChannelPicker
+                            config={{ ...globalConfig, model: effectiveVideoModel || "", vquality: effectiveQuality }}
                             value={isMochianiVideoEngine(target.videoEngine) ? MOCHIANI_VIDEO_ENGINE : effectiveVideoModel}
                             onChange={(model) => {
                                 if (isMochianiVideoEngine(model)) patchTarget({ videoEngine: MOCHIANI_VIDEO_ENGINE });
                                 else patchTarget({ videoEngine: undefined, model });
                             }}
                             capability="video"
-                            placeholder="视频模型（跟随偏好）"
+                            placeholder="视频模型"
                             onMissingConfig={() => openConfigDialog(true)}
-                            className="max-w-[168px]"
-                            extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: "MochiAni 生视频节点", title: "铺链路时改成 MochiAni 生视频窗口（模型/渠道取偏好里的 MochiAni 配置）" }]}
+                            className="max-w-[320px]"
+                            buttonClassName="!h-7"
+                            resolution={videoChargeResolution(effectiveQuality)}
+                            extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: "MochiAni 生视频节点" }]}
                         />
                     </div>
                     {/* 第二行：秒数（成片总时长，默认 30；**与 04 的「每集时长」是同一个值**）+ 比例 + 分辨率 */}
@@ -935,9 +918,6 @@ export function CanvasReverseVideoNodeContent({
                         />
                         <CanvasSizePicker value={effectiveSize} onChange={(size) => patchTarget({ size })} className="h-6 w-[96px]" />
                         <Select size="small" className="!w-[124px]" value={effectiveQuality} onChange={(quality) => patchTarget({ quality })} options={QUALITY_OPTIONS} popupMatchSelectWidth={false} aria-label="视频分辨率" />
-                    </div>
-                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        秒数 = 成片总时长：02 / 03 写剧本按它规划镜头数与台词量（默认 {DEFAULT_REVERSE_VIDEO_SECONDS} 秒），04 则是「每集时长」（默认 {DEFAULT_EPISODE_SECONDS} 秒）—— <span className="opacity-90">两个位置写的是同一个值，改哪边都一样</span>；生视频用这里的模型 / 比例 / 分辨率 / 风格（默认 16:9 · 720p · 国产都市；模型跟随配置偏好）。
                     </div>
                     {/* 第三行：「每 2 / 3 / 4 / 6 个镜头 / 全镜合一个视频」。
                         单选：默认每 6 镜亮着；点哪颗就按哪颗（02 / 03 / 04 同一套）。 */}
@@ -993,14 +973,6 @@ export function CanvasReverseVideoNodeContent({
                                 </button>
                             );
                         })()}
-                    </div>
-                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        默认就是每 {REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT} 镜合一个视频（已选中，铺链路与 04 都按这颗跑）；
-                        点了 2 / 3 / 全镜才按那颗 —— 04 现在按{' '}
-                        <span className="opacity-90">
-                            {episodeClipShots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL ? "全镜合一个视频" : `每 ${episodeClipShots} 镜`}
-                        </span>
-                        。
                     </div>
                     {/* 铺链路提示词开关：与脚本生成器同键；切换会同步到本节点关联出的脚本生成器。 */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -1105,7 +1077,6 @@ export function CanvasReverseVideoNodeContent({
                             {t("canvas.scriptNode.omitBlockingComposition")}
                         </button>
                     </div>
-                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">{t("canvas.scriptNode.promptFlagsReverseSyncHint")}</div>
                 </div>
 
                 {/* ⑤.5 04 的输入剧本（用户 2026-11-17）：「在执行 04 的时候需要输入剧本到反推视频节点才可执行」。
@@ -1159,37 +1130,19 @@ export function CanvasReverseVideoNodeContent({
                         value={scriptDraft}
                         onChange={(event) => commitScript(event.target.value)}
                         autoSize={{ minRows: 3, maxRows: 8 }}
-                        placeholder={`把小说 / 故事 / 剧本正文粘到这里（也可以连一个文本节点后点「写入剧本框」）—— 04 会先用「${EPISODE_SPLIT_SKILL_LABEL}」技能把原文改写成剧本正文，再按每集时长自动切段（一集一个文本节点，纵向排开），最后逐集走分镜 → 生图 → 生视频`}
+                        placeholder="剧集剧本"
                         aria-label="04 剧集剧本"
                     />
-                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        只有 04 读这段文字（01 / 02 / 03 的输入是连线接进来的视频）。拆出来的多集会共享同名资产图：同一批里上一集已经有的角色 / 场景 / 道具，下一集直接挂同一张图，不会重复生成。
-                    </div>
                 </div>
 
-                {/* ⑥ 四条命令
-                    上面那行小字是 02 / 03 / 04 的**自动执行计划**（用户 2026-11-17 的三颗勾）：
-                    不点开弹窗也能一眼看到「这次会跑到哪一步」，取消勾选后这里立刻跟着变。 */}
-                <div className="px-1 text-[10px] leading-relaxed opacity-45">
-                    01 / 02 / 03
-                    {novelToScript || toAiChatScriptFormat
-                        ? `：反推后先${[novelToScript ? "「小说转剧本」" : "", toAiChatScriptFormat ? "「转为AI对话剧本格式」" : ""].filter(Boolean).join("→")}→ `
-                        : "："}
-                    02 / 03 / 04 之后自动执行：{stagePlanLabel}
-                    （点命令时可在弹窗里取消勾选；取消上游会自动取消下游）
-                </div>
                 {/* 小说转剧本（用户 2026-12-05；2026-12-16 默认关）。 */}
                 <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>
                     <Checkbox checked={novelToScript} onChange={(event) => toggleNovelToScript(event.target.checked)} title={`勾选后，01 / 02 / 03 反推出的剧本会先用「${EPISODE_SPLIT_SKILL_LABEL}」技能改写，并在对话窗口右侧新建剧本文本（与文本节点按钮相同），再进入分镜 / 生图 / 生视频；不勾则跳过`}>
                         <span className="inline-flex items-center gap-1 text-xs">
                             <BookOpen size={12} className="shrink-0 opacity-70" />
                             小说转剧本
-                            <span className="opacity-45">（01 / 02 / 03 · 默认关）</span>
                         </span>
                     </Checkbox>
-                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        勾选后：反推写进文本节点 → 调用「{EPISODE_SPLIT_SKILL_LABEL}」在对话窗口右侧新建剧本文本 → 再按上面的自动执行计划继续。不勾选则跳过。
-                    </div>
                 </div>
                 {/* 转为 AI 对话剧本格式（2026-12-16）：默认开；与对话窗「转为剧本格式」同文案。 */}
                 <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>
@@ -1201,12 +1154,8 @@ export function CanvasReverseVideoNodeContent({
                         <span className="inline-flex items-center gap-1 text-xs">
                             <FileText size={12} className="shrink-0 opacity-70" />
                             转为AI对话剧本格式
-                            <span className="opacity-45">（01 / 02 / 03 · 默认开）</span>
                         </span>
                     </Checkbox>
-                    <div className="mt-1 text-[10px] leading-relaxed opacity-45">
-                        勾选后：反推写进文本节点 → 建 AI 对话并发送「{t("canvas.chat.toScriptFormat")}」同款内容 → 在对话右侧新建剧本文本 → 再继续。与对话窗口快捷回复同一条指令。
-                    </div>
                 </div>
                 <div className="flex flex-col gap-1.5">
                     {VIDEO_REVERSE_MODES.map((item) => {
@@ -1240,7 +1189,6 @@ export function CanvasReverseVideoNodeContent({
                                         <span className="text-xs font-medium">{item.label}</span>
                                         {isBusy ? <Loader2 size={11} className="animate-spin" /> : null}
                                     </span>
-                                    <span className="mt-0.5 block text-[11px] leading-relaxed opacity-55">{item.hint}</span>
                                 </span>
                             </button>
                         );
@@ -1286,15 +1234,6 @@ export function CanvasReverseVideoNodeContent({
                 ) : null}
             </div>
 
-            {/* ⑧ 脚注：用的技能 / 模型 */}
-            <div className="flex flex-col gap-0.5 text-[11px] leading-relaxed opacity-45">
-                <span className="flex items-center gap-1.5">
-                    <Sparkles size={11} className="shrink-0" />
-                    技能「{skillOption.label}」（01 / 02 / 03，可在上方切换；04 固定用「{EPISODE_SPLIT_SKILL_LABEL}」拆集）；没装会直接报错，不会静默换别的技能硬跑。输出强制简体中文（提示词首尾各钉一次，偶尔跑偏会自动让它原样重写一遍）。
-                </span>
-                <span className="truncate">反推模型：{effectiveReverseModelLabel || "跟随偏好里的文本模型"}{chosenReverseModel ? "" : "（默认）"}</span>
-            </div>
-
             {/* 特殊要求（02 / 03）+ 04 的剧集拆集设置 */}
             <Modal
                 open={requirementMode !== null}
@@ -1309,12 +1248,6 @@ export function CanvasReverseVideoNodeContent({
                 <div className="flex flex-col gap-2 text-sm">
                     {requirementMode === 4 ? (
                         <>
-                            <div className="text-xs leading-relaxed opacity-60">
-                                这次<span className="font-medium">不接视频</span>：输入是下面这段<span className="font-medium">文字剧本</span>（可手打 / 粘贴，也可以连一个文本节点后点「写入剧本框」）。执行时先用「{EPISODE_SPLIT_SKILL_LABEL}」技能把原文改写成<span className="font-medium">连续剧本正文</span>，<span className="font-medium">拿到对话结果后</span>再按每集 <span className="font-medium">{episodeSeconds} 秒</span>自动切段（{episodeSourceType === "novel" ? <>小说模式：每 <span className="font-medium">{novelChars}</span> 字原文 = 一集</> : <>剧本模式：整份压 / 扩成 <span className="font-medium">{episodeSeconds} 秒</span></>}），切出几集就建几个文本节点（纵向排开），每集右边接一个脚本节点，再按勾选逐集跑分镜 / 生图 / 生视频。
-                                <span className="mt-1 block opacity-80">
-                                    同一批拆出来的多集<span className="font-medium">共享资产图</span>：上一集已经生成（或正在生成）的角色 / 场景 / 道具，下一集直接挂同一张图，不会重复生成；等这一批的图全齐了，才开始铺视频。
-                                </span>
-                            </div>
                             <div className="flex flex-col gap-1">
                                 <div className="flex items-center gap-2">
                                     <span className="text-xs opacity-70">剧集剧本（必填）</span>
@@ -1334,7 +1267,7 @@ export function CanvasReverseVideoNodeContent({
                                     value={scriptDraft}
                                     onChange={(event) => commitScript(event.target.value)}
                                     rows={8}
-                                    placeholder={`把小说 / 故事 / 剧本正文粘到这里（${scriptDraft.trim().length} 字）`}
+                                    placeholder="剧集剧本"
                                     aria-label="04 剧集剧本"
                                 />
                             </div>
@@ -1352,7 +1285,6 @@ export function CanvasReverseVideoNodeContent({
                                     onChange={(value) => applySeconds(value, DEFAULT_EPISODE_SECONDS)}
                                     aria-label="每集时长（秒）"
                                 />
-                                <span className="text-[11px] opacity-50">与主界面「生成设置 · 秒数」是同一个值（默认 {DEFAULT_EPISODE_SECONDS} 秒一集）；也就是每集脚本节点的「成片总时长」，改这里会一起改掉分镜表的镜头与台词量。</span>
                             </div>
                             {/* 输入类型（用户 2026-11-24）：小说（默认，按字数密度展开）/ 剧本（压 / 扩到每集秒数）。
                                 这决定第一步「15秒-小说转剧本分镜」调用时的篇幅口径 —— 两套提示词在
@@ -1370,11 +1302,6 @@ export function CanvasReverseVideoNodeContent({
                                     ]}
                                     aria-label="04 输入类型"
                                 />
-                                <span className="text-[11px] opacity-50">
-                                    {episodeSourceType === "novel"
-                                        ? `小说 / 故事：按「每 ${novelChars} 字原文 = ${episodeSeconds} 秒（${segmentsPerEpisode(episodeSeconds)} 段 × 15 秒）一集」的密度展开，原文情节全部保留、不压缩。`
-                                        : `成形剧本：不管原文多长，压缩 / 扩写成 ${episodeSeconds} 秒（${segmentsPerEpisode(episodeSeconds)} 段 × 15 秒）的正文。`}
-                                </span>
                             </div>
                             {episodeSourceType === "novel" ? (
                                 <div className="flex flex-wrap items-center gap-2">
@@ -1390,9 +1317,6 @@ export function CanvasReverseVideoNodeContent({
                                         onChange={applyNovelChars}
                                         aria-label="每集字数"
                                     />
-                                    <span className="text-[11px] opacity-50">
-                                        默认 {DEFAULT_NOVEL_CHARS_PER_EPISODE} 字 = {NOVEL_CHARS_BASE_SECONDS} 秒一集，与「每集时长」等比换算（{episodeSeconds} 秒 → {novelCharsForEpisodeSeconds(episodeSeconds)} 字）；手动改过的数会保留，改回换算值就恢复自动跟随。
-                                    </span>
                                 </div>
                             ) : null}
                             {/* 🔴 实时预告（用户 2026-11-24 第 02 轮）：按当前剧本字数等比算「切几个文本、每个几段几秒」。
@@ -1414,7 +1338,6 @@ export function CanvasReverseVideoNodeContent({
                                             </span>
                                         </span>
                                     ))}
-                                    。最后一个文本按剩余字数可能不足一集，属正常（不会为了凑满而注水）。
                                 </div>
                             ) : null}
                             {/* 生成设置（用户 2026-11-18 第 8 轮）：「同时风格，画幅比例，生成视频模型，对话模型，
@@ -1422,17 +1345,17 @@ export function CanvasReverseVideoNodeContent({
                                 （`reverseVideoTarget.*` / `reverseVideoChatModel`），所以是真正「相通」而不是各存一份：
                                 在这里改，主界面立刻跟着变，反之亦然。 */}
                             <div className="rounded-md px-2 py-1.5" style={{ border: `1px solid ${theme.node.stroke}` }}>
-                                <div className="text-[11px] opacity-60">生成设置（与主界面同一份，改哪边都一样）</div>
+                                <div className="text-[11px] opacity-60">生成设置</div>
                                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                    {/* 对话模型 = 拆集那步用的文本模型（`reverseVideoChatModel`，与生视频模型是两个键）。 */}
-                                    <ModelPicker
-                                        config={globalConfig}
+                                    <ModelChannelPicker
+                                        config={{ ...globalConfig, model: effectiveReverseModel }}
                                         value={effectiveReverseModel || undefined}
                                         onChange={(model) => onConfigChange(node.id, { reverseVideoChatModel: model })}
                                         capability="text"
-                                        placeholder="对话模型（拆集用）"
+                                        placeholder="对话模型"
                                         onMissingConfig={() => openConfigDialog(true)}
-                                        className="max-w-[186px]"
+                                        className="max-w-[280px]"
+                                        buttonClassName="!h-7"
                                     />
                                     <CanvasStylePicker
                                         value={effectiveStyleTemplateId}
@@ -1440,49 +1363,41 @@ export function CanvasReverseVideoNodeContent({
                                         buttonClassName="!h-7 !max-w-[120px] !shrink-0 !justify-start !rounded-full !px-2.5"
                                         placement="topLeft"
                                     />
-                                    <ModelPicker
-                                        config={globalConfig}
+                                    <ModelChannelPicker
+                                        config={{ ...globalConfig, model: effectiveVideoModel || "", vquality: effectiveQuality }}
                                         value={isMochianiVideoEngine(target.videoEngine) ? MOCHIANI_VIDEO_ENGINE : effectiveVideoModel}
                                         onChange={(model) => {
                                             if (isMochianiVideoEngine(model)) patchTarget({ videoEngine: MOCHIANI_VIDEO_ENGINE });
                                             else patchTarget({ videoEngine: undefined, model });
                                         }}
                                         capability="video"
-                                        placeholder="视频模型（跟随偏好）"
+                                        placeholder="视频模型"
                                         onMissingConfig={() => openConfigDialog(true)}
-                                        className="max-w-[168px]"
-                                        extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: "MochiAni 生视频节点", title: "铺链路时改成 MochiAni 生视频窗口（模型/渠道取偏好里的 MochiAni 配置）" }]}
+                                        className="max-w-[320px]"
+                                        buttonClassName="!h-7"
+                                        resolution={videoChargeResolution(effectiveQuality)}
+                                        extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: "MochiAni 生视频节点" }]}
                                     />
                                     <CanvasSizePicker value={effectiveSize} onChange={(size) => patchTarget({ size })} className="h-6 w-[96px]" />
                                     <Select size="small" className="!w-[112px]" value={effectiveQuality} onChange={(quality) => patchTarget({ quality })} options={QUALITY_OPTIONS} popupMatchSelectWidth={false} aria-label="视频分辨率" />
                                 </div>
                             </div>
                         </>
-                    ) : (
-                        <div className="text-xs opacity-60">
-                            这段会作为「特殊要求」跟着视频一起发进 AI 对话，可以直接改。
-                            {referenceImages?.length ? `连进来的 ${referenceImages.length} 张参考图会一起带进对话，${imageReferenceLabel(0)} 就是第一张（连线顺序）。` : "（本节点还没连参考图，所以默认文案里没有 @图片N。）"}
-                            <span className="mt-1 block opacity-80">
-                                {requirementMode === 2
-                                    ? "这次是「复刻同款」：人物 / 场景 / 事件顺序 / 台词 / 镜头都照这条片来，写成一份可以直接开拍的剧本。"
-                                    : "视频只当「同类型的样本」用：要的是另写的一个故事（人物 / 场景 / 情节 / 台词全新），不是把这条片转写成剧本。"}
-                            </span>
-                        </div>
-                    )}
+                    ) : null}
                     {/* 特殊要求：02 / 03 是主输入（默认文案自带创作口径）；04 是可选（拆集时的额外要求）。 */}
                     <div className="flex flex-col gap-1">
-                        {requirementMode === 4 ? <span className="text-xs opacity-70">特殊要求（默认已填「{EPISODE_DEFAULT_REQUIREMENT}」，可随手改；清空 = 不加这条约束）</span> : null}
+                        {requirementMode === 4 ? <span className="text-xs opacity-70">特殊要求</span> : null}
                         <Input.TextArea
                             value={requirementText}
                             onChange={(event) => setRequirementText(event.target.value)}
                             rows={requirementMode === 4 ? 2 : 4}
-                            placeholder={requirementMode === 4 ? `（可留空）拆集时的额外要求，例如「${EPISODE_DEFAULT_REQUIREMENT}」` : requirementDefault(requirementMode === 3 ? 3 : 2)}
+                            placeholder={requirementMode === 4 ? "特殊要求" : requirementDefault(requirementMode === 3 ? 3 : 2)}
                         />
                     </div>
                     <div className="text-[11px] opacity-60">
                         {requirementMode === 4 ? (
                             <>
-                                每集：<span className="font-medium">{episodeSeconds} 秒</span>（= 主界面秒数） · 生图 / 生视频参数：<span className="font-medium">{episodeParamSummary}</span>
+                                每集：<span className="font-medium">{episodeSeconds} 秒</span> · 生图 / 生视频参数：<span className="font-medium">{episodeParamSummary}</span>
                             </>
                         ) : (
                             <>
@@ -1506,13 +1421,12 @@ export function CanvasReverseVideoNodeContent({
                                     aria-label={t("canvas.scriptNode.reverseSchemeLabel")}
                                 />
                             </div>
-                            <div className="text-[11px] leading-relaxed opacity-50">{t("canvas.scriptNode.reverseSchemeHint")}</div>
                         </div>
                     ) : null}
                     {/* 三颗勾（用户 2026-11-17）：默认全勾，取消上游自动取消下游。
                         写回走 `setReverseVideoStage`（联动唯一出口），落 `reverseVideoTarget.autoStages`。 */}
                     <div className="flex flex-col gap-1 rounded-md px-2 py-1.5" style={{ border: `1px solid ${theme.node.stroke}` }}>
-                        <span className="text-xs opacity-70">自动执行（默认全勾）</span>
+                        <span className="text-xs opacity-70">自动执行</span>
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             {VIDEO_REVERSE_STAGE_OPTIONS.map((item) => (
                                 <Checkbox
@@ -1525,41 +1439,23 @@ export function CanvasReverseVideoNodeContent({
                                 </Checkbox>
                             ))}
                         </div>
-                        <div className="text-[11px] leading-relaxed opacity-50">取消「生成分镜」→ 生图与生视频一起取消；取消「一键生图」→ 生视频一起取消。取消的那一步在脚本生成器里不会执行（节点照建、剧本照写，之后随时可以在脚本节点上手动点）。</div>
                     </div>
                     {requirementMode === 1 || requirementMode === 2 || requirementMode === 3 ? (
                         <div className="flex flex-col gap-1.5 rounded-md px-2 py-1.5" style={{ border: `1px solid ${theme.node.stroke}` }}>
                             <Checkbox checked={novelToScript} onChange={(event) => toggleNovelToScript(event.target.checked)}>
                                 <span className="inline-flex items-center gap-1 text-xs">
                                     <BookOpen size={12} className="shrink-0 opacity-70" />
-                                    小说转剧本（反推后 · 默认关）
+                                    小说转剧本
                                 </span>
                             </Checkbox>
                             <Checkbox checked={toAiChatScriptFormat} onChange={(event) => toggleToAiChatScriptFormat(event.target.checked)}>
                                 <span className="inline-flex items-center gap-1 text-xs">
                                     <FileText size={12} className="shrink-0 opacity-70" />
-                                    转为AI对话剧本格式（反推后 · 默认开）
+                                    转为AI对话剧本格式
                                 </span>
                             </Checkbox>
-                            <div className="text-[11px] leading-relaxed opacity-50">
-                                「小说转剧本」走技能「{EPISODE_SPLIT_SKILL_LABEL}」；「转为AI对话剧本格式」走对话窗「{t("canvas.chat.toScriptFormat")}」同款指令。勾选后会在反推写进文本节点之后改写，并在对话右侧新建剧本文本，再
-                                {requirementMode === 1 ? "结束（01 只出文案）" : `按「${stagePlanLabel}」继续`}。
-                            </div>
                         </div>
                     ) : null}
-                    {requirementMode === 4 ? (
-                        <div className="text-[11px] leading-relaxed opacity-50">
-                            {stages.script || stages.image || stages.video
-                                ? `确定后先拆集（一集一个文本节点 + 一个脚本节点），再按「${stagePlanLabel}」逐集执行 —— 每集剧本按 ${episodeSeconds} 秒写${stages.script ? `、分镜表按「${chosenSchemeLabel}」的格式出` : ""}${stages.video ? `，等这一批的资产图全齐了才开始铺视频（每 ${episodeClipShots} 镜合一段）` : ""}。`
-                                : `三步都没勾：只拆集、只建空的脚本节点（之后可以在各集脚本节点上手动点生成）。`}
-                        </div>
-                    ) : (
-                        <div className="text-[11px] opacity-50">
-                            {stages.script || stages.image || stages.video
-                                ? `确定后会接着把文本节点接到脚本生成器，并按「${stagePlanLabel}」执行 —— 剧本按 ${target.seconds || DEFAULT_REVERSE_VIDEO_SECONDS} 秒写${stages.script ? `、分镜表按「${chosenSchemeLabel}」的格式出` : ""}${stages.video ? "，生视频用上面这套参数" : ""}。`
-                                : `三步都没勾：只把反推出来的剧本写进文本节点，并接一个空的脚本生成器节点（之后可以在那里手动点生成）。`}
-                        </div>
-                    )}
                 </div>
             </Modal>
         </div>

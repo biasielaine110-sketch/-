@@ -4,7 +4,7 @@ import copy from "copy-to-clipboard";
 import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, ListEnd, MessageSquareText, Minus, Music, Pencil, Plus, ScanSearch, ScrollText, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { ModelPicker } from "@/components/model-picker";
+import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { CanvasImagePreviewModal } from "@/components/canvas/canvas-image-preview-modal";
 import { CanvasPromptChipInput, type CanvasPromptChipInputHandle } from "@/components/canvas/canvas-prompt-chip-input";
 import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
@@ -12,8 +12,9 @@ import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialo
 import { imageAspectOptions, imageQualityOptions } from "@/components/image-settings-panel";
 import { videoResolutionChoicesFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
 import { useOrderDrag } from "@/hooks/use-order-drag";
+import { imageChargeResolution, videoChargeResolution } from "@/lib/billing-price";
 import { imageExtension } from "@/lib/canvas/canvas-generation-helpers";
-import { withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
+import { canvasThemes, withAlpha, type CanvasTheme } from "@/lib/canvas-theme";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import {
     CHAT_CANVAS_DEFAULT_VIDEO_SIZE,
@@ -948,7 +949,7 @@ export function CanvasChatContent({
                     ) : null}
                     {textEnabled ? (
                         <div className="min-w-0 flex-1 cursor-auto" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-                            <ModelPicker
+                            <ModelChannelPicker
                                 config={{ ...globalConfig, model: textModel, reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort }}
                                 value={textModel}
                                 onChange={(model) => {
@@ -960,8 +961,12 @@ export function CanvasChatContent({
                                 }}
                                 capability="text"
                                 onMissingConfig={() => openConfigDialog(true)}
-                                className="max-w-full"
-                                fullWidth
+                                className="w-full min-w-0"
+                                buttonClassName="!h-11 !w-full !max-w-full !rounded-full !border !px-3.5 !text-[20px] !font-medium"
+                                buttonStyle={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.87) }}
+                                placement="bottomLeft"
+                                size="comfortable"
+                                fallbackColor={theme.node.panel === canvasThemes.dark.node.panel ? "#38bdf8" : "#0284c7"}
                                 placeholder={t("canvas.chat.selectTextModel")}
                                 extraOptions={[
                                     {
@@ -1131,7 +1136,6 @@ export function CanvasChatContent({
             <div className="shrink-0 cursor-auto border-t p-2" style={{ borderColor: theme.node.stroke }} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                 {activeReferences.length ? (
                     <div className="mb-1.5 flex flex-wrap items-center gap-1">
-                        <span className="text-[20px] opacity-50">{t("canvas.chat.mentionHint")}</span>
                         {activeReferences.slice(0, 6).map((reference, index) => {
                             const dragging = chipDrag.draggingId === String(index);
                             const isDropTarget = chipDrag.dragOverId === String(index) && Boolean(chipDrag.draggingId) && !dragging;
@@ -1231,7 +1235,6 @@ export function CanvasChatContent({
                                             <X className="size-3.5" />
                                         </button>
                                     </div>
-                                    <div className="mb-2 text-[18px] leading-snug opacity-55">{t("canvas.chat.canvasModelsHint")}</div>
                                     <div className="space-y-3">
                                         <div>
                                             <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasStyle")}</div>
@@ -1241,20 +1244,22 @@ export function CanvasChatContent({
                                                 buttonClassName="!h-9 !w-full !max-w-full !justify-start !rounded-xl !px-3"
                                                 placement="topLeft"
                                             />
-                                            <div className="mt-1 text-[16px] leading-snug opacity-45">{t("canvas.chat.canvasStyleHint")}</div>
                                         </div>
                                         <div>
                                             <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasImageModel")}</div>
-                                            <ModelPicker
+                                            <ModelChannelPicker
                                                 config={{ ...globalConfig, model: canvasImageModelStored || preferenceImageModel }}
                                                 value={canvasImageModelValue}
                                                 onChange={(model) => patchCanvasGen({ chatCanvasImageModel: model === CANVAS_MODEL_FOLLOW ? "" : model })}
                                                 capability="image"
                                                 onMissingConfig={() => openConfigDialog(true)}
-                                                className="max-w-full"
-                                                fullWidth
+                                                className="w-full min-w-0"
+                                                buttonClassName="!h-11 !w-full !max-w-full !justify-start !rounded-xl !px-3"
+                                                placement="topLeft"
+                                                size="comfortable"
                                                 placeholder={t("canvas.chat.followPreference")}
                                                 extraOptions={followOption}
+                                                resolution={imageChargeResolution({ quality: canvasImageQualityStored || "high", size: effectiveImageSize })}
                                             />
                                         </div>
                                         <CanvasSettingChoiceRow
@@ -1273,16 +1278,19 @@ export function CanvasChatContent({
                                         />
                                         <div className="border-t pt-2" style={{ borderColor: withAlpha(theme.node.stroke, 0.55) }}>
                                             <div className="mb-1 text-[18px] font-medium opacity-70">{t("canvas.chat.canvasVideoModel")}</div>
-                                            <ModelPicker
+                                            <ModelChannelPicker
                                                 config={{ ...globalConfig, model: canvasVideoModelStored || preferenceVideoModel }}
                                                 value={canvasVideoModelValue}
                                                 onChange={patchCanvasVideoModel}
                                                 capability="video"
                                                 onMissingConfig={() => openConfigDialog(true)}
-                                                className="max-w-full"
-                                                fullWidth
+                                                className="w-full min-w-0"
+                                                buttonClassName="!h-11 !w-full !max-w-full !justify-start !rounded-xl !px-3"
+                                                placement="topLeft"
+                                                size="comfortable"
                                                 placeholder={t("canvas.chat.followPreference")}
                                                 extraOptions={followOption}
+                                                resolution={videoChargeResolution(effectiveVideoVquality)}
                                             />
                                         </div>
                                         <CanvasSettingChoiceRow
@@ -1571,7 +1579,6 @@ export function CanvasChatContent({
                                             </button>
                                         </div>
                                     </div>
-                                    <div className="mb-2 text-[20px] leading-snug opacity-50">{t("canvas.chat.agentImportHint")}</div>
                                     <div className="thin-scrollbar max-h-72 space-y-1 overflow-y-auto overscroll-contain">
                                         <button
                                             type="button"

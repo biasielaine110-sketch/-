@@ -136,6 +136,7 @@ export function CanvasVideoBatchDialog({
                             placement="bottomLeft"
                             placeholder={t("canvas.videoBatch.keep")}
                             onMissingConfig={onMissingConfig}
+                            resolution={vquality}
                         />
                     </div>
                 </Field>

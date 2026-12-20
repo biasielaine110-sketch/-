@@ -1,5 +1,5 @@
 import { fetchAdminChannels, fetchBillingCatalog, fetchBillingMe, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
-import { setBillingRuntime } from "@/lib/billing-runtime";
+import { setBillingCatalogPrices, setBillingRuntime } from "@/lib/billing-runtime";
 import { catalogPriceFromEntry, type BillingPriceMap } from "@/lib/billing-price";
 import { modelOptionsFromChannels, restoreChannelsFromBillingSnapshot, snapshotChannelsForBilling, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
 import { useAccountStore } from "@/stores/use-account-store";
@@ -32,6 +32,7 @@ export async function applyBillingSession(user: BillingUser | null) {
     useAccountStore.getState().setUser(user);
     if (!user) {
         restoreChannelsFromBillingSnapshot();
+        setBillingCatalogPrices({});
         setBillingRuntime({ forceProxy: false, catalogReady: false, systemConfigEditable: true });
         return;
     }
@@ -42,6 +43,7 @@ export async function applyBillingSession(user: BillingUser | null) {
         const localChannels = useConfigStore.getState().config.channels;
         const localHasKeys = localChannels.some((channel) => Boolean(channel.apiKey?.trim() || channel.apiKeys?.length || channel.models.some((model) => model.apiKey?.trim() || model.apiKeys?.length)));
         const remote = await fetchAdminChannels().catch(() => null);
+        setBillingCatalogPrices(remote?.prices);
         const remoteChannels = asChannels(remote?.channels);
         const remoteHasKeys = remoteChannels.some((channel) => Boolean(channel.apiKey?.trim() || channel.apiKeys?.length || channel.models?.some((model) => model.apiKey?.trim() || model.apiKeys?.length)));
         if (!localHasKeys && remoteHasKeys) {
@@ -55,7 +57,8 @@ export async function applyBillingSession(user: BillingUser | null) {
     snapshotChannelsForBilling();
     setBillingRuntime({ forceProxy: true, catalogReady: false, systemConfigEditable: false });
     const catalog = await fetchBillingCatalog();
-    applyCatalogChannels(applyCreditPrices(asChannels(catalog.channels), catalog.prices));
+    setBillingCatalogPrices(catalog.prices as BillingPriceMap);
+    applyCatalogChannels(applyCreditPrices(asChannels(catalog.channels), catalog.prices as BillingPriceMap));
     setBillingRuntime({ catalogReady: Boolean(catalog.channels?.length) });
 }
 

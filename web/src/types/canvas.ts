@@ -24,6 +24,7 @@ export enum CanvasNodeType {
     VideoMerge = "video-merge",
     ReverseVideo = "reverse-video",
     Mochiani = "mochiani",
+    ProduceWorkflow = "produce-workflow",
 }
 
 // Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".
@@ -905,6 +906,22 @@ export type CanvasNodeMetadata = {
      * `cast` 存的是**名字**不是 ID —— 名字是用户写的，ID 只在桥那边按作品素材库现解析，
      * 换个作品还能用同一份节点。`voiceover` 就是「角色名：台词」的原文。
      */
+    /** 独立出片工作流节点的进度与产物 id。只给 ProduceWorkflow 用，别的节点不读。 */
+    produceWorkflow?: {
+        brief?: string;
+        stage?: string;
+        statusText?: string;
+        error?: string;
+        scriptNodeId?: string;
+        assetPlanNodeId?: string;
+        shotPlanNodeId?: string;
+        assetNodeIds?: string[];
+        videoNodeIds?: string[];
+        mergeNodeId?: string;
+        assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
+        shots?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[] }>;
+        assetsConfirmed?: boolean;
+    };
     mochianiConfig?: {
         modelKey?: string;
         channelId?: string;

@@ -117,19 +117,63 @@ export function priceHasResolutionSplit(entry: BillingPriceEntry | undefined) {
 
 export function catalogPriceFromEntry(entry: BillingPriceEntry | undefined): ChannelModelPrice | undefined {
     const parsed = readPriceEntry(entry);
-    const tokenOutput = parsed.unit === TOKEN_PRICE_UNIT ? parsed.outputAmount || parsed.amount : 0;
-    const amounts = [parsed.amount, tokenOutput, ...Object.values(parsed.byResolution)].filter((value) => value > 0);
+    if (parsed.unit === TOKEN_PRICE_UNIT) {
+        const inputAmount = parsed.amount;
+        const outputAmount = parsed.outputAmount || parsed.amount;
+        if (!(inputAmount > 0) && !(outputAmount > 0)) return undefined;
+        return {
+            amount: inputAmount > 0 ? inputAmount : outputAmount,
+            unit: parsed.unit,
+            currency: "积分",
+            ...(outputAmount > 0 ? { outputAmount } : {}),
+        };
+    }
+    const amounts = [parsed.amount, ...Object.values(parsed.byResolution)].filter((value) => value > 0);
     if (!amounts.length) return undefined;
     const min = Math.min(...amounts);
     const max = Math.max(...amounts);
     return {
-        amount: min,
+        // 默认档留给没单独标价的分辨率；区间展示由 formatModelPrice 按 byResolution 计算。
+        amount: parsed.amount > 0 ? parsed.amount : min,
         unit: parsed.unit,
         currency: "积分",
         ...(max > min ? { amountMax: max } : {}),
-        ...(parsed.unit === TOKEN_PRICE_UNIT && parsed.outputAmount > 0 ? { outputAmount: parsed.outputAmount } : {}),
         ...(Object.keys(parsed.byResolution).length ? { byResolution: parsed.byResolution } : {}),
     };
+}
+
+/** 与后台扣费同一口径：先取该分辨率单价，没有再回落到默认价。 */
+export function priceAmountForResolution(price: ChannelModelPrice | undefined, resolution?: string) {
+    if (!price) return 0;
+    const key = normalizeResolutionKey(resolution);
+    if (key && price.byResolution) {
+        const direct = roundCreditAmount(price.byResolution[key]);
+        if (direct > 0) return direct;
+        for (const [raw, value] of Object.entries(price.byResolution)) {
+            if (normalizeResolutionKey(raw) === key) {
+                const amount = roundCreditAmount(value);
+                if (amount > 0) return amount;
+            }
+        }
+    }
+    const fallback = roundCreditAmount(price.amount);
+    if (fallback > 0) return fallback;
+    const extras = Object.values(price.byResolution || {})
+        .map((value) => roundCreditAmount(value))
+        .filter((value) => value > 0);
+    return extras.length ? Math.min(...extras) : 0;
+}
+
+/** 选中某个分辨率后，把区间价收成这一档的单价，选择器才能单独显示。 */
+export function priceForResolution(price: ChannelModelPrice | undefined, resolution?: string): ChannelModelPrice | undefined {
+    if (!price) return undefined;
+    if (!resolution || !price.byResolution || !Object.keys(price.byResolution).length) return price;
+    const amount = priceAmountForResolution(price, resolution);
+    if (!(amount > 0)) return price;
+    const next: ChannelModelPrice = { ...price, amount };
+    delete next.amountMax;
+    delete next.byResolution;
+    return next;
 }
 
 export function adminPriceResolutions(model: Pick<ChannelModel, "name" | "capability" | "videoInfo">) {

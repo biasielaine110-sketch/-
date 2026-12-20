@@ -13,6 +13,7 @@ import "@/i18n";
 import { installLoopbackNetworkPatches } from "@/lib/install-loopback-network-patches";
 import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
+import { installProduceWorkflowSkillsWhenReady } from "@/lib/canvas/produce-workflow-skills";
 import { ensurePersistentStorage } from "@/services/storage-persistence";
 
 // Chrome LNA：给所有打向 127.0.0.1 的 fetch/axios 自动带上 targetAddressSpace。
@@ -29,6 +30,7 @@ void primeLocalNetworkAccess();
 // **整站清掉**（用户看到的就是「一批视频变黑、图片全坏、找回 0 个」）。启动即申请持久化，
 // 并打一条 usage/quota 日志，下次再丢能直接判断是配额被清还是写盘失败。
 void ensurePersistentStorage();
+installProduceWorkflowSkillsWhenReady();
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 

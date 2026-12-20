@@ -16,8 +16,6 @@ import { CanvasTextEditDialog } from "@/components/canvas/canvas-text-edit-dialo
 import { buildScriptGhostPrefill, buildScriptMashuPrefill, buildScriptMomanPrefill, buildScriptSchemePrefill, buildScriptSchemeSeed, resolveSchemeDefaultMergeMode, resolveScriptPromptValues, resolveScriptSchemeId, SCRIPT_SCHEME_IDS, shouldPinScriptPrompt, type ScriptLibrarySchemeId, type ScriptPromptField, type ScriptSchemeId, type ScriptSchemePrefill } from "@/constant/script-scheme";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
 
-/** 脚本生成器视频模型选择器里「跟随偏好」的哨兵值（写入 metadata 时存空串）。 */
-const SCRIPT_VIDEO_MODEL_FOLLOW = "__follow__";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import {
     buildStoryScriptAssetDescriptionHints,
@@ -50,7 +48,6 @@ import {
     isMultiNameAssetColumn,
     isScriptTotalSecondsUnlimited,
     resolveScriptTotalSeconds,
-    resolveStoryScriptShotCount,
     resolveStoryScriptImageSize,
     resolveStoryScriptVideoRatio,
     nextStoryScriptVideoRatio,
@@ -539,17 +536,15 @@ export function CanvasScriptNodeContent({
      * 标题栏「视频模型」选择器的当前值（用户 2026-11-10 第 01 条）。
      *
      * 两个字段合成一个值：走 MochiAni 节点时显示引擎哨兵；否则 `scriptVideoModel` 有值就用它，
-     * **空 = 跟随偏好**（`SCRIPT_VIDEO_MODEL_FOLLOW`，与画布技能同口径）。铺链路：空就不写
+     * **空 = 跟随偏好**（与画布技能同口径）。按钮上显示偏好里的视频模型名。铺链路：空就不写
      * `metadata.model`，视频节点自己跟全局偏好。
      */
     const videoModelStored = isMochianiVideoEngine(node.metadata?.scriptVideoEngine)
         ? MOCHIANI_VIDEO_ENGINE
         : String(node.metadata?.scriptVideoModel || "").trim();
-    const videoModelValue = videoModelStored || SCRIPT_VIDEO_MODEL_FOLLOW;
-    const videoModelFollowOption = useMemo(
-        () => [{ value: SCRIPT_VIDEO_MODEL_FOLLOW, label: t("canvas.chat.followPreference"), title: t("canvas.scriptNode.videoModelFollow") }],
-        [t],
-    );
+    /** 没单独选过时仍跟随偏好，但按钮上显示偏好里的视频模型名，不再写「跟随偏好」。 */
+    const preferenceVideoModel = resolveModelForCapability(globalConfig, undefined, "video");
+    const videoModelValue = videoModelStored || preferenceVideoModel;
 
     // 内容基准字号（px）。组件内所有字号都写成 em，所以只改这一个值就能整体缩放
     // （档位见 story-script.ts 的 STORY_SCRIPT_FONT_SIZES，避开 13.5px 这种糊字）。
@@ -1400,23 +1395,46 @@ export function CanvasScriptNodeContent({
      * （用户 2026-11-20：「「资产精简 / 资产全量」没有看到这个开关」）。
      * 它决定的是「生成分镜表时要不要少写资产」+「铺链路挂几张」，**生成前就要能改**，
      * 所以输入视图那一处比表体更要紧。
+     *
+     * 视频合并下面的选择项：保持默认选中，灰色不可改。未选项灰色，已选项仍显示选中。
      */
+    const lockedIdleStyle = {
+        borderColor: theme.node.stroke,
+        background: "transparent",
+        color: theme.node.muted,
+        opacity: 0.55,
+        cursor: "not-allowed" as const,
+    };
+    const lockedToggleOnStyle = {
+        borderColor: theme.toolbar.activeText,
+        color: theme.toolbar.activeText,
+        background: `${theme.toolbar.activeText}14`,
+        opacity: 1,
+        cursor: "not-allowed" as const,
+    };
+    const lockedSchemeOnStyle = {
+        borderColor: theme.toolbar.activeText,
+        background: theme.toolbar.activeText,
+        color: theme.node.panel,
+        opacity: 1,
+        cursor: "not-allowed" as const,
+    };
+    const lockedPresetOnStyle = {
+        borderColor: theme.node.stroke,
+        background: theme.toolbar.activeBg,
+        color: theme.toolbar.activeText,
+        opacity: 1,
+        cursor: "not-allowed" as const,
+    };
+
     const assetMountControl = (
         <button
             type="button"
-            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[0.923em] transition"
-            style={{
-                borderColor: assetMountMode === "strict" ? theme.toolbar.activeText : theme.node.stroke,
-                color: assetMountMode === "strict" ? theme.toolbar.activeText : theme.node.text,
-                background: assetMountMode === "strict" ? `${theme.toolbar.activeText}14` : "transparent",
-                opacity: assetMountMode === "strict" ? 1 : 0.75,
-            }}
+            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[0.923em] transition disabled:cursor-not-allowed"
+            style={assetMountMode === "strict" ? lockedToggleOnStyle : lockedIdleStyle}
+            disabled
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-                event.stopPropagation();
-                patchMetadata({ scriptAssetMountMode: assetMountMode === "strict" ? "auto" : "strict" });
-            }}
             title={assetMountMode === "strict" ? t("canvas.scriptNode.assetMountStrictHint") : t("canvas.scriptNode.assetMountAutoHint")}
         >
             <Layers className="size-3" />
@@ -1431,19 +1449,12 @@ export function CanvasScriptNodeContent({
     const scheme04FormatPromptControl = (
         <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
-            style={{
-                borderColor: scheme04FormatPrompt ? theme.toolbar.activeText : theme.node.stroke,
-                color: scheme04FormatPrompt ? theme.toolbar.activeText : theme.node.text,
-                background: scheme04FormatPrompt ? `${theme.toolbar.activeText}14` : "transparent",
-                opacity: scheme04FormatPrompt ? 1 : 0.85,
-            }}
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition disabled:cursor-not-allowed"
+            style={scheme04FormatPrompt ? lockedToggleOnStyle : lockedIdleStyle}
+            disabled
+            aria-pressed={scheme04FormatPrompt}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-                event.stopPropagation();
-                patchMetadata({ scriptScheme04FormatPrompt: !scheme04FormatPrompt });
-            }}
             title={scheme04FormatPrompt ? t("canvas.scriptNode.scheme04FormatPromptOnHint") : t("canvas.scriptNode.scheme04FormatPromptOffHint")}
         >
             <Clapperboard className="size-3.5" />
@@ -1458,19 +1469,12 @@ export function CanvasScriptNodeContent({
     const abShotFormatPromptControl = (
         <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
-            style={{
-                borderColor: abShotFormatPrompt ? theme.toolbar.activeText : theme.node.stroke,
-                color: abShotFormatPrompt ? theme.toolbar.activeText : theme.node.text,
-                background: abShotFormatPrompt ? `${theme.toolbar.activeText}14` : "transparent",
-                opacity: abShotFormatPrompt ? 1 : 0.85,
-            }}
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition disabled:cursor-not-allowed"
+            style={abShotFormatPrompt ? lockedToggleOnStyle : lockedIdleStyle}
+            disabled
+            aria-pressed={abShotFormatPrompt}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-                event.stopPropagation();
-                patchMetadata({ scriptAbShotFormatPrompt: !abShotFormatPrompt });
-            }}
             title={abShotFormatPrompt ? t("canvas.scriptNode.abShotFormatPromptOnHint") : t("canvas.scriptNode.abShotFormatPromptOffHint")}
         >
             <Film className="size-3.5" />
@@ -1482,19 +1486,12 @@ export function CanvasScriptNodeContent({
     const includeBlockingPromptControl = (
         <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
-            style={{
-                borderColor: includeBlockingPrompt ? theme.toolbar.activeText : theme.node.stroke,
-                color: includeBlockingPrompt ? theme.toolbar.activeText : theme.node.text,
-                background: includeBlockingPrompt ? `${theme.toolbar.activeText}14` : "transparent",
-                opacity: includeBlockingPrompt ? 1 : 0.85,
-            }}
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition disabled:cursor-not-allowed"
+            style={includeBlockingPrompt ? lockedToggleOnStyle : lockedIdleStyle}
+            disabled
+            aria-pressed={includeBlockingPrompt}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-                event.stopPropagation();
-                patchMetadata({ scriptIncludeBlockingPrompt: !includeBlockingPrompt });
-            }}
             title={includeBlockingPrompt ? t("canvas.scriptNode.includeBlockingPromptOnHint") : t("canvas.scriptNode.includeBlockingPromptOffHint")}
         >
             <MapPinned className="size-3.5" />
@@ -1506,19 +1503,12 @@ export function CanvasScriptNodeContent({
     const omitBlockingCompositionControl = (
         <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
-            style={{
-                borderColor: omitBlockingComposition ? theme.toolbar.activeText : theme.node.stroke,
-                color: omitBlockingComposition ? theme.toolbar.activeText : theme.node.text,
-                background: omitBlockingComposition ? `${theme.toolbar.activeText}14` : "transparent",
-                opacity: omitBlockingComposition ? 1 : 0.85,
-            }}
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition disabled:cursor-not-allowed"
+            style={omitBlockingComposition ? lockedToggleOnStyle : lockedIdleStyle}
+            disabled
+            aria-pressed={omitBlockingComposition}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-                event.stopPropagation();
-                patchMetadata({ scriptOmitBlockingCompositionPrompt: !omitBlockingComposition });
-            }}
             title={omitBlockingComposition ? t("canvas.scriptNode.omitBlockingCompositionOnHint") : t("canvas.scriptNode.omitBlockingCompositionOffHint")}
         >
             <Ban className="size-3.5" />
@@ -1530,19 +1520,12 @@ export function CanvasScriptNodeContent({
     const keepBlockingConsistencyControl = (
         <button
             type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition"
-            style={{
-                borderColor: keepBlockingConsistency ? theme.toolbar.activeText : theme.node.stroke,
-                color: keepBlockingConsistency ? theme.toolbar.activeText : theme.node.text,
-                background: keepBlockingConsistency ? `${theme.toolbar.activeText}14` : "transparent",
-                opacity: keepBlockingConsistency ? 1 : 0.85,
-            }}
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition disabled:cursor-not-allowed"
+            style={keepBlockingConsistency ? lockedToggleOnStyle : lockedIdleStyle}
+            disabled
+            aria-pressed={keepBlockingConsistency}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-                event.stopPropagation();
-                patchMetadata({ scriptKeepBlocking: !keepBlockingConsistency });
-            }}
             title={keepBlockingConsistency ? t("canvas.scriptNode.keepBlockingOnHint") : t("canvas.scriptNode.keepBlockingOffHint")}
         >
             <Lock className="size-3.5" />
@@ -2152,17 +2135,17 @@ export function CanvasScriptNodeContent({
             buttonClassName="!h-9 !px-3.5 !text-[1.05em] !font-semibold"
             placement="bottomLeft"
             placeholder={t("canvas.chat.selectTextModel")}
-            buttonStyle={{ border: "1px solid #0284c7", background: "rgba(2,132,199,0.16)", color: "#0369a1" }}
+            buttonStyle={{ border: "1px solid #0284c7" }}
         />
     );
 
-    /** 生视频引擎：默认「跟随偏好」；可选具体模型或 MochiAni 窗口。 */
+    /** 生视频引擎：默认显示偏好里的视频模型；可选具体模型或 MochiAni 窗口。 */
     const videoModelPicker = (
         <ModelChannelPicker
-            config={{ ...globalConfig, model: videoModelStored || globalConfig.videoModel }}
+            config={{ ...globalConfig, model: videoModelValue || preferenceVideoModel }}
             value={videoModelValue}
             onChange={(model) => {
-                if (model === SCRIPT_VIDEO_MODEL_FOLLOW || !String(model || "").trim()) {
+                if (!String(model || "").trim() || model === preferenceVideoModel) {
                     patchMetadata({ scriptVideoEngine: undefined, scriptVideoModel: undefined });
                     return;
                 }
@@ -2174,15 +2157,12 @@ export function CanvasScriptNodeContent({
             }}
             capability="video"
             onMissingConfig={() => openConfigDialog(true)}
-            className="max-w-[190px]"
+            className="max-w-[240px]"
             buttonClassName="!h-9 !px-3.5 !text-[1.05em] !font-semibold"
             placement="bottomLeft"
-            placeholder={t("canvas.chat.followPreference")}
-            buttonStyle={{ border: "1px solid #d97706", background: "rgba(217,119,6,0.18)", color: "#b45309" }}
-            extraOptions={[
-                ...videoModelFollowOption,
-                { value: MOCHIANI_VIDEO_ENGINE, label: t("canvas.scriptNode.videoEngineMochiani"), title: t("canvas.scriptNode.videoEngineMochianiHint") },
-            ]}
+            placeholder={t("settingsPanels.model.select")}
+            buttonStyle={{ border: "1px solid #d97706" }}
+            extraOptions={[{ value: MOCHIANI_VIDEO_ENGINE, label: t("canvas.scriptNode.videoEngineMochiani"), title: t("canvas.scriptNode.videoEngineMochianiHint") }]}
         />
     );
 
@@ -2192,7 +2172,7 @@ export function CanvasScriptNodeContent({
             value={node.metadata?.styleTemplateId}
             onChange={(styleTemplateId) => patchMetadata({ styleTemplateId })}
             buttonClassName="!h-9 !max-w-[160px] !shrink-0 !justify-start !rounded-full !px-3.5 !text-[1.05em] !font-semibold"
-            buttonStyle={{ border: "1px solid #7c3aed", background: "rgba(124,58,237,0.16)", color: "#6d28d9" }}
+            buttonStyle={{ border: "1px solid #16a34a", background: "rgba(22,163,74,0.16)", color: theme.node.fill === "#292524" ? "#4ade80" : "#15803d" }}
             placement="bottomLeft"
         />
     );
@@ -2210,7 +2190,7 @@ export function CanvasScriptNodeContent({
         <button
             type="button"
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 font-semibold transition"
-            style={{ border: "1px solid #059669", background: "rgba(5,150,105,0.16)", color: "#047857" }}
+            style={{ border: "1px solid #16a34a", background: "rgba(22,163,74,0.16)", color: theme.node.fill === "#292524" ? "#4ade80" : "#15803d" }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -2422,9 +2402,9 @@ export function CanvasScriptNodeContent({
                         type="button"
                         className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[0.923em] font-semibold transition disabled:opacity-35"
                         style={{
-                            border: oneClickVideo?.status === "paused" ? "1px solid #dc2626" : "1px solid #db2777",
-                            color: oneClickVideo?.status === "paused" ? "#dc2626" : "#be185d",
-                            background: oneClickVideo?.status === "paused" ? "rgba(220,38,38,0.12)" : "rgba(219,39,119,0.16)",
+                            border: oneClickVideo?.status === "paused" ? "1px solid #dc2626" : "1px solid #2563eb",
+                            color: oneClickVideo?.status === "paused" ? "#dc2626" : theme.node.fill === "#292524" ? "#60a5fa" : "#2563eb",
+                            background: oneClickVideo?.status === "paused" ? "rgba(220,38,38,0.12)" : "rgba(37,99,235,0.16)",
                         }}
                         // 运行中不 disabled：与「一键视频」同一条流程，再点一次同样是「暂停后续」。
                         disabled={!oneClickRunning && !canGenerate}
@@ -2664,11 +2644,6 @@ export function CanvasScriptNodeContent({
              * 两颗都是「表里的资产一次出图」，只差筛选与弹窗，摆在一起才好对比；
              * 留在顶部这一行反而离「直接生图」隔了整整一个表格。见右下角那一列。
              */}
-            {assetCandidates?.length ? (
-                <span className="text-[0.846em] opacity-55" style={{ color: theme.node.text }}>
-                    {t("canvas.scriptNode.assetCandidateHint", { count: assetCandidates.length })}
-                </span>
-            ) : null}
             {/* 资产锁定：一旦有「资产名 → 图片」的锁，就在入口旁边挂一个总开关（点它可一键全解）。 */}
             {Object.keys(nameLocks || {}).length && onClearNameLocks ? (
                 <button
@@ -2752,21 +2727,12 @@ export function CanvasScriptNodeContent({
                     <button
                         key={id}
                         type="button"
-                        className="inline-flex h-6 items-center rounded-full border px-2.5 transition"
-                        style={{
-                            borderColor: active ? theme.toolbar.activeText : theme.node.stroke,
-                            // 选中态必须实心：`activeBg` 是浅米色，和未选中的半透明底几乎没差别，
-                            // 看起来像「没点上」（这坑在时长 pill 上踩过）。
-                            background: active ? theme.toolbar.activeText : withAlpha(theme.toolbar.panel, 0.67),
-                            color: active ? theme.node.panel : theme.node.text,
-                            opacity: active ? 1 : 0.7,
-                        }}
+                        className="inline-flex h-6 items-center rounded-full border px-2.5 transition disabled:cursor-not-allowed"
+                        style={active ? lockedSchemeOnStyle : lockedIdleStyle}
+                        disabled
+                        aria-pressed={active}
                         onMouseDown={(event) => event.stopPropagation()}
                         onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            switchScheme(id);
-                        }}
                         title={t(`canvas.scriptNode.scheme_${id}_hint`)}
                     >
                         {t(`canvas.scriptNode.scheme_${id}`)}
@@ -2800,19 +2766,12 @@ export function CanvasScriptNodeContent({
                     <button
                         key={id}
                         type="button"
-                        className="inline-flex h-6 items-center gap-1 rounded-full border px-2.5 transition"
-                        style={{
-                            borderColor: theme.node.stroke,
-                            background: active ? theme.toolbar.activeBg : withAlpha(theme.toolbar.panel, 0.67),
-                            color: active ? theme.toolbar.activeText : theme.node.text,
-                            opacity: active ? 1 : 0.7,
-                        }}
+                        className="inline-flex h-6 items-center gap-1 rounded-full border px-2.5 transition disabled:cursor-not-allowed"
+                        style={active ? lockedPresetOnStyle : lockedIdleStyle}
+                        disabled
+                        aria-pressed={active}
                         onMouseDown={(event) => event.stopPropagation()}
                         onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            switchPreset(id);
-                        }}
                         title={t(`canvas.scriptNode.preset_${id}_hint`)}
                     >
                         {t(`canvas.scriptNode.preset_${id}`)}
@@ -2822,19 +2781,11 @@ export function CanvasScriptNodeContent({
             <span className="mx-0.5 h-4 w-px shrink-0" style={{ background: theme.node.stroke, opacity: 0.6 }} />
             <button
                 type="button"
-                className="inline-flex h-6 items-center gap-1 rounded-full border px-2.5 transition"
-                style={{
-                    borderColor: theme.node.stroke,
-                    background: hasCustomSystemPrompt ? theme.toolbar.activeBg : withAlpha(theme.toolbar.panel, 0.67),
-                    color: hasCustomSystemPrompt ? theme.toolbar.activeText : theme.node.text,
-                    opacity: hasCustomSystemPrompt ? 1 : 0.7,
-                }}
+                className="inline-flex h-6 items-center gap-1 rounded-full border px-2.5 transition disabled:cursor-not-allowed"
+                style={hasCustomSystemPrompt ? lockedPresetOnStyle : lockedIdleStyle}
+                disabled
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    setCustomPromptKind("system");
-                }}
                 title={t("canvas.scriptNode.customPromptHint")}
             >
                 <ScrollText className="size-3.5" />
@@ -2843,16 +2794,11 @@ export function CanvasScriptNodeContent({
             {hasCustomSystemPrompt ? (
                 <button
                     type="button"
-                    className="inline-flex h-6 items-center rounded-full border px-2.5 transition"
-                    style={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.67), color: theme.node.text, opacity: 0.7 }}
+                    className="inline-flex h-6 items-center rounded-full border px-2.5 transition disabled:cursor-not-allowed"
+                    style={lockedIdleStyle}
+                    disabled
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        // 「恢复预设」= 连固定标记一起撤掉：撤了标记才会重新跟随词库（否则下次生成还用这份）。
-                        patchMetadata({ scriptSystemPrompt: undefined, scriptPromptPins: unpinPrompt("system") });
-                        message.success(t("canvas.scriptNode.customPromptResetDone"));
-                    }}
                     title={t("canvas.scriptNode.customPromptReset")}
                 >
                     {t("canvas.scriptNode.customPromptReset")}
@@ -2869,19 +2815,11 @@ export function CanvasScriptNodeContent({
                 <button
                     key={item.kind}
                     type="button"
-                    className="inline-flex h-6 items-center gap-1 rounded-full border px-2.5 transition"
-                    style={{
-                        borderColor: item.active ? theme.toolbar.activeText : theme.node.stroke,
-                        background: item.active ? theme.toolbar.activeText : withAlpha(theme.toolbar.panel, 0.67),
-                        color: item.active ? theme.node.panel : theme.node.text,
-                        opacity: item.active ? 1 : 0.7,
-                    }}
+                    className="inline-flex h-6 items-center gap-1 rounded-full border px-2.5 transition disabled:cursor-not-allowed"
+                    style={item.active ? lockedSchemeOnStyle : lockedIdleStyle}
+                    disabled
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        setCustomPromptKind(item.kind);
-                    }}
                     title={item.hint}
                 >
                     <Wand2 className="size-3.5" />
@@ -3002,9 +2940,6 @@ export function CanvasScriptNodeContent({
             >
                 {t("canvas.scriptNode.totalSecondsUnlimited")}
             </button>
-            {totalSecondsUnlimited ? null : (
-                <span className="opacity-45">{t("canvas.scriptNode.totalSecondsShotHint", { count: resolveStoryScriptShotCount(totalSeconds) })}</span>
-            )}
         </div>
     );
 
@@ -3157,12 +3092,11 @@ export function CanvasScriptNodeContent({
     );
 
     /**
-     * 生成前口径条：成片总时长 / 每几镜合一视频 / 转格式04 / AB镜。
-     * 挂在标题栏「一键生表生图」正下方（用户 2026-12-09），表体 / 收起面板仍各有一份。
+     * 生成前口径条：每几镜合一视频 / 转格式04 / AB镜。
+     * 成片总时长改挂在「一键铺故事板分镜图链路」正下方（用户 2026-12-20）。
      */
     const preGenerateOptionsStrip = (
         <div className="flex shrink-0 flex-col gap-1.5 px-2 pb-1">
-            {totalSecondsSelector}
             {shotsPerClipSelector}
             <div className="flex flex-wrap items-center gap-1.5">
                 {scheme04FormatPromptControl}
@@ -3211,11 +3145,6 @@ export function CanvasScriptNodeContent({
                     {t("canvas.scriptNode.templateDetected", { count: templateShots })}
                     {/* 02：词库方案（第二 / 第三套）**继承**这段识别内容（只有提示词被换掉，模版本身一个字不动）。 */}
                     {schemeId !== "builtin" ? ` ${t("canvas.scriptNode.schemeTemplateInherited")}` : ""}
-                </div>
-            ) : sourceDraft.trim() ? (
-                // 反向证据：贴了内容却没认出模版 → 三列由模型生成（用户就不用再猜「是没认出来吗」）。
-                <div className="shrink-0 px-1 text-[0.846em] leading-snug opacity-45" style={{ color: theme.node.text }}>
-                    {t("canvas.scriptNode.templateMissed")}
                 </div>
             ) : null}
             <input
@@ -3529,16 +3458,15 @@ export function CanvasScriptNodeContent({
     const buildStoryboardImagesButton = onBuildPipeline ? (
         <button
             type="button"
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[0.923em] font-semibold shadow-sm transition hover:opacity-100"
-            style={{ borderColor: "#c026d3", color: "#86198f", background: "rgba(192,38,211,0.22)" }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[0.923em] font-semibold shadow-sm transition hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35"
+            style={{ borderColor: "#2563eb", color: theme.node.fill === "#292524" ? "#60a5fa" : "#2563eb", background: "rgba(37,99,235,0.22)" }}
+            // 没有分镜表时与「一键生表生图」一样不可点（用户 2026-12-20）。
+            disabled={!rows.length}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
                 event.stopPropagation();
-                if (!rows.length) {
-                    message.info(t("canvas.scriptNode.pipelineStoryboardImagesNeedRows"));
-                    return;
-                }
+                if (!rows.length) return;
                 onBuildPipeline(node.id, selectedRows.size ? Array.from(selectedRows).sort((a, b) => a - b) : undefined, {
                     videoOnly: true,
                     mergeEvery: shotsPerClipForPipeline,
@@ -3558,16 +3486,16 @@ export function CanvasScriptNodeContent({
         </button>
     ) : null;
 
-    /** 标题栏正下方固定一条：不跟表尾挤、不跟芯片抢位，打开脚本节点就能看见。 */
+    /** 标题栏正下方固定一条：故事板按钮在上，成片总时长紧挨它正下方（用户 2026-12-20）。 */
     const storyboardImagesActionStrip =
-        onBuildPipeline && !isRunning ? (
+        !isRunning ? (
             <div
-                className="mx-2 mb-1.5 flex shrink-0 flex-wrap items-center justify-end gap-1.5 rounded-xl border px-2.5 py-1.5"
-                style={{ borderColor: "#c026d3", background: "rgba(192,38,211,0.08)" }}
+                className="mx-2 mb-1.5 flex shrink-0 flex-col items-end gap-1.5"
                 onMouseDown={stopIfInteractive}
                 onPointerDown={stopIfInteractive}
             >
                 {buildStoryboardImagesButton}
+                {totalSecondsSelector}
             </div>
         ) : null;
 
@@ -4311,9 +4239,7 @@ export function CanvasScriptNodeContent({
                 {/* 执行方案也放到表体操作条：看表时想「换套提示词再重生成」不用切回输入视图。
                     ⚠️「视频分段」在右下角「一键铺链路」下面；「每镜时长」「生图比例」两个选择器
                     已按用户要求移除（2026-11-12）—— 时长按表格里的 `duration` 走，比例在生成弹窗里选。 */}
-                {/* 成片总时长也常驻表体操作条：翻表时想「改个时长再重生成」不用切回输入视图
-                    （用户 2026-11-11 第 01 条）。 */}
-                {totalSecondsSelector}
+                {/* 成片总时长已挪到标题栏「一键铺故事板分镜图链路」正下方，表体不再重复一份。 */}
                 {schemeSelector}
                 {/*
                  * 资产挂载口径（用户 2026-11-19：「每个镜头挂载的资产有点多，很多用不上的也挂上了」）。
@@ -4666,9 +4592,9 @@ export function CanvasScriptNodeContent({
         >
             {header}
             {errorBanner}
-            {/* 「一键铺故事板分镜图链路」：标题栏正下方固定条，生成分镜前后都看得到（无表时点会提示先生成）。 */}
+            {/* 「一键铺故事板分镜图链路」+ 成片总时长：标题栏正下方固定条，生成分镜前后都看得到。 */}
             {storyboardImagesActionStrip}
-            {/* 成片总时长等四项：紧挨标题栏「一键生表生图」下方（仅输入 / 原文视图；表体自己有一份）。 */}
+            {/* 每几镜 / 转格式04 / AB镜：仅输入 / 原文视图；表体自己有一份。 */}
             {!isRunning && !(view === "table" && rows.length) ? preGenerateOptionsStrip : null}
             {/* 收起态（`tableCollapsed`）只换「表体」这一块：表头、错误条、视图切换全都还在，
                 所以节点在收起时依然能「生成 / 一键视频 / 切回剧本原文」。 */}

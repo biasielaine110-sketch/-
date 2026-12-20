@@ -1,0 +1,364 @@
+/**
+ * 独立出片工作流 —— 只服务新建的「出片工作流」节点。
+ *
+ * 口径：
+ *  - 不改反推视频、脚本生成器、AI 对话、普通生图/生视频的任何入口；
+ *  - 写剧本 / 资产 / 分镜用偏好默认文本模型；
+ *  - 出图出视频用偏好默认图片 / 视频模型，节点上不写死模型名，继续跟随偏好；
+ *  - 人工确认闸门：资产图出来后必须用户点确认，才写分镜、才出视频。
+ */
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
+
+export const PRODUCE_WORKFLOW_NODE_TYPE = "produce-workflow";
+
+export type ProduceWorkflowStage =
+    | "idle"
+    | "writing_script"
+    | "script_ready"
+    | "planning_assets"
+    | "assets_planned"
+    | "generating_assets"
+    | "assets_ready"
+    | "planning_shots"
+    | "shots_ready"
+    | "generating_videos"
+    | "videos_ready"
+    | "merged"
+    | "error";
+
+export type ProduceWorkflowAsset = {
+    role: "character" | "scene" | "prop";
+    title: string;
+    prompt: string;
+    size: string;
+};
+
+export type ProduceWorkflowShot = {
+    no: number;
+    title: string;
+    prompt: string;
+    seconds: string;
+    assetTitles: string[];
+};
+
+export type CanvasProduceWorkflowState = {
+    brief?: string;
+    stage?: ProduceWorkflowStage;
+    statusText?: string;
+    error?: string;
+    scriptNodeId?: string;
+    assetPlanNodeId?: string;
+    shotPlanNodeId?: string;
+    assetNodeIds?: string[];
+    videoNodeIds?: string[];
+    mergeNodeId?: string;
+    assets?: ProduceWorkflowAsset[];
+    shots?: ProduceWorkflowShot[];
+    assetsConfirmed?: boolean;
+};
+
+export type ProduceWorkflowInputs = {
+    texts: Array<{ id: string; title: string; content: string }>;
+    images: Array<{ id: string; title: string; url: string }>;
+    videos: Array<{ id: string; title: string; url: string }>;
+};
+
+const STAGE_LABEL: Record<ProduceWorkflowStage, string> = {
+    idle: "待开始",
+    writing_script: "正在写剧本",
+    script_ready: "剧本已写出，待整理资产",
+    planning_assets: "正在整理资产提示词",
+    assets_planned: "资产提示词已就绪，待确认生图",
+    generating_assets: "正在生成资产图",
+    assets_ready: "资产图已出，待你确认",
+    planning_shots: "正在写分镜",
+    shots_ready: "分镜已就绪，待确认出视频",
+    generating_videos: "正在生成视频",
+    videos_ready: "分段视频已出",
+    merged: "已建视频合并",
+    error: "出错",
+};
+
+export function produceWorkflowStageLabel(stage?: string) {
+    return STAGE_LABEL[(stage as ProduceWorkflowStage) || "idle"] || STAGE_LABEL.idle;
+}
+
+export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): CanvasProduceWorkflowState {
+    const raw = metadata?.produceWorkflow;
+    if (!raw || typeof raw !== "object") return { stage: "idle", brief: "" };
+    return {
+        brief: typeof raw.brief === "string" ? raw.brief : "",
+        stage: (raw.stage as ProduceWorkflowStage) || "idle",
+        statusText: typeof raw.statusText === "string" ? raw.statusText : "",
+        error: typeof raw.error === "string" ? raw.error : "",
+        scriptNodeId: typeof raw.scriptNodeId === "string" ? raw.scriptNodeId : "",
+        assetPlanNodeId: typeof raw.assetPlanNodeId === "string" ? raw.assetPlanNodeId : "",
+        shotPlanNodeId: typeof raw.shotPlanNodeId === "string" ? raw.shotPlanNodeId : "",
+        assetNodeIds: Array.isArray(raw.assetNodeIds) ? raw.assetNodeIds.filter((id): id is string => typeof id === "string") : [],
+        videoNodeIds: Array.isArray(raw.videoNodeIds) ? raw.videoNodeIds.filter((id): id is string => typeof id === "string") : [],
+        mergeNodeId: typeof raw.mergeNodeId === "string" ? raw.mergeNodeId : "",
+        assets: Array.isArray(raw.assets) ? raw.assets.filter(isAsset) : [],
+        shots: Array.isArray(raw.shots) ? raw.shots.filter(isShot) : [],
+        assetsConfirmed: raw.assetsConfirmed === true,
+    };
+}
+
+function isAsset(value: unknown): value is ProduceWorkflowAsset {
+    if (!value || typeof value !== "object") return false;
+    const item = value as ProduceWorkflowAsset;
+    return (item.role === "character" || item.role === "scene" || item.role === "prop") && Boolean(String(item.title || "").trim()) && Boolean(String(item.prompt || "").trim());
+}
+
+function isShot(value: unknown): value is ProduceWorkflowShot {
+    if (!value || typeof value !== "object") return false;
+    const item = value as ProduceWorkflowShot;
+    return Number(item.no) > 0 && Boolean(String(item.prompt || "").trim());
+}
+
+export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): ProduceWorkflowInputs {
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const texts: ProduceWorkflowInputs["texts"] = [];
+    const images: ProduceWorkflowInputs["images"] = [];
+    const videos: ProduceWorkflowInputs["videos"] = [];
+    for (const connection of connections) {
+        if (connection.toNodeId !== nodeId) continue;
+        const source = byId.get(connection.fromNodeId);
+        if (!source) continue;
+        if (source.type === CanvasNodeType.Text) {
+            const content = String(source.metadata?.content || source.metadata?.prompt || "").trim();
+            if (content) texts.push({ id: source.id, title: source.title || "文本", content });
+        } else if (source.type === CanvasNodeType.Chat) {
+            const content = lastAssistantText(source);
+            if (content) texts.push({ id: source.id, title: source.title || "对话", content });
+        } else if (source.type === CanvasNodeType.Image || source.type === CanvasNodeType.Annotate) {
+            const url = String(source.metadata?.content || "").trim();
+            if (url) images.push({ id: source.id, title: source.title || "图片", url });
+        } else if (source.type === CanvasNodeType.Video) {
+            const url = String(source.metadata?.content || "").trim();
+            if (url) videos.push({ id: source.id, title: source.title || "视频", url });
+        }
+    }
+    return { texts, images, videos };
+}
+
+export function extractJsonObject(raw: string): unknown {
+    const text = String(raw || "").trim();
+    if (!text) return null;
+    const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+    const body = (fenced?.[1] || text).trim();
+    const start = body.indexOf("{");
+    const end = body.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+        return JSON.parse(body.slice(start, end + 1));
+    } catch {
+        return null;
+    }
+}
+
+export function parseProduceAssets(raw: string): ProduceWorkflowAsset[] {
+    const data = extractJsonObject(raw) as { assets?: unknown } | null;
+    const list = Array.isArray(data?.assets) ? data.assets : [];
+    const parsed = list
+        .map((item) => {
+            const row = item as Record<string, unknown>;
+            const role = row.role === "scene" || row.role === "prop" ? row.role : "character";
+            const title = String(row.title || "").trim();
+            const prompt = String(row.prompt || "").trim();
+            const size = String(row.size || (role === "character" ? "9:16" : "16:9")).trim() || (role === "character" ? "9:16" : "16:9");
+            return { role, title, prompt, size } satisfies ProduceWorkflowAsset;
+        })
+        .filter((item) => item.title && item.prompt);
+    return collapseProduceAssets(parsed);
+}
+
+export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
+    const data = extractJsonObject(raw) as { shots?: unknown } | null;
+    const list = Array.isArray(data?.shots) ? data.shots : [];
+    return list
+        .map((item, index) => {
+            const row = item as Record<string, unknown>;
+            const no = Number(row.no) > 0 ? Number(row.no) : index + 1;
+            const title = String(row.title || `镜头${no}`).trim();
+            const prompt = String(row.prompt || "").trim();
+            const seconds = String(row.seconds || "5").trim() || "5";
+            const assetTitles = Array.isArray(row.assetTitles) ? row.assetTitles.map((name) => String(name || "").trim()).filter(Boolean) : [];
+            return { no, title, prompt, seconds, assetTitles } satisfies ProduceWorkflowShot;
+        })
+        .filter((item) => item.prompt)
+        .slice(0, 24);
+}
+
+export function buildProduceScriptMessages(input: {
+    brief: string;
+    texts: ProduceWorkflowInputs["texts"];
+    imageCount: number;
+    videoTitles: string[];
+    textModelLabel: string;
+}) {
+    const linked = input.texts.map((item) => `【${item.title}】\n${item.content}`).join("\n\n");
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布出片工作流的编剧。只写可拍摄的中文分场剧本，不生图、不生视频。",
+                "写法同时遵守：主题立意、人物冲突、故事结构、分场、对白，以及短剧单集可拍格式。",
+                "场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。动作必须看得见、拍得出来。",
+                "有参考片时，先吸收光影、构图、表演、服化道节奏，再写新剧本，不要复述成片解说。",
+                "不要输出注释、不要解释流程、不要提 LibTV / Higgsfield / Codex。",
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: [
+                `创作需求：\n${input.brief.trim() || "（未填写，请根据连线材料写一集短剧）"}`,
+                linked ? `连线文本：\n${linked}` : "",
+                input.videoTitles.length ? `已接入参考视频：${input.videoTitles.join("、")}。附图是参考片抽帧，请据此把握光影、构图、表演和服化道。` : "",
+                input.imageCount ? `已接入参考图 ${input.imageCount} 张，请当作人物/场景参考。` : "",
+                `本步只用文本模型「${input.textModelLabel}」写剧本。`,
+            ]
+                .filter(Boolean)
+                .join("\n\n"),
+        },
+    ];
+}
+
+export function buildProduceAssetMessages(input: { brief: string; script: string; imageModelLabel: string }) {
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布出片工作流的资产提示词整理员。只输出 JSON，不要解释。",
+                '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
+                "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
+                "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是胸部以上特写或半身，正面，脸大且清楚；下半部分是同一人全身站立，从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
+                "场景、道具各出一条，size 用 16:9。",
+                "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
+                "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: `需求：\n${input.brief}\n\n剧本：\n${input.script}\n\n默认生图模型：${input.imageModelLabel}`,
+        },
+    ];
+}
+
+export function buildProduceShotMessages(input: { brief: string; script: string; assets: ProduceWorkflowAsset[]; videoModelLabel: string }) {
+    const assetLines = input.assets.map((item) => `- ${item.role} / ${item.title}`).join("\n");
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布出片工作流的分镜导演。只输出 JSON，不要解释。",
+                '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","seconds":"5","assetTitles":["资产名"]}]}',
+                "每镜写清表演、走位、场景、焦段、光影、运镜、时长和切点。",
+                "提示词只保留剧本对白和现场声，禁止配乐、BGM、歌曲、哼唱、旁白和额外台词。",
+                "assetTitles 只能从已确认资产名里选。不要写死 Seedance / Higgsfield / LibTV，按当前默认视频模型来写。",
+                "单镜建议 4 到 8 秒，总镜数按剧本需要，最多 24 镜。",
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: `需求：\n${input.brief}\n\n剧本：\n${input.script}\n\n已确认资产：\n${assetLines}\n\n默认视频模型：${input.videoModelLabel}`,
+        },
+    ];
+}
+
+const CHARACTER_VIEW_TAIL =
+    /(?:[\s·・\-—|/｜]*)(?:特写定妆|近景三视图|全身三视图|角色设定图?|定妆照?|半身照?|全身照?|三视图|特写|近景|半身|全身)$/u;
+
+export function produceAssetOwnerKey(title: string) {
+    const raw = String(title || "").trim();
+    const head = raw.split(/[·・\-—|/｜]/)[0]?.trim() || raw;
+    return head.replace(CHARACTER_VIEW_TAIL, "").trim() || head || raw;
+}
+
+export function buildProduceCharacterSheetPrompt(name: string, appearance: string) {
+    const detail = String(appearance || "").trim();
+    return [
+        `角色「${name}」设定图，竖版9:16构图，浅灰纯色背景。`,
+        "画面上半部分是胸部以上特写或半身，正面，脸要大且清楚，五官完整，发型清楚。",
+        "画面下半部分是同一人全身站立，从头到脚完整入画，双脚可见。",
+        "上下必须是同一个人、同一套服装、同一发型，禁止换脸，禁止多人，禁止把正侧背横排成三视图。",
+        detail ? `外形与服装：${detail}。` : "",
+        "无文字，无边框，无水印。",
+    ]
+        .filter(Boolean)
+        .join("");
+}
+
+function isCharacterSheetPrompt(prompt: string) {
+    return /上半/.test(prompt) && /下半|全身/.test(prompt) && /设定图|角色设定/.test(prompt);
+}
+
+export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWorkflowAsset[] {
+    const scenes: ProduceWorkflowAsset[] = [];
+    const props: ProduceWorkflowAsset[] = [];
+    const characters: Array<{ key: string; prompts: string[] }> = [];
+    const characterAt = new Map<string, number>();
+
+    for (const asset of assets) {
+        if (asset.role === "scene") {
+            scenes.push({ ...asset, size: asset.size || "16:9" });
+            continue;
+        }
+        if (asset.role === "prop") {
+            props.push({ ...asset, size: asset.size || "16:9" });
+            continue;
+        }
+        const key = produceAssetOwnerKey(asset.title) || asset.title.trim();
+        const existing = characterAt.get(key);
+        if (existing == null) {
+            characterAt.set(key, characters.length);
+            characters.push({ key, prompts: [asset.prompt] });
+            continue;
+        }
+        if (!characters[existing].prompts.includes(asset.prompt)) characters[existing].prompts.push(asset.prompt);
+    }
+
+    const collapsedCharacters = characters.map((item) => {
+        const appearance = item.prompts.join("；");
+        const keepSheet = item.prompts.length === 1 && isCharacterSheetPrompt(item.prompts[0]);
+        return {
+            role: "character" as const,
+            title: item.key,
+            size: "9:16",
+            prompt: keepSheet ? item.prompts[0] : buildProduceCharacterSheetPrompt(item.key, appearance),
+        };
+    });
+
+    return [...collapsedCharacters, ...scenes, ...props].slice(0, 16);
+}
+
+export function formatProduceAssetPlan(assets: ProduceWorkflowAsset[]) {
+    return assets
+        .map((asset, index) => {
+            const role = asset.role === "scene" ? "场景" : asset.role === "prop" ? "道具" : "角色";
+            return `${index + 1}. ${asset.title}\n${role} · ${asset.size}\n${asset.prompt}`;
+        })
+        .join("\n\n");
+}
+
+export function formatProduceShotPlan(shots: ProduceWorkflowShot[]) {
+    return shots
+        .map((shot) => {
+            const assets = shot.assetTitles.length ? `\n资产：${shot.assetTitles.join("、")}` : "";
+            return `${shot.no}. ${shot.title} · ${shot.seconds}秒\n${shot.prompt}${assets}`;
+        })
+        .join("\n\n");
+}
+
+export function lastAssistantText(node: CanvasNodeData | undefined) {
+    const messages = node?.metadata?.messages || [];
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message.role === "assistant" && String(message.text || "").trim()) return String(message.text).trim();
+    }
+    return "";
+}
+
+export function textNodeBody(node: CanvasNodeData | undefined) {
+    if (node?.type === CanvasNodeType.Chat) return lastAssistantText(node);
+    return String(node?.metadata?.content || node?.metadata?.prompt || "").trim();
+}

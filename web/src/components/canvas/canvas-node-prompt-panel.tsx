@@ -522,7 +522,6 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                         );
                     })}
                     {dropSlot === activeReferences.length && dragChipIndex !== null ? <span data-ref-drop-marker="end" className="h-6 w-0.5 shrink-0 rounded-full bg-sky-500" aria-hidden /> : null}
-                    <span className="text-[11px] opacity-45">{t("canvas.promptPanel.mentionHint")}</span>
                 </div>
             ) : null}
             <CanvasPromptChipInput

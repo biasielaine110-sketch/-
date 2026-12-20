@@ -607,6 +607,7 @@ export default {
             videoMerge: "Video merge",
             reverseVideo: "Video reverse",
             mochiani: "MochiAni video",
+            produceWorkflow: "Production workflow",
         },
         videoMerge: {
             summary: "{{count}} clips · {{duration}}",
@@ -829,12 +830,12 @@ export default {
             reverseSchemeFollow: "Default (Scheme 4 first)",
             reverseSchemeHint: "Decides which format the video motion prompt in the 03-generated storyboard follows: Scheme 4 = eight labelled lines, Scheme 5 = one full 10-second script, Scheme 6 = lighting workflow, Scheme 7 = time-coded beats, Scheme 8 = 15-second storyboard groups, Scheme 9 = skip video formats (linked text written into shot / video columns)… \"Default\" means Scheme 4 (falls back to Scheme 7, then Scheme 2, when the library has no director entry), exactly like creating a script node by hand.",
             scheme_builtin: "Scheme 1 · Built-in",
-            scheme_builtin_hint: "Generate with the preset's built-in prompts (identical to the old output). The default is Scheme 4 · Jingjie original — click here to go back to built-in",
+            scheme_builtin_hint: "Generate with the preset's built-in prompts (identical to the old output). The default is Scheme 4 · J Version — click here to go back to built-in",
             scheme_library: "Scheme 2 · Storyboard",
             scheme_library_hint: "Pre-fills three prompts from the library — custom prompt ← \"分镜表------首帧图和视频提示词\"; asset prompt ← \"最佳短剧-资产提取提示词\" + \"配合最佳拍档生图\"; shot prompt ← \"分镜表------首帧图和视频提示词\". Each one stays editable afterwards, and your own recognition template is untouched",
             scheme_x20: "Scheme 3 · FireX20",
             scheme_x20_hint: "Pre-fills three prompts from the library: custom prompt ← \"火_X20_主图分镜图_简洁版\"; asset prompt ← \"最佳短剧-资产提取提示词\" + \"配合最佳拍档生图\"; shot prompt ← \"火_X20_主图分镜图_简洁版\". Each one stays editable afterwards, and your own recognition template is untouched",
-            scheme_director: "Scheme 4 · Jingjie original",
+            scheme_director: "Scheme 4 · J Version",
             scheme_director_hint: "Default scheme (new nodes start here): pre-fills three prompts from the library — custom prompt ← \"# Role: 影视分镜导演\"; asset prompt ← \"最佳短剧-资产提取提示词\" + \"配合最佳拍档生图\"; shot prompt ← \"# Role: 影视分镜导演\". The generated table recognises the `**主体与动作提示词：**` / `**独立风格提示词：**` and `- **景别／机位**：` / `- **运镜**：` template. Each one stays editable afterwards, and your own recognition template is untouched",
             scheme_muse: "Scheme 5 · muse long video",
             scheme_muse_hint: "Pre-fills three prompts from the library — custom prompt ← \"muse-长视频\"; asset prompt ← \"最佳短剧-资产提取提示词\" + \"配合最佳拍档生图\"; shot prompt ← \"muse-长视频\". Each shot's video motion prompt is recognised as a full 10-second script (`### 视频一（10秒）` + 参考生视频 / 共享环境与光线 / 时间轴 / Negative prompt) and kept verbatim instead of being replaced by the short 景别 summary. This scheme is image-to-video (reference stills drive the character look), so no 角色设定 block is written. Each one stays editable afterwards",
@@ -853,8 +854,8 @@ export default {
             schemeNovideoApplied: "Scheme 9 · Skip video formats enabled: custom/shot prompts filled from linked text, asset prompt from the library; after generate, prompts and character/prop/blocking/sound/dialogue columns are filled per shot (each field is still editable)",
             schemeNovideoPartial: "Scheme 9 · Skip video formats enabled, but missing: {{names}} — link a text node for custom/shot prompts, or add asset prompts in the library",
             schemeDefaultOff: "No scheme has a shot prompt in the library yet (Scheme 4 first, then Scheme 7 and Scheme 2), so Scheme 1 is used for now. Add it under Settings → Prompt library and new nodes will use Scheme 4",
-            schemeDirectorApplied: "Scheme 4 · Jingjie original enabled: three prompts pre-filled from the library — ready to generate (each one is still editable)",
-            schemeDirectorPartial: "Scheme 4 · Jingjie original enabled, but these were not found in the library: {{names}} — those parts fall back to Scheme 1's built-in prompts",
+            schemeDirectorApplied: "Scheme 4 · J Version enabled: three prompts pre-filled from the library — ready to generate (each one is still editable)",
+            schemeDirectorPartial: "Scheme 4 · J Version enabled, but these were not found in the library: {{names}} — those parts fall back to Scheme 1's built-in prompts",
             schemeMuseApplied: "Scheme 5 · muse long video enabled: three prompts pre-filled from the library — ready to generate (each one is still editable)",
             schemeMusePartial: "Scheme 5 · muse long video enabled, but these were not found in the library: {{names}} — those parts fall back to Scheme 1's built-in prompts",
             schemeGhostApplied: "Scheme 6 · Ghost light flow enabled: the skill body and asset prompts are pre-filled — ready to generate (each one is still editable)",
@@ -1401,19 +1402,19 @@ export default {
             // Keep the Chinese format example — that is the template the product expects to send.
             toScriptFormatMessage:
                 "将内容转成如下剧本格式，\n" +
-                "## 《北平·反东洋会锄奸队》对峙场 —— 剧本（照分镜表转录）\n" +
+                "## 《北平·反东洋会锄奸队》对峙场 —— 剧本（照分镜表转录）,总时长20秒。\n" +
                 "\n" +
                 "**场景**：室内，六人对峙，日军士兵破门而入\n" +
                 "**人物**：红月、老八、陶乐俭、建宜、小黄、凯哥、金铭、三名日军装束士兵\n" +
                 "\n" +
                 "---\n" +
                 "\n" +
-                "**镜1｜0:00–0:12｜近景快切**\n" +
+                "**镜1｜0:00–0:12｜近景快切**12秒**\n" +
                 "老八用手掐着红月的脖子，匕首抵在她颈侧。全员紧绷戒备，身体微僵，对峙氛围拉满。\n" +
                 "**老八**（咬牙暴怒）：你们少跟我打哑谜绕弯子，你们几个是红月的人，红月是干娘的人，干娘又是谁的人？凭什么管我们的事？\n" +
                 "〔音效：急促呼吸声、室内死寂底噪〕\n" +
                 "\n" +
-                "**镜2｜0:12–0:20｜特写定格**\n" +
+                "**镜2｜0:12–0:20｜特写定格**8秒**\n" +
                 "红月神色冷静沉稳，毫无惧色。\n" +
                 "**红月**（坚定有力）：干娘不是谁的人，干娘是中国人！\n" +
                 "〔音效：静音留白〕",

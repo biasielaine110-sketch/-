@@ -8,6 +8,7 @@ import { CapabilityGroupHeader } from "@/components/layout/capability-group-head
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { deleteAdminUser, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, publishedModelId, saveAdminPublishedModels, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
 import { adminPriceResolutions, capabilitySupportsResolutionPrice, priceHasResolutionSplit, readPriceEntry, readTokenPrice, roundCreditAmount, type BillingPriceEntry, type BillingPriceMap, type BillingPriceUnit } from "@/lib/billing-price";
+import { setBillingCatalogPrices } from "@/lib/billing-runtime";
 import { defaultDurationByResolution, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import { groupByCapability, readCollapsedGroups, reorderIds, writeCollapsedGroups } from "@/lib/model-capability-groups";
 import { useAccountStore } from "@/stores/use-account-store";
@@ -155,6 +156,7 @@ export default function AdminPage() {
         const [userPayload, channelPayload] = await Promise.all([fetchAdminUsers(), fetchAdminChannels()]);
         setUsers(userPayload.users);
         pricesRef.current = channelPayload.prices || {};
+        setBillingCatalogPrices(pricesRef.current);
         setPrices(pricesRef.current);
         setSplitPriceIds(Object.fromEntries(Object.entries(pricesRef.current).map(([name, entry]) => [name, priceHasResolutionSplit(entry)])));
         setVideoSpecs(buildVideoSpecDrafts(useConfigStore.getState().config.channels));
@@ -197,7 +199,13 @@ export default function AdminPage() {
         if (!from || !to || from.capability !== to.capability) return;
         setPublished((current) => {
             const next = reorderIds(current, fromId, toId);
-            void saveAdminPublishedModels(next, pricesRef.current).catch((error) => message.error(error instanceof Error ? error.message : t("admin.priceFailed")));
+            void saveAdminPublishedModels(next, pricesRef.current)
+                .then((payload) => {
+                    pricesRef.current = payload.prices || pricesRef.current;
+                    setBillingCatalogPrices(pricesRef.current);
+                    setPrices(pricesRef.current);
+                })
+                .catch((error) => message.error(error instanceof Error ? error.message : t("admin.priceFailed")));
             return next;
         });
     });
@@ -241,6 +249,7 @@ export default function AdminPage() {
 
     const writePrice = (name: string, entry: BillingPriceEntry) => {
         pricesRef.current = { ...pricesRef.current, [name]: entry };
+        setBillingCatalogPrices(pricesRef.current);
         setPrices(pricesRef.current);
     };
 
@@ -338,6 +347,7 @@ export default function AdminPage() {
         const payload = await saveAdminPublishedModels(published, pricesRef.current);
         setPublished(payload.publishedModels);
         pricesRef.current = payload.prices || {};
+        setBillingCatalogPrices(pricesRef.current);
         setPrices(pricesRef.current);
         setSplitPriceIds(Object.fromEntries(Object.entries(pricesRef.current).map(([name, entry]) => [name, priceHasResolutionSplit(entry)])));
         setVideoSpecs(buildVideoSpecDrafts(nextChannels));

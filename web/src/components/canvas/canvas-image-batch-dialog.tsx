@@ -20,6 +20,7 @@ import { useTranslation } from "react-i18next";
 
 import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { imageAspectOptions, imageQualityOptions } from "@/components/image-settings-panel";
+import { imageChargeResolution } from "@/lib/billing-price";
 import { getAllStyleTemplates, getStyleTemplateCategories } from "@/constant/style-templates";
 import { IMAGE_BATCH_STYLE_CLEAR, IMAGE_BATCH_UNCHANGED, type ImageBatchPatchInput } from "@/lib/canvas/image-batch-settings";
 import type { AiConfig } from "@/stores/use-config-store";
@@ -110,6 +111,7 @@ export function CanvasImageBatchDialog({
                             placement="bottomLeft"
                             placeholder={t("canvas.imageBatch.keep")}
                             onMissingConfig={onMissingConfig}
+                            resolution={quality || size ? imageChargeResolution({ quality: quality || config.quality, size: size || config.size }) : ""}
                         />
                     </div>
                 </Field>

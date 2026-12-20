@@ -1,4 +1,4 @@
-import { Clapperboard, Combine, FileText, Group, Grid2x2, Highlighter, Image as ImageIcon, MessageSquareText, Music2, ScrollText, Settings2, Video, Wand2 } from "lucide-react";
+import { Clapperboard, Combine, FileText, Group, Grid2x2, Highlighter, Image as ImageIcon, MessageSquareText, Music2, ScrollText, Settings2, Video, Wand2, Workflow } from "lucide-react";
 
 import i18n from "@/i18n";
 
@@ -47,6 +47,8 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     // MochiAni 生视频：整个「视频生成窗口」就是一个节点，不再用遮罩弹窗盖住画布。
     // 它只跟本机桥对话（127.0.0.1:17399），产物是它自己建的视频节点，所以不需要 source 手柄。
     { type: CanvasNodeType.Mochiani, title: i18n.t("canvas.nodeTypes.mochiani"), icon: <Clapperboard className={iconClass} />, minimapColor: "#f472b6", hasSourceHandle: false, hidePanel: true },
+    // 独立出片工作流：只收参考材料，产物是它自己建的文本 / 图片 / 视频 / 合并节点。
+    { type: CanvasNodeType.ProduceWorkflow, title: i18n.t("canvas.nodeTypes.produceWorkflow"), icon: <Workflow className={iconClass} />, minimapColor: "#22d3ee", hasSourceHandle: false, hidePanel: true },
 ].map((def) => {
     const spec = NODE_SPECS[def.type];
     return { ...def, title: spec.title, defaultSize: { width: spec.width, height: spec.height }, defaultMetadata: spec.metadata };

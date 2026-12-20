@@ -35,6 +35,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.VideoMerge]: { width: 560, height: 600, get title() { return i18n.t("canvas.nodeTypes.videoMerge"); } },
     [CanvasNodeType.ReverseVideo]: { width: 460, height: 560, get title() { return i18n.t("canvas.nodeTypes.reverseVideo"); } },
     [CanvasNodeType.Mochiani]: { width: 560, height: 820, get title() { return i18n.t("canvas.nodeTypes.mochiani"); } },
+    [CanvasNodeType.ProduceWorkflow]: { width: 440, height: 580, get title() { return i18n.t("canvas.nodeTypes.produceWorkflow"); } },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
 export const NODE_SPECS = {
@@ -105,6 +106,10 @@ export const NODE_SPECS = {
         width: 560, height: 820, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Mochiani].title; },
         // 表单状态（模型/渠道/参数/任务快照）都写在 metadata 里，刷新或滚出视口不会丢。
         metadata: { status: "idle" },
+    },
+    [CanvasNodeType.ProduceWorkflow]: {
+        width: 440, height: 580, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].title; },
+        metadata: { status: "idle", produceWorkflow: { stage: "idle", brief: "" } },
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;
 
