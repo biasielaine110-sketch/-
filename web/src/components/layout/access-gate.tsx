@@ -1,8 +1,10 @@
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Input } from "antd";
+import { ArrowRight, LockKeyhole, ShieldCheck } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { AuthShell } from "@/components/layout/auth-shell";
 import {
     expiredAccessExpiry,
     formatAccessExpiry,
@@ -26,7 +28,9 @@ export function AccessGate({ children }: { children: ReactNode }) {
     const [granted, setGranted] = useState(() => isAccessGranted());
     const [password, setPassword] = useState("");
     const [wrong, setWrong] = useState(false);
+    const [unlocking, setUnlocking] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
+    const unlockTimer = useRef<number | null>(null);
 
     useEffect(() => {
         if (!granted) return;
@@ -45,17 +49,27 @@ export function AccessGate({ children }: { children: ReactNode }) {
         if (!granted) inputRef.current?.focus();
     }, [granted]);
 
+    useEffect(() => {
+        return () => {
+            if (unlockTimer.current) window.clearTimeout(unlockTimer.current);
+        };
+    }, []);
+
     // 已经放行：不再渲染任何门禁 UI，直接把整棵树交出去。
     if (granted) return <>{children}</>;
 
     const submit = (event?: FormEvent) => {
         event?.preventDefault();
-        if (!password.trim()) return;
+        if (!password.trim() || unlocking) return;
         if (isAccessPassword(password)) {
-            grantAccess();
-            setPassword("");
             setWrong(false);
-            setGranted(true);
+            setUnlocking(true);
+            // 留一点时间播放「解锁」微动效，再把整棵树交出去。
+            unlockTimer.current = window.setTimeout(() => {
+                grantAccess();
+                setPassword("");
+                setGranted(true);
+            }, 420);
             return;
         }
         setWrong(true);
@@ -66,36 +80,58 @@ export function AccessGate({ children }: { children: ReactNode }) {
     const expiredAt = expiredAccessExpiry();
 
     return (
-        <div className="flex min-h-screen w-full items-center justify-center bg-stone-100 px-6 dark:bg-stone-950">
-            <div className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-7 shadow-sm dark:border-stone-800 dark:bg-stone-900">
-                <div className="text-lg font-semibold text-stone-900 dark:text-stone-100">{t("accessGate.title")}</div>
-                <div className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{t("accessGate.hint")}</div>
-                <form className="mt-5" onSubmit={submit}>
-                    <Input.Password
-                        ref={inputRef as never}
+        <AuthShell variant="access">
+            <div className={wrong ? "auth-card-body auth-shake" : "auth-card-body"}>
+                <div className="auth-card-badge" aria-hidden="true">
+                    <LockKeyhole className="size-5" />
+                </div>
+                <h2 className="auth-card-title">{t("accessGate.title")}</h2>
+                <p className="auth-card-hint">{t("accessGate.hint")}</p>
+                <form className="auth-form" onSubmit={submit}>
+                    <label className="auth-field" data-state={wrong ? "error" : undefined}>
+                        <span className="auth-field-icon" aria-hidden="true">
+                            <ShieldCheck className="size-4" />
+                        </span>
+                        <Input.Password
+                            ref={inputRef as never}
+                            variant="borderless"
+                            size="large"
+                            className="auth-input"
+                            value={password}
+                            status={wrong ? "error" : undefined}
+                            placeholder={t("accessGate.placeholder")}
+                            autoComplete="current-password"
+                            visibilityToggle={false}
+                            onChange={(event) => {
+                                setPassword(event.target.value);
+                                if (wrong) setWrong(false);
+                            }}
+                        />
+                    </label>
+                    {wrong ? (
+                        <div className="auth-error" role="alert">
+                            {t("accessGate.wrong")}
+                        </div>
+                    ) : null}
+                    <Button
+                        type="primary"
                         size="large"
-                        value={password}
-                        status={wrong ? "error" : undefined}
-                        placeholder={t("accessGate.placeholder")}
-                        autoComplete="current-password"
-                        visibilityToggle={false}
-                        onChange={(event) => {
-                            setPassword(event.target.value);
-                            if (wrong) setWrong(false);
-                        }}
-                    />
-                    {wrong ? <div className="mt-2 text-xs text-red-500">{t("accessGate.wrong")}</div> : null}
-                    <Button type="primary" size="large" htmlType="submit" block className="mt-4" disabled={!password.trim()}>
+                        htmlType="submit"
+                        block
+                        loading={unlocking}
+                        disabled={!password.trim()}
+                        className="auth-submit"
+                        icon={unlocking ? undefined : <ArrowRight className="size-4" />}
+                        iconPosition="end"
+                    >
                         {t("accessGate.submit")}
                     </Button>
                 </form>
-                <div className="mt-4 text-[11px] leading-4 text-stone-400 dark:text-stone-500">{t("accessGate.remember")}</div>
-                {expiredAt > 0 ? (
-                    <div className="mt-1 text-[11px] leading-4 text-stone-400 dark:text-stone-500">
-                        {t("accessGate.expiredAt", { expiry: formatAccessExpiry(expiredAt) })}
-                    </div>
-                ) : null}
+                <div className="auth-notes">
+                    <div>{t("accessGate.remember")}</div>
+                    {expiredAt > 0 ? <div>{t("accessGate.expiredAt", { expiry: formatAccessExpiry(expiredAt) })}</div> : null}
+                </div>
             </div>
-        </div>
+        </AuthShell>
     );
 }

@@ -6,6 +6,41 @@ export default {
     theme: {
         toggle: "切换主题",
     },
+    auth: {
+        brand: "Nww-无限画布",
+        studio: "Infinite Atelier",
+        secureNote: "本地加密传输 · 登录后 1 天内免密",
+        langSwitch: "切换到 {{language}}",
+        stage: {
+            promptLabel: "提示词 / SCRIPT",
+            promptText: "雨夜霓虹街口，主角回头，35mm 电影质感",
+            frameLabel: "分镜 / FRAMES",
+            shotLabel: "成片 / MOTION",
+            shotMeta: "09:16 · 1080P · 24FPS",
+        },
+        access: {
+            eyebrow: "PRIVATE CANVAS · 私有画布",
+            headline: "把灵感，变成可以持续推演的作品。",
+            description: "一张无限画布，把提示词、参考图、分镜与成片串成完整的创作链路。输入访问密码即可进入你的工作台。",
+            features: {
+                one: "无限画布 · 节点自由编排与连线",
+                two: "多模型聚合 · 图片 / 视频 / 文本一站生成",
+                three: "本地优先 · 项目与素材保存在浏览器",
+            },
+            ticker: "INFINITE CANVAS / IMAGE / TEXT / MOTION / DIRECTION / ",
+        },
+        account: {
+            eyebrow: "MEMBER ACCESS · 创作者账户",
+            headline: "登录，继续你的下一帧。",
+            description: "注册后即可在无限画布上创作：按模型扣除积分，积分由管理员发放。登录状态会安全保存在当前浏览器。",
+            features: {
+                one: "积分透明 · 每次生成都有使用记录",
+                two: "渠道与模型由管理员统一同步",
+                three: "支持邮箱验证码注册与自助改密",
+            },
+            ticker: "INVITE / CREATE / GENERATE / DIRECT / INFINITE ATELIER / ",
+        },
+    },
     accessGate: {
         title: "请输入访问密码",
         hint: "这个画布需要密码才能进入。通过后 1 天内打开都不再询问，到期后需要重新输入一次。",
@@ -2493,6 +2528,7 @@ export default {
     },
     account: {
         loading: "正在检查登录状态…",
+        authModeLabel: "登录或注册",
         loginTitle: "登录账户",
         registerTitle: "注册账户",
         hint: "普通用户可注册。生成图片、视频和对话会按模型扣除积分，积分由管理员发放。",

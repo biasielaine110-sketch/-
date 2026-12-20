@@ -1,10 +1,13 @@
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Button, Input } from "antd";
+import { ArrowRight, KeyRound, Mail, ShieldCheck, UserRound } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { AuthLoading, AuthShell } from "@/components/layout/auth-shell";
 import { loginBilling, registerBilling, sendRegisterCode } from "@/lib/billing-client";
 import { applyBillingSession, bootstrapBillingSession } from "@/lib/billing-session";
+import { cn } from "@/lib/utils";
 import { useAccountStore } from "@/stores/use-account-store";
 
 export function AccountGate({ children }: { children: ReactNode }) {
@@ -59,9 +62,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
         return () => window.clearTimeout(timer);
     }, [cooldown]);
 
-    if (!ready) {
-        return <div className="flex min-h-screen items-center justify-center bg-stone-100 text-sm text-stone-500 dark:bg-stone-950">{t("account.loading")}</div>;
-    }
+    if (!ready) return <AuthLoading label={t("account.loading")} />;
 
     if (user) return <>{children}</>;
 
@@ -121,43 +122,134 @@ export function AccountGate({ children }: { children: ReactNode }) {
     const loginReady = Boolean(username.trim() && password);
 
     return (
-        <div className="flex min-h-screen w-full items-center justify-center bg-stone-100 px-6 dark:bg-stone-950">
-            <div className="w-full max-w-sm rounded-2xl border border-stone-200 bg-white p-7 shadow-sm dark:border-stone-800 dark:bg-stone-900">
-                <div className="text-lg font-semibold text-stone-900 dark:text-stone-100">{mode === "login" ? t("account.loginTitle") : t("account.registerTitle")}</div>
-                <div className="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{mode === "login" ? t("account.hint") : t("account.registerHint")}</div>
-                <form className="mt-5 space-y-3" onSubmit={(event) => void submit(event)}>
-                    <Input
-                        size="large"
-                        value={username}
-                        placeholder={mode === "login" ? t("account.loginAccount") : t("account.username")}
-                        autoComplete="username"
-                        onChange={(event) => setUsername(event.target.value)}
-                    />
+        <AuthShell variant="account">
+            <div key={mode} className="auth-card-body auth-mode-enter">
+                <div className="auth-card-badge" aria-hidden="true">
+                    {mode === "login" ? <UserRound className="size-5" /> : <ShieldCheck className="size-5" />}
+                </div>
+                <h2 className="auth-card-title">{mode === "login" ? t("account.loginTitle") : t("account.registerTitle")}</h2>
+                <p className="auth-card-hint">{mode === "login" ? t("account.hint") : t("account.registerHint")}</p>
+
+                <div className="auth-tabs" role="tablist" aria-label={t("account.authModeLabel")}>
+                    <span className="auth-tab-indicator" data-mode={mode} aria-hidden="true" />
+                    <button type="button" role="tab" aria-selected={mode === "login"} className={cn("auth-tab", mode === "login" && "is-active")} onClick={() => switchMode("login")}>
+                        {t("account.login")}
+                    </button>
+                    <button type="button" role="tab" aria-selected={mode === "register"} className={cn("auth-tab", mode === "register" && "is-active")} onClick={() => switchMode("register")}>
+                        {t("account.register")}
+                    </button>
+                </div>
+
+                <form className="auth-form" onSubmit={(event) => void submit(event)}>
+                    <label className="auth-field">
+                        <span className="auth-field-icon" aria-hidden="true">
+                            <UserRound className="size-4" />
+                        </span>
+                        <Input
+                            variant="borderless"
+                            size="large"
+                            className="auth-input"
+                            value={username}
+                            placeholder={mode === "login" ? t("account.loginAccount") : t("account.username")}
+                            autoComplete="username"
+                            onChange={(event) => setUsername(event.target.value)}
+                        />
+                    </label>
                     {mode === "register" ? (
                         <>
-                            <Input size="large" value={email} placeholder={t("account.email")} autoComplete="email" onChange={(event) => setEmail(event.target.value)} />
-                            <div className="flex gap-2">
-                                <Input size="large" value={code} placeholder={t("account.emailCode")} autoComplete="one-time-code" onChange={(event) => setCode(event.target.value)} />
-                                <Button size="large" onClick={() => void sendCode()} loading={sendingCode} disabled={!email.trim() || cooldown > 0}>
+                            <label className="auth-field">
+                                <span className="auth-field-icon" aria-hidden="true">
+                                    <Mail className="size-4" />
+                                </span>
+                                <Input
+                                    variant="borderless"
+                                    size="large"
+                                    className="auth-input"
+                                    value={email}
+                                    placeholder={t("account.email")}
+                                    autoComplete="email"
+                                    onChange={(event) => setEmail(event.target.value)}
+                                />
+                            </label>
+                            <div className="auth-code-row">
+                                <label className="auth-field min-w-0 flex-1">
+                                    <span className="auth-field-icon" aria-hidden="true">
+                                        <KeyRound className="size-4" />
+                                    </span>
+                                    <Input
+                                        variant="borderless"
+                                        size="large"
+                                        className="auth-input"
+                                        value={code}
+                                        placeholder={t("account.emailCode")}
+                                        autoComplete="one-time-code"
+                                        onChange={(event) => setCode(event.target.value)}
+                                    />
+                                </label>
+                                <Button size="large" className="auth-code-btn" onClick={() => void sendCode()} loading={sendingCode} disabled={!email.trim() || cooldown > 0}>
                                     {cooldown > 0 ? t("account.codeCooldown", { seconds: cooldown }) : t("account.sendCode")}
                                 </Button>
                             </div>
                         </>
                     ) : null}
-                    <Input.Password size="large" value={password} placeholder={t("account.password")} autoComplete={mode === "login" ? "current-password" : "new-password"} visibilityToggle={false} onChange={(event) => setPassword(event.target.value)} />
+                    <label className="auth-field">
+                        <span className="auth-field-icon" aria-hidden="true">
+                            <KeyRound className="size-4" />
+                        </span>
+                        <Input.Password
+                            variant="borderless"
+                            size="large"
+                            className="auth-input"
+                            value={password}
+                            placeholder={t("account.password")}
+                            autoComplete={mode === "login" ? "current-password" : "new-password"}
+                            visibilityToggle={false}
+                            onChange={(event) => setPassword(event.target.value)}
+                        />
+                    </label>
                     {mode === "register" ? (
-                        <Input.Password size="large" value={confirmPassword} placeholder={t("account.confirmPassword")} autoComplete="new-password" visibilityToggle={false} onChange={(event) => setConfirmPassword(event.target.value)} />
+                        <label className="auth-field">
+                            <span className="auth-field-icon" aria-hidden="true">
+                                <KeyRound className="size-4" />
+                            </span>
+                            <Input.Password
+                                variant="borderless"
+                                size="large"
+                                className="auth-input"
+                                value={confirmPassword}
+                                placeholder={t("account.confirmPassword")}
+                                autoComplete="new-password"
+                                visibilityToggle={false}
+                                onChange={(event) => setConfirmPassword(event.target.value)}
+                            />
+                        </label>
                     ) : null}
-                    {error ? <div className="text-xs text-red-500">{error}</div> : null}
-                    {notice ? <div className="text-xs text-emerald-600">{notice}</div> : null}
-                    <Button type="primary" size="large" htmlType="submit" block loading={submitting} disabled={mode === "login" ? !loginReady : !registerReady}>
+                    {error ? (
+                        <div className="auth-error" role="alert">
+                            {error}
+                        </div>
+                    ) : null}
+                    {notice ? <div className="auth-notice">{notice}</div> : null}
+                    <Button
+                        type="primary"
+                        size="large"
+                        htmlType="submit"
+                        block
+                        loading={submitting}
+                        disabled={mode === "login" ? !loginReady : !registerReady}
+                        className="auth-submit"
+                        icon={submitting ? undefined : <ArrowRight className="size-4" />}
+                        iconPosition="end"
+                    >
                         {mode === "login" ? t("account.login") : t("account.register")}
                     </Button>
                 </form>
-                <button type="button" className="mt-4 text-xs text-stone-500 underline-offset-2 hover:underline" onClick={() => switchMode(mode === "login" ? "register" : "login")}>
-                    {mode === "login" ? t("account.toRegister") : t("account.toLogin")}
-                </button>
+                <div className="auth-switch">
+                    <button type="button" onClick={() => switchMode(mode === "login" ? "register" : "login")}>
+                        {mode === "login" ? t("account.toRegister") : t("account.toLogin")}
+                    </button>
+                </div>
             </div>
-        </div>
+        </AuthShell>
     );
 }

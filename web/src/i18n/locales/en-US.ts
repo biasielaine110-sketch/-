@@ -6,6 +6,41 @@ export default {
     theme: {
         toggle: "Toggle theme",
     },
+    auth: {
+        brand: "Nww-无限画布",
+        studio: "Infinite Atelier",
+        secureNote: "Encrypted in transit · Stays unlocked for 1 day",
+        langSwitch: "Switch to {{language}}",
+        stage: {
+            promptLabel: "PROMPT / SCRIPT",
+            promptText: "Neon street on a rainy night, the hero turns back, 35mm film look",
+            frameLabel: "FRAMES / STORYBOARD",
+            shotLabel: "MOTION / FINAL CUT",
+            shotMeta: "09:16 · 1080P · 24FPS",
+        },
+        access: {
+            eyebrow: "PRIVATE CANVAS",
+            headline: "Turn ideas into work you can keep developing.",
+            description: "One infinite canvas connects prompts, references, storyboards and final shots into a single flow. Enter the access password to step into your workspace.",
+            features: {
+                one: "Infinite canvas · arrange and connect nodes freely",
+                two: "Multi-model · image, video and text in one place",
+                three: "Local-first · projects and media stay in your browser",
+            },
+            ticker: "INFINITE CANVAS / IMAGE / TEXT / MOTION / DIRECTION / ",
+        },
+        account: {
+            eyebrow: "MEMBER ACCESS",
+            headline: "Sign in and continue your next frame.",
+            description: "Create an account and start making on the infinite canvas. Generations spend credits granted by the admin, and your session stays safely in this browser.",
+            features: {
+                one: "Transparent credits · every generation is logged",
+                two: "Channels and models synced by the admin",
+                three: "Email-code sign-up and self-service password",
+            },
+            ticker: "INVITE / CREATE / GENERATE / DIRECT / INFINITE ATELIER / ",
+        },
+    },
     accessGate: {
         title: "Enter the access password",
         hint: "This canvas is password protected. Once unlocked, you stay signed in for 1 day, then you will be asked again.",
@@ -2486,6 +2521,7 @@ export default {
     },
     account: {
         loading: "Checking sign-in…",
+        authModeLabel: "Sign in or register",
         loginTitle: "Sign in",
         registerTitle: "Create account",
         hint: "Regular users can register. Image, video, and chat usage spend credits set by the admin.",
