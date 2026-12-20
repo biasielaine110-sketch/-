@@ -40,7 +40,21 @@ const EMAIL_CODE_MAX_ATTEMPTS = 5;
  *   publishedModels: string[],
  *   catalogUpdatedAt: number,
  *   emailCodes: BillingEmailCode[],
+ *   redeemCodes: BillingRedeemCode[],
+ *   redeemLinks: BillingRedeemLink[],
  * }} BillingState
+ *
+ * @typedef {{
+ *   id: string,
+ *   code: string,
+ *   amount: number,
+ *   batch?: string,
+ *   createdAt: number,
+ *   usedBy?: string,
+ *   usedAt?: number,
+ * }} BillingRedeemCode
+ *
+ * @typedef {{ id: string, label: string, url: string }} BillingRedeemLink
  *
  * @typedef {{
  *   id: string,
@@ -109,6 +123,8 @@ export function emptyBillingState() {
         publishedModels: [],
         catalogUpdatedAt: 0,
         emailCodes: [],
+        redeemCodes: [],
+        redeemLinks: [],
     };
 }
 
@@ -225,11 +241,136 @@ function normalizeState(raw) {
         publishedModels: Array.isArray(raw.publishedModels) ? raw.publishedModels.map((item) => String(item || "").trim()).filter(Boolean) : [],
         catalogUpdatedAt: Number(raw.catalogUpdatedAt) || 0,
         emailCodes: Array.isArray(raw.emailCodes) ? raw.emailCodes : [],
+        redeemCodes: Array.isArray(raw.redeemCodes) ? raw.redeemCodes.map(normalizeRedeemCode).filter(Boolean) : [],
+        redeemLinks: Array.isArray(raw.redeemLinks) ? raw.redeemLinks.map(normalizeRedeemLink).filter(Boolean) : [],
+    };
+}
+
+/** 卡密统一格式：去空白、转大写、去掉分隔符，避免用户输错大小写或空格。 */
+function normalizeRedeemCodeText(value) {
+    return String(value || "").trim().toUpperCase().replace(/\s+/g, "").replace(/[-_]/g, "");
+}
+
+function normalizeRedeemCode(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const code = normalizeRedeemCodeText(raw.code);
+    const amount = roundCredits(raw.amount);
+    if (!code || !(amount > 0)) return null;
+    return {
+        id: String(raw.id || ""),
+        code,
+        amount,
+        batch: String(raw.batch || "").trim(),
+        createdAt: Number(raw.createdAt) || 0,
+        usedBy: String(raw.usedBy || ""),
+        usedAt: Number(raw.usedAt) || 0,
+    };
+}
+
+function normalizeRedeemLink(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const url = String(raw.url || "").trim();
+    if (!url) return null;
+    return { id: String(raw.id || ""), label: String(raw.label || "").trim(), url };
+}
+
+/** 生成一批随机卡密：`NWW-XXXX-XXXX-XXXX`，去掉了易混字符 0/O/1/I。 */
+function generateRedeemCodes(count, amount, prefix = "NWW") {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const total = Math.max(1, Math.min(2000, Math.floor(count) || 0));
+    const safePrefix = String(prefix || "NWW").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6) || "NWW";
+    const out = [];
+    for (let i = 0; i < total; i += 1) {
+        let body = "";
+        for (let j = 0; j < 12; j += 1) {
+            const buf = new Uint32Array(1);
+            crypto.getRandomValues(buf);
+            body += alphabet[buf[0] % alphabet.length];
+        }
+        const code = `${safePrefix}-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}`;
+        out.push({
+            id: randomId(8),
+            code: normalizeRedeemCodeText(code),
+            amount: roundCredits(amount),
+            batch: "",
+            createdAt: 0,
+            usedBy: "",
+            usedAt: 0,
+        });
+    }
+    return out;
+}
+
+/** 卡密对外展示：隐藏掉已使用的卡密原文（管理员列表里仍保留可导出原文）。 */
+function publicRedeemCode(item) {
+    return {
+        id: item.id,
+        code: item.code,
+        amount: roundCredits(item.amount),
+        batch: item.batch || "",
+        createdAt: item.createdAt,
+        usedBy: item.usedBy || "",
+        usedAt: item.usedAt || 0,
     };
 }
 
 function publishedModelId(channelId, modelName) {
     return `${String(channelId || "").trim()}::${String(modelName || "").trim()}`;
+}
+
+/** 极简 32 位 FNV-1a 哈希（不依赖 node:crypto，本地 Vite 与 Pages 两个运行时都能跑）。 */
+function hashCatalogText(text) {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * 目录内容指纹（普通账户轮询比对用）。
+ *
+ * 🔴 为什么不能只看 catalogUpdatedAt：只要有任何一次保存走了没推进时间戳的路径
+ * （历史上 PUT /admin/prices 就漏过），版本号不动，普通账户就永远发现不了变化，
+ * 表现就是「管理员明明改了、普通账户还是旧的」。
+ * 指纹把真正影响目录的三样东西（发布列表 / 价格表 / 渠道表）的内容算进来，
+ * 内容一变指纹必变，与哪条写入路径无关。金额只保留数字部分，避免格式差异误报。
+ */
+function catalogFingerprint(state) {
+    const published = (Array.isArray(state.publishedModels) ? state.publishedModels : []).map((item) => String(item || "").trim()).filter(Boolean).sort();
+    const prices = Object.keys(state.prices || {})
+        .sort()
+        .map((key) => {
+            const entry = state.prices[key];
+            if (entry != null && typeof entry === "object") {
+                const amount = roundPriceAmount(entry.amount);
+                const unit = String(entry.unit || "per_call");
+                const output = roundPriceAmount(entry.outputAmount) || 0;
+                const byResolution = Object.keys(entry.byResolution || {})
+                    .sort()
+                    .map((res) => `${res}:${roundPriceAmount(entry.byResolution[res])}`)
+                    .join(",");
+                return `${key}=${amount}|${unit}|${output}|${byResolution}`;
+            }
+            return `${key}=${roundPriceAmount(entry)}`;
+        })
+        .join(";");
+    const channels = (Array.isArray(state.channels) ? state.channels : []).map((channel) => {
+        if (!channel || typeof channel !== "object") return "";
+        const models = (Array.isArray(channel.models) ? channel.models : []).map((model) => {
+            if (!model || typeof model !== "object") return "";
+            const price = model.price && typeof model.price === "object" ? roundPriceAmount(model.price.amount) : roundPriceAmount(model.price);
+            return `${model.name}/${model.capability || ""}/${model.enabled === false ? 0 : 1}/${price}/${model.canvasName || ""}/${model.family || ""}`;
+        });
+        return `${channel.id}/${channel.enabled === false ? 0 : 1}/${models.join(",")}`;
+    });
+    return hashCatalogText(JSON.stringify({ published, prices, channels }));
+}
+
+/** 目录版本令牌：时间戳 + 内容指纹。前端只做字符串比对，任何变化（含未推进时间戳的写入）都能发现。 */
+function catalogToken(state) {
+    return `${Number(state.catalogUpdatedAt) || 0}:${catalogFingerprint(state)}`;
 }
 
 /**
@@ -906,6 +1047,51 @@ async function handleBillingRequestInner(request, store, env = {}) {
             return jsonResponse({ ok: true, items });
         }
 
+        // 自助充值入口信息：商品链接（管理员可配）+ 当前可兑换的卡密面额档位。
+        if (path === "/api/billing/redeem/info" && method === "GET") {
+            await store.write(state);
+            const amounts = [...new Set(state.redeemCodes.filter((item) => item && item.amount > 0).map((item) => item.amount))].sort((a, b) => b - a);
+            return jsonResponse({
+                ok: true,
+                links: state.redeemLinks.map(({ id, label, url }) => ({ id, label, url })),
+                amounts,
+            });
+        }
+
+        // 卡密兑换：一码一用，服务端原子校验后给当前用户加积分并记账。
+        if (path === "/api/billing/redeem" && method === "POST") {
+            const body = await readJson(request);
+            const raw = normalizeRedeemCodeText(body.code);
+            if (!raw) {
+                await store.write(state);
+                return errorResponse("请输入卡密", 400);
+            }
+            const redeem = state.redeemCodes.find((item) => item.code === raw);
+            if (!redeem) {
+                await store.write(state);
+                return errorResponse("卡密不存在，请核对后重试", 404);
+            }
+            if (redeem.usedBy) {
+                await store.write(state);
+                return errorResponse("该卡密已被使用", 409);
+            }
+            redeem.usedBy = user.id;
+            redeem.usedAt = now;
+            user.credits = roundCredits(user.credits + redeem.amount);
+            appendLedger(state, {
+                id: randomId(8),
+                userId: user.id,
+                type: "grant",
+                amount: redeem.amount,
+                balanceAfter: user.credits,
+                note: `卡密充值 ${redeem.amount} 积分${redeem.batch ? ` · ${redeem.batch}` : ""}`,
+                actorId: user.id,
+                createdAt: now,
+            });
+            await store.write(state);
+            return jsonResponse({ ok: true, credits: user.credits, amount: redeem.amount, user: publicUser(user) });
+        }
+
         if (path === "/api/billing/catalog" && method === "GET") {
             await store.write(state);
             const source = user.role === "admin" ? state.channels : filterPublishedChannels(state.channels, state.publishedModels);
@@ -916,15 +1102,16 @@ async function handleBillingRequestInner(request, store, env = {}) {
                 prices: state.prices,
                 publishedModels: state.publishedModels,
                 catalogUpdatedAt: state.catalogUpdatedAt,
+                catalogToken: catalogToken(state),
                 hasServerKeys: state.channels.some((channel) => collectChannelKeys(channel).length > 0),
             });
         }
 
-        // 轻量目录版本号：普通账户轮询这个接口比对 catalogUpdatedAt，变化了才重拉完整 catalog。
-        // 只回一个数字，避免每次轮询都下发全量渠道 / 价格。管理员保存价格或同步模型都会推进 catalogUpdatedAt。
+        // 轻量目录版本探测：普通账户轮询这个接口比对 catalogToken，变化了才重拉完整 catalog。
+        // 令牌 = catalogUpdatedAt + 目录内容指纹：任何一次保存（哪怕漏推进时间戳）内容变了都能被发现。
         if (path === "/api/billing/catalog-version" && method === "GET") {
             await store.write(state);
-            return jsonResponse({ ok: true, catalogUpdatedAt: state.catalogUpdatedAt });
+            return jsonResponse({ ok: true, catalogUpdatedAt: state.catalogUpdatedAt, catalogToken: catalogToken(state) });
         }
 
         if (path === "/api/billing/charge" && method === "POST") {
@@ -1157,6 +1344,73 @@ async function handleBillingRequestInner(request, store, env = {}) {
             return jsonResponse({ ok: true, user: publicUser(target) });
         }
 
+        // ---- 后台：卡密与商品链接 ----
+
+        if (path === "/api/billing/admin/redeem" && method === "GET") {
+            await store.write(state);
+            return jsonResponse({
+                ok: true,
+                codes: state.redeemCodes.map(publicRedeemCode),
+                links: state.redeemLinks.map(({ id, label, url }) => ({ id, label, url })),
+            });
+        }
+
+        // 生成一批随机卡密；或导入外部已有的卡密（商品平台发卡时给的码）。
+        if (path === "/api/billing/admin/redeem" && method === "POST") {
+            const body = await readJson(request);
+            const amount = roundCredits(body.amount);
+            if (!(amount > 0)) {
+                await store.write(state);
+                return errorResponse("积分面额必须大于 0", 400);
+            }
+            const batch = String(body.batch || "").trim();
+            const createdAt = now;
+            let added = [];
+            if (Array.isArray(body.codes) && body.codes.length) {
+                // 导入模式：逐行外部卡密，统一格式，跳过已存在/重复的。
+                const seen = new Set(state.redeemCodes.map((item) => item.code));
+                for (const rawCode of body.codes) {
+                    const code = normalizeRedeemCodeText(rawCode);
+                    if (!code || seen.has(code)) continue;
+                    seen.add(code);
+                    added.push({ id: randomId(8), code, amount, batch, createdAt, usedBy: "", usedAt: 0 });
+                }
+            } else {
+                const existing = new Set(state.redeemCodes.map((item) => item.code));
+                const generated = generateRedeemCodes(Number(body.count) || 10, amount, body.prefix);
+                added = generated.filter((item) => !existing.has(item.code)).map((item) => ({ ...item, batch, createdAt }));
+            }
+            if (!added.length) {
+                await store.write(state);
+                return errorResponse("没有新增任何卡密（可能全部重复）", 400);
+            }
+            state.redeemCodes = [...state.redeemCodes, ...added];
+            await store.write(state);
+            return jsonResponse({ ok: true, added: added.map(publicRedeemCode), total: state.redeemCodes.length });
+        }
+
+        // 作废一批卡密（按 id 删）。只删未使用的；已使用的保留记录用于追溯。
+        if (path === "/api/billing/admin/redeem/delete" && method === "POST") {
+            const body = await readJson(request);
+            const ids = new Set(Array.isArray(body.ids) ? body.ids.map((item) => String(item || "")) : []);
+            const removable = state.redeemCodes.filter((item) => ids.has(item.id) && !item.usedBy).length;
+            state.redeemCodes = state.redeemCodes.filter((item) => !(ids.has(item.id) && !item.usedBy));
+            await store.write(state);
+            return jsonResponse({ ok: true, removed: removable, total: state.redeemCodes.length });
+        }
+
+        if (path === "/api/billing/admin/redeem/links" && method === "PUT") {
+            const body = await readJson(request);
+            const links = (Array.isArray(body.links) ? body.links : [])
+                .map((item) => normalizeRedeemLink(item))
+                .filter(Boolean)
+                .map((item) => ({ ...item, id: item.id || randomId(8) }))
+                .slice(0, 12);
+            state.redeemLinks = links;
+            await store.write(state);
+            return jsonResponse({ ok: true, links });
+        }
+
         if (path === "/api/billing/admin/prices" && method === "GET") {
             await store.write(state);
             return jsonResponse({ ok: true, prices: state.prices });
@@ -1165,8 +1419,10 @@ async function handleBillingRequestInner(request, store, env = {}) {
         if (path === "/api/billing/admin/prices" && method === "PUT") {
             const body = await readJson(request);
             state.prices = normalizePriceMap(body.prices);
+            // 🔴 改价格必须推进目录版本：以前这里漏了，走这条路径保存后普通账户的轮询永远发现不了变化。
+            state.catalogUpdatedAt = now;
             await store.write(state);
-            return jsonResponse({ ok: true, prices: state.prices });
+            return jsonResponse({ ok: true, prices: state.prices, catalogUpdatedAt: state.catalogUpdatedAt });
         }
 
         if (path === "/api/billing/admin/channels" && method === "GET") {

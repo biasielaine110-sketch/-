@@ -1,10 +1,11 @@
 import { useState, type CSSProperties } from "react";
 import { Tooltip } from "antd";
-import { Keyboard, LogOut, Settings2, SlidersHorizontal } from "lucide-react";
+import { Keyboard, LogOut, Settings2, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
 import { CreditsLedgerModal } from "@/components/layout/credits-ledger-modal";
+import { RedeemCodeModal } from "@/components/layout/redeem-code-modal";
 import { UserPreferencesModal } from "@/components/layout/user-preferences-modal";
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { changeAppLocale, type AppLocale } from "@/i18n";
@@ -29,6 +30,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const openPreferencesDialog = useConfigStore((state) => state.openPreferencesDialog);
     const user = useAccountStore((state) => state.user);
     const [ledgerOpen, setLedgerOpen] = useState(false);
+    const [redeemOpen, setRedeemOpen] = useState(false);
     const canvasTheme = canvasThemes[theme];
     const naturalIconClass = "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-stone-600 transition-colors hover:bg-black/5 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-white/10 dark:hover:text-white [&_svg]:size-4";
     const iconStyle: CSSProperties | undefined = variant === "canvas" ? { color: canvasTheme.node.text } : undefined;
@@ -56,7 +58,21 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                     </button>
                 )
             ) : null}
+            {isAdmin ? null : (
+                <Tooltip title={t("account.redeemTitle")} mouseEnterDelay={0.2}>
+                    <button
+                        type="button"
+                        className={naturalIconClass}
+                        style={iconStyle}
+                        onClick={() => setRedeemOpen(true)}
+                        aria-label={t("account.redeemTitle")}
+                    >
+                        <Sparkles className="size-4" />
+                    </button>
+                </Tooltip>
+            )}
             {isAdmin ? null : <CreditsLedgerModal open={ledgerOpen} onClose={() => setLedgerOpen(false)} />}
+            {isAdmin ? null : <RedeemCodeModal open={redeemOpen} onClose={() => setRedeemOpen(false)} />}
             {isAdmin ? (
                 <Link to="/admin" className="px-1 text-xs text-stone-500 hover:text-stone-950 dark:hover:text-stone-100">
                     {t("navigation.admin")}

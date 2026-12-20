@@ -7,8 +7,10 @@ import { Navigate } from "react-router-dom";
 import { CapabilityGroupHeader } from "@/components/layout/capability-group-header";
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { deleteAdminUser, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, publishedModelId, saveAdminPublishedModels, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
+import { copyTextToClipboard } from "@/components/canvas/canvas-text-clipboard-menu";
 import { adminPriceResolutions, capabilitySupportsResolutionPrice, priceHasResolutionSplit, readPriceEntry, readTokenPrice, roundCreditAmount, type BillingPriceEntry, type BillingPriceMap, type BillingPriceUnit } from "@/lib/billing-price";
 import { setBillingCatalogPrices } from "@/lib/billing-runtime";
+import { createAdminRedeemCodes, deleteAdminRedeemCodes, fetchAdminRedeem, saveAdminRedeemLinks, type BillingRedeemCode, type BillingRedeemLink } from "@/lib/billing-client";
 import { defaultDurationByResolution, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import { groupByCapability, readCollapsedGroups, reorderIds, writeCollapsedGroups } from "@/lib/model-capability-groups";
 import { useAccountStore } from "@/stores/use-account-store";
@@ -74,6 +76,14 @@ export default function AdminPage() {
     const [deleteUser, setDeleteUser] = useState<BillingUser | null>(null);
     const [syncCollapsed, setSyncCollapsed] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:admin-sync-cap-collapsed"));
     const [priceCollapsed, setPriceCollapsed] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:admin-price-cap-collapsed"));
+    const [redeemCodes, setRedeemCodes] = useState<BillingRedeemCode[]>([]);
+    const [redeemLinks, setRedeemLinks] = useState<BillingRedeemLink[]>([]);
+    const [redeemAmount, setRedeemAmount] = useState<number>(100);
+    const [redeemCount, setRedeemCount] = useState<number>(10);
+    const [redeemBatch, setRedeemBatch] = useState("");
+    const [redeemPrefix, setRedeemPrefix] = useState("NWW");
+    const [redeemImportText, setRedeemImportText] = useState("");
+    const [redeemLinkDraft, setRedeemLinkDraft] = useState<BillingRedeemLink[]>([]);
 
     const rows = useMemo(() => {
         const list: AdminModelRow[] = [];
@@ -165,6 +175,12 @@ export default function AdminPage() {
         setPublished(channelPayload.publishedModels || []);
         const nextSubAccounts = userPayload.users.filter((item) => item.role !== "admin");
         setGrantUserId((current) => (nextSubAccounts.some((item) => item.id === current) ? current : nextSubAccounts[0]?.id || ""));
+        const redeemPayload = await fetchAdminRedeem().catch(() => null);
+        if (redeemPayload) {
+            setRedeemCodes(redeemPayload.codes || []);
+            setRedeemLinks(redeemPayload.links || []);
+            setRedeemLinkDraft(redeemPayload.links || []);
+        }
     };
 
     useEffect(() => {
@@ -434,6 +450,87 @@ export default function AdminPage() {
             .catch((error) => message.error(error instanceof Error ? error.message : t("admin.deleteUserFailed")));
     };
 
+    // ---- 卡密自助充值 ----
+
+    const reloadRedeem = async () => {
+        const payload = await fetchAdminRedeem();
+        setRedeemCodes(payload.codes || []);
+        setRedeemLinks(payload.links || []);
+        setRedeemLinkDraft(payload.links || []);
+    };
+
+    const generateRedeemCodes = () => {
+        void createAdminRedeemCodes({ amount: redeemAmount, count: redeemCount, prefix: redeemPrefix, batch: redeemBatch.trim() })
+            .then((payload) => {
+                message.success(t("admin.redeemGenerated", { count: payload.added.length, amount: redeemAmount }));
+                return reloadRedeem();
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.redeemGenerateFailed")));
+    };
+
+    const importRedeemCodes = () => {
+        const codes = redeemImportText
+            .split(/[\n,，;；\s]+/)
+            .map((item) => item.trim())
+            .filter(Boolean);
+        if (!codes.length) {
+            message.error(t("admin.redeemImportEmpty"));
+            return;
+        }
+        void createAdminRedeemCodes({ amount: redeemAmount, codes, batch: redeemBatch.trim() })
+            .then((payload) => {
+                message.success(t("admin.redeemImported", { count: payload.added.length, amount: redeemAmount }));
+                setRedeemImportText("");
+                return reloadRedeem();
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.redeemGenerateFailed")));
+    };
+
+    const revokeRedeemCode = (item: BillingRedeemCode) => {
+        void deleteAdminRedeemCodes([item.id])
+            .then(() => {
+                message.success(t("admin.redeemRevoked"));
+                return reloadRedeem();
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.redeemRevokeFailed")));
+    };
+
+    const copyRedeemCodes = () => {
+        const unused = redeemCodes.filter((item) => !item.usedBy).map((item) => item.code);
+        const text = unused.join("\n");
+        if (!text) {
+            message.info(t("admin.redeemCopyEmpty"));
+            return;
+        }
+        if (copyTextToClipboard(text)) message.success(t("admin.redeemCopied", { count: unused.length }));
+        else message.error(t("admin.redeemCopyFailed"));
+    };
+
+    const saveRedeemLinks = () => {
+        const cleaned = redeemLinkDraft
+            .map((item) => ({ id: item.id || "", label: (item.label || "").trim(), url: (item.url || "").trim() }))
+            .filter((item) => item.url);
+        void saveAdminRedeemLinks(cleaned)
+            .then((payload) => {
+                setRedeemLinks(payload.links || []);
+                setRedeemLinkDraft(payload.links || []);
+                message.success(t("admin.redeemLinksSaved"));
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.redeemLinksFailed")));
+    };
+
+    const addRedeemLinkDraft = () => {
+        setRedeemLinkDraft((current) => [...current, { id: "", label: "", url: "" }]);
+    };
+
+    const updateRedeemLinkDraft = (index: number, patch: Partial<BillingRedeemLink>) => {
+        setRedeemLinkDraft((current) => current.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+    };
+
+    const removeRedeemLinkDraft = (index: number) => {
+        setRedeemLinkDraft((current) => current.filter((_, i) => i !== index));
+    };
+
     return (
         <main className="h-full overflow-y-auto bg-background">
             <div className="mx-auto flex max-w-6xl flex-col gap-8 px-6 py-6">
@@ -520,6 +617,100 @@ export default function AdminPage() {
                                                 {t("admin.deleteUser")}
                                             </Button>
                                         </div>
+                                    ),
+                            },
+                        ]}
+                    />
+                </section>
+
+                <section className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <h2 className="text-sm font-medium">{t("admin.redeemTitle")}</h2>
+                    <p className="mt-1 text-xs text-stone-500">{t("admin.redeemHint")}</p>
+
+                    <div className="mt-3 flex flex-wrap items-end gap-2">
+                        <label className="flex flex-col gap-1 text-[11px] text-stone-500">
+                            {t("admin.redeemAmount")}
+                            <InputNumber min={1} step={10} value={redeemAmount} onChange={(value) => setRedeemAmount(Number(value) || 0)} className="w-28" />
+                        </label>
+                        <label className="flex flex-col gap-1 text-[11px] text-stone-500">
+                            {t("admin.redeemCount")}
+                            <InputNumber min={1} max={2000} step={1} value={redeemCount} onChange={(value) => setRedeemCount(Number(value) || 0)} className="w-28" />
+                        </label>
+                        <label className="flex flex-col gap-1 text-[11px] text-stone-500">
+                            {t("admin.redeemPrefix")}
+                            <Input className="w-24" value={redeemPrefix} onChange={(event) => setRedeemPrefix(event.target.value)} />
+                        </label>
+                        <label className="flex flex-col gap-1 text-[11px] text-stone-500">
+                            {t("admin.redeemBatch")}
+                            <Input className="w-32" value={redeemBatch} placeholder={t("admin.redeemBatchHint")} onChange={(event) => setRedeemBatch(event.target.value)} />
+                        </label>
+                        <Button type="primary" onClick={generateRedeemCodes}>
+                            {t("admin.redeemGenerate")}
+                        </Button>
+                        <Button onClick={copyRedeemCodes}>{t("admin.redeemCopyAll")}</Button>
+                    </div>
+
+                    <div className="mt-3 space-y-1">
+                        <div className="text-xs font-medium text-stone-500">{t("admin.redeemImportTitle")}</div>
+                        <div className="flex flex-wrap items-start gap-2">
+                            <Input.TextArea
+                                className="min-w-[240px] flex-1"
+                                rows={3}
+                                value={redeemImportText}
+                                placeholder={t("admin.redeemImportPlaceholder")}
+                                onChange={(event) => setRedeemImportText(event.target.value)}
+                            />
+                            <Button onClick={importRedeemCodes}>{t("admin.redeemImport")}</Button>
+                        </div>
+                        <div className="text-[11px] text-stone-400">{t("admin.redeemImportHint")}</div>
+                    </div>
+
+                    <div className="mt-4 space-y-1">
+                        <div className="text-xs font-medium text-stone-500">{t("admin.redeemLinksTitle")}</div>
+                        {redeemLinkDraft.map((link, index) => (
+                            <div key={index} className="flex flex-wrap items-center gap-2">
+                                <Input className="max-w-[11rem]" value={link.label} placeholder={t("admin.redeemLinkLabel")} onChange={(event) => updateRedeemLinkDraft(index, { label: event.target.value })} />
+                                <Input className="min-w-[220px] flex-1" value={link.url} placeholder={t("admin.redeemLinkUrl")} onChange={(event) => updateRedeemLinkDraft(index, { url: event.target.value })} />
+                                <Button size="small" danger onClick={() => removeRedeemLinkDraft(index)}>
+                                    {t("admin.redeemLinkRemove")}
+                                </Button>
+                            </div>
+                        ))}
+                        <div className="flex flex-wrap items-center gap-2">
+                            <Button size="small" onClick={addRedeemLinkDraft}>
+                                {t("admin.redeemLinkAdd")}
+                            </Button>
+                            <Button size="small" type="primary" onClick={saveRedeemLinks}>
+                                {t("admin.redeemLinkSave")}
+                            </Button>
+                        </div>
+                        <div className="text-[11px] text-stone-400">{t("admin.redeemLinksHint")}</div>
+                    </div>
+
+                    <Table
+                        className="mt-4"
+                        rowKey="id"
+                        size="small"
+                        pagination={{ pageSize: 8, showSizeChanger: false }}
+                        dataSource={redeemCodes}
+                        locale={{ emptyText: t("admin.redeemEmpty") }}
+                        columns={[
+                            { title: t("admin.redeemColCode"), dataIndex: "code", render: (value: string) => <span className="font-mono text-xs">{value}</span> },
+                            { title: t("admin.redeemColAmount"), dataIndex: "amount", width: 90, render: (value: number) => Number(value).toLocaleString(undefined, { maximumFractionDigits: 4 }) },
+                            { title: t("admin.redeemColBatch"), dataIndex: "batch", width: 110, render: (value: string) => value || "—" },
+                            {
+                                title: t("admin.redeemColStatus"),
+                                width: 120,
+                                render: (_, record) => (record.usedBy ? <span className="text-stone-400">{t("admin.redeemUsed")}</span> : <span className="text-emerald-600">{t("admin.redeemUnused")}</span>),
+                            },
+                            {
+                                title: t("admin.actions"),
+                                width: 80,
+                                render: (_, record) =>
+                                    record.usedBy ? null : (
+                                        <Button size="small" danger onClick={() => revokeRedeemCode(record)}>
+                                            {t("admin.redeemRevoke")}
+                                        </Button>
                                     ),
                             },
                         ]}

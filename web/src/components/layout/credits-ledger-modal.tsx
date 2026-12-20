@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { Modal, Table } from "antd";
+import { Button, Modal, Table } from "antd";
+import { Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { RedeemCodeModal } from "@/components/layout/redeem-code-modal";
 import { fetchBillingLedger, type BillingLedgerItem } from "@/lib/billing-client";
 import { useAccountStore } from "@/stores/use-account-store";
 
@@ -21,6 +23,7 @@ export function CreditsLedgerModal({ open, onClose }: { open: boolean; onClose: 
     const [items, setItems] = useState<BillingLedgerItem[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
+    const [redeemOpen, setRedeemOpen] = useState(false);
 
     useEffect(() => {
         if (!open) return;
@@ -44,9 +47,15 @@ export function CreditsLedgerModal({ open, onClose }: { open: boolean; onClose: 
 
     return (
         <Modal title={t("account.ledgerTitle")} open={open} onCancel={onClose} footer={null} centered destroyOnHidden width={720}>
-            <div className="mb-3 text-xs text-stone-500">
-                {t("account.ledgerBalance", { credits: formatCredits(user?.credits || 0) })}
+            <div className="mb-3 flex items-center justify-between gap-3">
+                <span className="text-xs text-stone-500">
+                    {t("account.ledgerBalance", { credits: formatCredits(user?.credits || 0) })}
+                </span>
+                <Button size="small" type="primary" icon={<Sparkles className="size-3.5" />} onClick={() => setRedeemOpen(true)}>
+                    {t("account.redeemTitle")}
+                </Button>
             </div>
+            <RedeemCodeModal open={redeemOpen} onClose={() => setRedeemOpen(false)} />
             {error ? <div className="mb-3 text-xs text-red-500">{error}</div> : null}
             <Table
                 rowKey="id"

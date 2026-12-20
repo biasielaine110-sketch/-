@@ -29,9 +29,19 @@ function applyCatalogChannels(channels: ModelChannel[]) {
     store.updateConfig("models", modelOptionsFromChannels(channels));
 }
 
+/** 最近一次成功应用到页面的目录令牌（服务端 catalogToken）。轮询 hook 用它当基线，避免用「当前服务端令牌」当基线导致旧页面永远不刷新。 */
+let appliedCatalogToken: string | null = null;
+/** 目录拉取进行中时复用同一个 Promise，避免登录瞬间 hook 与 applyBillingSession 并发双拉。 */
+let catalogRefreshInFlight: Promise<string | undefined> | null = null;
+
+export function getAppliedCatalogToken(): string | null {
+    return appliedCatalogToken;
+}
+
 export async function applyBillingSession(user: BillingUser | null) {
     useAccountStore.getState().setUser(user);
     if (!user) {
+        appliedCatalogToken = null;
         restoreChannelsFromBillingSnapshot();
         setBillingCatalogPrices({});
         setBillingRuntime({ forceProxy: false, catalogReady: false, systemConfigEditable: true });
@@ -64,12 +74,23 @@ export async function applyBillingSession(user: BillingUser | null) {
  * 只重拉目录（渠道 + 价格）并应用，不动账户快照、不改 forceProxy。
  * 供已登录的普通账户在管理员改价 / 改发布列表后自动同步；管理员本地配置不受影响。
  */
-export async function refreshBillingCatalog(): Promise<number | undefined> {
-    const catalog = await fetchBillingCatalog();
-    setBillingCatalogPrices(catalog.prices as BillingPriceMap);
-    applyCatalogChannels(applyCreditPrices(asChannels(catalog.channels), catalog.prices as BillingPriceMap));
-    setBillingRuntime({ catalogReady: Boolean(catalog.channels?.length) });
-    return catalog.catalogUpdatedAt;
+export async function refreshBillingCatalog(): Promise<string | undefined> {
+    if (catalogRefreshInFlight) return catalogRefreshInFlight;
+    catalogRefreshInFlight = (async () => {
+        try {
+            const catalog = await fetchBillingCatalog();
+            setBillingCatalogPrices(catalog.prices as BillingPriceMap);
+            applyCatalogChannels(applyCreditPrices(asChannels(catalog.channels), catalog.prices as BillingPriceMap));
+            setBillingRuntime({ catalogReady: Boolean(catalog.channels?.length) });
+            // 基线：优先用服务端令牌；旧版服务端只回 catalogUpdatedAt 时用它兜底，
+            // 否则 appliedCatalogToken 恒为 null，轮询会每轮都全量重拉。
+            appliedCatalogToken = catalog.catalogToken || (catalog.catalogUpdatedAt ? String(catalog.catalogUpdatedAt) : null);
+            return appliedCatalogToken || undefined;
+        } finally {
+            catalogRefreshInFlight = null;
+        }
+    })();
+    return catalogRefreshInFlight;
 }
 
 export async function refreshBillingUser() {

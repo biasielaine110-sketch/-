@@ -82,16 +82,71 @@ export function fetchBillingCatalog() {
         publishedModels: string[];
         hasServerKeys: boolean;
         catalogUpdatedAt?: number;
+        catalogToken?: string;
     }>("/api/billing/catalog");
 }
 
-/** 轻量目录版本探测：只回一个时间戳，普通账户轮询比对，变化了才重拉完整 catalog。 */
-export function fetchBillingCatalogVersion() {
-    return billingRequest<{ catalogUpdatedAt: number }>("/api/billing/catalog-version");
+/** 轻量目录版本探测：回版本令牌（时间戳 + 目录内容指纹）。带上次令牌仅作请求标识，服务端总是回当前令牌。 */
+export function fetchBillingCatalogVersion(token?: string) {
+    const suffix = token ? `?token=${encodeURIComponent(token)}` : "";
+    return billingRequest<{ catalogUpdatedAt?: number; catalogToken?: string }>(`/api/billing/catalog-version${suffix}`);
 }
 
 export function fetchBillingLedger() {
     return billingRequest<{ items: BillingLedgerItem[] }>("/api/billing/ledger");
+}
+
+export type BillingRedeemLink = { id: string; label: string; url: string };
+export type BillingRedeemCode = {
+    id: string;
+    code: string;
+    amount: number;
+    batch: string;
+    createdAt: number;
+    usedBy: string;
+    usedAt: number;
+};
+
+/** 普通用户：获取自助充值入口信息（商品链接 + 可兑换面额）。 */
+export function fetchRedeemInfo() {
+    return billingRequest<{ links: BillingRedeemLink[]; amounts: number[] }>("/api/billing/redeem/info");
+}
+
+/** 普通用户：用卡密给自己充值积分。 */
+export function redeemBillingCode(code: string) {
+    return billingRequest<{ credits: number; amount: number; user: BillingUser }>("/api/billing/redeem", {
+        method: "POST",
+        body: JSON.stringify({ code }),
+    });
+}
+
+/** 管理员：查看卡密列表与商品链接。 */
+export function fetchAdminRedeem() {
+    return billingRequest<{ codes: BillingRedeemCode[]; links: BillingRedeemLink[] }>("/api/billing/admin/redeem");
+}
+
+/** 管理员：生成一批随机卡密（或导入外部卡密）。 */
+export function createAdminRedeemCodes(payload: { amount: number; count?: number; prefix?: string; batch?: string; codes?: string[] }) {
+    return billingRequest<{ added: BillingRedeemCode[]; total: number }>("/api/billing/admin/redeem", {
+        method: "POST",
+        body: JSON.stringify(payload),
+    });
+}
+
+/** 管理员：作废未使用的卡密。 */
+export function deleteAdminRedeemCodes(ids: string[]) {
+    return billingRequest<{ removed: number; total: number }>("/api/billing/admin/redeem/delete", {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+    });
+}
+
+/** 管理员：保存商品链接列表。 */
+export function saveAdminRedeemLinks(links: BillingRedeemLink[]) {
+    return billingRequest<{ links: BillingRedeemLink[] }>("/api/billing/admin/redeem/links", {
+        method: "PUT",
+        body: JSON.stringify({ links }),
+    });
 }
 
 export function fetchAdminUsers() {
