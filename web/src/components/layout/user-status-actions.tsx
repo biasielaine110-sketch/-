@@ -39,6 +39,12 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const languageLabel = t("topNav.switchLanguage", { language: t(nextLocale === "zh-CN" ? "locale.zhCN" : "locale.enUS") });
     const isAdmin = user?.role === "admin";
 
+    // 顶栏宽度有限：余额的小数部分按需截断（99.788398 -> 99.7884），完整值见 title。
+    const formatCredits = (value: number) => {
+        const rounded = value.toFixed(4).replace(/\.?0+$/, "");
+        return rounded;
+    };
+
     return (
         <div className="inline-flex shrink-0 items-center gap-1">
             {user ? (
@@ -49,11 +55,11 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                 ) : (
                     <button
                         type="button"
-                        className="mr-1 max-w-[9rem] truncate text-xs text-stone-500 transition-colors hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100"
-                        title={t("account.ledgerOpen")}
+                        className="mr-1 block max-w-[11rem] truncate text-xs text-stone-500 transition-colors hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100"
+                        title={`${user.username} · ${Number(user.credits).toLocaleString(undefined, { maximumFractionDigits: 8 })}${t("account.creditsUnit")}`}
                         onClick={() => setLedgerOpen(true)}
                     >
-                        {user.username} · {Number(user.credits).toLocaleString(undefined, { maximumFractionDigits: 8 })}
+                        {user.username} · {formatCredits(Number(user.credits))}
                         {t("account.creditsUnit")}
                     </button>
                 )

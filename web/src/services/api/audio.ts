@@ -28,6 +28,7 @@ import {
     normalizeSunoVocalGenderValue,
 } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { withChargedGeneration } from "@/lib/billing-client";
 import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { forceProxyApiUrl, proxyApiUrl, proxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { withModelQuotaGuard } from "@/lib/model-quota-lockout";
@@ -67,7 +68,9 @@ function aiHeaders(config: AiConfig) {
 export type GeneratedAudioPayload = Blob | { remoteUrl: string; mimeType?: string };
 
 export async function requestAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedAudioPayload> {
-    return withModelQuotaGuard(config, config.model || config.audioModel, () => requestAudioGenerationInner(config, prompt, options));
+    // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
+    const model = config.model || config.audioModel;
+    return withChargedGeneration(model, "audio", 1, () => withModelQuotaGuard(config, config.model || config.audioModel, () => requestAudioGenerationInner(config, prompt, options)));
 }
 
 async function requestAudioGenerationInner(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedAudioPayload> {

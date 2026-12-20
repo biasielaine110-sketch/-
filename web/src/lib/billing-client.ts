@@ -210,7 +210,7 @@ export function publishedModelId(channelId: string, modelName: string) {
     return `${channelId.trim()}::${modelName.trim()}`;
 }
 
-async function chargeGeneration(model: string, kind: "image" | "video" | "text", units: number, charge?: { resolution?: string; seconds?: number; inputTokens?: number; maxOutputTokens?: number; channelId?: string }) {
+async function chargeGeneration(model: string, kind: "image" | "video" | "text" | "audio", units: number, charge?: { resolution?: string; seconds?: number; inputTokens?: number; maxOutputTokens?: number; channelId?: string }) {
     return billingRequest<{ jobId: string; amount: number; credits: number }>("/api/billing/charge", {
         method: "POST",
         body: JSON.stringify({
@@ -300,7 +300,7 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
     }
 }
 
-export async function withChargedGeneration<T>(model: string, kind: "image" | "video", units: number, run: () => Promise<T>, charge?: { resolution?: string; seconds?: number }): Promise<T> {
+export async function withChargedGeneration<T>(model: string, kind: "image" | "video" | "audio", units: number, run: () => Promise<T>, charge?: { resolution?: string; seconds?: number }): Promise<T> {
     if (isAdminAccount()) return run();
     const target = resolveBillingChargeModel(model);
     const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });

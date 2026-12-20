@@ -1124,7 +1124,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
             // 渠道 id：同名模型在不同渠道是两条独立线路，计费必须按线路精确命中（用户 2026-12-20 第 01 条）。
             const channelId = String(body.channelId || "").trim();
             const rawKind = String(body.kind || "").trim();
-            const kind = rawKind === "video" ? "video" : rawKind === "text" ? "text" : "image";
+            const kind = rawKind === "video" ? "video" : rawKind === "text" ? "text" : rawKind === "audio" ? "audio" : "image";
             const units = Math.max(1, Math.min(15, Math.round(Number(body.units) || 1)));
             if (!isPublishedModel(state, model, channelId)) {
                 await store.write(state);
