@@ -37,12 +37,22 @@ export function isJusuanhubMediaBaseUrl(baseUrl: string): boolean {
     const raw = String(baseUrl || "").trim();
     if (!raw) return false;
     try {
-        const host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`).hostname;
+        const hasProtocol = /^[a-z][a-z0-9+.-]*:/.test(raw) && /^https?:\/\//i.test(raw);
+        const host = new URL(hasProtocol ? raw : `https://${raw}`).hostname;
         return /(^|\.)jusuanhub\.com$/i.test(host);
     } catch {
         return /(^|\.)jusuanhub\.com(\/|:|$)/i.test(raw);
     }
 }
+
+/**
+ * 计费代理模式的哨兵 Key（`runWithJusuanhubKeyFailover` 的 `billingProxyKeys`）。
+ *
+ * 🔴 调用方拿到它必须落回**空串**再拼 headers：服务端代理（`emptyAuthHeader`）只替换
+ * 空 `Bearer `；假 Key 会让代理误以为「用户自己带了 Key」而不注入，上游直接 401。
+ * 哨兵存在的意义只是让重试环以「单 Key 链路」跑起来（singleKey 预算、轮询钉 Key 都不破例）。
+ */
+export const JUSUANHUB_BILLING_PROXY_SENTINEL = "__billing_proxy__";
 
 // ════════════════════════════════════════════════════════════════════════════════════════
 // 多 Key：随机顺序 + 失败换下一个

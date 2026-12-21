@@ -22,6 +22,7 @@ import { publicBaseForLocalGateway } from "@/lib/local-gateway";
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { describeQuotaLock, noteModelQuotaFailure, withModelQuotaGuard } from "@/lib/model-quota-lockout";
 import { withChargedGeneration } from "@/lib/billing-client";
+import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import { videoChargeResolution, videoChargeSeconds } from "@/lib/billing-price";
 import { isTransientRequestError } from "@/lib/transient-request-error";
 // 传输层判定与请求体估算抽到 `net-transport`，与生图/音频共用同一口径（唯一咽喉）。
@@ -47,7 +48,7 @@ import { assertBrowserPlayableVideo, isRetryableVideoProblem, readVideoContainer
 import { notifyMediaNotPersisted } from "@/lib/canvas/media-persist-notice";
 import { cropVideoBottomBand, normalizeSubtitleCropMode } from "@/lib/video-subtitle-crop";
 import { runModelPlugin } from "./model-plugin";
-import { buildJusuanhubUpscaleRequestBody, buildJusuanhubVideoRequestBody, describeJusuanhubUpstreamError, inspectJusuanhubMp4, isJusuanhubMediaBaseUrl, isJusuanhubUpscaleModel, looksLikeTextPayload, orderJusuanhubApiKeys, readJusuanhubJobId, readJusuanhubJobState, resolveJusuanhubRetryDelayMs } from "./jusuanhub-media";
+import { buildJusuanhubUpscaleRequestBody, buildJusuanhubVideoRequestBody, describeJusuanhubUpstreamError, inspectJusuanhubMp4, isJusuanhubMediaBaseUrl, isJusuanhubUpscaleModel, JUSUANHUB_BILLING_PROXY_SENTINEL, looksLikeTextPayload, orderJusuanhubApiKeys, readJusuanhubJobId, readJusuanhubJobState, resolveJusuanhubRetryDelayMs } from "./jusuanhub-media";
 import { appendJusuanhubKeyFailoverSummary, runWithJusuanhubKeyFailover, runWithJusuanhubRetry } from "./jusuanhub-retry";
 import {
     applyHuimiaoLiveModel,
@@ -348,15 +349,18 @@ async function createJusuanhubVideoTask(config: AiConfig, model: string, prompt:
         keys,
         (apiKey) => {
             submittedKey = apiKey;
+            // 🔴 billingProxy 哨兵落回空串：真 Bearer 由服务端代理注入（emptyAuthHeader 只认空 Bearer）。
+            const headerKey = apiKey === JUSUANHUB_BILLING_PROXY_SENTINEL ? "" : apiKey;
             return axios.post<unknown>(aiApiUrl(config, "/media/generations"), body, {
-                headers: { ...aiHeaders({ ...config, apiKey }, "application/json"), "Idempotency-Key": idempotencyKey },
+                headers: { ...aiHeaders({ ...config, apiKey: headerKey }, "application/json"), "Idempotency-Key": idempotencyKey },
                 signal: options?.signal,
                 timeout: JUSUANHUB_VIDEO_CREATE_TIMEOUT_MS,
             });
         },
         // 多 Key 时每个 Key 只试一次（`perKeyAttempts` 默认 1、`perKeyDeadlineMs` 默认 0），
         // 单 Key 没得换，仍按旧的 6 次 / 90 秒等队列腾位 —— 由 `singleKey` 单独给。
-        { signal: options?.signal, jitter: true, singleKey: { maxAttempts: 6, deadlineMs: 90_000 }, finalRetry: { maxAttempts: 6, deadlineMs: 90_000 } },
+        // 🔴 billingProxyKeys：计费模式普通用户本地 Key 恒空，真 Key 由服务端代理注入（2026-12-21）。
+        { signal: options?.signal, jitter: true, billingProxyKeys: shouldForceBillingProxy(), singleKey: { maxAttempts: 6, deadlineMs: 90_000 }, finalRetry: { maxAttempts: 6, deadlineMs: 90_000 } },
     );
     const jobId = readJusuanhubJobId(response.data);
     if (!jobId) throw new Error(apiText("noVideoTaskId"));
@@ -1976,13 +1980,16 @@ async function requestVideoUpscaleInner(config: AiConfig, options: VideoUpscaleO
                 keys,
                 (apiKey) => {
                     submittedKey = apiKey;
-                    return axios.post<unknown>(aiApiUrl({ ...requestConfig, apiKey }, "/media/generations"), body, {
-                        headers: { ...aiHeaders({ ...requestConfig, apiKey }, "application/json"), "Idempotency-Key": idempotencyKey },
+                    // 🔴 billingProxy 哨兵落回空串（同文生视频，见 createJusuanhubVideoTask）。
+                    const headerKey = apiKey === JUSUANHUB_BILLING_PROXY_SENTINEL ? "" : apiKey;
+                    return axios.post<unknown>(aiApiUrl({ ...requestConfig, apiKey: headerKey }, "/media/generations"), body, {
+                        headers: { ...aiHeaders({ ...requestConfig, apiKey: headerKey }, "application/json"), "Idempotency-Key": idempotencyKey },
                         signal: options.signal,
                         timeout: JUSUANHUB_VIDEO_CREATE_TIMEOUT_MS,
                     });
                 },
-                { signal: options.signal, jitter: true, singleKey: { maxAttempts: 6, deadlineMs: 90_000 }, finalRetry: { maxAttempts: 6, deadlineMs: 90_000 } },
+                // 🔴 billingProxyKeys 同文生视频：普通用户 Key 服务端注入，本地空列表照常发请求。
+                { signal: options.signal, jitter: true, billingProxyKeys: shouldForceBillingProxy(), singleKey: { maxAttempts: 6, deadlineMs: 90_000 }, finalRetry: { maxAttempts: 6, deadlineMs: 90_000 } },
             );
             upscaleJobId = readJusuanhubJobId(response.data);
             if (!upscaleJobId) throw new Error(apiText("noVideoTaskId"));

@@ -100,6 +100,15 @@ export interface JusuanhubKeyFailoverOptions {
     /** 429 等待加随机抖动（/docs/video 错误表口径），传给每一层重试。 */
     jitter?: boolean;
     onKeyFailover?: (info: { fromKey: string; toKey: string; status: number }) => void;
+    /**
+     * 🔴 计费代理模式（`shouldForceBillingProxy()`，2026-12-21）：普通用户的渠道来自目录脱敏，
+     * 本地 `apiKey` / `apiKeys` 恒为空，真正的 Key 由服务端代理注入
+     * （`authorizeProxyRequest` 按 host 匹配渠道，`emptyAuthHeader` 把空 `Bearer ` 换成渠道真 Key）。
+     * 开启后空列表不再抛「no API key configured」，而是当作单把空 Key 照常发请求 ——
+     * 不开就是普通用户还没发请求就被本地拦死（qwen-image-2.1 / minimax-h3 报障根因）。
+     * 默认 false：探针与直连场景维持「没配 Key → 明确报错」的原契约。
+     */
+    billingProxyKeys?: boolean;
 }
 
 /**
@@ -121,16 +130,19 @@ export async function runWithJusuanhubKeyFailover<T>(
     options: JusuanhubKeyFailoverOptions = {},
 ): Promise<T> {
     const list = keys.map((key) => String(key || "").trim()).filter(Boolean);
-    if (!list.length) throw new Error("Jusuanhub hub: no API key configured");
-    const multi = list.length > 1;
+    if (!list.length && !options.billingProxyKeys) throw new Error("Jusuanhub hub: no API key configured");
+    // 计费代理模式：本地无 Key，交服务端注入。给一把哨兵 Key 占位走单 Key 链路
+    // （run 回调用它覆盖 headers；服务端 emptyAuthHeader 会替换空 Bearer）。
+    const effectiveKeys = list.length ? list : ["__billing_proxy__"];
+    const multi = effectiveKeys.length > 1;
     let lastError: unknown;
     // 每把 Key 的失败状态码（触发换号的那次）。全挂时压成摘要挂在最后一个错误上，
     // 用户就能看到「12 把 Key 全部被拒（402×11、401×1）」而不是一句笼统的 402。
     const failoverStatuses: number[] = [];
-    for (let index = 0; index < list.length; index += 1) {
+    for (let index = 0; index < effectiveKeys.length; index += 1) {
         if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         try {
-            return await runWithJusuanhubRetry(() => run(list[index]), {
+            return await runWithJusuanhubRetry(() => run(effectiveKeys[index]), {
                 signal: options.signal,
                 baseDelayMs: options.baseDelayMs,
                 jitter: options.jitter,
@@ -147,10 +159,10 @@ export async function runWithJusuanhubKeyFailover<T>(
             const status = axios.isAxiosError(error) ? Number(error.response?.status) || 0 : 0;
             if (!isJusuanhubKeyFailoverStatus(status)) throw error;
             failoverStatuses.push(status);
-            if (index < list.length - 1) options.onKeyFailover?.({ fromKey: list[index], toKey: list[index + 1], status });
+            if (index < effectiveKeys.length - 1) options.onKeyFailover?.({ fromKey: effectiveKeys[index], toKey: effectiveKeys[index + 1], status });
         }
     }
-    attachJusuanhubKeyFailoverSummary(lastError, failoverStatuses, list.length);
+    attachJusuanhubKeyFailoverSummary(lastError, failoverStatuses, effectiveKeys.length);
     // 全部 Key 都被账户级问题挡住。429 = 立即名额全满 → 兜底长等（多 Key 回第一个；单 Key 本来就在等）。
     // 🔴 按 /docs/video 错误表的唯一规定口径处理：「按 Retry-After 加随机抖动后，用**同一 Idempotency-Key**
     //    重试」（Idempotency-Key 由调用方环外生成一次，这里只重发）。**不带 overflow** ——
@@ -161,7 +173,7 @@ export async function runWithJusuanhubKeyFailover<T>(
     const status = axios.isAxiosError(lastError) ? Number(lastError.response?.status) || 0 : 0;
     if (status === 429) {
         try {
-            return await runWithJusuanhubRetry(() => run(list[0]), {
+            return await runWithJusuanhubRetry(() => run(effectiveKeys[0]), {
                 signal: options.signal,
                 baseDelayMs: options.baseDelayMs,
                 jitter: options.jitter,
@@ -170,7 +182,7 @@ export async function runWithJusuanhubKeyFailover<T>(
             });
         } catch (error) {
             // 长等也没等到位：把这次的真实错误连同「N 把全挂」的摘要一起抛上去。
-            attachJusuanhubKeyFailoverSummary(error, failoverStatuses, list.length);
+            attachJusuanhubKeyFailoverSummary(error, failoverStatuses, effectiveKeys.length);
             throw error;
         }
     }

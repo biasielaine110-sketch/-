@@ -26,12 +26,14 @@ import { fetchRemoteImageBlob, imageToDataUrl } from "@/services/image-storage";
 import {
     buildJusuanhubImageRequestBody,
     isJusuanhubMediaBaseUrl,
+    JUSUANHUB_BILLING_PROXY_SENTINEL,
     orderJusuanhubApiKeys,
     readJusuanhubJobId,
     readJusuanhubJobState,
     readJusuanhubOutputUrls,
 } from "./jusuanhub-media";
 import { runWithJusuanhubKeyFailover, runWithJusuanhubRetry } from "./jusuanhub-retry";
+import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import type { ReferenceImage } from "@/types/image";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -3981,15 +3983,20 @@ async function submitJusuanhubImageJob(config: AiConfig, body: unknown, options?
         keys,
         (apiKey) => {
             usedKey = apiKey;
+            // 🔴 billingProxy 哨兵必须落回空串：真 Bearer 由服务端代理注入（emptyAuthHeader 只认空 Bearer），
+            //    假 Key 会让服务端以为「用户自己带了 Key」而不替换，上游直接 401。
+            const headerKey = apiKey === JUSUANHUB_BILLING_PROXY_SENTINEL ? "" : apiKey;
             return axios.post<unknown>(aiApiUrl(config, "/images/generations"), body, {
-                headers: { ...aiHeaders({ ...config, apiKey }, "application/json"), "Idempotency-Key": idempotencyKey },
+                headers: { ...aiHeaders({ ...config, apiKey: headerKey }, "application/json"), "Idempotency-Key": idempotencyKey },
                 signal: options?.signal,
                 timeout: IMAGE_REQUEST_TIMEOUT_MS,
             });
         },
         // 图片 job 排队很快；多 Key 时每个只试一次、不等待，全排满再回到第一个等 30 秒。
         // 单 Key 没得换，仍按旧的 4 次 / 30 秒预算（`singleKey`）。jitter 按 /docs/video 错误表口径。
-        { signal: options?.signal, jitter: true, singleKey: { maxAttempts: 4, deadlineMs: 30_000 }, finalRetry: { maxAttempts: 4, deadlineMs: 30_000 } },
+        // 🔴 billingProxyKeys：计费模式普通用户本地 Key 恒空，真 Key 由服务端代理注入
+        //    （2026-12-21 报障「Jusuanhub hub: no API key configured」—— 请求根本没发出去）。
+        { signal: options?.signal, jitter: true, billingProxyKeys: shouldForceBillingProxy(), singleKey: { maxAttempts: 4, deadlineMs: 30_000 }, finalRetry: { maxAttempts: 4, deadlineMs: 30_000 } },
     );
     const urls = readJusuanhubOutputUrls(response.data);
     const jobId = readJusuanhubJobId(response.data);
