@@ -163,6 +163,14 @@ export function proxyApiUrl(directUrl: string, transport?: ApiTransport | null):
         // 没登记过公开入口的本机/内网地址：必须浏览器直连。塞进 `/api/proxy` 只会得到 403
         // （边缘节点在云端，永远到不了用户自己的机器）。
         if (isLocalNetworkHost(target.host)) return normalized;
+        // 🔴 隧道域名（Tailscale `*.ts.net`）同理，但更极端：这类名字在公网 DNS 里**根本不存在**
+        // （2026-12-21 用 1.1.1.1 / dns.google 双解析器实测 NXDOMAIN），只有装了 Tailscale 的机器
+        // 经 MagicDNS 才能解析。所以 Cloudflare 边缘的 `/api/proxy` 永远连不上 —— 计费模式的
+        // `shouldForceBillingProxy()` 必须让位，否则普通用户用 ts.net 渠道 100% 失败。这类站点
+        // 已验证对站点 Origin 回 ACAO（见 DIRECT_CORS_HOSTS 的 ts.net 条目），浏览器直连是唯一
+        // 可能成功的通路；服务端 Key 注入在边缘也无处安放（连不上），直连至少让开着 Tailscale
+        // 的机器能用。
+        if (isTunnelCorsUrl(normalized)) return normalized;
         // 普通用户没有 Key，直连上游必然 401；一律走同源代理，由服务端注入管理员 Key。
         if (shouldForceBillingProxy()) return buildProxyUrl(normalized);
         if (resolveApiTransport(transport) === "direct") return normalized;
@@ -183,6 +191,8 @@ export function proxyMediaUrl(directUrl: string): string {
         if (target.protocol !== "http:" && target.protocol !== "https:") return normalized;
         // 本机/内网地址：边缘代理打不到，硬塞进去只会得到 403。必须浏览器直连。
         if (isLocalNetworkHost(target.host)) return normalized;
+        // 🔴 隧道域名（*.ts.net）：公网 DNS NXDOMAIN，边缘代理永远连不上（理由见 proxyApiUrl）。
+        if (isTunnelCorsUrl(normalized)) return normalized;
         if (shouldForceBillingProxy()) return buildProxyUrl(normalized);
         // CORS-open CN hosts are unreachable from the serverless edge — go direct.
         if (isDirectCorsHost(target.host)) return normalized;
@@ -273,6 +283,9 @@ export function forceProxyApiUrl(directUrl: string): string {
         if (publicUrl !== normalized) return publicUrl;
         // 本机 / 内网地址：直连失败时代理也够不着（边缘节点在云端），换一跳只会换个错误。
         if (isEdgeUnreachableHost(target.hostname)) return "";
+        // 隧道域名（*.ts.net）同上：边缘连不上（公网 DNS NXDOMAIN），换一跳只会把
+        // 「Funnel 掉线清单」这种有用的话换成一句代理 502。返回 "" 保留原始直连错误。
+        if (isTunnelCorsUrl(normalized)) return "";
         return buildProxyUrl(normalized);
     } catch {
         return "";
