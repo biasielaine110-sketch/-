@@ -210,10 +210,10 @@ export function saveAdminModelColors(modelColors: BillingModelColors) {
     });
 }
 
-export function saveAdminPublishedModels(publishedModels: string[], prices?: BillingPriceMap) {
+export function saveAdminPublishedModels(publishedModels: string[], prices?: BillingPriceMap, channels?: unknown[]) {
     return billingRequest<{ publishedModels: string[]; prices: BillingPriceMap }>("/api/billing/admin/published", {
         method: "PUT",
-        body: JSON.stringify({ publishedModels, prices }),
+        body: JSON.stringify({ publishedModels, prices, channels }),
     });
 }
 

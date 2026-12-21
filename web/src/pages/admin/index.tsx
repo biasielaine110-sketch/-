@@ -409,7 +409,6 @@ export default function AdminPage() {
         const store = useConfigStore.getState();
         store.updateConfig("channels", nextChannels);
         store.updateConfig("models", modelOptionsFromChannels(nextChannels));
-        await syncAdminChannels(nextChannels);
         const nextPrices = { ...pricesRef.current };
         for (const row of rows) {
             if (row.capability !== "text" || !published.includes(row.id)) continue;
@@ -420,7 +419,7 @@ export default function AdminPage() {
             }
         }
         pricesRef.current = nextPrices;
-        const payload = await saveAdminPublishedModels(published, pricesRef.current);
+        const payload = await saveAdminPublishedModels(published, pricesRef.current, nextChannels);
         setPublished(payload.publishedModels);
         pricesRef.current = payload.prices || {};
         setBillingCatalogPrices(pricesRef.current);

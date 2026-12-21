@@ -863,8 +863,8 @@ export async function authorizeProxyRequest(request, targetUrl, headers, body, s
 async function authorizeProxyRequestInner(request, targetUrl, headers, body, store) {
     const state = normalizeState(await store.read());
     const now = Date.now();
+    // 代理只校验会话与任务，不能把旧目录写回 KV；实际退款由计费接口持久化。
     pruneState(state, now);
-    await store.write(state);
 
     const user = sessionUser(state, request);
     if (!user) return { ok: false, status: 401, message: "请先登录" };
@@ -965,6 +965,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
 
     const state = normalizeState(await store.read());
     const now = Date.now();
+    const refundDue = state.jobs.some((job) => job.status === "open" && job.expiresAt <= now);
     pruneState(state, now);
     const bootstrapped = await ensureAdmin(state, env);
     if (bootstrapped) {
@@ -973,10 +974,14 @@ async function handleBillingRequestInner(request, store, env = {}) {
 
     const path = billingPath(request);
     const method = (request.method || "GET").toUpperCase();
+    // GET 不回写整份快照。只有首次初始化或确实发生超时退款才需要持久化。
+    const persistMaintenance = async () => {
+        if (bootstrapped || refundDue) await store.write(state);
+    };
 
     try {
         if (path === "/api/billing/health" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             return jsonResponse({ ok: true });
         }
 
@@ -1083,25 +1088,25 @@ async function handleBillingRequestInner(request, store, env = {}) {
         const user = sessionUser(state, request);
 
         if (path === "/api/billing/me" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             if (!user) return errorResponse("未登录", 401);
             return jsonResponse({ ok: true, user: publicUser(user) });
         }
 
         if (!user) {
-            await store.write(state);
+            await persistMaintenance();
             return errorResponse("请先登录", 401);
         }
 
         if (path === "/api/billing/ledger" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             const items = state.ledger.filter((item) => item.userId === user.id).slice(-100).reverse();
             return jsonResponse({ ok: true, items });
         }
 
         // 自助充值入口信息：商品链接（管理员可配）+ 当前可兑换的卡密面额档位。
         if (path === "/api/billing/redeem/info" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             const amounts = [...new Set(state.redeemCodes.filter((item) => item && item.amount > 0).map((item) => item.amount))].sort((a, b) => b - a);
             return jsonResponse({
                 ok: true,
@@ -1145,7 +1150,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
         }
 
         if (path === "/api/billing/catalog" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             const source = user.role === "admin" ? state.channels : filterPublishedChannels(state.channels, state.publishedModels);
             const channels = user.role === "admin" ? source : applyCreditPrices(source.map(stripChannelSecrets), state.prices);
             // 标色只发给普通用户（管理员本地的标色就是自己的，不需要回灌）。
@@ -1165,7 +1170,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
         // 轻量目录版本探测：普通账户轮询这个接口比对 catalogToken，变化了才重拉完整 catalog。
         // 令牌 = catalogUpdatedAt + 目录内容指纹：任何一次保存（哪怕漏推进时间戳）内容变了都能被发现。
         if (path === "/api/billing/catalog-version" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             return jsonResponse({ ok: true, catalogUpdatedAt: state.catalogUpdatedAt, catalogToken: catalogToken(state) });
         }
 
@@ -1328,7 +1333,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
         }
 
         if (path === "/api/billing/admin/users" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             return jsonResponse({ ok: true, users: state.users.map(publicUser) });
         }
 
@@ -1402,7 +1407,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
         // ---- 后台：卡密与商品链接 ----
 
         if (path === "/api/billing/admin/redeem" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             return jsonResponse({
                 ok: true,
                 codes: state.redeemCodes.map(publicRedeemCode),
@@ -1467,7 +1472,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
         }
 
         if (path === "/api/billing/admin/prices" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             return jsonResponse({ ok: true, prices: state.prices });
         }
 
@@ -1481,15 +1486,24 @@ async function handleBillingRequestInner(request, store, env = {}) {
         }
 
         if (path === "/api/billing/admin/channels" && method === "GET") {
-            await store.write(state);
+            await persistMaintenance();
             return jsonResponse({ ok: true, channels: state.channels, prices: state.prices, publishedModels: state.publishedModels });
         }
 
         if (path === "/api/billing/admin/published" && method === "PUT") {
             const body = await readJson(request);
             if (!Array.isArray(body.publishedModels)) return errorResponse("同步模型列表无效", 400);
+            // 同一次发布只读写一次 KV，不能依赖上一次 PUT 的跨节点可见性。
+            if (body.channels !== undefined) {
+                if (!Array.isArray(body.channels)) return errorResponse("渠道数据无效", 400);
+                state.channels = body.channels;
+            }
             state.publishedModels = body.publishedModels.map((item) => String(item || "").trim()).filter(Boolean);
+            const requestedCount = state.publishedModels.length;
             prunePublishedModels(state);
+            if (body.channels !== undefined && requestedCount !== state.publishedModels.length) {
+                return errorResponse("发布列表中存在未找到的模型，请刷新管理页后重新选择。", 409);
+            }
             if (body.prices && typeof body.prices === "object") {
                 const next = { ...state.prices };
                 for (const [model, value] of Object.entries(body.prices)) {
@@ -1548,10 +1562,10 @@ async function handleBillingRequestInner(request, store, env = {}) {
             return jsonResponse({ ok: true, modelColors: state.modelColors, catalogUpdatedAt: state.catalogUpdatedAt });
         }
 
-        await store.write(state);
+        await persistMaintenance();
         return errorResponse("接口不存在", 404);
     } catch (error) {
-        await store.write(state).catch(() => {});
+        // 不重写失败请求的半成品或旧快照。
         return errorResponse(error instanceof Error ? error.message : String(error), 500);
     }
 }

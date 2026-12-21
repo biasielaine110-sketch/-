@@ -62,9 +62,13 @@ export function useBillingCatalogSync(role: BillingRole | undefined) {
         };
         document.addEventListener("visibilitychange", onVisible);
         window.addEventListener("nww-billing-refresh", onVisible);
+        window.addEventListener("focus", onVisible);
+        window.addEventListener("online", onVisible);
 
         return () => {
             disposed = true;
+            window.removeEventListener("focus", onVisible);
+            window.removeEventListener("online", onVisible);
             window.clearInterval(timer);
             document.removeEventListener("visibilitychange", onVisible);
             window.removeEventListener("nww-billing-refresh", onVisible);

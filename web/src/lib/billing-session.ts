@@ -23,10 +23,10 @@ function applyCreditPrices(channels: ModelChannel[], prices: BillingPriceMap | u
 }
 
 function applyCatalogChannels(channels: ModelChannel[]) {
-    if (!channels.length) return;
-    const store = useConfigStore.getState();
-    store.updateConfig("channels", channels);
-    store.updateConfig("models", modelOptionsFromChannels(channels));
+    // 空目录是有效的撤销发布，渠道和模型必须一起替换。
+    useConfigStore.setState(({ config }) => ({
+        config: { ...config, channels, models: channels.length ? modelOptionsFromChannels(channels) : [] },
+    }));
 }
 
 /** 最近一次成功应用到页面的目录令牌（服务端 catalogToken）。轮询 hook 用它当基线，避免用「当前服务端令牌」当基线导致旧页面永远不刷新。 */
@@ -38,10 +38,13 @@ export function getAppliedCatalogToken(): string | null {
     return appliedCatalogToken;
 }
 
+let sessionGeneration = 0;
 export async function applyBillingSession(user: BillingUser | null) {
+    const session = ++sessionGeneration;
+    appliedCatalogToken = null;
+    catalogRefreshInFlight = null;
     useAccountStore.getState().setUser(user);
     if (!user) {
-        appliedCatalogToken = null;
         restoreChannelsFromBillingSnapshot();
         setBillingCatalogPrices({});
         setBillingModelColors({ family: {}, route: {} });
@@ -54,6 +57,7 @@ export async function applyBillingSession(user: BillingUser | null) {
         setBillingRuntime({ forceProxy: false, catalogReady: true, systemConfigEditable: true });
         const localChannels = useConfigStore.getState().config.channels;
         const remote = await fetchAdminChannels().catch(() => null);
+        if (session !== sessionGeneration) return;
         setBillingCatalogPrices(remote?.prices);
         const remoteChannels = asChannels(remote?.channels);
 
@@ -103,9 +107,16 @@ export async function applyBillingSession(user: BillingUser | null) {
  */
 export async function refreshBillingCatalog(): Promise<string | undefined> {
     if (catalogRefreshInFlight) return catalogRefreshInFlight;
+    const session = sessionGeneration;
+    const currentUser = useAccountStore.getState().user;
+    if (currentUser?.role !== "user") return;
     catalogRefreshInFlight = (async () => {
         try {
             const catalog = await fetchBillingCatalog();
+            const active = useAccountStore.getState().user;
+            if (session !== sessionGeneration || active?.role !== "user" || active.id !== currentUser.id) return;
+            if (!Array.isArray(catalog.channels) || !catalog.prices) throw new Error("模型目录响应不完整");
+            if (Number(catalog.catalogUpdatedAt) < Number(appliedCatalogToken?.split(":")[0])) return appliedCatalogToken || undefined;
             setBillingCatalogPrices(catalog.prices as BillingPriceMap);
             // 管理员标色随目录下发（普通用户只读展示；2026-12-20 用户第 02 条）。
             setBillingModelColors(catalog.modelColors);
@@ -116,7 +127,7 @@ export async function refreshBillingCatalog(): Promise<string | undefined> {
             appliedCatalogToken = catalog.catalogToken || (catalog.catalogUpdatedAt ? String(catalog.catalogUpdatedAt) : null);
             return appliedCatalogToken || undefined;
         } finally {
-            catalogRefreshInFlight = null;
+            if (session === sessionGeneration) catalogRefreshInFlight = null;
         }
     })();
     return catalogRefreshInFlight;
