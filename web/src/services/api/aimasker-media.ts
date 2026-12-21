@@ -139,6 +139,24 @@ function durationRange(min: number, max: number): number[] {
     return out;
 }
 
+function kling45Spec(submitModel: string, ratios: string[]): AimaskerVideoSpec {
+    return {
+        submitModel,
+        resolution: "720p",
+        resolutions: ["720p"],
+        durationMin: 4,
+        durationMax: 45,
+        durations: durationRange(4, 45),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
+        durationFallback: 5,
+        ratios,
+        maxImages: 2,
+        maxVideos: 0,
+        maxAudios: 0,
+        maxPromptChars: 20000,
+    };
+}
+
 /**
  * 静态兜底表 —— 用户点名口径（实时目录优先覆盖）：
  *
@@ -312,6 +330,8 @@ const AIMASKER_CATALOG_VIDEO_SPECS: Record<string, AimaskerVideoSpec> = {
         maxVideos: 3,
         maxPromptChars: 20000,
     },
+    "aim-video-kling4.5-nx45": kling45Spec("aim-video-kling4.5-nx45", AIMASKER_RATIOS_WITH_CINEMATIC),
+    "aim-video-kling4.5-wws": kling45Spec("aim-video-kling4.5-wws", ["16:9", "9:16", "4:3", "3:4", "21:9"]),
     "aim-video-kling4.0-nn": {
         submitModel: "aim-video-kling4.0-nn",
         resolution: "720p",
@@ -705,6 +725,15 @@ export function matchAimaskerLiveModel(list: AimaskerLiveModel[], model: string)
 /** 静态规格 + 实时目录 → 最终规格（实时值优先，但绝不让上限变成 0 而卡死）。 */
 export function applyAimaskerLiveModel(base: AimaskerVideoSpec, live: AimaskerLiveModel | null): AimaskerVideoSpec {
     if (!live) return base;
+    // 两条 Kling 4.5 线路的画幅、时长和参考限制固定，防止旧目录套用 4.0 档位。
+    if (base.submitModel === "aim-video-kling4.5-nx45" || base.submitModel === "aim-video-kling4.5-wws") {
+        return {
+            ...base,
+            resolution: live.resolution || base.resolution,
+            resolutions: live.resolutions.length ? live.resolutions : [live.resolution || base.resolution],
+            maxPromptChars: live.maxPromptChars || base.maxPromptChars,
+        };
+    }
     const durationMin = live.durationMin > 0 ? live.durationMin : base.durationMin;
     const durationMax = live.durationMax >= durationMin ? live.durationMax : base.durationMax;
     return {
