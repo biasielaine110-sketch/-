@@ -3675,6 +3675,17 @@ export function isXingqiaoVideoHost(baseUrl: string) {
 const XINGQIAO_CATALOG_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
 
 const XINGQIAO_CATALOG_VIDEO_SPECS: Record<string, AicostSeedance25Spec> = {
+    // 星桥 /api/pricing：Flash 按次；4–30 秒、10 图 / 5 视频 / 5 音频。画幅沿用星桥目录默认档位。
+    "seedance2.6-wf-720p": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 5,
+        ratios: [...XINGQIAO_CATALOG_RATIOS],
+        resolutions: ["720p"],
+        maxImages: 10,
+        maxVideos: 5,
+        maxAudios: 5,
+    },
     "KL-magi-2-1080p-2": {
         durationMin: 4,
         durationMax: 30,
