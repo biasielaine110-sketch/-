@@ -53,6 +53,7 @@ export function ModelPreferencesFields() {
                             capability={group.capability}
                             className="w-full min-w-0"
                             buttonClassName="w-full"
+                            size="comfortable"
                             placement="bottomLeft"
                         />
                     </Form.Item>
