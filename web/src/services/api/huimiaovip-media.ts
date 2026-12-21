@@ -151,6 +151,22 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxVideos: 5,
         maxPromptChars: 20000,
     },
+    // Kling 4.5 Preview J：参考素材和提示词上限暂沿用 Kling 4.0 J，以实时目录为准。
+    "hm-video-kling-4.5-preview-j": {
+        submitModel: "hm-video-kling-4.5-preview-j",
+        resolution: "480p",
+        resolutions: ["480p", "1080p"],
+        durationMin: 3,
+        durationMax: 45,
+        durations: durationRange(3, 45),
+        durationPills: [3, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45],
+        durationFallback: 5,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"],
+        maxImages: 10,
+        maxAudios: 0,
+        maxVideos: 5,
+        maxPromptChars: 15000,
+    },
     /**
      * `hm-video-vidu-q4-mm`（2026-12-08 用户报「修复适配」，当日二次修正规格）。
      *
