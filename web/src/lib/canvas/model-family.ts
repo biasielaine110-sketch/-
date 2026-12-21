@@ -143,6 +143,8 @@ const VERSION_20 = /(?:^|[^0-9.])2[.\-_]0(?![0-9])/;
  * `h3` 用整 token 就是为了不吞 `h300` / `h3d`。
  */
 export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
+    // 同时识别 keling4.5 和渠道实际使用的 kling4.5（含 kling-4.5）。
+    { capabilities: ["video"], patterns: [/ke?ling[-_\s]*4[.\-_]5(?![0-9])/], familyKey: "keling", label: "keling" },
     { tokens: ["h3"], familyKey: "minimaxh3", label: "minimax h3" },
 
     // ---------------------------------- 视频 ----------------------------------
