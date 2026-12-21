@@ -9296,6 +9296,49 @@ function AtelierCanvasPage() {
             const userText = typedText || linkedText || (hasLinkedMedia ? t("canvas.chat.defaultMediaPrompt") : "");
             if (!userText) return "";
 
+            /**
+             * 这一轮对话的资源解析只做一次。
+             * runTextTask 和 runImageTask 以前各自重建 mention / 参考图 / 可播放视频，
+             * 同一批素材会被重复读本地存储并重复解析，铺图链路尤其明显。
+             */
+            const mentionRefs = buildNodeMentionReferences(sourceNode, nodesRef.current, connectionsRef.current).filter((reference) => reference.active);
+            // 最长别名优先：`@图片10` 只命中图片10，不会误带图片1。
+            const mentionedRefs = collectMentionedReferences(userText, mentionRefs);
+            const mentionedImages = mentionedRefs.filter((reference) => reference.kind === "image");
+            const mentionedVideos = mentionedRefs.filter((reference) => reference.kind === "video");
+            const resolvedMentionImagesPromise = mentionedImages.length
+                ? resolveCanvasReferenceImages(mentionedImages, nodesRef.current)
+                : Promise.resolve<Awaited<ReturnType<typeof resolveCanvasReferenceImages>>>([]);
+            const hasExplicitMediaMention = mentionedImages.length > 0 || mentionedVideos.length > 0;
+            const videoSources = [
+                ...(hasExplicitMediaMention
+                    ? []
+                    : (linkedContext.referenceVideos || []).map((video) => ({
+                          id: video.id,
+                          title: video.name || video.id,
+                          url: video.url,
+                          storageKey: video.storageKey,
+                      }))),
+                ...mentionedVideos
+                    .map((reference) => {
+                        const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
+                        const slot = videoNode ? resolvePrimaryMediaSlot(videoNode) : null;
+                        const content = String((slot?.fromImagesList ? slot.content : slot?.content || videoNode?.metadata?.content) || "").trim();
+                        const storageKey = String((slot?.fromImagesList ? slot.storageKey : slot?.storageKey || videoNode?.metadata?.storageKey) || "").trim();
+                        return content || storageKey
+                            ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
+                            : null;
+                    })
+                    .filter((item): item is NonNullable<typeof item> => Boolean(item)),
+            ];
+            const uniqueVideos = Array.from(new Map(videoSources.map((item) => [item.id, item])).values());
+            const playableVideosPromise = Promise.all(
+                uniqueVideos.map(async (video) => {
+                    const playUrl = await resolvePlayableVideoUrl({ url: video.url, storageKey: video.storageKey });
+                    return playUrl ? { ...video, playUrl } : null;
+                }),
+            ).then((items) => items.filter((item): item is (typeof uniqueVideos)[number] & { playUrl: string } => Boolean(item)));
+
             const queuedMessageId = internal?.queuedMessageId;
             const assistantId = nanoid();
             const assistantMessage: CanvasAssistantMessage = { id: assistantId, role: "assistant", text: "" };
@@ -9388,42 +9431,9 @@ function AtelierCanvasPage() {
             const runTextTask = async () => {
                 const historyMessages: AiTextMessage[] = historySource.filter((message) => message.role === "user" || message.role === "assistant").map((message) => ({ role: message.role as "user" | "assistant", content: message.text }));
 
-                const mentionRefs = buildNodeMentionReferences(sourceNode, nodesRef.current, connectionsRef.current).filter((reference) => reference.active);
-                // 最长别名优先：`@图片10` 只命中图片10，不会误带图片1。
-                const mentionedRefs = collectMentionedReferences(userText, mentionRefs);
-                const mentionedImages = mentionedRefs.filter((reference) => reference.kind === "image");
-                const mentionedVideos = mentionedRefs.filter((reference) => reference.kind === "video");
                 const linkedImages = linkedContext.referenceImages || [];
-                const linkedVideos = linkedContext.referenceVideos || [];
-                const resolvedMentionImages = mentionedImages.length ? await resolveCanvasReferenceImages(mentionedImages, nodesRef.current) : [];
-                const hasExplicitMediaMention = mentionedImages.length > 0 || mentionedVideos.length > 0;
-
-                const videoSources = [
-                    ...(hasExplicitMediaMention
-                        ? []
-                        : linkedVideos.map((video) => ({ id: video.id, title: video.name || video.id, url: video.url, storageKey: video.storageKey }))),
-                    ...mentionedVideos
-                        .map((reference) => {
-                            const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
-                            // @视频N 只取折叠外最上层主片，不读历史版本。
-                            const slot = videoNode ? resolvePrimaryMediaSlot(videoNode) : null;
-                            const content = String((slot?.fromImagesList ? slot.content : slot?.content || videoNode?.metadata?.content) || "").trim();
-                            const storageKey = String((slot?.fromImagesList ? slot.storageKey : slot?.storageKey || videoNode?.metadata?.storageKey) || "").trim();
-                            return content || storageKey
-                                ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
-                                : null;
-                        })
-                        .filter((item): item is NonNullable<typeof item> => Boolean(item)),
-                ];
-                const uniqueVideos = Array.from(new Map(videoSources.map((item) => [item.id, item])).values());
-                const playableVideos = (
-                    await Promise.all(
-                        uniqueVideos.map(async (video) => {
-                            const playUrl = await resolvePlayableVideoUrl({ url: video.url, storageKey: video.storageKey });
-                            return playUrl ? { ...video, playUrl } : null;
-                        }),
-                    )
-                ).filter((item): item is (typeof uniqueVideos)[number] & { playUrl: string } => Boolean(item));
+                const resolvedMentionImages = await resolvedMentionImagesPromise;
+                const playableVideos = await playableVideosPromise;
                 const nativeChatVideo = modelSupportsNativeChatVideo(textConfig);
                 const videoParts: Extract<AiTextContentPart, { type: "video_url" }>[] = [];
                 // 反推 / 看片：优先传完整视频（内联 data:video 或可拉取 https），不要一上来就抽帧。
@@ -10099,41 +10109,13 @@ function AtelierCanvasPage() {
             /** promptOverride：写词出图时传 agent 写好的提示词；不传就是原来的「用户原话 + 上游文本」。 */
             const runImageTask = async (promptOverride?: string) => {
                 const imagePrompt = (promptOverride || "").trim() || userText;
-                const imageContext = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, imagePrompt));
-                const mentionRefs = buildNodeMentionReferences(sourceNode, nodesRef.current, connectionsRef.current).filter((reference) => reference.active);
-                const mentionedRefs = collectMentionedReferences(userText, mentionRefs);
-                const mentionedImages = mentionedRefs.filter((reference) => reference.kind === "image");
-                const mentionedVideos = mentionedRefs.filter((reference) => reference.kind === "video");
-                const resolvedMentions = mentionedImages.length ? await resolveCanvasReferenceImages(mentionedImages, nodesRef.current) : [];
-                const hasExplicitMediaMention = mentionedImages.length > 0 || mentionedVideos.length > 0;
-                const videoSources = [
-                    ...(hasExplicitMediaMention
-                        ? []
-                        : (imageContext.referenceVideos || []).map((video) => ({
-                              id: video.id,
-                              title: video.name || video.id,
-                              url: video.url,
-                              storageKey: video.storageKey,
-                          }))),
-                    ...mentionedVideos
-                        .map((reference) => {
-                            const videoNode = nodesRef.current.find((item) => item.id === reference.nodeId);
-                            const slot = videoNode ? resolvePrimaryMediaSlot(videoNode) : null;
-                            const content = String((slot?.fromImagesList ? slot.content : slot?.content || videoNode?.metadata?.content) || "").trim();
-                            const storageKey = String((slot?.fromImagesList ? slot.storageKey : slot?.storageKey || videoNode?.metadata?.storageKey) || "").trim();
-                            return content || storageKey
-                                ? { id: reference.nodeId, title: reference.title, url: content, storageKey: storageKey || undefined }
-                                : null;
-                        })
-                        .filter((item): item is NonNullable<typeof item> => Boolean(item)),
-                ];
-                const uniqueVideos = Array.from(new Map(videoSources.map((item) => [item.id, item])).values());
+                // imageContext 与本轮对话上下文相同，只替换提示词，避免再次读取所有参考图片。
+                const imageContext = { ...linkedContext, prompt: imagePrompt };
+                const resolvedMentions = await resolvedMentionImagesPromise;
                 const videoFrames = (
                     await Promise.all(
-                        uniqueVideos.map(async (video) => {
-                            const playUrl = await resolvePlayableVideoUrl({ url: video.url, storageKey: video.storageKey });
-                            if (!playUrl) return [];
-                            const frames = await captureVideoFramesDataUrls(playUrl);
+                        (await playableVideosPromise).map(async (video) => {
+                            const frames = await captureVideoFramesDataUrls(video.playUrl);
                             return frames.map(
                                 (frame, index) =>
                                     ({
