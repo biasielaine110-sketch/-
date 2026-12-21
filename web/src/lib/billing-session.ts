@@ -1,7 +1,7 @@
 import { fetchAdminChannels, fetchBillingCatalog, fetchBillingMe, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
 import { setBillingCatalogPrices, setBillingModelColors, setBillingRuntime } from "@/lib/billing-runtime";
 import { catalogPriceFromEntry, findBillingPriceEntry, type BillingPriceMap } from "@/lib/billing-price";
-import { modelOptionsFromChannels, restoreChannelsFromBillingSnapshot, snapshotChannelsForBilling, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
+import { switchModelPreferences, modelOptionsFromChannels, restoreChannelsFromBillingSnapshot, snapshotChannelsForBilling, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
 import { useAccountStore } from "@/stores/use-account-store";
 
 function asChannels(value: unknown): ModelChannel[] {
@@ -43,6 +43,10 @@ export async function applyBillingSession(user: BillingUser | null) {
     const session = ++sessionGeneration;
     appliedCatalogToken = null;
     catalogRefreshInFlight = null;
+    const previous = useAccountStore.getState().user;
+    const changed = previous?.id !== user?.id || previous?.role !== user?.role;
+    if (changed) useConfigStore.setState({ isConfigOpen: false, isUserPreferencesOpen: false });
+    switchModelPreferences(user?.role === "user" ? user.id : null);
     useAccountStore.getState().setUser(user);
     if (!user) {
         restoreChannelsFromBillingSnapshot();
@@ -97,6 +101,7 @@ export async function applyBillingSession(user: BillingUser | null) {
     }
 
     snapshotChannelsForBilling();
+    if (changed) applyCatalogChannels([]);
     setBillingRuntime({ forceProxy: true, catalogReady: false, systemConfigEditable: false });
     await refreshBillingCatalog();
 }
@@ -136,7 +141,9 @@ export async function refreshBillingCatalog(): Promise<string | undefined> {
 export async function refreshBillingUser() {
     try {
         const { user } = await fetchBillingMe();
-        useAccountStore.getState().setUser(user);
+        const current = useAccountStore.getState().user;
+        if (current?.id !== user.id || current.role !== user.role) await applyBillingSession(user);
+        else useAccountStore.getState().setUser(user);
         return user;
     } catch {
         return null;

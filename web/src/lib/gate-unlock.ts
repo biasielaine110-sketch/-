@@ -16,7 +16,7 @@ export const GATE_UNLOCK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** 配置（弹窗 + 独立配置页共用同一道门）。 */
 export const CONFIG_GATE_ID = "config";
 /** 文本节点词库。 */
-export const TEXT_PROMPT_GATE_ID = "text-prompt-library";
+export const TEXT_PROMPT_GATE_ID = "text-prompt-library-v2";
 
 type GateUnlockMap = Record<string, number>;
 

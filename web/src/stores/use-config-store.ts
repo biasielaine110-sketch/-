@@ -582,6 +582,42 @@ function isAiConfigReady(config: AiConfig, model: string) {
 
 let billingChannelSnapshot: ModelChannel[] | null = null;
 
+function modelDefaults(config: Partial<AiConfig>) {
+    const value = (v: unknown) => typeof v === "string" ? v : "";
+    return {
+        imageModel: value(config.imageModel), videoModel: value(config.videoModel),
+        textModel: value(config.textModel), audioModel: value(config.audioModel),
+    };
+}
+
+let localDefaults: ReturnType<typeof modelDefaults> | null = null;
+let preferenceOwner: string | null = null;
+let stopSavingDefaults: (() => void) | undefined;
+
+/** 旧版共享选择归本机配置，不猜测属于哪个普通账户。 */
+export function switchModelPreferences(userId: string | null) {
+    if (preferenceOwner === userId) return;
+    stopSavingDefaults?.();
+    stopSavingDefaults = undefined;
+    preferenceOwner = userId;
+    const original = localDefaults ?? modelDefaults(useConfigStore.getState().config);
+    localDefaults = userId === null ? null : original;
+    const key = `${CONFIG_STORE_KEY}:models:${userId}`;
+    let defaults = original;
+    if (userId !== null) {
+        defaults = modelDefaults({});
+        try { defaults = modelDefaults(JSON.parse(localStorage.getItem(key) || "{}") ?? {}); } catch { /* 仅本次会话 */ }
+    }
+    useConfigStore.setState(({ config }) => ({ config: { ...config, ...defaults } }));
+    if (userId === null) return;
+    stopSavingDefaults = useConfigStore.subscribe(({ config }, previous) => {
+        if (config === previous.config) return;
+        const next = modelDefaults(config);
+        if (JSON.stringify(next) === JSON.stringify(modelDefaults(previous.config))) return;
+        try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* 仅本次会话 */ }
+    });
+}
+
 export function snapshotChannelsForBilling() {
     if (!billingChannelSnapshot) billingChannelSnapshot = useConfigStore.getState().config.channels;
 }
@@ -636,7 +672,7 @@ export const useConfigStore = create<ConfigStore>()(
                 // channels 里没有服务端目录模型 → merge 里 normalizeModelOptionValue 把用户
                 // 偏好选的目录模型清成 "" → 「个人偏好一刷新就复原」。快照只留在内存里
                 // （退出登录时 restoreChannelsFromBillingSnapshot 恢复），不进 localStorage。
-                config: state.config,
+                config: localDefaults ? { ...state.config, ...localDefaults } : state.config,
             }),
             migrate: (persisted, version) => {
                 const state = (persisted || {}) as Partial<ConfigStore> & { config?: Partial<AiConfig> };

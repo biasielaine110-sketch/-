@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 
 import { ConfigPasswordModal } from "@/components/layout/config-password-modal";
 import { isTextPromptEnabled } from "@/constant/text-prompt-library";
+import { useAccountStore } from "@/stores/use-account-store";
+import { canEditSystemConfig } from "@/lib/billing-runtime";
 import { TEXT_PROMPT_GATE_ID, isGateUnlocked } from "@/lib/gate-unlock";
 import { useConfigStore, type TextPromptEntry } from "@/stores/use-config-store";
 
@@ -16,7 +18,13 @@ type CanvasTextPromptPickerProps = {
     buttonStyle?: CSSProperties;
 };
 
-export function CanvasTextPromptPicker({ onSelect, onOpenPreferences, size = "default", className, buttonStyle }: CanvasTextPromptPickerProps) {
+export function CanvasTextPromptPicker(props: CanvasTextPromptPickerProps) {
+    const user = useAccountStore((state) => state.user);
+    if (user?.role === "user" || !canEditSystemConfig()) return null;
+    return <AuthorizedPromptPicker key={user?.id ?? "local"} {...props} />;
+}
+
+function AuthorizedPromptPicker({ onSelect, onOpenPreferences, size = "default", className, buttonStyle }: CanvasTextPromptPickerProps) {
     const { t } = useTranslation();
     const rootRef = useRef<HTMLSpanElement>(null);
     const [open, setOpen] = useState(false);

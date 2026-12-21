@@ -3,7 +3,14 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as Reac
 import { useTranslation } from "react-i18next";
 
 import { ACCESS_GATE_PASSWORD } from "@/lib/access-gate";
-import { markGateUnlocked } from "@/lib/gate-unlock";
+import { markGateUnlocked, TEXT_PROMPT_GATE_ID } from "@/lib/gate-unlock";
+
+async function verifyLibraryPassword(value: string) {
+    if (!globalThis.crypto?.subtle) return false;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("") ===
+        "cbb4258c3ba374c98c5f439a2bb9f361964181282e9e7f51e6a40177c6e584cf";
+}
 
 /**
  * 口令弹窗**单独一个模块**。
@@ -43,8 +50,11 @@ export function ConfigPasswordModal({
         return () => window.clearTimeout(timer);
     }, [open]);
 
-    const submit = () => {
-        if (password === ACCESS_GATE_PASSWORD) {
+    const submit = async () => {
+        const valid = gateId === TEXT_PROMPT_GATE_ID
+            ? await verifyLibraryPassword(password).catch(() => false)
+            : password === ACCESS_GATE_PASSWORD;
+        if (valid) {
             setWrong(false);
             // 记住这次通过，7 天内同一道门不再弹密码（只记时间戳，不记密码）。
             if (gateId) markGateUnlocked(gateId);

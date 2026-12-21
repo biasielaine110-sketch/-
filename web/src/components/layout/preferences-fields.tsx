@@ -5,6 +5,10 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { CanvasFindReplaceTextArea } from "@/components/canvas/canvas-find-replace-textarea";
+import { ConfigPasswordModal } from "@/components/layout/config-password-modal";
+import { isGateUnlocked, TEXT_PROMPT_GATE_ID } from "@/lib/gate-unlock";
+import { useAccountStore } from "@/stores/use-account-store";
+import { canEditSystemConfig } from "@/lib/billing-runtime";
 import { ModelPicker } from "@/components/model-picker";
 import { MOCHIANI_ASPECT_RATIO_OPTIONS, resolveMochianiPreference, type MochianiPreference } from "@/constant/mochiani-video";
 import { defaultTextPrompts, isTextPromptEnabled } from "@/constant/text-prompt-library";
@@ -29,8 +33,8 @@ function normalizeImageCount(value: string) {
     return String(Math.max(1, Math.min(15, Math.floor(Math.abs(Number(value)) || 3))));
 }
 
-/** 个人偏好表单：系统配置面板的「偏好设置」tab 与普通用户的「个人偏好」弹窗共用这一份。 */
-export function PreferencesFields({ showApiTransport = true }: { showApiTransport?: boolean }) {
+/** 普通账户只挂载四个默认模型选择器。 */
+export function ModelPreferencesFields() {
     const { t } = useTranslation();
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
@@ -45,7 +49,20 @@ export function PreferencesFields({ showApiTransport = true }: { showApiTranspor
                     </Form.Item>
                 ))}
             </div>
-            {showApiTransport ? (
+        </Form>
+    );
+}
+
+export function PreferencesFields() {
+    const { t } = useTranslation();
+    const config = useConfigStore((state) => state.config);
+    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const role = useAccountStore((state) => state.user?.role);
+    if (role === "user" || !canEditSystemConfig()) return <ModelPreferencesFields />;
+    return (
+        <>
+            <ModelPreferencesFields />
+            <Form layout="vertical" requiredMark={false}>
                 <Form.Item label={t("config.preferences.apiTransport")} extra={t("config.preferences.apiTransportDescription")} className="mb-6">
                     <Segmented
                         block
@@ -57,7 +74,6 @@ export function PreferencesFields({ showApiTransport = true }: { showApiTranspor
                         onChange={(value) => updateConfig("apiTransport", value as ApiTransport)}
                     />
                 </Form.Item>
-            ) : null}
             <div className="mb-2 text-sm font-semibold">{t("config.preferences.generation")}</div>
             <div className="grid gap-4 md:grid-cols-4">
                 <Form.Item label={t("config.preferences.canvasImageCount")} extra={t("config.preferences.canvasImageCountDescription")} className="mb-4">
@@ -110,8 +126,9 @@ export function PreferencesFields({ showApiTransport = true }: { showApiTranspor
                 />
             </Form.Item>
             <MochianiPreferenceForm value={config.mochiani} onChange={(mochiani) => updateConfig("mochiani", mochiani)} />
-            <TextPromptLibraryPreferences prompts={config.textPrompts || []} onChange={(textPrompts) => updateConfig("textPrompts", textPrompts)} />
-        </Form>
+            </Form>
+            <LibraryAccess />
+        </>
     );
 }
 
@@ -203,6 +220,22 @@ function parseMochianiParams(text: string): Record<string, string> | null {
     } catch {
         return null;
     }
+}
+
+function LibraryAccess() {
+    const { t } = useTranslation();
+    const [open, setOpen] = useState(false);
+    const [unlocked, setUnlocked] = useState(() => isGateUnlocked(TEXT_PROMPT_GATE_ID));
+    const prompts = useConfigStore((state) => state.config.textPrompts);
+    const updateConfig = useConfigStore((state) => state.updateConfig);
+    if (unlocked) return <TextPromptLibraryPreferences prompts={prompts || []} onChange={(items) => updateConfig("textPrompts", items)} />;
+    return (
+        <>
+            <Button onClick={() => setOpen(true)}>{t("canvas.textPromptLibrary.manage")}</Button>
+            <ConfigPasswordModal open={open} gateId={TEXT_PROMPT_GATE_ID} title={t("canvas.textPromptLibrary.passwordTitle")}
+                hint={t("canvas.textPromptLibrary.passwordTitle")} onCancel={() => setOpen(false)} onUnlock={() => setUnlocked(true)} />
+        </>
+    );
 }
 
 function TextPromptLibraryPreferences({ prompts, onChange }: { prompts: TextPromptEntry[]; onChange: (prompts: TextPromptEntry[]) => void }) {
