@@ -60,6 +60,20 @@ const TOOLS = [
         },
     },
     {
+        name: "connect_nodes",
+        description: "按节点 ID 在当前网页画布中建立来源到目标的连线。适合把资产图片、音频或其它输入接入视频节点。",
+        inputSchema: {
+            type: "object",
+            properties: {
+                projectId: { type: "string" },
+                fromNodeId: { type: "string", description: "来源节点 ID" },
+                toNodeId: { type: "string", description: "目标节点 ID" },
+            },
+            required: ["fromNodeId", "toNodeId"],
+            additionalProperties: false,
+        },
+    },
+    {
         name: "set_canvas_prompt",
         description: "把提示词写到指定画布节点。",
         inputSchema: {
@@ -369,6 +383,7 @@ async function callTool(cfg, name, args, options = {}) {
             projectId: snapshot.projectId,
             updatedAt: snapshot.updatedAt,
             nodes: publicNodes(snapshot),
+            connections: Array.isArray(snapshot.connections) ? snapshot.connections.map(({ id, fromNodeId, toNodeId }) => ({ id, fromNodeId, toNodeId })) : [],
         };
     }
     if (!TOOLS.some((tool) => tool.name === name)) {
@@ -464,6 +479,7 @@ async function handleCanvasApi(request, cfg, pathname) {
             projectId: String(body.projectId),
             updatedAt: Date.now(),
             nodes: Array.isArray(body.nodes) ? body.nodes : [],
+            connections: Array.isArray(body.connections) ? body.connections.map(({ id, fromNodeId, toNodeId }) => ({ id, fromNodeId, toNodeId })) : [],
         });
         return jsonResponse(request, 200, { ok: true, store: cfg.useRedis ? "redis" : "memory" });
     }
@@ -515,6 +531,7 @@ async function handleCanvasApi(request, cfg, pathname) {
             projectId: snapshot?.projectId || "",
             updatedAt: snapshot?.updatedAt || 0,
             nodes: publicNodes(snapshot),
+            connections: Array.isArray(snapshot?.connections) ? snapshot.connections.map(({ id, fromNodeId, toNodeId }) => ({ id, fromNodeId, toNodeId })) : [],
             store: cfg.useRedis ? "redis" : "memory",
         });
     }

@@ -1,4 +1,4 @@
-import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
 import { channelModelEntry, modelCanvasName, modelOptionName, useConfigStore } from "@/stores/use-config-store";
 import { imageToDataUrl } from "@/services/image-storage";
 
@@ -117,11 +117,13 @@ function shouldRunCanvasBridge() {
 export function startCanvasWorkbuddyBridge(options: {
     projectId: string;
     getNodes: () => CanvasNodeData[];
+    getConnections: () => CanvasConnection[];
     createTextNode: (content: string, position?: { x: number; y: number }) => string;
     createImageNode: (imageUrl: string, prompt?: string, position?: { x: number; y: number }) => Promise<string>;
     createVideoNode: (videoUrl: string, prompt?: string, position?: { x: number; y: number }) => Promise<string>;
     setPrompt: (nodeId: string, prompt: string) => void;
     setSize: (nodeId: string, size: string) => void;
+    connectNodes: (fromNodeId: string, toNodeId: string) => boolean;
     generate: (nodeId: string, mode: CanvasGenerationMode, prompt: string) => Promise<void>;
 }) {
     // Production users without WorkBuddy were hitting /api/canvas-bridge every 1s and burning
@@ -144,7 +146,12 @@ export function startCanvasWorkbuddyBridge(options: {
     const tick = async () => {
         if (stopped) return;
         const nodes = options.getNodes();
-        const summary = JSON.stringify({ projectId: options.projectId, nodes: nodes.map(summarizeNode) });
+        const connections = options.getConnections();
+        const summary = JSON.stringify({
+            projectId: options.projectId,
+            nodes: nodes.map(summarizeNode),
+            connections: connections.map(({ id, fromNodeId, toNodeId }) => ({ id, fromNodeId, toNodeId })),
+        });
         if (summary !== lastPosted) {
             const posted = await postJson("/api/canvas-bridge/state", JSON.parse(summary)).catch(() => null);
             if (posted && !posted.ok) {
@@ -239,6 +246,17 @@ async function runCommand(command: BridgeCommand, nodes: CanvasNodeData[], optio
         });
         if (!dataUrl) return { ok: false, error: `找不到图片 ${storageKey}` };
         return { ok: true, storageKey, nodeId: node?.id || nodeId, dataUrl };
+    }
+    if (command.name === "connect_nodes") {
+        const fromNodeId = String(command.args.fromNodeId || "");
+        const toNodeId = String(command.args.toNodeId || "");
+        if (!fromNodeId || !toNodeId) return { ok: false, error: "fromNodeId 和 toNodeId 都不能为空" };
+        if (fromNodeId === toNodeId) return { ok: false, error: "不能把节点连接到自身" };
+        const graph = options.getNodes();
+        if (!graph.some((item) => item.id === fromNodeId)) return { ok: false, error: `找不到来源节点 ${fromNodeId}` };
+        if (!graph.some((item) => item.id === toNodeId)) return { ok: false, error: `找不到目标节点 ${toNodeId}` };
+        const connected = options.connectNodes(fromNodeId, toNodeId);
+        return connected ? { ok: true, fromNodeId, toNodeId } : { ok: false, error: "画布拒绝了这条连线，请检查节点类型和连接方向" };
     }
     const nodeId = String(command.args.nodeId || "");
     const node = nodes.find((item) => item.id === nodeId);

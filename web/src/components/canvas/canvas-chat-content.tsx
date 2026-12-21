@@ -195,9 +195,10 @@ export function CanvasChatContent({
     const messages = (node.metadata?.messages || []) as CanvasAssistantMessage[];
     const loading = node.metadata?.status === "loading";
     const sendOptions = resolveChatSendOptions(node.metadata);
+    // 画布技能始终可用；其余发送选项保留现有兼容解析。
     const textEnabled = sendOptions.text;
-    const enabledSkillIds = resolveChatSkillIds(node.metadata?.chatSkillIds);
-    const canvasSkillEnabled = enabledSkillIds.includes("canvas");
+    const enabledSkillIds = Array.from(new Set([...resolveChatSkillIds(node.metadata?.chatSkillIds), "canvas"]));
+    const canvasSkillEnabled = true;
     const skills = useMemo(() => listChatSkills(), [installedPacks, skillOrder]);
     const [skillsOpen, setSkillsOpen] = useState(false);
     /** 面板在「可见技能」和「已隐藏技能」两种列表之间切换（对应词库里的显隐）。 */
@@ -645,18 +646,10 @@ export function CanvasChatContent({
         onSend(node.id, text.trim(), { ...sendOptions, linkedMedia });
     };
 
-    const toggleText = () => {
-        // 无「生图」模式后，对话开关关掉也仍保持可对话（避免落到无模式）。
-        const next: ChatSendOptions = { text: !textEnabled, image: false };
-        if (!next.text) next.text = true;
-        onModesChange?.(node.id, next);
-        if (next.text && !textEnabled) {
-            const nextModel = resolveModelForCapability(globalConfig, undefined, "text");
-            if (nextModel) onModelChange(node.id, nextModel);
-        }
-    };
+    const toggleText = () => {};
 
     const toggleSkill = (skillId: string) => {
+        if (skillId === "canvas") return;
         const selected = new Set(enabledSkillIds);
         if (selected.has(skillId)) selected.delete(skillId);
         else selected.add(skillId);
@@ -1183,7 +1176,7 @@ export function CanvasChatContent({
                 ) : null}
 
                 <div className="mb-1.5 flex flex-wrap items-center gap-1">
-                    <ModeToggle active={textEnabled} label={t("canvas.chat.modeText")} icon={<MessageSquareText className="size-4" />} theme={theme} onClick={toggleText} />
+                    <ModeToggle active={true} label={t("canvas.chat.modeText")} icon={<MessageSquareText className="size-4" />} theme={theme} onClick={toggleText} locked />
                     {/* 「画布」单独提出：右侧齿轮配置生图/视频模型（默认跟随偏好）。生图改走画布技能，不再单独开「生图」开关。 */}
                     {textEnabled ? (
                         <div className="relative flex items-center gap-0.5" ref={canvasModelsRootRef}>
@@ -1193,7 +1186,8 @@ export function CanvasChatContent({
                                 title={t("canvas.chat.skillCanvasDesc")}
                                 icon={<LayoutGrid className="size-4" />}
                                 theme={theme}
-                                onClick={() => toggleSkill("canvas")}
+                                onClick={() => undefined}
+                                locked
                             />
                             <button
                                 type="button"
@@ -1828,7 +1822,7 @@ function CanvasSettingPill({ active, theme, onClick, children }: { active: boole
     );
 }
 
-function ModeToggle({ active, label, icon, theme, onClick, title }: { active: boolean; label: string; icon: ReactNode; theme: CanvasTheme; onClick: () => void; title?: string }) {
+function ModeToggle({ active, label, icon, theme, onClick, title, locked = false }: { active: boolean; label: string; icon: ReactNode; theme: CanvasTheme; onClick: () => void; title?: string; locked?: boolean }) {
     return (
         <button
             type="button"
@@ -1840,7 +1834,9 @@ function ModeToggle({ active, label, icon, theme, onClick, title }: { active: bo
                 opacity: active ? 1 : 0.75,
             }}
             title={title}
-            onClick={onClick}
+            aria-pressed={active}
+            onClick={locked ? undefined : onClick}
+            disabled={locked}
         >
             {icon}
             {label}

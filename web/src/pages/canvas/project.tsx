@@ -2539,6 +2539,24 @@ function AtelierCanvasPage() {
         [createNode],
     );
 
+    const connectBridgeNodes = useCallback(
+        (fromNodeId: string, toNodeId: string) => {
+            const graph = nodesRef.current;
+            const pairs = resolveConnectionPairs(fromNodeId, toNodeId, graph, "source");
+            if (!pairs.length) return false;
+            const existing = new Set(connectionsRef.current.map((connection) => `${connection.fromNodeId}->${connection.toNodeId}`));
+            const additions = pairs
+                .filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`))
+                .map((pair) => ({ id: nanoid(), fromNodeId: pair.fromNodeId, toNodeId: pair.toNodeId }));
+            if (!additions.length) return true;
+            const next = [...connectionsRef.current, ...additions];
+            connectionsRef.current = next;
+            setConnections(next);
+            return true;
+        },
+        [],
+    );
+
     const createBridgeVideoNode = useCallback(
         async (videoUrl: string, prompt?: string, position?: Position, hostNodeId?: string) => {
             const nodeId = createNode(CanvasNodeType.Video, position);
@@ -8592,6 +8610,7 @@ function AtelierCanvasPage() {
         return startCanvasWorkbuddyBridge({
             projectId,
             getNodes: () => nodesRef.current,
+            getConnections: () => connectionsRef.current,
             createTextNode: createBridgeTextNode,
             createImageNode: createBridgeImageNode,
             createVideoNode: createBridgeVideoNode,
@@ -8603,9 +8622,10 @@ function AtelierCanvasPage() {
                 handleConfigNodeChange(nodeId, { size });
                 nodesRef.current = nodesRef.current.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, size } } : node));
             },
+            connectNodes: connectBridgeNodes,
             generate: (nodeId, mode, prompt) => generateNodeRef.current?.(nodeId, mode, prompt) || Promise.resolve(),
         });
-    }, [createBridgeImageNode, createBridgeTextNode, createBridgeVideoNode, handleConfigNodeChange, projectId, projectLoaded]);
+    }, [connectBridgeNodes, createBridgeImageNode, createBridgeTextNode, createBridgeVideoNode, handleConfigNodeChange, projectId, projectLoaded]);
 
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData, imageId?: string) => {

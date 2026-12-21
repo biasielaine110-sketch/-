@@ -136,13 +136,7 @@ export function extractPromptFromReply(reply: string | null | undefined): string
     return text.length > MAX_REPLY_PROMPT_CHARS ? "" : text;
 }
 
-export function resolveChatSendOptions(metadata?: CanvasNodeMetadata): ChatSendOptions {
-    // 对话窗口已去掉「生图」开关：直接出图改走「画布」技能；image 恒为 false。
-    if (metadata?.chatTextEnabled !== undefined) {
-        return {
-            text: metadata.chatTextEnabled !== false,
-            image: false,
-        };
-    }
+export function resolveChatSendOptions(_metadata?: CanvasNodeMetadata): ChatSendOptions {
+    // 对话模式固定开启；旧节点中残留的 false 不再影响发送能力。
     return { text: true, image: false };
 }
