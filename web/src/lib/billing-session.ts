@@ -45,7 +45,10 @@ export async function applyBillingSession(user: BillingUser | null) {
     catalogRefreshInFlight = null;
     const previous = useAccountStore.getState().user;
     const changed = previous?.id !== user?.id || previous?.role !== user?.role;
-    if (changed) useConfigStore.setState({ isConfigOpen: false, isUserPreferencesOpen: false });
+    if (changed) {
+        useConfigStore.setState({ isConfigOpen: false, isUserPreferencesOpen: false });
+        setBillingModelColors(undefined);
+    }
     switchModelPreferences(user?.role === "user" ? user.id : null);
     useAccountStore.getState().setUser(user);
     if (!user) {
@@ -63,6 +66,7 @@ export async function applyBillingSession(user: BillingUser | null) {
         const remote = await fetchAdminChannels().catch(() => null);
         if (session !== sessionGeneration) return;
         setBillingCatalogPrices(remote?.prices);
+        if (remote?.modelColors) setBillingModelColors(remote.modelColors);
         const remoteChannels = asChannels(remote?.channels);
 
         if (remoteChannels.length) {

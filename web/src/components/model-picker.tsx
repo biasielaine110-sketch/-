@@ -1,4 +1,8 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { getBillingModelColors, subscribeBillingModelColors } from "@/lib/billing-runtime";
+import { groupModelFamilies, resolveModelColor } from "@/lib/canvas/model-family";
+import { useAccountStore } from "@/stores/use-account-store";
+import { useConfigStore } from "@/stores/use-config-store";
 import { Select, Tooltip } from "antd";
 import type { DefaultOptionType } from "antd/es/select";
 import { Cpu, ListChecks, LockOpen, RefreshCw } from "lucide-react";
@@ -49,6 +53,21 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
         [capability, config, extraValues, value],
     );
     const healthCapability = capability || "text";
+    const signedIn = useAccountStore((state) => Boolean(state.user));
+    const localFamilyColors = useConfigStore((state) => state.config.modelFamilyColors);
+    const localRouteColors = useConfigStore((state) => state.config.modelRouteColors);
+    const serverColors = useSyncExternalStore(subscribeBillingModelColors, getBillingModelColors);
+    const familyColors = signedIn ? serverColors.family : localFamilyColors;
+    const routeColors = signedIn ? serverColors.route : localRouteColors;
+    const colorsByModel = useMemo(() => {
+        const colors = new Map<string, string>();
+        for (const family of groupModelFamilies(config.channels, capability)) {
+            for (const route of family.routes) {
+                colors.set(route.value, resolveModelColor(routeColors, familyColors, family.capability, route.value, family.key));
+            }
+        }
+        return colors;
+    }, [capability, config.channels, familyColors, routeColors]);
     const current = value || undefined;
     /** 当前值是不是那个「非模型」的额外选项（MochiAni 等）：是就不查健康、不显示健康点。 */
     const currentExtra = useMemo(() => extraList.find((item) => item.value === current), [current, extraList]);
@@ -74,7 +93,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             return {
                 value: model,
                 disabled: Boolean(lock),
-                label: <ModelLabel config={config} model={model} capability={healthCapability} lock={lock} />,
+                label: <ModelLabel config={config} model={model} capability={healthCapability} lock={lock} color={colorsByModel.get(model)} />,
                 title: modelOptionLabel(config, model),
             };
         });
@@ -98,7 +117,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 disabled: true,
             },
         ];
-    }, [bump, capability, config, extraList, healthCapability, models]);
+    }, [bump, capability, colorsByModel, config, extraList, healthCapability, models]);
     const pickerPlaceholder = placeholder || t("settingsPanels.model.select");
     const currentHealth = current && current !== "__empty__" && !currentExtra ? getModelHealth(modelHealthKey(config, current, healthCapability)) : { status: "idle" as const };
     const currentLock = current && current !== "__empty__" && !currentExtra ? getQuotaLock(config, current) : null;
@@ -191,7 +210,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                                     idleHint={autoHealth ? t("settingsPanels.model.healthIdleAuto") : t("settingsPanels.model.healthIdleManual")}
                                 />
                                 <ModelIcon model={model} />
-                                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left">{text}</span>
+                                <span className="canvas-model-picker-text min-w-0 flex-1 truncate text-left" style={{ color: colorsByModel.get(model) || undefined }}>{text}</span>
                                 {currentLock ? <QuotaLockChip lock={currentLock} /> : null}
                             </span>
                         );
@@ -259,13 +278,13 @@ function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
     return config.models.length ? i18n.t("settingsPanels.model.noMatch", { capability: label }) : i18n.t("settingsPanels.model.addFirst");
 }
 
-function ModelLabel({ config, model, capability, lock }: { config: AiConfig; model: string; capability: ModelCapability; lock?: ModelQuotaLock | null }) {
+function ModelLabel({ config, model, capability, lock, color }: { config: AiConfig; model: string; capability: ModelCapability; lock?: ModelQuotaLock | null; color?: string }) {
     const health = getModelHealth(modelHealthKey(config, model, capability));
     return (
         <span className="flex w-full min-w-0 items-center gap-2">
             <HealthDot status={health.status} message={health.message} />
             <ModelIcon model={model} />
-            <span className="min-w-0 flex-1 whitespace-nowrap" title={modelOptionName(model)}>{modelOptionLabel(config, model)}</span>
+            <span className="min-w-0 flex-1 whitespace-nowrap" title={modelOptionName(model)} style={{ color: color || undefined }}>{modelOptionLabel(config, model)}</span>
             {lock ? <QuotaLockChip lock={lock} /> : null}
         </span>
     );

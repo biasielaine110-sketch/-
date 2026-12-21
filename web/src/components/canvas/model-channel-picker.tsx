@@ -19,7 +19,9 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Button, Input, Tooltip } from "antd";
+import { Button, Input, Tooltip, message } from "antd";
+import { saveAdminModelColor } from "@/lib/billing-client";
+import { useAccountStore } from "@/stores/use-account-store";
 import { Check, ChevronRight, GripVertical, ListChecks, Palette, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -54,7 +56,7 @@ import {
 } from "@/lib/canvas/model-family";
 import { formatVideoModelInfoDetail, formatVideoModelInfoLine, resolveVideoModelInfo } from "@/lib/canvas/video-model-info";
 import { catalogPriceFromEntry, findBillingPriceEntry, imageChargeResolution, priceForResolution, videoChargeResolution } from "@/lib/billing-price";
-import { canEditSystemConfig, getBillingCatalogPrices, getBillingModelColors, shouldForceBillingProxy, subscribeBillingCatalogPrices, subscribeBillingModelColors } from "@/lib/billing-runtime";
+import { getBillingCatalogPrices, getBillingModelColors, setBillingModelColors, shouldForceBillingProxy, subscribeBillingCatalogPrices, subscribeBillingModelColors } from "@/lib/billing-runtime";
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
 import { ensureModelHealth, ensureModelsHealth, getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
@@ -63,14 +65,24 @@ import { useThemeStore } from "@/stores/use-theme-store";
 
 export type ModelChannelPickerPlacement = "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 
-/**
- * 管理员标色上传（2026-12-20 用户第 02 条）：点色板即全量同步服务端，普通用户从目录拿到。
- * 失败静默 —— 标色是装饰性数据，不该为它打断操作；下次再点色板会重新上传。
- */
-function syncModelColorsToServer(modelColors: { family: Record<string, string>; route: Record<string, string> }) {
-    void import("@/lib/billing-client")
-        .then(({ saveAdminModelColors }) => saveAdminModelColors(modelColors))
-        .catch(() => {});
+// 所有选择器共享队列，确保连续设置、清除按点击顺序保存。
+let colorSaveQueue = Promise.resolve();
+function syncModelColorToServer(change: Parameters<typeof saveAdminModelColor>[0], onError: () => void) {
+    const account = useAccountStore.getState().user;
+    if (account?.role !== "admin") return;
+    const isActive = () => {
+        const user = useAccountStore.getState().user;
+        return user?.role === "admin" && user.id === account.id;
+    };
+    colorSaveQueue = colorSaveQueue.then(async () => {
+        if (!isActive()) return;
+        try {
+            const { modelColors } = await saveAdminModelColor(change);
+            if (isActive()) setBillingModelColors(modelColors);
+        } catch {
+            if (isActive()) onError();
+        }
+    });
 }
 
 type ModelChannelPickerProps = {
@@ -242,52 +254,31 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
      * 🔴 直接订阅 store，不只依赖 `config` 入参：点完色板要**立刻**在按钮和面板里生效，
      * 不能等父级因为别的原因重渲染（那种「点了没反应、关掉再开才变色」最容易挨骂）。
      *
-     * 🔴 管理员标色同步（2026-12-20 用户第 02 条）：服务端下发的标色作为**基底**，
-     * 本地标色覆盖其上 —— 管理员自己看本地（点色板立即生效，随后同步服务端），
-     * 普通用户看服务端下发的那份。合并口径：本地有值用本地，否则用服务端。
+     * 登录后只使用云端标色，避免同一浏览器的旧本地颜色覆盖普通账户的显示。
      */
+    const role = useAccountStore((state) => state.user?.role);
+    const canSetColor = role !== "user";
     const localFamilyColors = useConfigStore((state) => state.config.modelFamilyColors);
     const localRouteColors = useConfigStore((state) => state.config.modelRouteColors);
-    const updateConfig = useConfigStore((state) => state.updateConfig);
-    // 服务端标色表：普通用户由目录下发；管理员也可能从别处改过色，一样合并展示。
-    const serverFamilyColors = useSyncExternalStore(subscribeBillingModelColors, getBillingModelColors).family;
-    const serverRouteColors = useSyncExternalStore(subscribeBillingModelColors, getBillingModelColors).route;
-    const familyColors = useMemo(
-        () => ({ ...(serverFamilyColors || {}), ...(localFamilyColors || {}) }),
-        [localFamilyColors, serverFamilyColors],
-    );
-    const routeColors = useMemo(
-        () => ({ ...(serverRouteColors || {}), ...(localRouteColors || {}) }),
-        [localRouteColors, serverRouteColors],
-    );
-    const setFamilyColor = useCallback(
-        (key: string, color: string) => {
-            if (!key) return;
-            const next: ModelFamilyColors = { ...(familyColors || {}) };
-            // 传空串 = 清除标色（回到主题默认色），不是写一个空值进配置。
-            if (isFamilyColorValue(color)) next[key] = color.trim().toLowerCase();
-            else delete next[key];
-            updateConfig("modelFamilyColors", next);
-            if (canEditSystemConfig()) syncModelColorsToServer({ family: next, route: routeColors || {} });
-        },
-        [familyColors, routeColors, updateConfig],
-    );
-    /**
-     * 单条线路标色（2026-12-07 二次修正：用户要「单独的分类**或者单独的模型**」标色，
-     * 不是只能整组标）。key 带 capability，避免同名模型在生图/视频互相染色。
-     */
-    const setRouteColor = useCallback(
-        (routeValue: string, color: string) => {
-            const key = modelRouteColorKey(capability, routeValue);
-            if (!key) return;
-            const next: ModelRouteColors = { ...(routeColors || {}) };
-            if (isFamilyColorValue(color)) next[key] = color.trim().toLowerCase();
-            else delete next[key];
-            updateConfig("modelRouteColors", next);
-            if (canEditSystemConfig()) syncModelColorsToServer({ family: familyColors || {}, route: next });
-        },
-        [capability, familyColors, routeColors, updateConfig],
-    );
+    const serverColors = useSyncExternalStore(subscribeBillingModelColors, getBillingModelColors);
+    const familyColors = role ? serverColors.family : localFamilyColors;
+    const routeColors = role ? serverColors.route : localRouteColors;
+    const setColor = useCallback((scope: "family" | "route", key: string, rawColor: string) => {
+        if (!key) return;
+        const activeRole = useAccountStore.getState().user?.role;
+        if (activeRole === "user") return;
+        const color = isFamilyColorValue(rawColor) ? rawColor.trim().toLowerCase() : "";
+        if (activeRole === "admin") {
+            syncModelColorToServer({ scope, key, color }, () => void message.error(t("admin.syncFailed")));
+            return;
+        }
+        const { config: local, updateConfig } = useConfigStore.getState();
+        const field = scope === "family" ? "modelFamilyColors" : "modelRouteColors";
+        const next = { ...local[field] };
+        if (color) next[key] = color;
+        else delete next[key];
+        updateConfig(field, next);
+    }, [t]);
 
     // 拖拽顺序按能力分开存；切到另一种能力（生图 ↔ 视频）要重新读，不能串。
     useEffect(() => setOrder(readFamilyOrder(capability)), [capability]);
@@ -400,9 +391,9 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                     setOpen(false);
                 }}
                 familyColors={familyColors}
-                onSetFamilyColor={setFamilyColor}
+                onSetFamilyColor={canSetColor ? (key, color) => setColor("family", key, color) : undefined}
                 routeColors={routeColors}
-                onSetRouteColor={setRouteColor}
+                onSetRouteColor={canSetColor ? (value, color) => setColor("route", modelRouteColorKey(capability, value), color) : undefined}
                 extraOptions={extraOptions}
                 size={size}
             />
@@ -482,9 +473,9 @@ function ModelChannelPickerPortal({
     onChoose: (route: ModelFamilyRoute) => void;
     onChooseExtra: (value: string) => void;
     familyColors?: ModelFamilyColors;
-    onSetFamilyColor: (key: string, color: string) => void;
+    onSetFamilyColor?: (key: string, color: string) => void;
     routeColors?: ModelRouteColors;
-    onSetRouteColor: (routeValue: string, color: string) => void;
+    onSetRouteColor?: (routeValue: string, color: string) => void;
     extraOptions?: Array<{ value: string; label: string; title?: string }>;
     size?: ModelChannelPickerSize;
 }) {
@@ -706,7 +697,7 @@ function ModelChannelPickerPortal({
                                     {/* 🔴 分类标色入口（2026-12-07 用户：想给标注过的模型上色好辨认）。
                                         这里必须是独立可点区域：外层行是 role=button，色板按钮 stopPropagation 免切族。
                                         ⚠️ 2026-12-07 二次修正：这是**整组**标色，单条线路的标色在右栏每行里。 */}
-                                    <Tooltip title={t("canvas.modelPicker.setColor")}>
+                                    {onSetFamilyColor ? <Tooltip title={t("canvas.modelPicker.setColor")}>
                                         <span
                                             role="button"
                                             tabIndex={-1}
@@ -727,10 +718,10 @@ function ModelChannelPickerPortal({
                                         >
                                             <Palette className={ui.icon} />
                                         </span>
-                                    </Tooltip>
+                                    </Tooltip> : null}
                                     <ChevronRight className={cn(ui.icon, "shrink-0 opacity-30", isActive && "opacity-70")} />
                                     </div>
-                                    {colorOpen ? (
+                                    {onSetFamilyColor && colorOpen ? (
                                         <ColorSwatchRow
                                             activeColor={familyColor}
                                             onPick={(color) => {
@@ -833,7 +824,7 @@ function ModelChannelPickerPortal({
                                                     {lock ? <span className={cn("block whitespace-nowrap text-amber-600", ui.meta)}>{t("canvas.modelPicker.locked")}</span> : null}
                                                 </span>
                                                 {/* 🔴 单条线路标色入口：用户要的是「单独的模型」能单独标，不受整组色影响。 */}
-                                                <Tooltip title={t("canvas.modelPicker.setModelColor")}>
+                                                {onSetRouteColor ? <Tooltip title={t("canvas.modelPicker.setModelColor")}>
                                                     <span
                                                         role="button"
                                                         tabIndex={-1}
@@ -854,10 +845,10 @@ function ModelChannelPickerPortal({
                                                     >
                                                         <Palette className={ui.icon} />
                                                     </span>
-                                                </Tooltip>
+                                                </Tooltip> : null}
                                                 {selected ? <Check className={cn(ui.check, "shrink-0 text-sky-500")} /> : null}
                                             </div>
-                                            {rowColorOpen ? (
+                                            {onSetRouteColor && rowColorOpen ? (
                                                 <ColorSwatchRow
                                                     activeColor={routeColor}
                                                     onPick={(color) => {

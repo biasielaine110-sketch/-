@@ -192,7 +192,7 @@ export function saveAdminPrices(prices: BillingPriceMap) {
 }
 
 export function fetchAdminChannels() {
-    return billingRequest<{ channels: unknown[]; prices: BillingPriceMap; publishedModels: string[] }>("/api/billing/admin/channels");
+    return billingRequest<{ channels: unknown[]; prices: BillingPriceMap; publishedModels: string[]; modelColors?: BillingModelColors }>("/api/billing/admin/channels");
 }
 
 export function syncAdminChannels(channels: unknown[], prices?: BillingPriceMap, modelColors?: BillingModelColors) {
@@ -203,10 +203,10 @@ export function syncAdminChannels(channels: unknown[], prices?: BillingPriceMap,
 }
 
 /** 管理员：单独保存模型标色（点色板即上传，不随渠道全量保存）。 */
-export function saveAdminModelColors(modelColors: BillingModelColors) {
+export function saveAdminModelColor(change: { scope: keyof BillingModelColors; key: string; color: string }) {
     return billingRequest<{ modelColors: BillingModelColors }>("/api/billing/admin/model-colors", {
         method: "PUT",
-        body: JSON.stringify({ modelColors }),
+        body: JSON.stringify({ change }),
     });
 }
 

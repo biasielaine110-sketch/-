@@ -1487,7 +1487,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
 
         if (path === "/api/billing/admin/channels" && method === "GET") {
             await persistMaintenance();
-            return jsonResponse({ ok: true, channels: state.channels, prices: state.prices, publishedModels: state.publishedModels });
+            return jsonResponse({ ok: true, channels: state.channels, prices: state.prices, publishedModels: state.publishedModels, modelColors: state.modelColors });
         }
 
         if (path === "/api/billing/admin/published" && method === "PUT") {
@@ -1556,8 +1556,21 @@ async function handleBillingRequestInner(request, store, env = {}) {
         // 独立的标色保存：点一下色板就上传，不必全量发渠道（2026-12-20 用户第 02 条）。
         if (path === "/api/billing/admin/model-colors" && method === "PUT") {
             const body = await readJson(request);
-            state.modelColors = normalizeModelColors(body.modelColors);
-            state.catalogUpdatedAt = now;
+            // 单项更新避免两个色板或两个管理员的全量快照互相覆盖；兼容旧版前端。
+            if (body.change) {
+                const { scope, key, color } = body.change;
+                if ((scope !== "family" && scope !== "route") || typeof key !== "string" || !key.trim() || !key.includes("::") ||
+                    typeof color !== "string" || (color !== "" && !/^#[0-9a-f]{6}$/i.test(color))) {
+                    return errorResponse("模型颜色数据无效", 400);
+                }
+                if (color) state.modelColors[scope][key.trim()] = color.toLowerCase();
+                else delete state.modelColors[scope][key.trim()];
+            } else if (body.modelColors && typeof body.modelColors === "object") {
+                state.modelColors = normalizeModelColors(body.modelColors);
+            } else {
+                return errorResponse("模型颜色数据无效", 400);
+            }
+            state.catalogUpdatedAt = Math.max(now, state.catalogUpdatedAt + 1);
             await store.write(state);
             return jsonResponse({ ok: true, modelColors: state.modelColors, catalogUpdatedAt: state.catalogUpdatedAt });
         }
