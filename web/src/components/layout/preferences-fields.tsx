@@ -15,6 +15,7 @@ import { defaultTextPrompts, isTextPromptEnabled } from "@/constant/text-prompt-
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
 import { useConfigStore, type ApiTransport, type ModelCapability, type TextPromptEntry } from "@/stores/use-config-store";
+import { usePersonalPromptLibraryStore } from "@/stores/use-personal-prompt-library-store";
 
 type ModelGroup = {
     capability: ModelCapability;
@@ -223,7 +224,21 @@ function parseMochianiParams(text: string): Record<string, string> | null {
 }
 
 export function PersonalPreferencesFields() {
-    return <><ModelPreferencesFields /><LibraryAccess readOnly /></>;
+    return <><ModelPreferencesFields /><PersonalPromptLibraryFields /><LibraryAccess readOnly /></>;
+}
+
+function PersonalPromptLibraryFields() {
+    const { t } = useTranslation();
+    const userId = useAccountStore((state) => state.user?.role === "user" ? state.user.id : "");
+    const prompts = usePersonalPromptLibraryStore((state) => userId ? state.libraries[userId] || [] : []);
+    const setLibrary = usePersonalPromptLibraryStore((state) => state.setLibrary);
+    if (!userId) return null;
+    return (
+        <section className="mb-6 border-t border-stone-200 pt-4 dark:border-stone-700">
+            <div className="mb-3 text-sm font-semibold">{t("canvas.personalPromptLibrary.title")}</div>
+            <TextPromptLibraryPreferences prompts={prompts} onChange={(items) => setLibrary(userId, items)} />
+        </section>
+    );
 }
 
 function LibraryAccess({ readOnly = false }: { readOnly?: boolean }) {

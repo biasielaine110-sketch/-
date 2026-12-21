@@ -1407,6 +1407,12 @@ export default {
             cancelled: "Script generator locked. Operation cancelled.",
             passwordHint: "A password is required before opening the text-node prompt library.",
         },
+        personalPromptLibrary: {
+            title: "Personal prompt library",
+            short: "Personal library",
+            manage: "Manage personal library",
+            empty: "Your personal library is empty. Add prompts in Personal Preferences.",
+        },
         textFindReplace: {
             open: "Find & replace",
             findPlaceholder: "Find",

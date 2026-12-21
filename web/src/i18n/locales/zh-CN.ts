@@ -1413,6 +1413,12 @@ export default {
             cancelled: "未解锁脚本生成器，已取消。",
             passwordHint: "打开文本节点词库前需要验证密码。",
         },
+        personalPromptLibrary: {
+            title: "个人提示词词库",
+            short: "词库_个人",
+            manage: "管理个人词库",
+            empty: "个人词库为空，请在个人偏好中添加。",
+        },
         textFindReplace: {
             open: "查找替换",
             findPlaceholder: "查找内容",
