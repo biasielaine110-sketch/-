@@ -1,12 +1,12 @@
 import { Button, Modal } from "antd";
 import { useTranslation } from "react-i18next";
 
-import { ModelPreferencesFields } from "@/components/layout/preferences-fields";
+import { PersonalPreferencesFields } from "@/components/layout/preferences-fields";
 import { useAccountStore } from "@/stores/use-account-store";
 import { useConfigStore } from "@/stores/use-config-store";
 
 /**
- * 独立的「个人偏好」弹窗仅提供当前账户的默认模型。
+ * 个人偏好提供当前账户的默认模型，词库验证通过后可只读查看。
  *
  * 渠道 / Key / 价格这些系统级配置仍只在管理员配置面板里；这里只读写本机 localStorage 里的个人项。
  */
@@ -38,7 +38,7 @@ export function UserPreferencesModal() {
             }
             styles={{ body: { maxHeight: "72vh", overflowY: "auto", paddingRight: 12 } }}
         >
-            <ModelPreferencesFields key={userId} />
+            <PersonalPreferencesFields key={userId} />
         </Modal>
     );
 }

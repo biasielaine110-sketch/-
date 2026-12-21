@@ -8,7 +8,55 @@
  * 纯前端门禁，清掉 localStorage 就退回需要重新输入。
  */
 
+import { useSyncExternalStore } from "react";
+import { useAccountStore } from "@/stores/use-account-store";
+
 const STORAGE_KEY = "infinite-canvas:gate-unlock";
+const listeners = new Set<() => void>();
+const sessionExpiry = new Map<string, number>();
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+function notifyLibrary() {
+    clearTimeout(timer);
+    const next = Math.min(...sessionExpiry.values());
+    if (Number.isFinite(next)) timer = setTimeout(() => {
+        for (const [key, expiry] of sessionExpiry) if (expiry <= Date.now()) sessionExpiry.delete(key);
+        notifyLibrary();
+    }, Math.max(1, next - Date.now()));
+    listeners.forEach((fn) => fn());
+}
+
+function onStorage(event: StorageEvent) {
+    if (event.key !== null && event.key !== STORAGE_KEY) return;
+    sessionExpiry.clear();
+    notifyLibrary();
+}
+
+function subscribe(fn: () => void) {
+    if (!listeners.size) window.addEventListener("storage", onStorage);
+    listeners.add(fn);
+    return () => {
+        listeners.delete(fn);
+        if (!listeners.size) window.removeEventListener("storage", onStorage);
+    };
+}
+
+export function useLibraryGateId() {
+    return useAccountStore(({ user }) => `${TEXT_PROMPT_GATE_ID}:${user ? `${user.role}:${user.id}` : "local"}`);
+}
+
+export function useGateUnlocked(id: string) {
+    return useSyncExternalStore(subscribe, () => {
+        if (!sessionExpiry.has(id)) {
+            const remaining = gateUnlockRemainingMs(id);
+            if (remaining > 0) {
+                sessionExpiry.set(id, Date.now() + Math.min(remaining, GATE_UNLOCK_TTL_MS));
+                queueMicrotask(notifyLibrary);
+            }
+        }
+        return (sessionExpiry.get(id) ?? 0) > Date.now();
+    }, () => false);
+}
 
 /** 免密有效时长：7 天。 */
 export const GATE_UNLOCK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -64,14 +112,18 @@ export function markGateUnlocked(gateId: string): void {
     }
     map[gateId] = now;
     writeAll(map);
+    if (gateId.startsWith(`${TEXT_PROMPT_GATE_ID}:`)) {
+        sessionExpiry.set(gateId, now + GATE_UNLOCK_TTL_MS);
+        notifyLibrary();
+    }
 }
 
 /** 手动作废（目前只在需要强制重新验证时用）。 */
 export function clearGateUnlock(gateId: string): void {
     const map = readAll();
-    if (!(gateId in map)) return;
     delete map[gateId];
     writeAll(map);
+    if (sessionExpiry.delete(gateId)) notifyLibrary();
 }
 
 /** 距离下次需要重新输入还有多久（毫秒）；未解锁返回 0。 */

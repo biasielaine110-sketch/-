@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { CanvasFindReplaceTextArea } from "@/components/canvas/canvas-find-replace-textarea";
 import { ConfigPasswordModal } from "@/components/layout/config-password-modal";
-import { isGateUnlocked, TEXT_PROMPT_GATE_ID } from "@/lib/gate-unlock";
+import { useGateUnlocked, useLibraryGateId } from "@/lib/gate-unlock";
 import { useAccountStore } from "@/stores/use-account-store";
 import { canEditSystemConfig } from "@/lib/billing-runtime";
 import { ModelPicker } from "@/components/model-picker";
@@ -58,7 +58,7 @@ export function PreferencesFields() {
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const role = useAccountStore((state) => state.user?.role);
-    if (role === "user" || !canEditSystemConfig()) return <ModelPreferencesFields />;
+    if (role === "user" || !canEditSystemConfig()) return <PersonalPreferencesFields />;
     return (
         <>
             <ModelPreferencesFields />
@@ -222,19 +222,40 @@ function parseMochianiParams(text: string): Record<string, string> | null {
     }
 }
 
-function LibraryAccess() {
+export function PersonalPreferencesFields() {
+    return <><ModelPreferencesFields /><LibraryAccess readOnly /></>;
+}
+
+function LibraryAccess({ readOnly = false }: { readOnly?: boolean }) {
     const { t } = useTranslation();
-    const [open, setOpen] = useState(false);
-    const [unlocked, setUnlocked] = useState(() => isGateUnlocked(TEXT_PROMPT_GATE_ID));
-    const prompts = useConfigStore((state) => state.config.textPrompts);
+    const gateId = useLibraryGateId();
+    const [pending, setPending] = useState<string | null>(null);
+    const unlocked = useGateUnlocked(gateId);
+    const prompts = useConfigStore((state) => unlocked ? state.config.textPrompts : undefined);
     const updateConfig = useConfigStore((state) => state.updateConfig);
-    if (unlocked) return <TextPromptLibraryPreferences prompts={prompts || []} onChange={(items) => updateConfig("textPrompts", items)} />;
+    if (!unlocked) {
+        if (readOnly) return null;
+        return (
+            <>
+                <Button onClick={() => setPending(gateId)}>{t("canvas.textPromptLibrary.manage")}</Button>
+                <ConfigPasswordModal key={gateId} open={pending === gateId} gateId={gateId} title={t("canvas.textPromptLibrary.passwordTitle")}
+                    hint={t("canvas.textPromptLibrary.passwordTitle")} onCancel={() => setPending(null)} onUnlock={() => setPending(null)} />
+            </>
+        );
+    }
+    if (!readOnly) return <TextPromptLibraryPreferences prompts={prompts || []} onChange={(items) => updateConfig("textPrompts", items)} />;
+    const visible = (prompts || []).filter(isTextPromptEnabled);
     return (
-        <>
-            <Button onClick={() => setOpen(true)}>{t("canvas.textPromptLibrary.manage")}</Button>
-            <ConfigPasswordModal open={open} gateId={TEXT_PROMPT_GATE_ID} title={t("canvas.textPromptLibrary.passwordTitle")}
-                hint={t("canvas.textPromptLibrary.passwordTitle")} onCancel={() => setOpen(false)} onUnlock={() => setUnlocked(true)} />
-        </>
+        <section className="space-y-3 border-t border-stone-200 pt-4 dark:border-stone-700">
+            <h3 className="text-sm font-semibold">{t("canvas.textPromptLibrary.title")}</h3>
+            {visible.length === 0 && <p>{t("canvas.textPromptLibrary.empty")}</p>}
+            {visible.map((item) => (
+                <details key={item.id} className="rounded-lg border border-stone-200 p-3 dark:border-stone-700">
+                    <summary className="cursor-pointer font-medium">{item.title}</summary>
+                    <div className="mt-2 select-text whitespace-pre-wrap break-words text-sm">{item.content}</div>
+                </details>
+            ))}
+        </section>
     );
 }
 

@@ -51,7 +51,7 @@ export function ConfigPasswordModal({
     }, [open]);
 
     const submit = async () => {
-        const valid = gateId === TEXT_PROMPT_GATE_ID
+        const valid = gateId === TEXT_PROMPT_GATE_ID || gateId?.startsWith(`${TEXT_PROMPT_GATE_ID}:`)
             ? await verifyLibraryPassword(password).catch(() => false)
             : password === ACCESS_GATE_PASSWORD;
         if (valid) {

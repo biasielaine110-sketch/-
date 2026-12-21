@@ -5,9 +5,8 @@ import { useTranslation } from "react-i18next";
 
 import { ConfigPasswordModal } from "@/components/layout/config-password-modal";
 import { isTextPromptEnabled } from "@/constant/text-prompt-library";
+import { useLibraryGateId, useGateUnlocked } from "@/lib/gate-unlock";
 import { useAccountStore } from "@/stores/use-account-store";
-import { canEditSystemConfig } from "@/lib/billing-runtime";
-import { TEXT_PROMPT_GATE_ID, isGateUnlocked } from "@/lib/gate-unlock";
 import { useConfigStore, type TextPromptEntry } from "@/stores/use-config-store";
 
 type CanvasTextPromptPickerProps = {
@@ -19,9 +18,8 @@ type CanvasTextPromptPickerProps = {
 };
 
 export function CanvasTextPromptPicker(props: CanvasTextPromptPickerProps) {
-    const user = useAccountStore((state) => state.user);
-    if (user?.role === "user" || !canEditSystemConfig()) return null;
-    return <AuthorizedPromptPicker key={user?.id ?? "local"} {...props} />;
+    const gateId = useLibraryGateId();
+    return <AuthorizedPromptPicker key={gateId} {...props} />;
 }
 
 function AuthorizedPromptPicker({ onSelect, onOpenPreferences, size = "default", className, buttonStyle }: CanvasTextPromptPickerProps) {
@@ -29,10 +27,14 @@ function AuthorizedPromptPicker({ onSelect, onOpenPreferences, size = "default",
     const rootRef = useRef<HTMLSpanElement>(null);
     const [open, setOpen] = useState(false);
     const [gateOpen, setGateOpen] = useState(false);
-    const textPrompts = useConfigStore((state) => state.config.textPrompts || []);
+    const gateId = useLibraryGateId();
+    const unlocked = useGateUnlocked(gateId);
+    const textPrompts = useConfigStore((state) => unlocked && open ? state.config.textPrompts : undefined);
     const openPreferencesDialog = useConfigStore((state) => state.openPreferencesDialog);
+    const readOnly = useAccountStore((state) => state.user?.role === "user");
     // Entries switched off in preferences stay saved but are hidden from this picker.
-    const visiblePrompts = textPrompts.filter(isTextPromptEnabled);
+    const visiblePrompts = (textPrompts ?? []).filter(isTextPromptEnabled);
+    useEffect(() => { if (!unlocked) setOpen(false); }, [unlocked]);
 
     useEffect(() => {
         if (!open) return;
@@ -80,7 +82,7 @@ function AuthorizedPromptPicker({ onSelect, onOpenPreferences, size = "default",
         {
             key: "manage",
             icon: <Settings2 className="size-3.5" />,
-            label: t("canvas.textPromptLibrary.manage"),
+            label: readOnly ? t("config.preferences.modalTitle") : t("canvas.textPromptLibrary.manage"),
             onClick: () => {
                 setOpen(false);
                 if (onOpenPreferences) onOpenPreferences();
@@ -92,7 +94,8 @@ function AuthorizedPromptPicker({ onSelect, onOpenPreferences, size = "default",
     return (
         <span ref={rootRef} className="inline-flex">
             <Dropdown
-                open={open}
+                open={unlocked && open}
+                destroyOnHidden
                 trigger={[]}
                 placement="bottomRight"
                 // Keep the library under the trigger (into the text node). Auto-flip
@@ -118,7 +121,7 @@ function AuthorizedPromptPicker({ onSelect, onOpenPreferences, size = "default",
                             return;
                         }
                         // 7 天内验证过就直接开列表，否则先过口令。
-                        if (isGateUnlocked(TEXT_PROMPT_GATE_ID)) {
+                        if (unlocked) {
                             setOpen(true);
                             return;
                         }
@@ -135,7 +138,7 @@ function AuthorizedPromptPicker({ onSelect, onOpenPreferences, size = "default",
             </Dropdown>
             <ConfigPasswordModal
                 open={gateOpen}
-                gateId={TEXT_PROMPT_GATE_ID}
+                gateId={gateId}
                 title={t("canvas.textPromptLibrary.passwordTitle")}
                 hint={t("canvas.textPromptLibrary.passwordHint")}
                 onCancel={() => setGateOpen(false)}
