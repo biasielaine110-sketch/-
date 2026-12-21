@@ -1473,7 +1473,7 @@ export default {
             organizeVideoPrompts45sMessage: "梳理成45秒一段且每个镜头不超5秒的视频提示词内容",
             confirmGenerateVideo: "Confirm and generate video",
             confirmGenerateVideoHint: "Confirm the plan and start video generation",
-            confirmGenerateVideoMessage: "Confirm, then lay out the video nodes and fill in the related video prompts, and also link each shot's related asset images and audio; lock the correct images and order by asset and audio names.",
+            confirmGenerateVideoMessage: "Confirmed. Lay out the video nodes at 45 seconds each and fill in the corresponding video prompts. Link the relevant asset images and audio for each shot, using the asset and audio names to lock in the correct images and order.",
 
             createVideoMerge: "Create video merge",
             createVideoMergeHint: "Create a video-merge node and feed these shot videos into its timeline",
