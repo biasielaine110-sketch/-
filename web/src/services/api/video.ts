@@ -167,6 +167,10 @@ function aiHeaders(config: AiConfig, contentType?: string) {
     };
 }
 
+function usesBillingVideoCredentials(config: AiConfig) {
+    return !config.apiKey.trim() && shouldForceBillingProxy() && isProxiedApiUrl(aiApiUrl(config, "/videos"));
+}
+
 /**
  * 视频任务轮询总等待上限。
  *
@@ -194,7 +198,8 @@ const VIDEO_POLL_TIMEOUT_REMOTE_MS = 60_000;
  * body would exceed the site-proxy cap, POST the direct URL instead of dying 413.
  */
 function aiUrlForBody(config: AiConfig, path: string, body: unknown) {
-    const bypass = resolveApiTransport() === "proxy" && estimateBodyBytes(body) > PROXY_BODY_SAFE_BYTES;
+    // An empty browser key can only work through the billing proxy, even for oversized bodies.
+    const bypass = !usesBillingVideoCredentials(config) && resolveApiTransport() === "proxy" && estimateBodyBytes(body) > PROXY_BODY_SAFE_BYTES;
     return { url: bypass ? buildApiUrl(config.baseUrl, path) : aiApiUrl(config, path), bypass };
 }
 
@@ -220,6 +225,7 @@ async function retryAlternateTransport<T>(config: AiConfig, path: string, primar
     } catch (error) {
         if (axios.isCancel(error) || !isTransportFailure(error)) throw error;
         const proxied = isProxiedApiUrl(primaryUrl);
+        if (proxied && usesBillingVideoCredentials(config)) throw error;
         const alternate = proxied ? buildApiUrl(config.baseUrl, path) : forceProxyApiUrl(primaryUrl);
         if (!alternate || alternate === primaryUrl) throw error;
         if (!proxied && estimateBodyBytes(body) > PROXY_BODY_SAFE_BYTES) throw error;
@@ -1755,7 +1761,7 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
 export async function uploadProviderMediaFile(config: AiConfig, blob: Blob, filename = "video.mp4", options?: RequestOptions): Promise<string> {
     const requestConfig = resolveModelRequestConfig(config, config.model || config.videoModel);
     if (!requestConfig.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
-    if (!requestConfig.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+    if (!requestConfig.apiKey.trim() && !usesBillingVideoCredentials(requestConfig)) throw new Error(apiText("apiKeyRequired"));
 
     let payload = blob;
     // Shrink oversized image references so the upload fits the site-proxy body budget.
@@ -7109,7 +7115,7 @@ async function videoResultFromUrl(url: string, options?: RequestOptions, config?
 function assertVideoConfig(config: AiConfig, model: string) {
     if (!model) throw new Error(apiText("videoModelRequired"));
     if (!config.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
-    if (!config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+    if (!config.apiKey.trim() && !usesBillingVideoCredentials(config)) throw new Error(apiText("apiKeyRequired"));
     if (config.apiFormat === "gemini") throw new Error(apiText("geminiVideoUnsupported"));
 }
 

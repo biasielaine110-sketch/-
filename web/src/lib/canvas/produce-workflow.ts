@@ -217,7 +217,8 @@ export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
             const title = String(row.title || `镜头${no}`).trim();
             const prompt = String(row.prompt || "").trim();
             const seconds = String(row.seconds || "5").trim() || "5";
-            const assetTitles = Array.isArray(row.assetTitles) ? row.assetTitles.map((name) => String(name || "").trim()).filter(Boolean) : [];
+            const names = Array.isArray(row.assetTitles) ? row.assetTitles : typeof row.assetTitles === "string" ? row.assetTitles.split(/[,，、;；\n]/) : [];
+            const assetTitles = names.map((name) => String(name || "").trim()).filter(Boolean);
             return { no, title, prompt, seconds, assetTitles } satisfies ProduceWorkflowShot;
         })
         .filter((item) => item.prompt)
@@ -426,7 +427,7 @@ function shotSeconds(shot: ProduceWorkflowShot) {
     return Number.isFinite(raw) && raw > 0 ? raw : 5;
 }
 
-function buildMergedProducePrompt(shots: ProduceWorkflowShot[]) {
+export function buildMergedProducePrompt(shots: ProduceWorkflowShot[]) {
     if (shots.length === 1) return shots[0].prompt;
     return [`多镜头连续片段（共 ${shots.length} 镜）：`, ...shots.map((shot) => `- **第${shot.no}镜**\n${shot.prompt}`)].join("\n\n");
 }
