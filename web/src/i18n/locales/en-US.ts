@@ -1401,6 +1401,10 @@ export default {
             manage: "Manage library",
             empty: "Library is empty. Add prompts in Preferences first.",
             passwordTitle: "Enter library password",
+            scriptPassword: "Unlock script generator",
+            scriptHint: "Enter the prompt library password to create or use a script generator.",
+            sharedRemember: "Unlocks both the prompt library and script generator for 24 hours on this account in this browser.",
+            cancelled: "Script generator locked. Operation cancelled.",
             passwordHint: "A password is required before opening the text-node prompt library.",
         },
         textFindReplace: {

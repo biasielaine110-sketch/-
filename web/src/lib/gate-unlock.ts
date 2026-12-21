@@ -1,8 +1,5 @@
 /**
- * 口令门禁的「记住 7 天」记录。
- *
- * 配置弹窗 / 独立配置页 / 文本节点词库各自是一道门，用 gateId 区分：
- * 一处通过密码不会顺带放开另一处，但每一处自己都会免密 7 天。
+ * 词库和脚本生成器共用按账号隔离的 24 小时验证；系统配置独立保留 7 天。
  *
  * 只存「通过的时刻」（毫秒时间戳），不存密码本身；过期判定 = 时刻 + TTL > 现在。
  * 纯前端门禁，清掉 localStorage 就退回需要重新输入。
@@ -42,20 +39,27 @@ function subscribe(fn: () => void) {
 }
 
 export function useLibraryGateId() {
-    return useAccountStore(({ user }) => `${TEXT_PROMPT_GATE_ID}:${user ? `${user.role}:${user.id}` : "local"}`);
+    return useAccountStore(libraryKey);
+}
+
+function libraryKey({ user }: ReturnType<typeof useAccountStore.getState>) {
+    return `${TEXT_PROMPT_GATE_ID}:${user ? `${user.role}:${user.id}` : "local"}`;
+}
+
+export function currentLibraryKey() {
+    return libraryKey(useAccountStore.getState());
+}
+
+export function isLibraryGate(id?: string) {
+    return id === TEXT_PROMPT_GATE_ID || !!id?.startsWith(`${TEXT_PROMPT_GATE_ID}:`);
+}
+
+function ttl(id: string) {
+    return isLibraryGate(id) ? 24 * 60 * 60 * 1000 : GATE_UNLOCK_TTL_MS;
 }
 
 export function useGateUnlocked(id: string) {
-    return useSyncExternalStore(subscribe, () => {
-        if (!sessionExpiry.has(id)) {
-            const remaining = gateUnlockRemainingMs(id);
-            if (remaining > 0) {
-                sessionExpiry.set(id, Date.now() + Math.min(remaining, GATE_UNLOCK_TTL_MS));
-                queueMicrotask(notifyLibrary);
-            }
-        }
-        return (sessionExpiry.get(id) ?? 0) > Date.now();
-    }, () => false);
+    return useSyncExternalStore(subscribe, () => isGateUnlocked(id), () => false);
 }
 
 /** 免密有效时长：7 天。 */
@@ -95,25 +99,22 @@ function writeAll(map: GateUnlockMap) {
     }
 }
 
-/** 该门禁是否还在 7 天免密期内。 */
 export function isGateUnlocked(gateId: string): boolean {
-    const stamp = readAll()[gateId];
-    if (!stamp) return false;
-    return stamp + GATE_UNLOCK_TTL_MS > Date.now();
+    return gateUnlockRemainingMs(gateId) > 0;
 }
 
-/** 记录一次通过密码，从现在起免密 7 天。 */
+/** 只有验证成功时写入时间，不随访问续期。 */
 export function markGateUnlocked(gateId: string): void {
     const now = Date.now();
     const map = readAll();
     // 顺手清掉已过期的记录，避免这个 key 越积越多。
     for (const [id, stamp] of Object.entries(map)) {
-        if (stamp + GATE_UNLOCK_TTL_MS <= now) delete map[id];
+        if (stamp + ttl(id) <= now || stamp > now) delete map[id];
     }
     map[gateId] = now;
     writeAll(map);
-    if (gateId.startsWith(`${TEXT_PROMPT_GATE_ID}:`)) {
-        sessionExpiry.set(gateId, now + GATE_UNLOCK_TTL_MS);
+    if (isLibraryGate(gateId)) {
+        sessionExpiry.set(gateId, now + ttl(gateId));
         notifyLibrary();
     }
 }
@@ -128,9 +129,17 @@ export function clearGateUnlock(gateId: string): void {
 
 /** 距离下次需要重新输入还有多久（毫秒）；未解锁返回 0。 */
 export function gateUnlockRemainingMs(gateId: string): number {
+    const now = Date.now();
+    const cached = sessionExpiry.get(gateId);
+    if (cached !== undefined) return Math.max(0, cached - now);
     const stamp = readAll()[gateId];
-    if (!stamp) return 0;
-    return Math.max(0, stamp + GATE_UNLOCK_TTL_MS - Date.now());
+    if (!stamp || stamp > now) return 0;
+    const expiry = stamp + ttl(gateId);
+    if (expiry > now && isLibraryGate(gateId)) {
+        sessionExpiry.set(gateId, expiry);
+        queueMicrotask(notifyLibrary);
+    }
+    return Math.max(0, expiry - now);
 }
 
 /** 免密还剩几天（向上取整，未解锁返回 0）。 */

@@ -180,6 +180,7 @@ import { CanvasMergeNodeContent } from "@/components/canvas/canvas-merge-node-co
 import { CanvasVideoMergeNodeContent } from "@/components/canvas/canvas-video-merge-node-content";
 import { CanvasJianyingExportDialog } from "@/components/canvas/canvas-jianying-export-dialog";
 import { CanvasJianyingConflictDialog } from "@/components/canvas/canvas-jianying-conflict-dialog";
+import { useScriptAccess } from "@/components/canvas/use-script-access";
 import { CanvasScriptNodeContent, type ScriptAssetCandidate, type ScriptAssetLinkSelection, type ScriptGenAction } from "@/components/canvas/canvas-script-node-content";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
 import { CanvasNodeMjUpscaleDialog } from "@/components/canvas/canvas-node-mj-upscale-dialog";
@@ -752,6 +753,7 @@ function AtelierCanvasPage() {
     const params = useParams<{ id: string }>();
     const navigate = useNavigate();
     const projectId = params.id || "";
+    const { unlocked: scriptUnlocked, requestAccess: requestScriptAccess, deferScript, scriptDialog } = useScriptAccess(projectId);
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const uploadTargetRef = useRef<{ nodeId?: string; position?: Position } | null>(null);
@@ -2471,8 +2473,9 @@ function AtelierCanvasPage() {
         [connections, nodeById],
     );
     const createNode = useCallback(
-        (type: CanvasNodeTypeId, position?: Position) => {
+        (type: CanvasNodeTypeId, position?: Position): string => {
             const targetPosition = position || getCreateNodePosition();
+            if (type === CanvasNodeType.Script && deferScript(() => createNode(type, targetPosition))) return "";
             const configMetadata =
                 type === CanvasNodeType.Config
                     ? {
@@ -2829,9 +2832,10 @@ function AtelierCanvasPage() {
         cleanupCanvasFiles({ projectId, nodes: [], chatSessions: [] });
     }, [cleanupCanvasFiles, deselectCanvas, projectId]);
 
-    const duplicateNode = useCallback((nodeId: string) => {
+    const duplicateNode = useCallback((nodeId: string): void => {
         const source = nodesRef.current.find((node) => node.id === nodeId);
         if (!source) return;
+        if (source.type === CanvasNodeType.Script && deferScript(() => duplicateNode(nodeId))) return;
 
         const id = `${source.type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const next: CanvasNodeData = {
@@ -3150,9 +3154,12 @@ function AtelierCanvasPage() {
         message.success(t("canvas.shortcut.copyImageNodeDone"));
     }, [message, t]);
 
-    const pasteCopiedNodes = useCallback(() => {
+    const pasteCopiedNodes = useCallback((): boolean => {
         const clipboard = clipboardRef.current;
         if (!clipboard?.nodes.length) return false;
+        if (clipboard.nodes.some((item) => item.type === CanvasNodeType.Script) && deferScript(() => {
+            if (clipboardRef.current === clipboard) pasteCopiedNodes();
+        })) return true;
 
         const center = getCanvasCenter();
         const bounds = clipboard.nodes.reduce(
@@ -4130,6 +4137,11 @@ function AtelierCanvasPage() {
             if (event.button !== 0) return;
             // 弹窗 / 浮层内的按下不参与画布选中，也不该抢走浮层里输入框的焦点。
             if (isOverlayEventTarget(event.target)) return;
+            if (nodesRef.current.some((item) => item.id === nodeId && item.type === CanvasNodeType.Script) && deferScript()) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+            }
             // Audio-merge "pick" mode: clicking an audio node toggles it in/out of the merge list,
             // instead of performing normal canvas selection.
             if (audioMergePickingRef.current) {
@@ -4269,6 +4281,7 @@ function AtelierCanvasPage() {
 
         const sources = nodesRef.current.filter((node) => sourceIds.has(node.id));
         if (!sources.length) return false;
+        if (sources.some((node) => node.type === CanvasNodeType.Script) && deferScript()) return false;
 
         const idMap = new Map<string, string>();
         const stamped = Date.now();
@@ -12239,6 +12252,7 @@ function AtelierCanvasPage() {
         async (nodeId: string, overrides?: { scriptSource?: string; scriptPrompt?: string; model?: string }): Promise<ScriptGenerationOutcome> => {
             const sourceNode = nodesRef.current.find((item) => item.id === nodeId);
             if (!sourceNode || sourceNode.type !== CanvasNodeType.Script) return { ok: false, cancelled: true };
+            if (!(await requestScriptAccess())) return { ok: false, cancelled: true };
             if (isNodeGenerating(nodeId)) return { ok: false, cancelled: true };
             // 三段提示词按**此刻**的词库解析（不再读节点上的旧快照，见 `resolveScriptPromptsOf`）。
             const scriptPrompts = resolveScriptPromptsOf(sourceNode);
@@ -16627,6 +16641,7 @@ function AtelierCanvasPage() {
              * 让「给 04 拼反推提示词」在编译期就写不出来）。04 由 `handleReverseVideoRun` 分流到
              * `runVideoReverseEpisodes`，根本不会走到这里；显式映射一次只是为了拿到窄类型。
              */
+            if (input.mode !== 1 && !(await requestScriptAccess())) return { ok: false, error: t("canvas.textPromptLibrary.cancelled") };
             const promptMode: VideoReversePromptMode = input.mode === 2 ? 2 : input.mode === 3 ? 3 : 1;
             /**
              * 02 / 03 自动接着跑哪三步（用户 2026-11-17 的三颗勾）。
@@ -16974,6 +16989,7 @@ function AtelierCanvasPage() {
              */
             const chosenScheme = asScriptSchemeId(input.scriptScheme) ?? asScriptSchemeId(target.scriptScheme);
             const scriptSchemeSeed = buildScriptSchemeSeed({ scheme: chosenScheme || undefined, explicit: Boolean(chosenScheme), textPrompts: effectiveConfig.textPrompts, skills: chatSkillPacks }) || {};
+            if (!(await requestScriptAccess())) return { ok: false, error: t("canvas.textPromptLibrary.cancelled") };
             const scriptNode = createCanvasNode(CanvasNodeType.Script, scriptPlace, { status: NODE_STATUS_IDLE, scriptSource: "", scriptPrompt: "", scriptRows: [], ...scriptSchemeSeed, ...scriptTargetMeta });
             pushNodes([scriptNode], resolveConnectionPairs(scriptSourceText.id, scriptNode.id, [...nodesRef.current, scriptNode], "source"));
             stampReverseVideoLinkedScripts(input.reverseNodeId, [scriptNode.id]);
@@ -17086,6 +17102,7 @@ function AtelierCanvasPage() {
             const gap = 120;
             const chatSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Chat];
             const textSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
+            if (!(await requestScriptAccess())) return { ok: false, error: t("canvas.textPromptLibrary.cancelled") };
             const scriptSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Script];
             const anchor = reverseNode ? { position: reverseNode.position, width: reverseNode.width, height: reverseNode.height } : { position: { x: 0, y: 0 }, width: chatSpec.width, height: chatSpec.height };
             const [chatSlot] = planRightwardChainSlots({ source: anchor, sizes: [chatSpec], occupied: collectCanvasOccupied(nodesRef.current), gap });
@@ -17321,6 +17338,7 @@ function AtelierCanvasPage() {
                       : {}),
             });
             const textNodes: CanvasNodeData[] = [];
+            if (!(await requestScriptAccess())) return { ok: false, error: t("canvas.textPromptLibrary.cancelled") };
             const scriptNodes: CanvasNodeData[] = [];
             const pairs: Array<{ fromNodeId: string; toNodeId: string }> = [];
             drafts.forEach((draft, index) => {
@@ -18079,6 +18097,13 @@ function AtelierCanvasPage() {
     const renderNodeContentPanel = useCallback(
         (contentNode: CanvasNodeData) => {
             if (contentNode.type === CanvasNodeType.Script) {
+                if (!scriptUnlocked) return (
+                    <button type="button" className="flex h-full w-full cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-current/20 p-6"
+                        onClick={() => void requestScriptAccess()}>
+                        <strong>{t("canvas.textPromptLibrary.scriptPassword")}</strong>
+                        <span className="text-xs opacity-70">{t("canvas.textPromptLibrary.scriptHint")}</span>
+                    </button>
+                );
                 const scriptSource = getScriptSource(contentNode.id);
                 const scriptReferences = getMentionReferences(contentNode.id);
                 // 「@ 资产池」的数据源：**已经连到本节点**的图片素材（带分类）。分镜表的资产格子里可以
@@ -18288,6 +18313,8 @@ function AtelierCanvasPage() {
             );
         },
         [
+            scriptUnlocked,
+            requestScriptAccess,
             createBridgeVideoNode,
             getConfigInputs,
             getMentionReferences,
@@ -18614,6 +18641,7 @@ function AtelierCanvasPage() {
                     onOpenAudioMerge={openAudioMerge}
                 />
 
+                {scriptDialog}
                 <CanvasToolbar
                     selectedCount={selectedNodeIds.size}
                     canvasTool={canvasTool}
@@ -18706,7 +18734,10 @@ function AtelierCanvasPage() {
                         }
                         onBatchReplaceMedia={runReplaceMediaBatch}
                         scriptAssetShareCount={scriptAssetShareTargets.length}
-                        onScriptAssetShare={() => handleShareScriptAssets(scriptAssetShareTargets)}
+                        onScriptAssetShare={() => {
+                            const share = () => handleShareScriptAssets(scriptAssetShareTargets);
+                            if (!deferScript(share)) share();
+                        }}
                         onDuplicate={() => {
                             if (contextMenu.type !== "node") return;
                             duplicateNode(contextMenu.nodeId);

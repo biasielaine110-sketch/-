@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as Reac
 import { useTranslation } from "react-i18next";
 
 import { ACCESS_GATE_PASSWORD } from "@/lib/access-gate";
-import { markGateUnlocked, TEXT_PROMPT_GATE_ID } from "@/lib/gate-unlock";
+import { markGateUnlocked, isLibraryGate } from "@/lib/gate-unlock";
 
 async function verifyLibraryPassword(value: string) {
     if (!globalThis.crypto?.subtle) return false;
@@ -32,7 +32,7 @@ export function ConfigPasswordModal({
     onUnlock: () => void;
     title?: string;
     hint?: string;
-    /** 传了就记住这次通过：7 天内同一道门不再询问（见 lib/gate-unlock）。 */
+    /** 按门禁记录通过时间，词库和脚本共用 24 小时，其余配置 7 天。 */
     gateId?: string;
 }) {
     const { t } = useTranslation();
@@ -51,12 +51,12 @@ export function ConfigPasswordModal({
     }, [open]);
 
     const submit = async () => {
-        const valid = gateId === TEXT_PROMPT_GATE_ID || gateId?.startsWith(`${TEXT_PROMPT_GATE_ID}:`)
+        const valid = isLibraryGate(gateId)
             ? await verifyLibraryPassword(password).catch(() => false)
             : password === ACCESS_GATE_PASSWORD;
         if (valid) {
             setWrong(false);
-            // 记住这次通过，7 天内同一道门不再弹密码（只记时间戳，不记密码）。
+            // 只记验证时间戳，不保存密码。
             if (gateId) markGateUnlocked(gateId);
             onUnlock();
             return;
@@ -94,7 +94,7 @@ export function ConfigPasswordModal({
                     }}
                 />
                 {wrong ? <div className="text-xs text-red-500">{t("config.passwordWrong")}</div> : null}
-                {gateId ? <div className="text-xs text-stone-400 dark:text-stone-500">{t("config.passwordRemember")}</div> : null}
+                {gateId ? <div className="text-xs text-stone-400 dark:text-stone-500">{isLibraryGate(gateId) ? t("canvas.textPromptLibrary.sharedRemember") : t("config.passwordRemember")}</div> : null}
             </form>
         </Modal>
     );

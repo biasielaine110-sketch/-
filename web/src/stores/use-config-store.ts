@@ -977,13 +977,25 @@ export function modelCanvasName(entry: Pick<ChannelModel, "name" | "canvasName">
     return entry?.canvasName?.trim() || fallback;
 }
 
+/**
+ * 选择入口显示用：渠道名第二个 Unicode 字符打码成半角 `*`（用户第 02 项）。
+ * 只改展示串 —— 真实值 / 查找 / 管理配置一律走原值，不受影响。
+ * 按 Unicode 码点切（`Array.from`），避免 emoji 等代理对被从中间截断；单字不改。
+ */
+export function maskChannelName(name: string) {
+    const chars = Array.from(name);
+    if (chars.length < 2) return name;
+    chars[1] = "*";
+    return chars.join("");
+}
+
 export function modelOptionLabel(config: AiConfig, value: string) {
     const decoded = decodeChannelModel(value);
     const raw = decoded?.model || value;
     const shown = modelCanvasName(channelModelEntry(config, value), raw);
     if (!decoded) return shown;
     const channel = config.channels.find((item) => item.id === decoded.channelId);
-    return channel ? `${shown}（${channel.name}）` : shown;
+    return channel ? `${shown}（${maskChannelName(channel.name)}）` : shown;
 }
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {

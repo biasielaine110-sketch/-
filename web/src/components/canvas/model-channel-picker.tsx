@@ -58,7 +58,7 @@ import { canEditSystemConfig, getBillingCatalogPrices, getBillingModelColors, sh
 import { getQuotaLock, subscribeQuotaLocks } from "@/lib/model-quota-lockout";
 import { cn } from "@/lib/utils";
 import { ensureModelHealth, ensureModelsHealth, getModelHealth, modelHealthKey, subscribeModelHealth } from "@/services/api/model-health";
-import { useConfigStore, type AiConfig, type ChannelModel, type ModelCapability } from "@/stores/use-config-store";
+import { maskChannelName, useConfigStore, type AiConfig, type ChannelModel, type ModelCapability } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 export type ModelChannelPickerPlacement = "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
@@ -370,7 +370,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
      */
     const triggerColor = extraOption ? "" : (located ? resolveModelColor(routeColors, familyColors, capability, located.route.value, located.family.key) : "") || fallbackColor || "";
     // 多渠道时把当前渠道名带在按钮上：用户一眼能看出「我这条跑在哪家」。
-    const triggerChannel = extraOption ? "" : located && routeCount > 1 ? located.route.channelName : "";
+    const triggerChannel = extraOption ? "" : located && routeCount > 1 ? maskChannelName(located.route.channelName) : "";
 
     // 🔴 只有右栏点具体线路才写回值；左栏永远只切族（见文件头注释）。
     const choose = (route: ModelFamilyRoute) => {
@@ -792,7 +792,7 @@ function ModelChannelPickerPortal({
                                     const rowColor = routeColor || readFamilyColor(familyColors, active.key);
                                     const rowColorOpen = routeColorOpenKey === route.value;
                                     const videoInfo = routeVideoInfoLine(config, capability, route);
-                                    const rowTitle = [route.channelName, route.modelName, videoInfo.detail].filter(Boolean).join(" · ");
+                                    const rowTitle = [maskChannelName(route.channelName), route.modelName, videoInfo.detail].filter(Boolean).join(" · ");
                                     return (
                                         <div key={route.value} className="mb-0.5">
                                             <div
@@ -823,7 +823,7 @@ function ModelChannelPickerPortal({
                                                     {/* 🔴 模型名大、渠道名小（2026-12-07 用户：以前是反的，
                                                         渠道名 13px 抢了主视线，看不出自己选的是哪个模型）。 */}
                                                     <span className={cn("block truncate", ui.name)} style={{ color: rowColor || undefined }}>{route.label}</span>
-                                                    <span className={cn("block truncate opacity-55", ui.meta)}>{route.channelName}</span>
+                                                    <span className={cn("block truncate opacity-55", ui.meta)}>{maskChannelName(route.channelName)}</span>
                                                     {videoInfo.line ? (
                                                         <span className={cn("block truncate opacity-70", ui.meta)}>{videoInfo.line}</span>
                                                     ) : null}

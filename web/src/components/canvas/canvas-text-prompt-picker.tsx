@@ -120,7 +120,7 @@ function AuthorizedPromptPicker({ onSelect, onOpenPreferences, size = "default",
                             setOpen(false);
                             return;
                         }
-                        // 7 天内验证过就直接开列表，否则先过口令。
+                        // 与脚本生成器共享当前账户的 24 小时验证。
                         if (unlocked) {
                             setOpen(true);
                             return;

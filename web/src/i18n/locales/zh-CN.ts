@@ -1407,6 +1407,10 @@ export default {
             manage: "管理词库",
             empty: "词库为空，请先在偏好设置中添加",
             passwordTitle: "输入词库密码",
+            scriptPassword: "解锁脚本生成器",
+            scriptHint: "请输入词库密码以创建或使用脚本生成器。",
+            sharedRemember: "验证成功后，本浏览器中的当前账户可使用词库和脚本生成器 24 小时。",
+            cancelled: "未解锁脚本生成器，已取消。",
             passwordHint: "打开文本节点词库前需要验证密码。",
         },
         textFindReplace: {
