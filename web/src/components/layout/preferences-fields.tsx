@@ -9,7 +9,7 @@ import { ConfigPasswordModal } from "@/components/layout/config-password-modal";
 import { useGateUnlocked, useLibraryGateId } from "@/lib/gate-unlock";
 import { useAccountStore } from "@/stores/use-account-store";
 import { canEditSystemConfig } from "@/lib/billing-runtime";
-import { ModelPicker } from "@/components/model-picker";
+import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { MOCHIANI_ASPECT_RATIO_OPTIONS, resolveMochianiPreference, type MochianiPreference } from "@/constant/mochiani-video";
 import { defaultTextPrompts, isTextPromptEnabled } from "@/constant/text-prompt-library";
 import { useOrderDrag } from "@/hooks/use-order-drag";
@@ -46,7 +46,15 @@ export function ModelPreferencesFields() {
             <div className="mb-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                 {modelGroups.map((group) => (
                     <Form.Item key={group.modelKey} label={t(group.labelKey)} className="mb-0">
-                        <ModelPicker config={config} value={config[group.modelKey]} onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability} fullWidth />
+                        <ModelChannelPicker
+                            config={config}
+                            value={config[group.modelKey]}
+                            onChange={(model) => updateConfig(group.modelKey, model)}
+                            capability={group.capability}
+                            className="w-full min-w-0"
+                            buttonClassName="w-full"
+                            placement="bottomLeft"
+                        />
                     </Form.Item>
                 ))}
             </div>
