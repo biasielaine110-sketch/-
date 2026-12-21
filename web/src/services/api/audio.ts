@@ -37,6 +37,7 @@ import { isProxiedApiUrl, isTransportFailure, withProxyFallback } from "./net-tr
 import type { ReferenceAudio } from "@/types/media";
 import { uploadProviderMediaFile } from "./video";
 import { runModelPlugin } from "./model-plugin";
+import { downloadRhAudioResult, isRhAudioResult } from "./runninghub-audio-result";
 import {
     aimaskerAbsoluteUrl,
     aimaskerModelId,
@@ -152,7 +153,7 @@ async function requestAudioGenerationInner(config: AiConfig, prompt: string, opt
                 params: { voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: normalizeAudioSpeedValue(config.audioSpeed), instructions: config.audioInstructions.trim() },
                 signal: options?.signal,
             });
-            return await audioPluginBlob(result, format);
+            return await audioPluginBlob(result, format, options?.signal);
         } catch (error) {
             throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
         }
@@ -314,6 +315,7 @@ async function requestAutodlComfyAudio(config: AiConfig, prompt: string, format:
             if (/^success|completed$/i.test(status)) {
                 const url = readAutodlResultUrl(data?.results);
                 if (!url) throw new Error(apiText("autodlNoResults"));
+                if (isRhAudioResult(url)) return (await downloadRhAudioResult(url, options?.signal)).data;
                 const response = await axios.get<Blob>(proxyApiUrl(url), { responseType: "blob", signal: options?.signal });
                 const mime = response.data.type?.startsWith("audio/") ? response.data.type : audioMimeType(format === "wav" ? "wav" : format);
                 return response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: mime });
@@ -483,6 +485,7 @@ function resolveAimaskerAudioDownloadUrl(config: AiConfig, raw: string): string 
 
 async function downloadAimaskerAudioBlob(config: AiConfig, audioUrl: string, format: string, signal?: AbortSignal): Promise<Blob> {
     const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
+    if (isRhAudioResult(audioUrl)) return (await downloadRhAudioResult(audioUrl, signal)).data;
     const isAimaskerPath = (() => {
         try {
             const host = new URL(audioUrl).hostname.toLowerCase();
@@ -630,6 +633,7 @@ async function requestSeedanceAudioGenerations(config: AiConfig, prompt: string,
 
         const audioUrl = readSeedanceAudioUrl(data) || (nested ? readSeedanceAudioUrl(nested) : "") || readSeedanceAudioUrl(pollPayload);
         if (audioUrl) {
+            if (isRhAudioResult(audioUrl)) return (await downloadRhAudioResult(audioUrl, options?.signal)).data;
             try {
                 const response = await axios.get<Blob>(proxyApiUrl(audioUrl), { responseType: "blob", signal: options?.signal });
                 const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
@@ -736,6 +740,7 @@ async function requestToapisSeedAudioGenerations(config: AiConfig, prompt: strin
                 .filter(Boolean)
                 .sort((a, b) => Number(/composite|speaker/i.test(b)) - Number(/composite|speaker/i.test(a)))[0];
             if (!audioUrl) throw new Error(apiText("audioGenerationFailed"));
+            if (isRhAudioResult(audioUrl)) return (await downloadRhAudioResult(audioUrl, options?.signal)).data;
             try {
                 const response = await axios.get<Blob>(proxyApiUrl(audioUrl), { responseType: "blob", signal: options?.signal });
                 const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
@@ -1237,7 +1242,7 @@ function parseOpenSpeechAudioChunks(payload: string) {
     return merged;
 }
 
-async function audioPluginBlob(result: unknown, format: string): Promise<Blob> {
+async function audioPluginBlob(result: unknown, format: string, signal?: AbortSignal): Promise<Blob> {
     if (result instanceof Blob) return result.type.startsWith("audio/") ? result : new Blob([result], { type: audioMimeType(format) });
     let source = "";
     if (typeof result === "string") source = result;
@@ -1247,7 +1252,8 @@ async function audioPluginBlob(result: unknown, format: string): Promise<Blob> {
     }
     if (!source) throw new Error(apiText("scriptNoAudio"));
     const url = source.startsWith("data:") || /^https?:/i.test(source) ? source : `data:${audioMimeType(format)};base64,${source}`;
-    const blob = await (await fetch(url)).blob();
+    if (isRhAudioResult(url)) return (await downloadRhAudioResult(url, signal)).data;
+    const blob = await (await fetch(url, { signal })).blob();
     return blob.type.startsWith("audio/") ? blob : new Blob([blob], { type: audioMimeType(format) });
 }
 

@@ -1,4 +1,5 @@
 import axios, { type AxiosRequestConfig, type AxiosResponse } from "axios";
+import { downloadRhAudioResult, isRhAudioResult } from "./runninghub-audio-result";
 
 import i18n from "@/i18n";
 import { buildApiUrl, modelOptionName, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
@@ -170,6 +171,11 @@ async function pluginRequest(config: AiConfig, requestConfig: AxiosRequestConfig
     // 状态查询秒回，提交要等网关开 WebView 建任务，648 KB 的图生视频再多留上传时间。
     const bodyBytes = requestBodyBytes(requestConfig.data);
     const method = String(requestConfig.method || "get").toLowerCase();
+    if (method === "get" && requestConfig.responseType === "blob" && !requestConfig.params) {
+        const url = requestConfig.url.startsWith("/api/proxy?")
+            ? new URLSearchParams(requestConfig.url.slice(11)).get("target") || "" : requestConfig.url;
+        if (isRhAudioResult(url)) return downloadRhAudioResult(url, options?.signal, requestConfig.timeout);
+    }
     const timeout = requestConfig.timeout ?? pluginTimeoutMs(String(requestConfig.url || ""), requestConfig.responseType, bodyBytes, method);
     // 记下「这次提交是什么时候开始的」，查回任务时用它把窗口卡死，避免认回上一次的成片。
     const startedAt = Date.now();
