@@ -29,6 +29,7 @@ import {
 } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { withChargedGeneration } from "@/lib/billing-client";
+import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { forceProxyApiUrl, proxyApiUrl, proxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { withModelQuotaGuard } from "@/lib/model-quota-lockout";
@@ -53,6 +54,9 @@ type RequestOptions = { signal?: AbortSignal; referenceAudios?: ReferenceAudio[]
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 const SUNO_POLL_INTERVAL_MS = 4_000;
 const SUNO_MAX_WAIT_MS = 15 * 60_000;
+// toapis 音频任务：单次最长 6 分钟音频，生成+CDN 镜像预留 10 分钟等待。
+const TOAPIS_AUDIO_POLL_INTERVAL_MS = 4_000;
+const TOAPIS_AUDIO_MAX_WAIT_MS = 10 * 60_000;
 
 function aiApiUrl(config: AiConfig, path: string) {
     return proxyApiUrl(buildApiUrl(config.baseUrl, path), config.apiTransport);
@@ -63,6 +67,15 @@ function aiHeaders(config: AiConfig) {
         Authorization: `Bearer ${config.apiKey}`,
         "Content-Type": "application/json",
     };
+}
+
+/**
+ * 计费模式下普通用户的 Key 由服务端注入（`authorizeProxyRequest` 按渠道 URL 匹配渠道密钥），
+ * 本地拿到的是脱敏渠道、apiKey 恒为空。生图路径没有本地 Key 校验所以一直正常；音频的
+ * apiKeyRequired 校验必须同样放行，否则普通用户还没发出请求就被挡下（2026-12-21 用户报障）。
+ */
+function hasUsableAudioCredentials(config: AiConfig) {
+    return Boolean(config.apiKey.trim()) || shouldForceBillingProxy();
 }
 
 export type GeneratedAudioPayload = Blob | { remoteUrl: string; mimeType?: string };
@@ -198,6 +211,16 @@ function isSeedanceNzBaseUrl(baseUrl: string) {
     return /seedance\.nz/i.test(baseUrl.trim());
 }
 
+/** toapis 官方域（国内站 api.toapis.cn / 国际站 api.toapis.com），另有控制台域 toapis.com。 */
+function isToapisAudioHost(baseUrl: string) {
+    return /(^|\.)(toapis\.com|toapis\.cn|files\.toapis\.xyz)$/i.test(baseUrl.trim().replace(/^https?:\/\//i, "").split("/")[0] || "");
+}
+
+/** toapis 的 API 域是 api.toapis.com / api.toapis.cn（官方文档明确的 Base URL）；控制台域 toapis.com 只挂文档，API 路径会 404。 */
+function toapisApiBaseUrl(baseUrl: string) {
+    return baseUrl.trim().replace(/\/+$/, "").replace(/^(https?:\/\/)(www\.)?toapis\.(com|cn)(\/|$)/i, (_m, proto, _w, tld, slash) => `${proto}api.toapis.${String(tld).toLowerCase()}${slash || ""}`);
+}
+
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
 
 /**
@@ -207,7 +230,7 @@ type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: strin
  */
 async function requestAutodlComfyAudio(config: AiConfig, prompt: string, format: string, options?: RequestOptions): Promise<Blob> {
     if (!config.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
-    if (!config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+    if (!hasUsableAudioCredentials(config)) throw new Error(apiText("apiKeyRequired"));
     if (isOpenSpeechBaseUrl(config.baseUrl)) throw new Error(apiText("autodlComfyWrongBaseUrl"));
 
     const workflowId = modelOptionName(config.model).trim();
@@ -625,6 +648,109 @@ async function requestSeedanceAudioGenerations(config: AiConfig, prompt: string,
         }
         if (["success", "succeeded", "completed", "complete"].includes(status)) {
             throw new Error(apiText("audioGenerationFailed"));
+        }
+    }
+
+    throw new Error(apiText("audioGenerationFailed"));
+}
+
+/**
+ * toapis（https://docs.toapis.com）：doubao-seed-audio-1-5 异步音频生成。
+ * 提交 `POST {base}/v1/audios/generations` → `{id:"tsk_aud_…", status:"queued"}`；
+ * 轮询 `GET {base}/v1/audios/generations/{id}` 直至 `completed` / `failed`；
+ * 完成后从 `result.audios[].url`（平台 CDN，保留 30 天）取音频字节。
+ * 计费按 `usage.duration_ms`；任务失败不扣费。
+ */
+async function requestToapisSeedAudioGenerations(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {
+    // 渠道 baseUrl 常被配成控制台域（toapis.com）；API 请求统一归一到 api.toapis.com / api.toapis.cn。
+    const apiConfig: AiConfig = { ...config, baseUrl: toapisApiBaseUrl(config.baseUrl) };
+    // toapis 同样要求人声内容；沿用 Seed Audio 的 5–2048 字符约束（最长 360s 音频）。
+    const text = ensureSeedAudioPrompt(prompt);
+    const format = mapSeedanceAudioFormat(normalizeSeedAudioFormatValue(config.audioFormat));
+    const speed = Number(normalizeAudioSpeedValue(config.audioSpeed));
+    // toapis speech_rate ∈ [-50, 100]（百分比）；audioSpeed 是倍率（1.0 → 0，1.5 → 50）。
+    const speechRate = Math.max(-50, Math.min(100, Math.round((speed - 1) * 100)));
+    const body: Record<string, unknown> = {
+        model: config.model.trim() || "doubao-seed-audio-1-5",
+        content: [{ type: "text", text }],
+        output_format: format,
+        audio_config: { sample_rate: 44100, speech_rate: speechRate },
+    };
+
+    // 直连被掐断时自动换站点代理再试一次，与 Seedance 分支同口径。
+    const submitAudioTask = () =>
+        withProxyFallback(
+            aiApiUrl(apiConfig, "/audios/generations"),
+            (target) =>
+                axios.post(target, body, {
+                    headers: aiHeaders(apiConfig),
+                    signal: options?.signal,
+                    transformResponse: [(data) => data],
+                }),
+            body,
+        );
+
+    let submit;
+    try {
+        submit = await submitAudioTask();
+    } catch (error) {
+        throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
+    }
+
+    const submitPayload = coerceJsonPayload(submit.data);
+    if (!submitPayload) throw new Error(apiText("audioGenerationFailed"));
+    const submitData = (submitPayload.data && typeof submitPayload.data === "object" && !Array.isArray(submitPayload.data) ? submitPayload.data : submitPayload) as Record<string, unknown>;
+    const taskId = String(submitData.id || "").trim();
+    if (!taskId) throw new Error(readApiErrorMessage(submitPayload) || apiText("audioGenerationFailed"));
+
+    const started = Date.now();
+    while (Date.now() - started < TOAPIS_AUDIO_MAX_WAIT_MS) {
+        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        await sleep(TOAPIS_AUDIO_POLL_INTERVAL_MS, options?.signal);
+
+        let poll;
+        try {
+            poll = await axios.get(aiApiUrl(apiConfig, `/audios/generations/${encodeURIComponent(taskId)}`), {
+                headers: aiHeaders(apiConfig),
+                signal: options?.signal,
+                transformResponse: [(data) => data],
+            });
+        } catch (error) {
+            throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
+        }
+
+        const pollPayload = coerceJsonPayload(poll.data);
+        if (!pollPayload) throw new Error(apiText("audioGenerationFailed"));
+        const data = (pollPayload.data && typeof pollPayload.data === "object" && !Array.isArray(pollPayload.data) ? pollPayload.data : pollPayload) as Record<string, unknown>;
+        const status = String(data.status || "").toLowerCase();
+        if (status === "failed") {
+            const failure = (data.error || null) as { message?: string } | null;
+            throw new Error(readApiErrorMessage(data) || failure?.message || apiText("audioGenerationFailed"));
+        }
+        if (status === "completed") {
+            const result = (data.result || {}) as Record<string, unknown>;
+            const audios = Array.isArray(result.audios) ? result.audios : [];
+            // 多轨（分轨）时优先 speaker / composite 轨；普通文生音频只有一条。
+            const audioUrl = audios
+                .map((item) => String((item as { url?: unknown })?.url || "").trim())
+                .filter(Boolean)
+                .sort((a, b) => Number(/composite|speaker/i.test(b)) - Number(/composite|speaker/i.test(a)))[0];
+            if (!audioUrl) throw new Error(apiText("audioGenerationFailed"));
+            try {
+                const response = await axios.get<Blob>(proxyApiUrl(audioUrl), { responseType: "blob", signal: options?.signal });
+                const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
+                const blob = response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: mime });
+                await assertAudioBlob(blob);
+                return blob;
+            } catch (error) {
+                // 平台 CDN 有时拒绝 Authorization 转发；直连再试一次（与 Seedance 同口径）。
+                if (axios.isAxiosError(error) && error.response && /^https?:\/\//i.test(audioUrl)) {
+                    const response = await axios.get<Blob>(audioUrl, { responseType: "blob", signal: options?.signal });
+                    const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
+                    return response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: mime });
+                }
+                throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
+            }
         }
     }
 

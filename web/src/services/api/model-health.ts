@@ -8,6 +8,7 @@ import { isNativeComfyUiBaseUrl, parseComfyApiWorkflow, probeNativeComfyUi } fro
 import { isMioraQueueBaseUrl, probeMioraQueueHealth } from "@/lib/miora-queue";
 import { probeRunningHubWorkflow, shouldUseRunningHubWorkflow } from "@/lib/runninghub-workflow";
 import { forceProxyApiUrl, proxyApiUrl } from "@/lib/api-proxy";
+import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { aimaskerModelId, isAimaskerVideoHost } from "./aimasker-media";
 
@@ -188,7 +189,9 @@ export async function probeModelHealth(config: AiConfig, encodedModel: string, c
         return probeRunningHubWorkflow(request.baseUrl, request.apiKey, request.model, script, signal);
     }
     const nativeComfy = !/runninghub\.(cn|ai)/i.test(request.baseUrl) && (isNativeComfyUiBaseUrl(request.baseUrl) || Boolean(parseComfyApiWorkflow(script)));
-    if (!nativeComfy && !request.apiKey.trim()) return { ok: false, message: apiText("apiKeyRequired") };
+    // 计费模式普通用户的 Key 由服务端代理注入（本地恒为空），健康探测同样要放行，
+    // 否则目录模型全被标成「请先配置 API Key」不健康（与音频生成同口径，2026-12-21）。
+    if (!nativeComfy && !request.apiKey.trim() && !shouldForceBillingProxy()) return { ok: false, message: apiText("apiKeyRequired") };
 
     if (nativeComfy && (capability === "image" || capability === "video")) {
         return probeNativeComfyUi(request.baseUrl, request.apiKey, signal);
