@@ -74,16 +74,13 @@ export function buildCanvasTextEditOptimizeOptions(args: {
             job,
             applyOptimized,
         },
+        // 「长安异闻录格式」/「转为方案04格式」：2026-12-21 起确定性重排（纯函数直出，不调模型）。
         changanFormat: {
-            config: textModelConfig,
-            modelName: promptEditModel,
             job,
             applyOptimized,
         },
         // 方案04：视频 / 图片 / 文本节点均可转多镜连拍模板。
         scheme04Format: {
-            config: textModelConfig,
-            modelName: promptEditModel,
             job,
             applyOptimized,
         },

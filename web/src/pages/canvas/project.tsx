@@ -244,8 +244,8 @@ import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendRevers
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
 import { startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
-import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
-import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
+import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
+import { convertPromptToChanganFormatDeterministic, convertPromptToScheme04FormatDeterministic } from "@/lib/canvas/prompt-format-rearrange";
 import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptInlineAssetLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
 import { buildScriptBlockingPrompt, stripScriptBlockingAppearance, withScriptBlockingBlock } from "@/lib/canvas/script-blocking";
 import {
@@ -11424,101 +11424,70 @@ function AtelierCanvasPage() {
 
     /** 右键菜单顶部「《长安异闻录》格式」作用的节点（用户 2026-11-23 晚间第 03 条）：
      * 与 h3 优化同一批目标（选区里的图片 / 视频节点、提示词非空），>=1 就出现。
-     * 🔴 再筛掉「只有资产锁定内容、没有正文」的节点 —— 它们没有可转换的东西；不筛的话
-     * `buildUserMessage` 会返回空串、队列回落到整段原文，反而把锁定行发去转换。 */
-    const [changanFormatOpen, setChanganFormatOpen] = useState(false);
-    /** 打开弹窗时**冻结**目标列表（同 h3 那个坑：菜单一关 memo 就清空）。 */
-    const [changanFormatSnapshot, setChanganFormatSnapshot] = useState<H3OptimizeTarget[]>([]);
+     * 🔴 再筛掉「只有资产锁定内容、没有正文」的节点 —— 它们没有可转换的东西。 */
     const changanFormatTargets = useMemo(() => {
         if (!contextMenu || contextMenu.type !== "node") return [];
         return collectH3OptimizeTargets(nodes, Array.from(selectedNodeIds)).filter((target) => Boolean(splitChanganAssetLockBlock(target.text).rest.trim()));
     }, [contextMenu, nodes, selectedNodeIds]);
-    const openChanganFormat = useCallback(() => {
-        if (!changanFormatTargets.length) {
+
+    /**
+     * 批量转《长安异闻录》格式 —— **确定性重排**（用户 2026-12-21：与 AB 镜同款，不调模型）。
+     * 以前走 LLM 队列（弹窗选模型、排队等半天），现在纯函数直出：解析原文里的标签/对白/镜头块，
+     * 按 13 章节模板重排，内容零生成零改写，点完立即生效。已经是长安格式的原文原样返回（幂等）。
+     * 「【资产锁定】」块不参与转换、转完原样接回最前（由重排函数内部处理）。
+     */
+    const applyChanganFormat = useCallback(() => {
+        const targets = changanFormatTargets;
+        if (!targets.length) {
             message.warning(t("canvas.changanFormat.empty"));
             return;
         }
-        setChanganFormatSnapshot(changanFormatTargets);
-        setChanganFormatOpen(true);
-    }, [changanFormatTargets, message, t]);
-    /**
-     * 批量转《长安异闻录》格式：指令**内置**（`CHANGAN_FORMAT_SYSTEM`）、模型恒跟偏好里的文本模型。
-     *
-     * 「【资产锁定】」块不参与转换（用户 2026-11-23 晚间第 02 条）：发送前用
-     * `splitChanganAssetLockBlock` 把块摘出来，转完由 `finalizeChanganPrompt`
-     * 从原文（transform 的第二个参数 = job.text 完整原文）原样接回最前面。
-     */
-    const runChanganFormatBatch = useCallback(
-        (options: { model: string; systemPrompt: string }) => {
-            const targets = changanFormatSnapshot;
-            setChanganFormatOpen(false);
-            if (!targets.length) return;
-            const config: AiConfig = { ...h3OptimizeConfig, model: options.model.trim() || h3OptimizeConfig.textModel || h3OptimizeConfig.model };
-            void startH3OptimizeQueue({
-                jobs: targets,
-                config,
-                systemPrompt: options.systemPrompt || CHANGAN_FORMAT_SYSTEM,
-                kind: "changan",
-                buildUserMessage: (job) => splitChanganAssetLockBlock(job.text).rest,
-                transform: finalizeChanganPrompt,
-                onApply: handleH3OptimizeApply,
-            }).then((result) => {
-                if (!result.started) {
-                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busyNode"));
-                    return;
-                }
-                if (result.cancelled) message.info(t("canvas.changanFormat.cancelled", { count: result.done }));
-                else if (result.failed > 0) message.warning(t("canvas.changanFormat.doneWithFailed", { count: result.done, failed: result.failed }));
-                else message.success(t("canvas.changanFormat.done", { count: result.done }));
-            });
-        },
-        [changanFormatSnapshot, handleH3OptimizeApply, h3OptimizeConfig, message, t],
-    );
+        let done = 0;
+        for (const target of targets) {
+            if (!nodesRef.current.some((item) => item.id === target.id)) continue;
+            const text = convertPromptToChanganFormatDeterministic(target.text);
+            if (!text || text === target.text) continue;
+            // 双写 prompt + composerContent：只写 prompt 会被旧 composer 盖回去（同 AB 镜的坑）。
+            handleConfigNodeChange(target.id, { prompt: text, composerContent: text, promptSyncAt: Date.now() });
+            done += 1;
+        }
+        if (!done) {
+            message.warning(t("canvas.changanFormat.empty"));
+            return;
+        }
+        message.success(t("canvas.changanFormat.done", { count: done }));
+    }, [changanFormatTargets, handleConfigNodeChange, message, t]);
 
     /** 右键「转为方案04格式」：选区里的图片 / 视频 / 文本（提示词有正文），>=1 就出菜单。 */
-    const [scheme04FormatOpen, setScheme04FormatOpen] = useState(false);
-    const [scheme04FormatSnapshot, setScheme04FormatSnapshot] = useState<H3OptimizeTarget[]>([]);
     const scheme04FormatTargets = useMemo(() => {
         if (!contextMenu || contextMenu.type !== "node") return [];
         return collectScheme04FormatTargets(nodes, Array.from(selectedNodeIds)).filter((target) => Boolean(splitChanganAssetLockBlock(target.text).rest.trim()));
     }, [contextMenu, nodes, selectedNodeIds]);
-    const openScheme04Format = useCallback(() => {
-        if (!scheme04FormatTargets.length) {
+
+    /**
+     * 批量转方案04格式 —— **确定性重排**（用户 2026-12-21，同长安的改造）：纯函数直出不调模型。
+     * 原文几镜输出就几镜，字段按同义词表落位、没提到的填「无」；末尾合规尾巴与铺链路同文。
+     */
+    const applyScheme04Format = useCallback(() => {
+        const targets = scheme04FormatTargets;
+        if (!targets.length) {
             message.warning(t("canvas.scheme04Format.empty"));
             return;
         }
-        setScheme04FormatSnapshot(scheme04FormatTargets);
-        setScheme04FormatOpen(true);
-    }, [message, scheme04FormatTargets, t]);
-    const runScheme04FormatBatch = useCallback(
-        (options: { model: string; systemPrompt: string }) => {
-            const targets = scheme04FormatSnapshot;
-            setScheme04FormatOpen(false);
-            if (!targets.length) return;
-            const config: AiConfig = { ...h3OptimizeConfig, model: options.model.trim() || h3OptimizeConfig.textModel || h3OptimizeConfig.model };
-            void startH3OptimizeQueue({
-                jobs: targets,
-                config,
-                systemPrompt: options.systemPrompt || SCHEME04_FORMAT_SYSTEM,
-                kind: "scheme04",
-                buildUserMessage: (job) => {
-                    const { lock, rest } = splitChanganAssetLockBlock(job.text);
-                    return buildScheme04FormatUserMessage(rest, lock);
-                },
-                transform: finalizeScheme04Prompt,
-                onApply: handleH3OptimizeApply,
-            }).then((result) => {
-                if (!result.started) {
-                    if (result.reason === "busy") message.warning(t("canvas.h3Optimize.busyNode"));
-                    return;
-                }
-                if (result.cancelled) message.info(t("canvas.scheme04Format.cancelled", { count: result.done }));
-                else if (result.failed > 0) message.warning(t("canvas.scheme04Format.doneWithFailed", { count: result.done, failed: result.failed }));
-                else message.success(t("canvas.scheme04Format.done", { count: result.done }));
-            });
-        },
-        [handleH3OptimizeApply, h3OptimizeConfig, message, scheme04FormatSnapshot, t],
-    );
+        let done = 0;
+        for (const target of targets) {
+            if (!nodesRef.current.some((item) => item.id === target.id)) continue;
+            const text = convertPromptToScheme04FormatDeterministic(target.text);
+            if (!text || text === target.text) continue;
+            handleConfigNodeChange(target.id, { prompt: text, composerContent: text, promptSyncAt: Date.now() });
+            done += 1;
+        }
+        if (!done) {
+            message.warning(t("canvas.scheme04Format.empty"));
+            return;
+        }
+        message.success(t("canvas.scheme04Format.done", { count: done }));
+    }, [handleConfigNodeChange, message, scheme04FormatTargets, t]);
 
     /**
      * 右键「AB镜格式转换」（用户 2026-12-07）：对**视频节点**（含 Mochiani）把现有提示词
@@ -18712,9 +18681,9 @@ function AtelierCanvasPage() {
                         h3OptimizeCount={h3OptimizeTargets.length}
                         onH3OptimizeSelected={openH3Optimize}
                         changanFormatCount={changanFormatTargets.length}
-                        onChanganFormatSelected={openChanganFormat}
+                        onChanganFormatSelected={applyChanganFormat}
                         scheme04FormatCount={scheme04FormatTargets.length}
-                        onScheme04FormatSelected={openScheme04Format}
+                        onScheme04FormatSelected={applyScheme04Format}
                         abShotFormatCount={abShotFormatTargets.length}
                         onAbShotFormatSelected={applyAbShotFormat}
                         imageBatchCount={imageBatchTargets.ids.length}
@@ -18761,11 +18730,8 @@ function AtelierCanvasPage() {
 
                 {h3OptimizeOpen ? <CanvasH3OptimizeDialog open targets={h3OptimizeSnapshot} config={h3OptimizeConfig} onStart={runH3OptimizeBatch} onClose={() => setH3OptimizeOpen(false)} /> : null}
 
-                {/* 右键「《长安异闻录》格式」（用户 2026-11-23 晚间第 03 条）：与 h3 批量同一个确认弹窗（mode=changan），
-                    指令内置、模型恒跟偏好里的文本模型；「【资产锁定】」块不参与转换。 */}
-                {changanFormatOpen ? <CanvasH3OptimizeDialog mode="changan" open targets={changanFormatSnapshot} config={h3OptimizeConfig} onStart={runChanganFormatBatch} onClose={() => setChanganFormatOpen(false)} /> : null}
-
-                {scheme04FormatOpen ? <CanvasH3OptimizeDialog mode="scheme04" open targets={scheme04FormatSnapshot} config={h3OptimizeConfig} onStart={runScheme04FormatBatch} onClose={() => setScheme04FormatOpen(false)} /> : null}
+                {/* 右键「《长安异闻录》格式」/「转为方案04格式」已改为确定性重排（2026-12-21）：
+                    与 AB 镜同款纯函数直出、点完立即生效，不再弹窗选模型、不再走 LLM 队列。 */}
 
                 {/* 右键「批量设置图片参数」：只在打开时渲染。档位与节点自己的设置面板同一份来源，
                     弹窗里的「不变」= 空串 = 不写该字段；模型用与节点工具栏同一套分类选择器。 */}

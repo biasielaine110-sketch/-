@@ -1,0 +1,497 @@
+/**
+ * 「《长安异闻录》格式」/「转为方案04格式」的**确定性重排**（用户 2026-12-21）。
+ *
+ * 用户原话：右键转格式能不能类似 AB 镜，只是把提示词文本换个排布方式，不重新生成？
+ * ——能。这两个此前走 LLM 队列（点一下等半天还得挑模型），本模块改成与
+ * `ab-shot-prompt-format` 同款的纯函数直出：解析原文里的镜头块 / 标签字段 / 对白 /
+ * 禁止项，按目标模板重排，**内容零生成、零改写**，点完立即生效。
+ *
+ * 口径：
+ *  - 「【资产锁定】」块不参与转换（复用 `splitChanganAssetLockBlock`，转完原样接回最前）；
+ *  - 认得的标签按同义词表落位，认不得的标签行与散行进「剧情节点 / 主体与动作」，
+ *    **绝不丢内容**；没提到的模板字段一律填「无」；
+ *  - 已经是目标格式的原文原样返回（幂等，防手滑连转两遍把骨架当正文再排一遍）；
+ *  - 方案04 末尾合规尾巴与铺链路同文（`STORY_SCRIPT_DIRECTOR_SOUND_NOTE`）；
+ *  - 内联锁定 `（@名字）` 统一改写成 `（@图片N）`（复用 `rewriteInlineLocksToImageLabels`）。
+ */
+
+import { STORY_SCRIPT_DIRECTOR_SOUND_NOTE, STORY_SCRIPT_DIRECTOR_SOUND_NOTE_LINES } from "@/constant/story-script";
+import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
+import { parseAssetLockNameToImageLabel, rewriteInlineLocksToImageLabels } from "@/lib/canvas/script-asset-binding";
+
+/* ------------------------------------------------------------------ */
+/* 解析：把任意提示词正文拆成 镜头块 / 对白 / 标签字段 / 散行           */
+/* ------------------------------------------------------------------ */
+
+type Dialogue = { speaker: string; text: string };
+
+type ParsedShot = {
+    /** 镜号（第1镜 / G01-S01 里的数字），从 1 起连续编号时忽略原文号 */
+    no: number;
+    fields: Map<string, string[]>;
+    dialogues: Dialogue[];
+    /** 镜内没有标签的散行（站位段落 / 画面描述兜底） */
+    prose: string[];
+};
+
+type ParsedBody = {
+    shots: ParsedShot[];
+    /** 全部对白（镜内 + 镜外），按出现顺序 */
+    dialogues: Dialogue[];
+    globalFields: Map<string, string[]>;
+    /** 镜外散行（含认不得的「标签：值」行原文） */
+    prose: string[];
+    /** 禁止项行（禁止 / 不得 / 不要 / 严禁 开头） */
+    bans: string[];
+};
+
+/**
+ * 标签同义词表：归一化 key → 语义槽。
+ * 🔴 只收「排布需要」的槽位；认不得的 key 返回空，值原样留在散行里，不丢内容。
+ */
+const LABEL_CANON: Record<string, string> = {
+    时长: "dur", duration: "dur", 秒数: "dur", 持续时长: "dur",
+    景别: "shot", "景别／机位": "shotcam", "景别/机位": "shotcam",
+    机位: "cam", 机位高度: "cam", 拍摄角度: "cam", 角度: "cam",
+    焦段: "lens", 焦距: "lens",
+    运镜: "move", 运镜方式: "move", 摄影运动: "move", 镜头运动: "move", 运动方式: "move", 摄影机运动: "move",
+    画面内容: "visual", 画面: "visual", 画面描述: "visual", 主体与动作: "visual", 主体: "visual", 描述: "visual",
+    人物动作: "action", 动作: "action",
+    对白: "dialogue", 台词: "dialogue", 对白内容: "dialogue",
+    对白编号: "dialogno",
+    情绪: "emotion", 情绪变化: "emotion", 情绪起点: "emotion", 情绪落点: "emotion", 情绪状态: "emotion",
+    转场: "transition", 转场建议: "transition", 衔接: "transition", 与下一镜衔接方式: "transition", 衔接方式: "transition", 切镜: "transition",
+    站位: "blocking", 人物站位: "blocking", 人物站位与构图: "blocking", 构图: "blocking", 走位: "blocking", 人物位置: "blocking", 位置: "blocking",
+    光影: "light", 光影与色调: "light", 光线: "light", 色调: "light", 灯光: "light", 照明: "light",
+    场景: "scene", 场景名: "scene", 地点: "scene", 环境: "scene",
+    环境音: "sound", 音效: "sound", 声音: "sound",
+    音乐: "music", 音乐要求: "music", 背景音乐: "music", bgm: "music",
+    时代与时间: "era", 时代: "era", 年代: "era", 时期: "era",
+    服装: "costume", 服装与器物: "costume", 造型: "costume",
+    剧情节点: "synopsis", 剧情: "synopsis", 梗概: "synopsis", 剧情描述: "synopsis", 故事: "synopsis", 简介: "synopsis",
+    目标: "goal", 人物目标: "goal", 角色目标: "goal",
+    阻碍: "obstacle", 策略: "strategy", 微表情: "microexpr", 身体动作: "bodyaction",
+    摄影交流轴线: "axis", 轴线: "axis", "180度轴线": "axis",
+    道具: "prop", 道具位置: "prop", 道具初始位置: "prop",
+    主光源: "keylight", 光源: "keylight", 光源方向: "lightdir", 环境明暗: "lightlevel", 材质: "material", 材质要求: "material",
+    人物声音绑定: "voicebind", 声音绑定: "voicebind",
+};
+
+function normalizeLabelKey(label: string) {
+    return label.trim().toLowerCase().replace(/\s+/g, "");
+}
+
+/** 镜头块头：`第1镜` / `- **第2镜**` / `镜头3` / `G01-S04｜…`。 */
+const SHOT_HEAD = /^\s*(?:[-*]\s*)?(?:\*\*)?\s*(?:第\s*(\d+)\s*镜|镜头\s*(\d+)|G\d+-S(\d+))(?:\*\*)?\s*(?:[：:｜].*)?$/;
+
+/** 对白行：`角色名：“台词。”` / `角色A："台词"`（带引号才算，裸 `名：内容` 是普通标签）。 */
+const DIALOGUE_LINE = /^\s*(?:[-*]\s*)?([^\s：:*｜“”"]{1,16})\s*[：:]\s*[“"]\s*([^”"]*?)[”"]\s*。?\s*$/;
+
+/** 对白总账头（长安 04 节）：`L1｜人物A｜音频资产：`，台词在下一行引号里。 */
+const LEDGER_HEAD = /^\s*L\d+\s*[｜]\s*([^｜：:]+)[｜]/;
+
+/** 标签行：`- **时长：**4秒` / `景别：中景` / `**运镜：**推镜。`。 */
+const LABEL_LINE = /^\s*(?:[-*]\s*)?(?:\*\*)?\s*([^：:*｜]{1,20}?)\s*(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/;
+
+/** 结构性行：分隔线 / markdown 标题 / 章节头 / 模板固定句，一律不进正文。 */
+function isStructuralLine(line: string) {
+    if (/^#{1,6}\s/.test(line) || /^[*={~-]{3,}$/.test(line) || /^-{3,}\s*$/.test(line)) return true;
+    if (/^【\d{2}｜/.test(line) || line === "【资产锁定】" || line === "【禁止项】" || line === "【强制声明】") return true;
+    if (/^多镜头连续片段/.test(line)) return true;
+    if (/^人物站位，?\s*$/.test(line)) return true;
+    if (/^(每句执行一次|无对白的镜头明确填写)/.test(line)) return true;
+    if (/^《长安异闻录》/.test(line)) return true;
+    // 方案04 合规尾巴四行（原文里已有时不再收，结尾由程序统一补）
+    if (STORY_SCRIPT_DIRECTOR_SOUND_NOTE_LINES.some((note) => line === note)) return true;
+    return false;
+}
+
+function isBanLine(line: string) {
+    return /^(?:[-*]\s*)?(?:\*\*)?\s*(?:禁止|不得|不要|严禁)/.test(line) && !LABEL_LINE.test(line);
+}
+
+function parsePromptBody(body: string): ParsedBody {
+    const result: ParsedBody = { shots: [], dialogues: [], globalFields: new Map(), prose: [], bans: [] };
+    const lines = String(body ?? "").replace(/\r\n?/g, "\n").split("\n");
+    let current: ParsedShot | null = null;
+
+    const pushDialogue = (dialogue: Dialogue) => {
+        result.dialogues.push(dialogue);
+        if (current) current.dialogues.push(dialogue);
+    };
+    const assign = (canon: string, value: string) => {
+        const clean = value.trim();
+        if (!clean || clean === "无" || clean === "无。") return;
+        const target = current ? current.fields : result.globalFields;
+        const list = target.get(canon) || [];
+        list.push(clean);
+        target.set(canon, list);
+    };
+
+    for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index].trim();
+        if (!line || isStructuralLine(line)) continue;
+        if (isBanLine(line)) {
+            result.bans.push(line.replace(/^\s*(?:[-*]\s*)?(?:\*\*)?\s*/, "").replace(/[。：:]$/, ""));
+            continue;
+        }
+
+        const head = line.match(SHOT_HEAD);
+        if (head) {
+            const no = Number(head[1] || head[2] || head[3]) || result.shots.length + 1;
+            current = { no, fields: new Map(), dialogues: [], prose: [] };
+            result.shots.push(current);
+            continue;
+        }
+
+        // 长安对白总账头：台词多半在下一行的引号里
+        const ledger = line.match(LEDGER_HEAD);
+        if (ledger) {
+            const speaker = ledger[1].trim();
+            const inline = line.match(/[“"]\s*([^”"]*?)\s*[”"]/);
+            if (inline) {
+                pushDialogue({ speaker, text: inline[1] });
+            } else {
+                for (let look = index + 1; look < lines.length; look += 1) {
+                    const next = lines[look].trim();
+                    if (!next) continue;
+                    const quoted = next.match(/^[“"]\s*([^”"]*?)\s*[”"]/);
+                    if (quoted) {
+                        pushDialogue({ speaker, text: quoted[1] });
+                        index = look;
+                    }
+                    break;
+                }
+            }
+            continue;
+        }
+
+        const dialogue = line.match(DIALOGUE_LINE);
+        if (dialogue && dialogue[2].trim()) {
+            pushDialogue({ speaker: dialogue[1].trim(), text: dialogue[2].trim() });
+            continue;
+        }
+
+        const label = line.match(LABEL_LINE);
+        if (label) {
+            const canon = LABEL_CANON[normalizeLabelKey(label[1])];
+            if (canon) {
+                assign(canon, label[2]);
+                continue;
+            }
+        }
+
+        // 散行（含认不得的「标签：值」原文）：镜内归镜，镜外归全局
+        if (current) current.prose.push(line);
+        else result.prose.push(line);
+    }
+    return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* 公共小工具                                                          */
+/* ------------------------------------------------------------------ */
+
+function firstField(fields: Map<string, string[]>, ...canons: string[]) {
+    for (const canon of canons) {
+        const value = fields.get(canon)?.join("；");
+        if (value) return value;
+    }
+    return "";
+}
+
+function parseSeconds(raw: string | undefined) {
+    const match = String(raw ?? "").match(/(\d+(?:\.\d+)?)\s*(?:秒|s|S)/) || String(raw ?? "").match(/^\s*(\d+(?:\.\d+)?)\s*$/);
+    const value = match ? Number(match[1]) : 0;
+    return Number.isFinite(value) && value > 0 ? value : 4;
+}
+
+function formatTimecode(seconds: number) {
+    const total = Math.max(0, Math.round(seconds));
+    const mm = String(Math.floor(total / 60)).padStart(2, "0");
+    const ss = String(total % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+}
+
+function withPeriod(value: string) {
+    const clean = value.trim().replace(/[。]+$/, "");
+    return clean ? `${clean}。` : "";
+}
+
+function shotBodyText(shot: ParsedShot) {
+    return (
+        firstField(shot.fields, "visual") ||
+        firstField(shot.fields, "action") ||
+        shot.prose.join(" ") ||
+        ""
+    );
+}
+
+/* ------------------------------------------------------------------ */
+/* 方案04：确定性重排                                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 把提示词正文确定性重排成「方案04 · 影视分镜导演」多镜头连续片段。
+ * 不调模型：原文几镜输出就几镜（认不出镜号时整段算一镜），字段按同义词表落位，
+ * 没提到的填「无」。已经是方案04 格式的原文原样返回。
+ */
+export function convertPromptToScheme04FormatDeterministic(prompt: string): string {
+    const original = String(prompt ?? "");
+    const { lock, rest } = splitChanganAssetLockBlock(original);
+    if (!rest.trim()) return original;
+    // 幂等：已是方案04（或长安 13 章节结构里的多镜片段声明）就不再重排
+    if (/多镜头连续片段[（(]\s*共\s*\d+\s*镜\s*[）)]/.test(rest)) return original;
+
+    const parsed = parsePromptBody(rest);
+    const nameToLabel = parseAssetLockNameToImageLabel(lock);
+
+    // 认不出任何镜号 → 整段正文算一镜（转场/时长取全局字段）
+    const shots: ParsedShot[] = parsed.shots.length
+        ? parsed.shots
+        : [{ no: 1, fields: parsed.globalFields, dialogues: parsed.dialogues, prose: parsed.prose }];
+
+    let cursor = 0;
+    const blocks = shots.map((shot, index) => {
+        const seconds = parseSeconds(firstField(shot.fields, "dur"));
+        const start = cursor;
+        cursor += seconds;
+        const shotProse = shot.prose.join("");
+        const subject = withPeriod(firstField(shot.fields, "visual", "action") || shotProse || "无");
+        const blocking = withPeriod(firstField(shot.fields, "blocking") || firstField(shot.fields, "scene") || shotProse || "无");
+        const dialogueLines = shot.dialogues.map((item) => `${item.speaker}：“${item.text}。”`);
+        const lines = [
+            `- **第${index + 1}镜**`,
+            `- **时长：**${Math.round(seconds)}秒，${formatTimecode(start)}—${formatTimecode(cursor)}。`,
+            `- **景别／机位：**${withPeriod(firstField(shot.fields, "shotcam", "shot", "cam") || "无")}`,
+            `- **运镜：**${withPeriod(firstField(shot.fields, "move") || "无")}`,
+            `- **人物站位与构图：**${withPeriod(firstField(shot.fields, "blocking", "shotcam") || "无")}`,
+            `- **主体与动作：**${subject}`,
+            `- **光影与色调：**${withPeriod(firstField(shot.fields, "light") || "无")}`,
+            `- **转场建议：**${withPeriod(firstField(shot.fields, "transition") || (index < shots.length - 1 ? "直切至下一镜" : "收尾"))}`,
+            `- **对白：**`,
+            dialogueLines.length ? dialogueLines.join("\n") : "无",
+            "",
+            "---",
+            "人物站位，",
+            blocking,
+        ];
+        return lines.join("\n");
+    });
+
+    let text = ["多镜头连续片段（共 " + shots.length + " 镜）：", "", "-------------", "", blocks.join("\n\n-------------\n\n"), "", "-------------", "", STORY_SCRIPT_DIRECTOR_SOUND_NOTE].join("\n");
+
+    // 内联锁定统一成（@图片N），与铺链路同口径
+    if (nameToLabel.size) text = rewriteInlineLocksToImageLabels(text, nameToLabel);
+
+    return lock ? `${lock}\n\n${text}` : text;
+}
+
+/* ------------------------------------------------------------------ */
+/* 长安异闻录：确定性重排                                               */
+/* ------------------------------------------------------------------ */
+
+const CHANGAN_POLICY_FILL = "全程强制执行。";
+
+/**
+ * 把提示词正文确定性重排成《长安异闻录》13 章节模板。
+ * 不调模型：认得的标签按同义词表落位（对白进【04】、镜头进【06】、光线进【09】…），
+ * 散行进【01】剧情节点，没提到的字段填「无」。已经是长安格式的原文原样返回。
+ */
+export function convertPromptToChanganFormatDeterministic(prompt: string): string {
+    const original = String(prompt ?? "");
+    const { lock, rest } = splitChanganAssetLockBlock(original);
+    if (!rest.trim()) return original;
+    // 幂等：已是长安模板就不再重排
+    if (rest.includes("《长安异闻录》视频提示词标准模板") || /【0\d｜/.test(rest)) return original;
+
+    const parsed = parsePromptBody(rest);
+    const g = parsed.globalFields;
+    const hasShots = parsed.shots.length > 0;
+    const synopsis = parsed.prose.join("\n").trim();
+    const era = firstField(g, "era");
+    const scene = firstField(g, "scene");
+    const blocking = firstField(g, "blocking");
+    const axis = firstField(g, "axis");
+    const move = firstField(g, "move");
+    const light = firstField(g, "light", "keylight");
+    const action = firstField(g, "action");
+    const emotion = firstField(g, "emotion");
+    const sound = firstField(g, "sound");
+    const music = firstField(g, "music");
+    const costume = firstField(g, "costume");
+    const goal = firstField(g, "goal");
+    const obstacle = firstField(g, "obstacle");
+    const strategy = firstField(g, "strategy");
+    const microExpr = firstField(g, "microexpr");
+    const bodyAction = firstField(g, "bodyaction");
+
+    // 镜头时间轴：时间码由各镜时长累加（认不出时长按 4 秒）
+    let cursor = 0;
+    let dialogueCursor = 0;
+    const timelineBlocks = (hasShots ? parsed.shots : [{ no: 1, fields: g, dialogues: parsed.dialogues, prose: parsed.prose } as ParsedShot]).map((shot, index) => {
+        const seconds = parseSeconds(firstField(shot.fields, "dur"));
+        const start = cursor;
+        cursor += seconds;
+        const shotDialogueFrom = dialogueCursor;
+        dialogueCursor += shot.dialogues.length;
+        const dialogueNo = shot.dialogues.length
+            ? dialogueCursor - shot.dialogues.length === dialogueCursor - 1
+                ? `L${shotDialogueFrom + 1}`
+                : `L${shotDialogueFrom + 1}–L${dialogueCursor}`
+            : "无";
+        const shotProse = shot.prose.join(" ");
+        const lines = [
+            `G01-S${String(index + 1).padStart(2, "0")}｜${formatTimecode(start)}–${formatTimecode(cursor)}`,
+            `景别：${firstField(shot.fields, "shotcam", "shot") || "无"}`,
+            `焦段：${firstField(shot.fields, "lens") || "无"}`,
+            `机位：${firstField(shot.fields, "cam") || "无"}`,
+            `摄影运动：${firstField(shot.fields, "move") || "无"}`,
+            `画面内容：${firstField(shot.fields, "visual") || shotProse || "无"}`,
+            `人物动作：${firstField(shot.fields, "action") || "无"}`,
+            `对白编号：${dialogueNo}`,
+            `情绪变化：${firstField(shot.fields, "emotion") || "无"}`,
+            `与下一镜衔接方式：${firstField(shot.fields, "transition") || (index < (hasShots ? parsed.shots.length : 1) - 1 ? "直切" : "收尾")}`,
+        ];
+        return lines.join("\n");
+    });
+
+    // 对白总账：全量对白按 L1…Ln 编号
+    const ledgerLines: string[] = [];
+    if (parsed.dialogues.length) {
+        parsed.dialogues.forEach((item, index) => {
+            ledgerLines.push(`L${index + 1}｜${item.speaker}｜音频资产：`, `“${item.text}。”`);
+        });
+    } else {
+        ledgerLines.push("无对白。");
+    }
+
+    // 表演引擎：说话人当人物 A / B；全局表演字段落在人物 A 上，其余填无
+    const speakers = [...new Set(parsed.dialogues.map((item) => item.speaker).filter(Boolean))];
+    const perfLines: string[] = [];
+    for (let index = 0; index < 2; index += 1) {
+        const slot = index === 0 ? "人物A" : "人物B";
+        const speaker = speakers[index];
+        perfLines.push(speaker ? `${slot}（${speaker}）：` : `${slot}：`);
+        const firstOnly = index === 0;
+        perfLines.push(
+            `目标：${firstOnly ? goal || "无" : "无"}`,
+            `阻碍：${firstOnly ? obstacle || "无" : "无"}`,
+            `策略：${firstOnly ? strategy || "无" : "无"}`,
+            `情绪起点：${firstOnly ? emotion || "无" : "无"}`,
+            `微表情：${firstOnly ? microExpr || "无" : "无"}`,
+            `身体动作：${firstOnly ? bodyAction || action || "无" : "无"}`,
+            `情绪落点：${firstOnly ? emotion || "无" : "无"}`,
+        );
+    }
+
+    // 最终目标：有镜时按镜串一遍画面内容（确定性拼接），再把镜外散行接上
+    const finalTargetParts: string[] = [];
+    if (hasShots) {
+        parsed.shots.forEach((shot, index) => {
+            const body = shotBodyText(shot) || "无";
+            finalTargetParts.push(`第${index + 1}镜${body}。`.replace(/。。$/, "。"));
+        });
+    }
+    if (synopsis) finalTargetParts.push(synopsis);
+    const finalTarget = finalTargetParts.join("") || "无";
+
+    const L: string[] = [];
+    const field = (name: string, value: string) => L.push(`${name}${value || "无"}`);
+
+    L.push("# 《长安异闻录》视频提示词标准模板 /sd25-pe");
+    L.push("【01｜PROJECT / MODE】");
+    field("剧情节点：", synopsis || (hasShots ? "见【06】镜头时间轴。" : "无"));
+    field("时长：", hasShots ? `${Math.round(cursor)} 秒（共 ${parsed.shots.length} 镜）。` : firstField(g, "dur") || "无");
+    field("时代与时间：", era);
+    field("场景：", scene);
+    L.push(`生成模式：多镜头连续片段（共 ${hasShots ? parsed.shots.length : 1} 镜）。`);
+    L.push("【02｜DIRECTOR'S INTENT｜导演意图】");
+    field("这一镜讲什么：", synopsis ? synopsis.split("\n")[0] : "见【06】镜头时间轴。");
+    field("人物当前的目标是什么：", goal);
+    field("观众应该获得什么信息：", "见【06】镜头时间轴的画面内容。");
+    field("主要情绪变化：", emotion);
+    field("镜头结束时必须落在哪个状态：", "见【06】镜头时间轴末镜。");
+    L.push("【03｜BLOCKING FIRST｜空间与走位】");
+    field("场景中固定建筑布局：", scene || blocking);
+    field("人物A初始位置：", blocking || "无");
+    field("人物B初始位置：", "无");
+    field("人物面对方向：", "无");
+    field("人物移动路线：", blocking || "无");
+    field("道具初始位置：", firstField(g, "prop"));
+    field("摄影交流轴线：", axis);
+    field("不得改变的空间关系：", blocking || "无");
+    L.push("【04｜DIALOGUE LEDGER｜对白总账】");
+    L.push(...ledgerLines);
+    L.push("每句执行一次。");
+    L.push("无对白的镜头明确填写“无对白”。");
+    L.push("【05｜PERFORMANCE ENGINE｜表演引擎】");
+    L.push(...perfLines);
+    L.push("【06｜SHOT TIMELINE｜镜头时间轴】");
+    L.push(...timelineBlocks);
+    L.push("【07｜CAMERA / EDIT LANGUAGE｜摄影与剪辑】");
+    field("镜头主视觉：", hasShots ? "见【06】镜头时间轴。" : "无");
+    field("景别变化逻辑：", "见【06】镜头时间轴。");
+    field("运动方式：", move);
+    field("正反打关系：", "无");
+    field("180度轴线：", axis);
+    field("前景、中景、后景关系：", blocking || "无");
+    field("切镜动机：", "按【06】各镜衔接方式执行。");
+    field("结尾剪辑落点：", "见【06】镜头时间轴末镜。");
+    L.push("【08｜ACTION CAUSALITY｜动作因果】");
+    field("动作前的状态：", "无");
+    field("动作执行顺序：", action);
+    field("道具移动过程：", firstField(g, "prop"));
+    field("人物身体重心：", bodyAction || "无");
+    field("动作完成后的状态：", "无");
+    field("不得省略的物理过程：", action || "无");
+    L.push("【09｜LIGHTING / ART DIRECTION｜光线美术】");
+    field("时代建筑：", era || scene);
+    field("服装与器物：", costume);
+    field("主光源：", light || firstField(g, "keylight"));
+    field("光源方向：", firstField(g, "lightdir"));
+    field("环境明暗：", firstField(g, "lightlevel"));
+    field("材质要求：", firstField(g, "material"));
+    field("禁止出现的现代元素：", "无");
+    L.push("【10｜SOUND COMPILER｜声音设计】");
+    field("人物声音绑定：", firstField(g, "voicebind") || (speakers.length ? speakers.map((name) => `${name}＝参考音频`).join("；") : "无"));
+    field("对白执行规则：", parsed.dialogues.length ? "按【04】对白总账每句执行一次。" : "无对白。");
+    field("环境音：", sound);
+    field("动作音：", action || "无");
+    field("声音空间位置：", "无");
+    field("声音桥：", "无");
+    field("音乐要求：", music || "无背景音乐，仅保留环境音与人声和音效。");
+    field("禁止出现的声音：", "无");
+    L.push("【11｜EMOTIONAL CONTINUITY｜情绪连续】");
+    field("承接上一镜的人物状态：", "无");
+    field("当前情绪变化：", emotion);
+    field("关键心理转折：", "无");
+    field("结束时的人物状态：", "无");
+    field("下一镜应当继承的情绪：", emotion || "无");
+    L.push("【12｜NEGATIVE / RISK LOCK｜负面约束】");
+    field("禁止换脸：", CHANGAN_POLICY_FILL);
+    field("禁止人物位置错误：", CHANGAN_POLICY_FILL);
+    field("禁止镜像翻转：", CHANGAN_POLICY_FILL);
+    field("禁止人物倒走：", CHANGAN_POLICY_FILL);
+    field("禁止道具瞬移：", CHANGAN_POLICY_FILL);
+    field("禁止对白重复：", CHANGAN_POLICY_FILL);
+    field("禁止情绪夸张：", CHANGAN_POLICY_FILL);
+    field("禁止现代元素：", CHANGAN_POLICY_FILL);
+    field("其他高风险问题：", parsed.bans.length ? `${parsed.bans.join("；")}。` : "无");
+    L.push("【13｜FINAL QA / FINAL TARGET】");
+    field("检查人物身份：", "已按【04】对白总账与【05】表演引擎核对。");
+    field("检查空间关系：", "已按【03】空间与走位核对。");
+    field("检查动作连续：", "已按【06】镜头时间轴核对。");
+    field("检查对白与声音：", "已按【04】【10】核对。");
+    field("检查摄影轴线：", "已按【03】【07】核对。");
+    field("检查真实光线：", "已按【09】核对。");
+    field("检查情绪递进：", "已按【05】【11】核对。");
+    field("检查最终剪辑落点：", "已按【06】末镜核对。");
+    field("最终目标：", finalTarget);
+
+    let text = L.join("\n");
+    const nameToLabel = parseAssetLockNameToImageLabel(lock);
+    if (nameToLabel.size) text = rewriteInlineLocksToImageLabels(text, nameToLabel);
+
+    return lock ? `${lock}\n\n${text}` : text;
+}

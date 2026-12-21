@@ -6,10 +6,10 @@ import { Clapperboard, LoaderCircle, Minus, Plus, ScrollText, ShieldCheck, Squar
 import { useTranslation } from "react-i18next";
 
 import { insertTextIntoInputElement, readClipboardEventText } from "@/lib/canvas/clipboard-paste";
-import { CHANGAN_FORMAT_SYSTEM, finalizeChanganPrompt, splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import { EDIT_PROMPT_SYSTEM, buildEditPromptUserMessage, finalizeEditedPrompt } from "@/lib/canvas/edit-prompt";
 import { getH3OptimizeQueueState, startH3OptimizeQueue, stopH3OptimizeQueue, subscribeH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
-import { SCHEME04_FORMAT_SYSTEM, buildScheme04FormatUserMessage, finalizeScheme04Prompt } from "@/lib/canvas/scheme04-prompt-format";
+import { convertPromptToChanganFormatDeterministic, convertPromptToScheme04FormatDeterministic } from "@/lib/canvas/prompt-format-rearrange";
+import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
 import type { AiConfig } from "@/stores/use-config-store";
 import { ModelPicker } from "@/components/model-picker";
 import { useTextFindReplace } from "./canvas-text-find-replace";
@@ -85,27 +85,15 @@ export type CanvasTextEditDialogPromptEdit = {
 
 /**
  * 「《长安异闻录》格式」入口配置 —— 生图 / 生视频放大窗与文本双击编辑窗共用（用户 2026-11-23）。
- *
- * 与「编辑提示词」同构：
- *  - 指令是**内置**的（`CHANGAN_FORMAT_SYSTEM`，用户点名的固定 14 章节模板），不走技能库也不走词库；
- *  - 模型不给选，**恒跟随偏好里的文本模型**（`config.textModel`）；
- *  - 点一下就转，输出清洗走 `finalizeChanganPrompt`（剥围栏 + 锚定模板标题行）。
- *
- * 同样跑后台队列（`kind: "changan"`），关掉弹窗也会把结果写回节点。
+ * 2026-12-21 起改**确定性重排**（与 AB 镜同款纯函数直出，不调模型），不再需要模型配置。
  */
 export type CanvasTextEditDialogChanganFormat = {
-    /** capability=text 的配置（模型已经带好 = 偏好里的文本模型） */
-    config: AiConfig;
-    /** 只读展示用：偏好里的文本模型名 */
-    modelName: string;
     job: { id: string; title: string; field: "prompt" | "composerContent" };
     applyOptimized: (text: string) => void;
 };
 
-/** 「转为方案04格式」—— 视频节点提示词编辑窗（与长安异闻录同构：内置指令、固定文本模型）。 */
+/** 「转为方案04格式」—— 视频节点提示词编辑窗（确定性重排，同长安）。 */
 export type CanvasTextEditDialogScheme04Format = {
-    config: AiConfig;
-    modelName: string;
     job: { id: string; title: string; field: "prompt" | "composerContent" };
     applyOptimized: (text: string) => void;
 };
@@ -195,32 +183,17 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     const [promptEditOpen, setPromptEditOpen] = useState(false);
     const [promptEditFeedback, setPromptEditFeedback] = useState("");
 
-    // 「长安异闻录格式」：指令内置（14 章节模板），模型不给选（恒跟偏好里的文本模型）。
+    // 「长安异闻录格式」/「转为方案04格式」：2026-12-21 起改确定性重排（纯函数直出，不调模型），
+    // 不再订阅后台队列 —— 点一下立即改写编辑区，结果同步写回节点。
     const canChanganFormat = Boolean(changanFormat && !readOnly);
-    const changanJobId = changanFormat?.job.id || "";
-    const changanRunning = isJobActive(changanJobId, "changan");
-    const changanBlockedByOtherKind = Boolean(changanJobId) && isNodeOccupied(changanJobId) && !changanRunning;
-    const changanItem = findQueueItem(changanJobId);
-    const changanError = changanRunning ? changanItem?.error || queue.currentError : "";
-    const changanModel = String(changanFormat?.config.textModel || changanFormat?.config.model || "").trim();
-
-    // 「转为方案04格式」：内置多镜连拍模板，仅视频节点；模型恒跟偏好文本模型。
     const canScheme04Format = Boolean(scheme04Format && !readOnly);
-    const scheme04JobId = scheme04Format?.job.id || "";
-    const scheme04Running = isJobActive(scheme04JobId, "scheme04");
-    const scheme04BlockedByOtherKind = Boolean(scheme04JobId) && isNodeOccupied(scheme04JobId) && !scheme04Running;
-    const scheme04Item = findQueueItem(scheme04JobId);
-    const scheme04Error = scheme04Running ? scheme04Item?.error || queue.currentError : "";
-    const scheme04Model = String(scheme04Format?.config.textModel || scheme04Format?.config.model || "").trim();
 
     /** 任意一条优化正在转**这个**节点 —— 流式正文都要同步进编辑区。 */
-    const anyRunningHere = h3Running || violationRunning || promptEditRunning || changanRunning || scheme04Running;
+    const anyRunningHere = h3Running || violationRunning || promptEditRunning;
     const streamingTextHere =
         (h3Running && (h3Item?.text || queue.currentText)) ||
         (violationRunning && (violationItem?.text || queue.currentText)) ||
         (promptEditRunning && (promptEditItem?.text || queue.currentText)) ||
-        (changanRunning && (changanItem?.text || queue.currentText)) ||
-        (scheme04Running && (scheme04Item?.text || queue.currentText)) ||
         "";
 
     draftRef.current = draft;
@@ -324,66 +297,36 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
     };
 
     /**
-     * 「《长安异闻录》格式」：把当前内容整体转成 13 章节模板。
-     *
-     * 与「编辑提示词」同口径的三条约束：
-     *  - 模型恒跟偏好里的文本模型 → 不给 `ModelPicker`，`config.model` 已经在面板侧换成 `textModel`；
-     *  - 指令是内置的 `CHANGAN_FORMAT_SYSTEM`（模板正文一字不改 + 只输出正文）；
-     *  - 输出再走 `finalizeChanganPrompt`（剥围栏 + 锚定模板标题行，不做「原文查重」裁剪 ——
-     *    格式转换的输出骨架几乎都不在原文里，照 edit 那套会删掉模板）。
-     *
-     * 「【资产锁定】」块不参与转换（用户 2026-11-23 晚间第 02 条）：发送前用
-     * `splitChanganAssetLockBlock` 把块摘出来（模型看不到，就不会把 `@图片N锁定为…`
-     * 那几行转成模板字段或改写坏引用 chip 的标签）；转完 `finalizeChanganPrompt`
-     * 从原文（transform 的第二个参数 = 完整原文）里把块原样接回最前面。
+     * 「《长安异闻录》格式」：**确定性重排**（2026-12-21，用户：转 AB 镜很快，这两个怎么还要生成？）。
+     * 纯函数直出不调模型：解析编辑区里的标签 / 对白 / 镜头块，按 13 章节模板重排，
+     * 内容零生成零改写，点完立即改写编辑区并同步写回节点（经 `applyOptimized`）。
+     * 「【资产锁定】」块不参与转换、转完原样接回最前（由重排函数内部处理）。
      */
     const runChanganFormat = () => {
         if (!changanFormat || !canChanganFormat) return;
-        if (changanRunning) {
-            stopH3OptimizeQueue();
-            return;
-        }
         const original = draftRef.current;
-        const { rest } = splitChanganAssetLockBlock(original);
-        if (!original.trim()) return;
-        // 整段只有资产锁定内容 → 没有可转换的正文；别让队列回落到原文把锁定行发去转换。
-        if (!rest.trim()) {
+        if (!splitChanganAssetLockBlock(original).rest.trim()) {
             message.warning(t("canvas.textEditDialog.changanFormatEmptyBody"));
             return;
         }
-        void startH3OptimizeQueue({
-            jobs: [{ ...changanFormat.job, text: original }],
-            config: changanFormat.config,
-            systemPrompt: CHANGAN_FORMAT_SYSTEM,
-            kind: "changan",
-            buildUserMessage: () => rest,
-            transform: finalizeChanganPrompt,
-            onApply: (_target, text) => changanFormat.applyOptimized(text),
-        });
+        const text = convertPromptToChanganFormatDeterministic(original);
+        if (!text || text === original) return;
+        writeDraft(text);
+        changanFormat.applyOptimized(text);
     };
 
+    /** 「转为方案04格式」：确定性重排（同长安），多镜连续片段 + 末尾合规尾巴与铺链路同文。 */
     const runScheme04Format = () => {
         if (!scheme04Format || !canScheme04Format) return;
-        if (scheme04Running) {
-            stopH3OptimizeQueue();
-            return;
-        }
         const original = draftRef.current;
-        const { rest } = splitChanganAssetLockBlock(original);
-        if (!original.trim()) return;
-        if (!rest.trim()) {
+        if (!splitChanganAssetLockBlock(original).rest.trim()) {
             message.warning(t("canvas.textEditDialog.scheme04FormatEmptyBody"));
             return;
         }
-        void startH3OptimizeQueue({
-            jobs: [{ ...scheme04Format.job, text: original }],
-            config: scheme04Format.config,
-            systemPrompt: SCHEME04_FORMAT_SYSTEM,
-            kind: "scheme04",
-            buildUserMessage: () => buildScheme04FormatUserMessage(rest),
-            transform: finalizeScheme04Prompt,
-            onApply: (_target, text) => scheme04Format.applyOptimized(text),
-        });
+        const text = convertPromptToScheme04FormatDeterministic(original);
+        if (!text || text === original) return;
+        writeDraft(text);
+        scheme04Format.applyOptimized(text);
     };
 
     const findReplace = useTextFindReplace({
@@ -679,9 +622,8 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                     </div>
                 ) : null}
 
-                {/* 长安异闻录格式（用户 2026-11-23）：点一下就把当前内容转成 13 章节模板；
-                    @图片N 资产锁定行（含【资产锁定】标题）整段摘出、不参与转换。指令内置、模型恒跟偏好里的文本模型；
-                    同 h3 / 违规优化 / 编辑提示词一样跑后台队列，关掉弹窗也会把结果写回节点。 */}
+                {/* 长安异闻录格式（2026-12-21 起确定性重排）：点一下立即把当前内容转成 13 章节模板；
+                    与 AB 镜同款纯函数直出、不调模型不排队；@图片N 资产锁定整段不参与转换。 */}
                 {canChanganFormat && changanFormat ? (
                     <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 px-2 py-1.5 dark:border-stone-700" data-canvas-changan-format>
                         <Button
@@ -689,22 +631,16 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                             type="primary"
                             ghost
                             className="!h-7 !shrink-0 !rounded-full !px-2.5"
-                            icon={changanRunning ? <LoaderCircle className="size-3.5 animate-spin" /> : <ScrollText className="size-3.5" />}
-                            disabled={changanBlockedByOtherKind || (!changanRunning && !draft.trim())}
+                            icon={<ScrollText className="size-3.5" />}
+                            disabled={!draft.trim()}
                             onClick={runChanganFormat}
                             title={t("canvas.textEditDialog.changanFormatTitle")}
                         >
-                            <span className="text-xs">{changanRunning ? t("canvas.textEditDialog.changanFormatStop") : t("canvas.textEditDialog.changanFormat")}</span>
+                            <span className="text-xs">{t("canvas.textEditDialog.changanFormat")}</span>
                         </Button>
-                        <span className="shrink-0 text-[11px] text-stone-500">{t("canvas.textEditDialog.changanFormatModel")}</span>
-                        <span className="shrink-0 text-[11px] tabular-nums text-stone-600 dark:text-stone-300">
-                            {changanModel || t("canvas.textEditDialog.changanFormatModelEmpty")}
-                        </span>
                         <span className="min-w-0 flex-1 truncate text-[11px] text-stone-400">
-                            {t("canvas.textEditDialog.changanFormatSource")}
+                            {t("canvas.textEditDialog.changanFormatInstantHint")}
                         </span>
-                        {changanRunning ? <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">{t("canvas.textEditDialog.h3OptimizeBackground")}</span> : null}
-                        {changanError ? <span className="max-w-full truncate text-[11px] text-red-500">{changanError}</span> : null}
                     </div>
                 ) : null}
 
@@ -715,22 +651,16 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                             type="primary"
                             ghost
                             className="!h-7 !shrink-0 !rounded-full !px-2.5"
-                            icon={scheme04Running ? <LoaderCircle className="size-3.5 animate-spin" /> : <Clapperboard className="size-3.5" />}
-                            disabled={scheme04BlockedByOtherKind || (!scheme04Running && !draft.trim())}
+                            icon={<Clapperboard className="size-3.5" />}
+                            disabled={!draft.trim()}
                             onClick={runScheme04Format}
                             title={t("canvas.textEditDialog.scheme04FormatTitle")}
                         >
-                            <span className="text-xs">{scheme04Running ? t("canvas.textEditDialog.scheme04FormatStop") : t("canvas.textEditDialog.scheme04Format")}</span>
+                            <span className="text-xs">{t("canvas.textEditDialog.scheme04Format")}</span>
                         </Button>
-                        <span className="shrink-0 text-[11px] text-stone-500">{t("canvas.textEditDialog.scheme04FormatModel")}</span>
-                        <span className="shrink-0 text-[11px] tabular-nums text-stone-600 dark:text-stone-300">
-                            {scheme04Model || t("canvas.textEditDialog.scheme04FormatModelEmpty")}
-                        </span>
                         <span className="min-w-0 flex-1 truncate text-[11px] text-stone-400">
-                            {t("canvas.textEditDialog.scheme04FormatSource")}
+                            {t("canvas.textEditDialog.scheme04FormatInstantHint")}
                         </span>
-                        {scheme04Running ? <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">{t("canvas.textEditDialog.h3OptimizeBackground")}</span> : null}
-                        {scheme04Error ? <span className="max-w-full truncate text-[11px] text-red-500">{scheme04Error}</span> : null}
                     </div>
                 ) : null}
 

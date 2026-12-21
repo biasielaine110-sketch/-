@@ -2169,6 +2169,7 @@ export default {
             changanFormatModel: "文本模型",
             changanFormatModelEmpty: "未指定（用偏好默认文本模型）",
             changanFormatSource: "提示词：内置模板《长安异闻录》（13 章节；@图片N 资产锁定行不参与转换）",
+            changanFormatInstantHint: "确定性重排，不调模型，点完立即生效",
             changanFormatEmptyBody: "当前提示词只有资产锁定内容，没有可转换的正文",
             scheme04Format: "转为方案04格式",
             scheme04FormatStop: "停止",
@@ -2176,7 +2177,7 @@ export default {
             scheme04FormatModel: "文本模型",
             scheme04FormatModelEmpty: "未指定（用偏好默认文本模型）",
             scheme04FormatSource: "提示词：内置方案04 多镜连拍模板（@图片N 资产锁定行不参与转换）",
-            scheme04FormatEmptyBody: "当前提示词只有资产锁定内容，没有可转换的正文",
+            scheme04FormatInstantHint: "确定性重排，不调模型，点完立即生效",
         },
         abShotFormat: {
             empty: "没有可转换的视频节点（提示词为空，或已经是 AB 镜格式）",

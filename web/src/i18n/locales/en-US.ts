@@ -2161,6 +2161,7 @@ export default {
             changanFormatModel: "Text model",
             changanFormatModelEmpty: "Unspecified (use preferred default text model)",
             changanFormatSource: "Prompt: built-in \"Chang'an Tales\" template (13 sections; @图片N asset-lock lines are not converted)",
+            changanFormatInstantHint: "Deterministic rearrange — no model call, takes effect instantly",
             changanFormatEmptyBody: "This prompt only contains asset-lock content — there is no body text to convert",
             scheme04Format: "Convert to Scheme 04",
             scheme04FormatStop: "Stop",
@@ -2168,7 +2169,7 @@ export default {
             scheme04FormatModel: "Text model",
             scheme04FormatModelEmpty: "Unspecified (use preferred default text model)",
             scheme04FormatSource: "Prompt: built-in Scheme 04 multi-shot template (@图片N asset-lock lines are not converted)",
-            scheme04FormatEmptyBody: "This prompt only contains asset-lock content — there is no body text to convert",
+            scheme04FormatInstantHint: "Deterministic rearrange — no model call, takes effect instantly",
         },
         abShotFormat: {
             empty: "No video node to convert (prompt is empty, or it already uses the AB-shot format)",
