@@ -23,6 +23,8 @@ type ModelGroup = {
     labelKey: string;
 };
 
+const EMPTY_PERSONAL_PROMPTS: TextPromptEntry[] = [];
+
 const modelGroups: ModelGroup[] = [
     { capability: "image", modelKey: "imageModel", labelKey: "config.preferences.defaultImageModel" },
     { capability: "video", modelKey: "videoModel", labelKey: "config.preferences.defaultVideoModel" },
@@ -239,7 +241,7 @@ export function PersonalPreferencesFields() {
 function PersonalPromptLibraryFields() {
     const { t } = useTranslation();
     const userId = useAccountStore((state) => state.user?.role === "user" ? state.user.id : "");
-    const prompts = usePersonalPromptLibraryStore((state) => userId ? state.libraries[userId] || [] : []);
+    const prompts = usePersonalPromptLibraryStore((state) => userId ? state.libraries[userId] || EMPTY_PERSONAL_PROMPTS : EMPTY_PERSONAL_PROMPTS);
     const setLibrary = usePersonalPromptLibraryStore((state) => state.setLibrary);
     if (!userId) return null;
     return (

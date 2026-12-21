@@ -10,6 +10,8 @@ import { useAccountStore } from "@/stores/use-account-store";
 import { useConfigStore, type TextPromptEntry } from "@/stores/use-config-store";
 import { usePersonalPromptLibraryStore } from "@/stores/use-personal-prompt-library-store";
 
+const EMPTY_PERSONAL_PROMPTS: TextPromptEntry[] = [];
+
 type CanvasTextPromptPickerProps = {
     onSelect: (prompt: TextPromptEntry) => void;
     onOpenPreferences?: () => void;
@@ -30,7 +32,7 @@ function PersonalPromptPicker({ onSelect, onOpenPreferences, size = "default", c
     const rootRef = useRef<HTMLSpanElement>(null);
     const [open, setOpen] = useState(false);
     const userId = useAccountStore((state) => state.user?.id || "");
-    const prompts = usePersonalPromptLibraryStore((state) => state.libraries[userId] || []);
+    const prompts = usePersonalPromptLibraryStore((state) => state.libraries[userId] || EMPTY_PERSONAL_PROMPTS);
     const openPreferencesDialog = useConfigStore((state) => state.openPreferencesDialog);
     const visiblePrompts = prompts.filter(isTextPromptEnabled);
 
