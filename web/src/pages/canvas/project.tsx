@@ -6834,7 +6834,7 @@ function AtelierCanvasPage() {
                         ...imageMetadata(uploaded),
                     },
                 };
-                const sourceIds = pieces.map((_, index) => slots[index]).filter((id): id is string => Boolean(id));
+                const sourceIds = pieces.map(({ row, column }) => slots[row * columns + column]).filter((id): id is string => Boolean(id));
                 setNodes((prev) => [...prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : item)), child]);
                 setConnections((prev) => [...prev, ...sourceIds.map((fromNodeId) => ({ id: nanoid(), fromNodeId, toNodeId: childId }))]);
                 setSelectedNodeIds(new Set([childId]));
