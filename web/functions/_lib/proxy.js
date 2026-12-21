@@ -203,6 +203,20 @@ export async function handleProxy(request, env = {}) {
             }
         }
 
+        // 可将旧 Funnel 的 Muse 路径迁到独立 HTTPS 隧道，无需把上游密钥交给浏览器。
+        if (targetUrl.origin === "https://wb2api.tailb5bc86.ts.net" && targetUrl.pathname.startsWith("/muse/v1/")) {
+            init.redirect = "manual";
+            if (env.MUSE_PUBLIC_ORIGIN) {
+                const gateway = new URL(env.MUSE_PUBLIC_ORIGIN);
+                if (gateway.protocol !== "https:" || gateway.username || gateway.password || gateway.pathname !== "/" || gateway.search || gateway.hash) {
+                    return corsErrorResponse("Muse 公网入口必须是独立 HTTPS 域名", 503, request);
+                }
+                gateway.pathname = targetUrl.pathname.slice("/muse".length);
+                gateway.search = targetUrl.search;
+                targetUrl = gateway;
+                headers.set("host", gateway.host);
+            }
+        }
         const upstream = await fetchWithRetry(targetUrl.toString(), init, bufferUpload ? 3 : 1);
 
         const outHeaders = new Headers();

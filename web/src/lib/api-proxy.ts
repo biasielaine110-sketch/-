@@ -170,6 +170,8 @@ export function proxyApiUrl(directUrl: string, transport?: ApiTransport | null):
         // 已验证对站点 Origin 回 ACAO（见 DIRECT_CORS_HOSTS 的 ts.net 条目），浏览器直连是唯一
         // 可能成功的通路；服务端 Key 注入在边缘也无处安放（连不上），直连至少让开着 Tailscale
         // 的机器能用。
+        // Muse 独立服务要求鉴权，普通账户必须经站内代理，不能裸连。
+        if (shouldForceBillingProxy() && target.origin === "https://wb2api.tailb5bc86.ts.net" && target.pathname.startsWith("/muse/v1/")) return buildProxyUrl(normalized);
         if (isTunnelCorsUrl(normalized)) return normalized;
         // 普通用户没有 Key，直连上游必然 401；一律走同源代理，由服务端注入管理员 Key。
         if (shouldForceBillingProxy()) return buildProxyUrl(normalized);
@@ -192,6 +194,8 @@ export function proxyMediaUrl(directUrl: string): string {
         // 本机/内网地址：边缘代理打不到，硬塞进去只会得到 403。必须浏览器直连。
         if (isLocalNetworkHost(target.host)) return normalized;
         // 🔴 隧道域名（*.ts.net）：公网 DNS NXDOMAIN，边缘代理永远连不上（理由见 proxyApiUrl）。
+        // Muse 独立服务要求鉴权，普通账户必须经站内代理，不能裸连。
+        if (shouldForceBillingProxy() && target.origin === "https://wb2api.tailb5bc86.ts.net" && target.pathname.startsWith("/muse/v1/")) return buildProxyUrl(normalized);
         if (isTunnelCorsUrl(normalized)) return normalized;
         if (shouldForceBillingProxy()) return buildProxyUrl(normalized);
         // CORS-open CN hosts are unreachable from the serverless edge — go direct.

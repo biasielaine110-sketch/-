@@ -9,6 +9,7 @@ import { isMioraQueueBaseUrl, probeMioraQueueHealth } from "@/lib/miora-queue";
 import { probeRunningHubWorkflow, shouldUseRunningHubWorkflow } from "@/lib/runninghub-workflow";
 import { forceProxyApiUrl, proxyApiUrl } from "@/lib/api-proxy";
 import { shouldForceBillingProxy } from "@/lib/billing-runtime";
+import { toapisSeedAudioBase } from "./toapis-audio";
 import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { aimaskerModelId, isAimaskerVideoHost } from "./aimasker-media";
 
@@ -356,6 +357,20 @@ async function probeAudio(config: ReturnType<typeof resolveModelRequestConfig>, 
         }
     }
 
+    const toapisBase = toapisSeedAudioBase(config.baseUrl, config.model);
+    if (toapisBase) {
+        try {
+            // 空内容只触发参数校验，避免健康检查创建付费任务。
+            const response = await axios.post(proxyApiUrl(buildApiUrl(toapisBase, "/audios/generations")),
+                { model: config.model, content: [] }, {
+                    headers: { Authorization: `Bearer ${config.apiKey}` }, signal,
+                    timeout: HEALTH_TIMEOUT_MS, validateStatus: () => true,
+                });
+            return interpretNonTextProbe(response.status, response.data);
+        } catch (error) {
+            return failFromError(error);
+        }
+    }
     // Seedance Suno uses /v1/music/* — probing /audio/speech returns 404/503 and false negatives.
     if (isSunoAudioModel(config.model || "")) {
         try {

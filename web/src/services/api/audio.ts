@@ -1,5 +1,6 @@
 import axios from "axios";
 import { nanoid } from "nanoid";
+import { toapisSeedAudioBase } from "./toapis-audio";
 
 import i18n from "@/i18n";
 import {
@@ -116,6 +117,12 @@ async function requestAudioGenerationInner(config: AiConfig, prompt: string, opt
         }
     }
 
+    const toapisBase = toapisSeedAudioBase(requestConfig.baseUrl, model);
+    if (toapisBase) {
+        assertAudioConfig(requestConfig, model);
+        return requestToapisSeedAudioGenerations({ ...audioRequestConfig, baseUrl: toapisBase }, prompt, options);
+    }
+
     // AiMasker Seed Audio 1.5：官方 guide 走 POST /v1/audios（旧 /api/v1/tasks 仍可用，本站统一新入口）。
     if (
         isAimaskerSeedAudioModel(model) ||
@@ -143,7 +150,7 @@ async function requestAudioGenerationInner(config: AiConfig, prompt: string, opt
     if (script) {
         if (!model) throw new Error(apiText("audioModelRequired"));
         if (!requestConfig.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
-        if (!requestConfig.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+        if (!hasUsableAudioCredentials(requestConfig)) throw new Error(apiText("apiKeyRequired"));
         try {
             const result = await runModelPlugin({
                 capability: "audio",
@@ -210,16 +217,6 @@ function isOpenSpeechBaseUrl(baseUrl: string) {
 
 function isSeedanceNzBaseUrl(baseUrl: string) {
     return /seedance\.nz/i.test(baseUrl.trim());
-}
-
-/** toapis 官方域（国内站 api.toapis.cn / 国际站 api.toapis.com），另有控制台域 toapis.com。 */
-function isToapisAudioHost(baseUrl: string) {
-    return /(^|\.)(toapis\.com|toapis\.cn|files\.toapis\.xyz)$/i.test(baseUrl.trim().replace(/^https?:\/\//i, "").split("/")[0] || "");
-}
-
-/** toapis 的 API 域是 api.toapis.com / api.toapis.cn（官方文档明确的 Base URL）；控制台域 toapis.com 只挂文档，API 路径会 404。 */
-function toapisApiBaseUrl(baseUrl: string) {
-    return baseUrl.trim().replace(/\/+$/, "").replace(/^(https?:\/\/)(www\.)?toapis\.(com|cn)(\/|$)/i, (_m, proto, _w, tld, slash) => `${proto}api.toapis.${String(tld).toLowerCase()}${slash || ""}`);
 }
 
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
@@ -666,19 +663,32 @@ async function requestSeedanceAudioGenerations(config: AiConfig, prompt: string,
  * 计费按 `usage.duration_ms`；任务失败不扣费。
  */
 async function requestToapisSeedAudioGenerations(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {
-    // 渠道 baseUrl 常被配成控制台域（toapis.com）；API 请求统一归一到 api.toapis.com / api.toapis.cn。
-    const apiConfig: AiConfig = { ...config, baseUrl: toapisApiBaseUrl(config.baseUrl) };
-    // toapis 同样要求人声内容；沿用 Seed Audio 的 5–2048 字符约束（最长 360s 音频）。
-    const text = ensureSeedAudioPrompt(prompt);
+    const apiConfig = config;
+    const text = prompt.trim();
+    if (!text || Array.from(text).length > 10000) throw new Error("ToAPIs 配音文本须为 1–10000 字符，请勿提交纯音乐提示词。");
+    const refs = options?.referenceAudios || [];
+    if (refs.length > 6) throw new Error("ToAPIs 最多支持 6 段参考音频。");
+    const content: Record<string, unknown>[] = [{ type: "text", text }];
+    for (const ref of refs) {
+        let url = ref.url?.trim() || "";
+        if (url.startsWith("blob:")) {
+            const blob = await (await fetch(url, { signal: options?.signal })).blob();
+            if (blob.size > 15 * 1024 * 1024) throw new Error("单段参考音频不能超过 15 MB。");
+            url = await blobToDataUrl(blob);
+        }
+        if (!/^(?:https?:\/\/|speaker:\/\/|file:\/\/|data:audio\/(?:mpeg|mp3|wav|x-wav);base64,)/i.test(url)) throw new Error("请提供有效的 MP3 或 WAV 参考音频。");
+        content.push({ type: "audio_url", role: "reference_audio", audio_url: { url } });
+    }
     const format = mapSeedanceAudioFormat(normalizeSeedAudioFormatValue(config.audioFormat));
     const speed = Number(normalizeAudioSpeedValue(config.audioSpeed));
     // toapis speech_rate ∈ [-50, 100]（百分比）；audioSpeed 是倍率（1.0 → 0，1.5 → 50）。
     const speechRate = Math.max(-50, Math.min(100, Math.round((speed - 1) * 100)));
     const body: Record<string, unknown> = {
-        model: config.model.trim() || "doubao-seed-audio-1-5",
-        content: [{ type: "text", text }],
+        model: "doubao-seed-audio-1-5",
+        client_business_id: nanoid(),
+        content,
         output_format: format,
-        audio_config: { sample_rate: 44100, speech_rate: speechRate },
+        audio_config: { sample_rate: format === "ogg_opus" ? 48000 : 44100, speech_rate: speechRate },
     };
 
     // 直连被掐断时自动换站点代理再试一次，与 Seedance 分支同口径。
@@ -741,21 +751,20 @@ async function requestToapisSeedAudioGenerations(config: AiConfig, prompt: strin
                 .sort((a, b) => Number(/composite|speaker/i.test(b)) - Number(/composite|speaker/i.test(a)))[0];
             if (!audioUrl) throw new Error(apiText("audioGenerationFailed"));
             if (isRhAudioResult(audioUrl)) return (await downloadRhAudioResult(audioUrl, options?.signal)).data;
-            try {
-                const response = await axios.get<Blob>(proxyApiUrl(audioUrl), { responseType: "blob", signal: options?.signal });
-                const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
-                const blob = response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: mime });
-                await assertAudioBlob(blob);
-                return blob;
-            } catch (error) {
-                // 平台 CDN 有时拒绝 Authorization 转发；直连再试一次（与 Seedance 同口径）。
-                if (axios.isAxiosError(error) && error.response && /^https?:\/\//i.test(audioUrl)) {
-                    const response = await axios.get<Blob>(audioUrl, { responseType: "blob", signal: options?.signal });
+            if (!/^https?:\/\//i.test(audioUrl)) throw new Error(apiText("audioGenerationFailed"));
+            // CDN 文件下载不携带渠道鉴权，切换线路时只重试 GET。
+            const alternate = forceProxyApiUrl(audioUrl);
+            for (const target of new Set([audioUrl, alternate].filter(Boolean))) {
+                try {
+                    const { data: file } = await axios.get<Blob>(target, { responseType: "blob", signal: options?.signal, timeout: 90000 });
+                    if (!file.size || /json|html|^text\//i.test(file.type) || /^\s*[<{]/.test(await file.slice(0, 40).text()) && format !== "pcm") continue;
                     const mime = audioMimeType(format === "ogg_opus" ? "opus" : format);
-                    return response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: mime });
+                    return file.type.startsWith("audio/") ? file : new Blob([file], { type: mime });
+                } catch (error) {
+                    if (axios.isCancel(error) || options?.signal?.aborted) throw error;
                 }
-                throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
             }
+            throw new Error(`ToAPIs 音频已生成，下载失败，请勿重复生成：${audioUrl}`);
         }
     }
 
@@ -1156,7 +1165,7 @@ async function requestOpenSpeechTts(
     requestOptions?: RequestOptions,
 ) {
     const apiKey = config.apiKey.trim().replace(/^Bearer\s+/i, "").replace(/^["']|["']$/g, "").trim();
-    if (!apiKey) throw new Error(apiText("openSpeechInvalidKey"));
+    if (!apiKey && !shouldForceBillingProxy()) throw new Error(apiText("openSpeechInvalidKey"));
     // AutoDL ComfyUI tokens / Ark keys use different auth; OpenSpeech only accepts Doubao Speech X-Api-Key.
     if (/^ark-/i.test(apiKey) || /autodl\.art/i.test(config.baseUrl)) {
         throw new Error(apiText("openSpeechInvalidKey"));
@@ -1272,7 +1281,7 @@ export async function storeGeneratedAudio(input: GeneratedAudioPayload, format =
 function assertAudioConfig(config: AiConfig, model: string) {
     if (!model) throw new Error(apiText("audioModelRequired"));
     if (!config.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
-    if (!config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
+    if (!hasUsableAudioCredentials(config)) throw new Error(apiText("apiKeyRequired"));
     if (config.apiFormat === "gemini") throw new Error(apiText("geminiAudioUnsupported"));
 }
 

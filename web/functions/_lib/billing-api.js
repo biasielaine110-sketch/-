@@ -762,6 +762,22 @@ function collectChannelKeys(channel) {
 export function matchChannelApiKey(channels, targetUrl) {
     const host = channelHost(targetUrl);
     if (!host || !Array.isArray(channels)) return "";
+    // 同一 Funnel 下 /、/qf、/muse 属于不同服务，不能按列表顺序混用密钥。
+    if (host === "wb2api.tailb5bc86.ts.net") {
+        const target = new URL(targetUrl);
+        const isMuse = (url) => {
+            try {
+                const base = new URL(url);
+                return base.origin === "https://wb2api.tailb5bc86.ts.net" && /^\/muse(?:\/|$)/.test(base.pathname);
+            } catch { return false; }
+        };
+        if (/^\/muse(?:\/|$)/.test(target.pathname)) {
+            if (!isMuse(target)) return "";
+            const channel = channels.find((item) => isMuse(item?.baseUrl));
+            return collectChannelKeys(channel)[0] || "";
+        }
+        channels = channels.filter((item) => !isMuse(item?.baseUrl));
+    }
     for (const channel of channels) {
         const hosts = [channelHost(channel?.baseUrl)];
         if (Array.isArray(channel?.models)) {
@@ -770,6 +786,14 @@ export function matchChannelApiKey(channels, targetUrl) {
         if (!hosts.includes(host)) continue;
         const keys = collectChannelKeys(channel);
         if (keys[0]) return keys[0];
+    }
+    // 仅允许官方 HTTPS 音频接口回查同站控制台渠道，精确匹配的 API 渠道优先。
+    if (/^api\.toapis\.(com|cn)$/.test(host)) {
+        const target = new URL(targetUrl);
+        if (target.protocol === "https:" && /^\/v1\/audios\/generations(?:\/[^/]+)?$/.test(target.pathname)) {
+            const site = host.slice(4);
+            return matchChannelApiKey(channels, `https://${site}`) || matchChannelApiKey(channels, `https://www.${site}`);
+        }
     }
     return "";
 }
