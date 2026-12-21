@@ -587,7 +587,9 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                         </>
                     ) : mode === "audio" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[160px]" />
+                            {/* 音频节点与生图 / 生视频同一套两级选择器：按模型族分组、显示积分价、支持排序与标色
+                                （用户 2026-12-21：「生音频节点，现在选择模型还是没有按照生图和生视频的价格分类」）。 */}
+                            <ModelChannelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[160px]" />
                             <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[180px] !shrink-0 !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                         </>
                     ) : (
