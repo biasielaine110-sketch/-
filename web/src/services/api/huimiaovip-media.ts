@@ -90,12 +90,33 @@ function durationRange(min: number, max: number): number[] {
     return out;
 }
 
+/** 2.6 Flash 的分辨率按具体线路登记；参考素材上限沿用 2.5 Flash，实时目录优先。 */
+function seedance26FlashSpec(submitModel: string, resolutions: string[]): HuimiaoVideoSpec {
+    return {
+        submitModel,
+        resolution: "720p",
+        resolutions,
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 5,
+        maxPromptChars: 20000,
+    };
+}
+
 /**
  * 静态兜底表 —— 登记**已知规格**的型号（2026-12-07 实测目录两款 + 后续用户点名的三款）
  * 以及它们的中文展示名。
  * 其它模型一律先查 `GET /v1/models`；查不到再按名字推导（见 `huimiaoSpecFromModelName`）。
  */
 const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
+    "hm-video-sd-2.6-flash-gf": seedance26FlashSpec("hm-video-sd-2.6-flash-gf", ["720p"]),
+    "hm-video-sd-2.6-flash-deal-gz": seedance26FlashSpec("hm-video-sd-2.6-flash-deal-gz", ["720p", "1080p"]),
     // 特价N：480p / 5–20s / 10 图 5 音频 **0 视频** / 提示词 5000 字 / 15 积分一条
     "hm-wan3.0-deal-480-n": {
         submitModel: "hm-wan3.0-deal-480-n",
