@@ -164,7 +164,12 @@ export function fetchAdminUsers() {
 }
 
 export function grantAdminCredits(userId: string, amount: number, note?: string) {
-    return billingRequest<{ user: BillingUser }>("/api/billing/admin/grant", {
+    return billingRequest<{
+        user: BillingUser;
+        amount: number;
+        balanceBefore: number;
+        balanceAfter: number;
+    }>("/api/billing/admin/grant", {
         method: "POST",
         body: JSON.stringify({ userId, amount, note }),
     });

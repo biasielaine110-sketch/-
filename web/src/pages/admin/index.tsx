@@ -433,9 +433,12 @@ export default function AdminPage() {
     const adjustCredits = (sign: 1 | -1) => {
         const amount = Math.round((Number(grantAmount) || 0) * 10000) / 10000;
         if (!grantUserId || amount <= 0) return;
-        void grantAdminCredits(grantUserId, sign * amount)
-            .then(() => reload())
-            .then(() => message.success(t("admin.grantOk")))
+        const delta = sign * amount;
+        void grantAdminCredits(grantUserId, delta)
+            .then((payload) => {
+                setUsers((current) => current.map((item) => (item.id === payload.user.id ? payload.user : item)));
+                message.success(`${t("admin.grantOk")}：${payload.balanceBefore} ${delta >= 0 ? "+" : "-"} ${Math.abs(delta)} = ${payload.balanceAfter}`);
+            })
             .catch((error) => message.error(error instanceof Error ? error.message : t("admin.grantFailed")));
     };
 

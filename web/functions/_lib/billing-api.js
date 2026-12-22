@@ -1424,24 +1424,27 @@ async function handleBillingRequestInner(request, store, env = {}) {
         if (path === "/api/billing/admin/grant" && method === "POST") {
             const body = await readJson(request);
             const target = findUser(state, String(body.userId || "")) || findUserByName(state, String(body.username || ""));
-            const amount = roundCredits(body.amount);
+            const rawAmount = Number(body.amount);
+            const amount = roundCredits(rawAmount);
             if (!target) return errorResponse("用户不存在", 404);
             if (target.role === "admin") return errorResponse("只能给子账号调整积分", 400);
-            if (!amount) return errorResponse("积分变动不能为 0", 400);
-            if (roundCredits(target.credits + amount) < 0) return errorResponse("扣减后积分不能为负", 400);
-            target.credits = roundCredits(target.credits + amount);
+            if (!Number.isFinite(rawAmount) || !amount) return errorResponse("积分变动必须是非零数字", 400);
+            const balanceBefore = roundCredits(target.credits);
+            const balanceAfter = roundCredits(balanceBefore + amount);
+            if (balanceAfter < 0) return errorResponse("扣减后积分不能为负", 400);
+            target.credits = balanceAfter;
             appendLedger(state, {
                 id: randomId(8),
                 userId: target.id,
                 type: "grant",
                 amount,
-                balanceAfter: target.credits,
+                balanceAfter,
                 note: String(body.note || "").trim() || (amount > 0 ? "admin-grant" : "admin-deduct"),
                 actorId: user.id,
                 createdAt: now,
             });
             await store.write(state);
-            return jsonResponse({ ok: true, user: publicUser(target) });
+            return jsonResponse({ ok: true, amount, balanceBefore, balanceAfter, user: publicUser(target) });
         }
 
         if (path === "/api/billing/admin/disable" && method === "POST") {

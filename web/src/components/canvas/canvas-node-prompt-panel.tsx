@@ -15,7 +15,7 @@ import { resolveH3OptimizeSystemPrompt } from "@/lib/canvas/h3-prompt-optimize";
 import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
-import { estimatedVideoCharge, findBillingPriceEntry, formatEstimatedVideoCharge, videoChargeResolution } from "@/lib/billing-price";
+import { estimatedImageCharge, estimatedVideoCharge, findBillingPriceEntry, formatEstimatedCharge, imageChargeResolution, videoChargeResolution } from "@/lib/billing-price";
 import { reconcileVideoSecondsForConfig, typedVideoSecondsAllowedForConfig, videoSecondsInRangeForConfig } from "@/components/video-settings-panel";
 import { getBillingCatalogPrices, subscribeBillingCatalogPrices } from "@/lib/billing-runtime";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -103,7 +103,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
     const billingPrices = useSyncExternalStore(subscribeBillingCatalogPrices, getBillingCatalogPrices, getBillingCatalogPrices);
-    const estimatedPrice = mode === "video" ? formatEstimatedVideoCharge(estimatedVideoCharge(findBillingPriceEntry(billingPrices, config.channelId || "", config.model), config.videoSeconds, videoChargeResolution(config.vquality))) : "";
+    const billingEntry = findBillingPriceEntry(billingPrices, config.channelId || "", config.model);
+    const estimatedCharge = mode === "image"
+        ? estimatedImageCharge(billingEntry, config.count, imageChargeResolution(config))
+        : mode === "video"
+          ? estimatedVideoCharge(billingEntry, config.videoSeconds, videoChargeResolution(config.vquality))
+          : 0;
+    const estimatedPrice = formatEstimatedCharge(estimatedCharge);
 
     // Inline text-mode 「优化」 still uses the H3 instruction (skill → library fallback).
     const h3PromptSource = useMemo(() => resolveH3OptimizeSystemPrompt(skillPacks, textPrompts), [skillPacks, textPrompts]);

@@ -103,6 +103,18 @@ export function videoChargeSeconds(videoSeconds?: string) {
     return Math.max(1, Math.min(180, seconds || 1));
 }
 
+export function imageChargeCount(count?: string | number) {
+    const units = Math.round(Number(count) || 0);
+    return Math.max(1, Math.min(15, units || 1));
+}
+
+/** 生成按钮显示用：按当前图片分辨率和生成张数估算本次扣费。 */
+export function estimatedImageCharge(entry: BillingPriceEntry | undefined, count?: string | number, resolution?: string) {
+    const unitPrice = priceAmountForResolution(catalogPriceFromEntry(entry), resolution);
+    if (!(unitPrice > 0)) return 0;
+    return roundChargeAmount(unitPrice * imageChargeCount(count));
+}
+
 /** 生成按钮显示用：按当前视频时长和分辨率估算本次扣费。 */
 export function estimatedVideoCharge(entry: BillingPriceEntry | undefined, videoSeconds?: string, resolution?: string) {
     const parsed = readPriceEntry(entry);
@@ -111,9 +123,13 @@ export function estimatedVideoCharge(entry: BillingPriceEntry | undefined, video
     return roundChargeAmount(parsed.unit === "per_second" ? unitPrice * videoChargeSeconds(videoSeconds) : unitPrice);
 }
 
-export function formatEstimatedVideoCharge(amount: number) {
+export function formatEstimatedCharge(amount: number) {
     if (!(amount > 0)) return "";
     return `${amount % 1 === 0 ? amount.toFixed(0) : amount.toFixed(2).replace(/0+$/, "")}积分`;
+}
+
+export function formatEstimatedVideoCharge(amount: number) {
+    return formatEstimatedCharge(amount);
 }
 
 export function isTokenPriceUnit(unit: unknown) {
