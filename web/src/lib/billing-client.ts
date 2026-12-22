@@ -19,12 +19,15 @@ export type BillingUser = {
 
 export type BillingLedgerItem = {
     id: string;
+    userId?: string;
     type: "grant" | "charge" | "refund";
     amount: number;
     balanceAfter: number;
     model?: string;
     kind?: string;
+    jobId?: string;
     note?: string;
+    actorId?: string;
     createdAt: number;
 };
 
@@ -97,6 +100,10 @@ export function fetchBillingCatalogVersion(token?: string) {
 
 export function fetchBillingLedger() {
     return billingRequest<{ items: BillingLedgerItem[] }>("/api/billing/ledger");
+}
+
+export function fetchAdminBillingLedger(userId: string) {
+    return billingRequest<{ user: BillingUser; items: BillingLedgerItem[] }>(`/api/billing/admin/ledger?userId=${encodeURIComponent(userId)}`);
 }
 
 export type BillingRedeemLink = { id: string; label: string; url: string };
@@ -293,6 +300,7 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
     const inputTokens = estimateMessagesTokens(messages);
     const target = resolveBillingChargeModel(model);
     const charged = await chargeGeneration(target.model, "text", 1, { channelId: target.channelId, inputTokens, maxOutputTokens: CHAT_HOLD_OUTPUT_TOKENS });
+    const previousJobId = getActiveBillingJob();
     setActiveBillingJob(charged.jobId);
     beginChatUsage();
     window.dispatchEvent(new Event("nww-billing-refresh"));
@@ -306,7 +314,7 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
         throw error;
     } finally {
         endChatUsage();
-        setActiveBillingJob("");
+        setActiveBillingJob(previousJobId);
         window.dispatchEvent(new Event("nww-billing-refresh"));
     }
 }
@@ -315,17 +323,26 @@ export async function withChargedGeneration<T>(model: string, kind: "image" | "v
     if (isAdminAccount()) return run();
     const target = resolveBillingChargeModel(model);
     const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });
+    const previousJobId = getActiveBillingJob();
     setActiveBillingJob(charged.jobId);
     window.dispatchEvent(new Event("nww-billing-refresh"));
     try {
         const result = await run();
-        await finishGeneration(charged.jobId).catch(() => {});
+        try {
+            await finishGeneration(charged.jobId);
+        } catch (settlementError) {
+            console.error("[billing] generation finished but job status update failed", { jobId: charged.jobId, settlementError });
+        }
         return result;
     } catch (error) {
-        await refundGeneration(charged.jobId, error instanceof Error ? error.message : "failed").catch(() => {});
+        try {
+            await refundGeneration(charged.jobId, error instanceof Error ? error.message : "failed");
+        } catch (refundError) {
+            console.error("[billing] generation failed and refund request failed", { jobId: charged.jobId, refundError });
+        }
         throw error;
     } finally {
-        setActiveBillingJob("");
+        setActiveBillingJob(previousJobId);
         window.dispatchEvent(new Event("nww-billing-refresh"));
     }
 }

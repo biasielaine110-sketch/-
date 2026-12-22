@@ -6,7 +6,7 @@ import { Navigate } from "react-router-dom";
 
 import { CapabilityGroupHeader } from "@/components/layout/capability-group-header";
 import { useOrderDrag } from "@/hooks/use-order-drag";
-import { deleteAdminUser, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, publishedModelId, saveAdminPublishedModels, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
+import { deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, publishedModelId, saveAdminPublishedModels, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type BillingLedgerItem, type BillingUser } from "@/lib/billing-client";
 import { copyTextToClipboard } from "@/components/canvas/canvas-text-clipboard-menu";
 import { adminPriceResolutions, capabilitySupportsResolutionPrice, priceHasResolutionSplit, readPriceEntry, readTokenPrice, roundCreditAmount, type BillingPriceEntry, type BillingPriceMap, type BillingPriceUnit } from "@/lib/billing-price";
 import { setBillingCatalogPrices } from "@/lib/billing-runtime";
@@ -74,6 +74,9 @@ export default function AdminPage() {
     const [passwordUser, setPasswordUser] = useState<BillingUser | null>(null);
     const [userPassword, setUserPassword] = useState("");
     const [deleteUser, setDeleteUser] = useState<BillingUser | null>(null);
+    const [ledgerUser, setLedgerUser] = useState<BillingUser | null>(null);
+    const [ledgerItems, setLedgerItems] = useState<BillingLedgerItem[]>([]);
+    const [ledgerLoading, setLedgerLoading] = useState(false);
     const [syncCollapsed, setSyncCollapsed] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:admin-sync-cap-collapsed"));
     const [priceCollapsed, setPriceCollapsed] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:admin-price-cap-collapsed"));
     const [redeemCodes, setRedeemCodes] = useState<BillingRedeemCode[]>([]);
@@ -467,6 +470,16 @@ export default function AdminPage() {
             .catch((error) => message.error(error instanceof Error ? error.message : t("admin.passwordFailed")));
     };
 
+    const openUserLedger = (target: BillingUser) => {
+        setLedgerUser(target);
+        setLedgerItems([]);
+        setLedgerLoading(true);
+        void fetchAdminBillingLedger(target.id)
+            .then((payload) => setLedgerItems(payload.items || []))
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.ledgerLoadFailed")))
+            .finally(() => setLedgerLoading(false));
+    };
+
     const confirmDeleteUser = () => {
         if (!deleteUser) return;
         void deleteAdminUser(deleteUser.id)
@@ -622,6 +635,9 @@ export default function AdminPage() {
                                 render: (_, record) =>
                                     record.role === "admin" ? null : (
                                         <div className="flex flex-wrap gap-2">
+                                            <Button size="small" onClick={() => openUserLedger(record)}>
+                                                {t("admin.viewLedger")}
+                                            </Button>
                                             <Button
                                                 size="small"
                                                 onClick={() => {
@@ -1037,6 +1053,33 @@ const parsed = readPriceEntry(readRowPrice(row));
                     </div>
                 </section>
             </div>
+            <Modal
+                title={ledgerUser ? t("admin.ledgerTitle", { name: ledgerUser.username }) : t("admin.ledgerTitle", { name: "" })}
+                open={Boolean(ledgerUser)}
+                onCancel={() => setLedgerUser(null)}
+                footer={<Button onClick={() => setLedgerUser(null)}>{t("common.close")}</Button>}
+                width={900}
+                destroyOnHidden
+            >
+                <Table
+                    className="mt-3"
+                    rowKey="id"
+                    size="small"
+                    loading={ledgerLoading}
+                    pagination={{ pageSize: 10, showSizeChanger: false }}
+                    dataSource={ledgerItems}
+                    locale={{ emptyText: t("admin.ledgerEmpty") }}
+                    scroll={{ x: 760 }}
+                    columns={[
+                        { title: t("admin.ledgerTime"), dataIndex: "createdAt", width: 170, render: (value: number) => value ? new Date(value).toLocaleString() : "—" },
+                        { title: t("admin.ledgerType"), dataIndex: "type", width: 100, render: (value: BillingLedgerItem["type"]) => t(`admin.ledgerType_${value}`) },
+                        { title: t("admin.ledgerModel"), dataIndex: "model", render: (value: string, record: BillingLedgerItem) => value ? `${value}${record.kind ? ` · ${record.kind}` : ""}` : record.kind || "—" },
+                        { title: t("admin.ledgerChange"), dataIndex: "amount", width: 110, render: (value: number) => <span className={value < 0 ? "text-red-500" : "text-emerald-500"}>{value > 0 ? "+" : ""}{Number(value).toLocaleString(undefined, { maximumFractionDigits: 4 })}</span> },
+                        { title: t("admin.ledgerBalance"), dataIndex: "balanceAfter", width: 110, render: (value: number) => Number(value).toLocaleString(undefined, { maximumFractionDigits: 4 }) },
+                        { title: t("admin.ledgerNote"), dataIndex: "note", render: (value: string, record: BillingLedgerItem) => [value, record.jobId ? `job ${record.jobId}` : ""].filter(Boolean).join(" · ") || "—" },
+                    ]}
+                />
+            </Modal>
             <Modal
                 title={t("admin.setPasswordTitle")}
                 open={Boolean(passwordUser)}

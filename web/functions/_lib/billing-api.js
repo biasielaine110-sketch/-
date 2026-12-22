@@ -99,6 +99,7 @@ const EMAIL_CODE_MAX_ATTEMPTS = 5;
  *   id: string,
  *   userId: string,
  *   model: string,
+ *   channelId?: string,
  *   kind: string,
  *   amount: number,
  *   holdAmount?: number,
@@ -903,9 +904,15 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
 
     const method = (request.method || "GET").toUpperCase();
     const billed = ["POST", "PUT", "PATCH"].includes(method) && isBilledUpstreamPath(targetUrl.pathname) && !isPollUpstreamPath(targetUrl.pathname);
+    const requestedJobId = String(headers.get("x-nww-job") || "").trim();
+    const requestedJob = requestedJobId ? state.jobs.find((job) => job.id === requestedJobId && job.userId === user.id && job.status === "open" && job.expiresAt > now) : null;
+    if (requestedJobId && !requestedJob) {
+        return { ok: false, status: 402, message: "积分任务无效或已过期，请重新发起生成" };
+    }
     if (billed && user.role !== "admin") {
-        const openJob = state.jobs.find((job) => job.userId === user.id && job.status === "open" && job.expiresAt > now);
-        if (!openJob) return { ok: false, status: 402, message: "请先通过积分校验再生成" };
+        if (!requestedJob) {
+            return { ok: false, status: 402, message: "请先通过积分校验再生成" };
+        }
     }
 
     let requestedModel = "";
@@ -919,6 +926,12 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
         }
     }
     const requestedChannelId = String(headers.get("x-nww-channel") || "").trim();
+    if (billed && user.role !== "admin" && requestedJob && requestedModel && requestedJob.model !== requestedModel) {
+        return { ok: false, status: 402, message: "积分任务与请求模型不匹配，请重新发起生成" };
+    }
+    if (billed && user.role !== "admin" && requestedJob?.channelId && requestedChannelId && requestedJob.channelId !== requestedChannelId) {
+        return { ok: false, status: 402, message: "积分任务与请求渠道不匹配，请重新发起生成" };
+    }
     const apiKey = matchChannelApiKey(state.channels, targetUrl.toString(), {
         channelId: requestedChannelId,
         model: requestedModel,
@@ -1151,6 +1164,16 @@ async function handleBillingRequestInner(request, store, env = {}) {
             return jsonResponse({ ok: true, items });
         }
 
+        if (path === "/api/billing/admin/ledger" && method === "GET") {
+            if (user.role !== "admin") return errorResponse("只有管理员可以查看其他账户流水", 403);
+            await persistMaintenance();
+            const targetId = String(new URL(request.url).searchParams.get("userId") || "").trim();
+            const target = findUser(state, targetId);
+            if (!target || target.role === "admin") return errorResponse("普通用户不存在", 404);
+            const items = state.ledger.filter((item) => item.userId === target.id).slice(-200).reverse();
+            return jsonResponse({ ok: true, user: publicUser(target), items });
+        }
+
         // 自助充值入口信息：商品链接（管理员可配）+ 当前可兑换的卡密面额档位。
         if (path === "/api/billing/redeem/info" && method === "GET") {
             await persistMaintenance();
@@ -1273,6 +1296,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
                 id: randomId(8),
                 userId: user.id,
                 model,
+                channelId,
                 kind,
                 amount,
                 holdAmount: holdAmount || amount,
