@@ -22,6 +22,15 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
     const [open, setOpen] = useState(false);
     const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
 
+    const blurActivePanelInput = () => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && panelRef.current?.contains(active)) {
+            // 画布空白、文本区和参数按钮的 pointerdown 都可能先于浏览器默认失焦。
+            // 主动 blur，确保秒数输入在弹层关闭前执行严格归一（例如 3 -> 45）。
+            active.blur();
+        }
+    };
+
     useEffect(() => {
         if (!open) return;
         const syncPosition = () => setButtonRect(buttonRef.current?.getBoundingClientRect() || null);
@@ -29,6 +38,7 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
             const target = event.target;
             if (!(target instanceof Node)) return;
             if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            blurActivePanelInput();
             setOpen(false);
         };
 
@@ -48,7 +58,17 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0 shrink-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
+                <Button
+                    size="small"
+                    type="text"
+                    className={buttonClassName || "!h-8 !max-w-[170px] !justify-start !rounded-full !px-2.5"}
+                    style={{ background: theme.node.fill, color: theme.node.text }}
+                    icon={<Settings2 className="size-3.5" />}
+                    onClick={() => {
+                        if (open) blurActivePanelInput();
+                        setOpen((current) => !current);
+                    }}
+                >
                     <span className="truncate">{videoSettingsSummary(config)}</span>
                 </Button>
             </span>
