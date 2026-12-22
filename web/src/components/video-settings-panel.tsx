@@ -737,7 +737,10 @@ function constrainSecondsMax(config: AiConfig, max: number) {
 }
 
 function videoSecondsMinForConfig(config: AiConfig) {
-    return durationSpecForConfig(config).min || 1;
+    const spec = durationSpecForConfig(config);
+    if (spec.min > 0) return spec.min;
+    const choices = videoSecondsChoicesFor(config);
+    return choices.length ? Math.min(...choices) : 1;
 }
 
 function videoSecondsDefaultForConfig(config: AiConfig) {

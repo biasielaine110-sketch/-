@@ -141,6 +141,42 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoCreateRejection = Error & { videoCreateRejected: true };
 
+type VideoDurationBounds = { min: number; max: number };
+
+function readVideoDurationBounds(config: AiConfig): VideoDurationBounds {
+    const selected = decodeChannelModel(config.model || config.videoModel);
+    const modelName = selected?.model || config.model || config.videoModel || "";
+    const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
+    const model = channel?.models.find((item) => item.name === modelName);
+    const raw = String(model?.videoInfo?.durationByResolution?.[config.vquality] || model?.videoInfo?.duration || "").trim();
+    if (!raw) return { min: 1, max: 30 };
+    const values = raw
+        .split(/[,，/|]/)
+        .map((item) => Number(String(item).replace(/s$/i, "").trim()))
+        .filter((item) => Number.isFinite(item) && item > 0);
+    if (values.length > 1 || (values.length === 1 && /[,，/|]/.test(raw))) {
+        return { min: Math.min(...values), max: Math.max(...values) };
+    }
+    const range = raw.match(/(\d+)\s*[–\-~～到至]\s*(\d+)/);
+    if (range) return { min: Math.max(1, Number(range[1])), max: Math.max(Number(range[1]), Number(range[2])) };
+    const single = raw.match(/\d+/);
+    if (single) {
+        const value = Math.max(1, Number(single[0]));
+        return { min: value, max: value };
+    }
+    return { min: 1, max: 30 };
+}
+
+function assertVideoDurationInRange(config: AiConfig) {
+    const raw = String(config.videoSeconds || "").trim();
+    if (!raw || !/^\d+$/.test(raw)) return;
+    const seconds = Number(raw);
+    const bounds = readVideoDurationBounds(config);
+    if (seconds < bounds.min || seconds > bounds.max) {
+        throw new Error(`视频时长必须在 ${bounds.min}-${bounds.max} 秒范围内`);
+    }
+}
+
 function videoCreateRejected(message: string): VideoCreateRejection {
     return Object.assign(new Error(message), { videoCreateRejected: true as const });
 }
@@ -835,6 +871,7 @@ function definitiveDownloadError(message: string): Error {
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
     const selectedModel = (config.model || config.videoModel).trim();
+    assertVideoDurationInRange(config);
     return withChargedGeneration(
         // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
         selectedModel,
@@ -1242,7 +1279,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
         ? normalizeAutodlH3Duration(config.videoSeconds, model)
         : isSeedanceVideoModel(model)
           ? normalizeSeedanceSeconds(config.videoSeconds)
-          : normalizeVideoSeconds(config.videoSeconds);
+          : normalizeVideoSeconds(config.videoSeconds, config);
     const resolution = h3Comfy ? normalizeAutodlH3Resolution(config.vquality, model, config.size) : normalizeVideoResolution(config.vquality);
     // Seedance / Doubao scripts often bind `size` into the API `ratio` field by mistake.
     // For those models, pass the ratio enum in both `ratio` and `size`.
@@ -2776,7 +2813,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
 
     const ratio = normalizeVideoRatio(config.size);
     const seedance = isSeedanceVideoModel(model);
-    const seconds = seedance ? normalizeSeedanceSeconds(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds);
+    const seconds = seedance ? normalizeSeedanceSeconds(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds, config);
     // New API Go：`Alias.duration` 是 int（manjuapi 等）；`seconds` 仍可是字符串枚举。
     // 以前 `duration: seconds`（字符串）会炸：cannot unmarshal string into Go struct field .Alias.duration of type int。
     const durationNum = Math.max(1, Math.floor(Number(seconds) || 5));
@@ -7162,10 +7199,11 @@ function assertVideoConfig(config: AiConfig, model: string) {
     if (config.apiFormat === "gemini") throw new Error(apiText("geminiVideoUnsupported"));
 }
 
-function normalizeVideoSeconds(value: string) {
-    // 与面板默认上限（`secondsMaxForFlags` → 30）对齐；目录模型各自有专属 normalize，不走这里。
+function normalizeVideoSeconds(value: string, config?: AiConfig) {
+    // 目录模型各自有专属 normalize；通用模型使用配置中的视频规格，保留区间内的手写秒数。
     const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(1, Math.min(30, seconds)));
+    const bounds = config ? readVideoDurationBounds(config) : { min: 1, max: 30 };
+    return String(Math.max(bounds.min, Math.min(bounds.max, seconds)));
 }
 
 /** Seedance Mini T2V accepts duration 4–15 only. */
