@@ -995,6 +995,13 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const qualityChoices = useMemo(() => constrainResolutionChoices(config, resolutionChoicesForFlags(flags, model)), [config, flags, model, huimiaoCatalogTick, aimaskerCatalogTick]);
     const selectedQuality = qualityChoices.length === 1 ? qualityChoices[0].value : "";
     useEffect(() => {
+        if (!qualityChoices.length) return;
+        const current = resolutionKey(config.vquality);
+        const matched = qualityChoices.find((item) => resolutionKey(item.value) === current || resolutionKey(item.label) === current);
+        if (matched) return;
+        onConfigChange("vquality", qualityChoices[0].value);
+    }, [config.vquality, onConfigChange, qualityChoices]);
+    useEffect(() => {
         if (museVideo) return;
         const raw = String(config.videoSeconds || "").trim();
         const specHasBounds = videoDurationSpecHasBounds(durationSpecForConfig(config));
@@ -1373,8 +1380,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 {item.label}
                             </OptionPill>
                         ))}
-                        {/* 通联 / 映流 / aicost Seedance2.5：分辨率是白名单枚举，不提供自由输入，避免写出上游不认的档。 */}
-                        {catalogStylePanel ? null : <ResolutionInput value={resolution} theme={theme} onChange={(value) => onConfigChange("vquality", value)} />}
+                        {/* 视频分辨率统一使用模型支持的档位选择，避免手写出上游不支持的分辨率。 */}
                     </div>
                     )}
                 </SettingGroup>
@@ -1754,17 +1760,6 @@ function SettingGroup({ title, color, children }: { title: string; color: string
             </div>
             {children}
         </div>
-    );
-}
-
-function ResolutionInput({ value, theme, onChange }: { value: string; theme: CanvasTheme; onChange: (value: string) => void }) {
-    return (
-        <label className="flex h-9 overflow-hidden rounded-full border text-sm" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
-            <input type="number" min={1} className="min-w-0 flex-1 bg-transparent px-3 text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" value={value} onChange={(event) => onChange(event.target.value)} onMouseDown={(event) => event.stopPropagation()} />
-            <span className="grid w-7 place-items-center pr-1" style={{ color: theme.node.muted }}>
-                p
-            </span>
-        </label>
     );
 }
 
