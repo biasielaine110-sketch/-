@@ -134,10 +134,23 @@ type RequestOptions = {
     referenceVideos?: ReferenceVideo[];
     /** 任务已在上游建单后立刻回调（还没开始轮询）—— 画布可落库 task id，卡死时能「重新取回成片」。 */
     onTaskCreated?: (task: VideoGenerationTask) => void;
+    onBillingJobCreated?: (jobId: string) => void;
 };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
+export type VideoCreateRejection = Error & { videoCreateRejected: true };
+
+function videoCreateRejected(message: string): VideoCreateRejection {
+    return Object.assign(new Error(message), { videoCreateRejected: true as const });
+}
+
+function isDefinitiveVideoCreateRejection(error: unknown) {
+    if (!axios.isAxiosError(error) || !error.response) return false;
+    const status = error.response.status;
+    return status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 425 && status !== 429;
+}
+
 export type VideoGenerationTask = {
     id: string;
     provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao" | "hfsy" | "aimasker";
@@ -828,11 +841,26 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
         "video",
         1,
         async () => {
-            const task = await createVideoGenerationTask(config, prompt, references, options);
-            options?.onTaskCreated?.(task);
-            return resumeVideoGeneration(config, task, options);
+            let creating = true;
+            try {
+                const task = await createVideoGenerationTask(config, prompt, references, options);
+                creating = false;
+                options?.onTaskCreated?.(task);
+                return resumeVideoGeneration(config, task, options);
+            } catch (error) {
+                if (creating && isDefinitiveVideoCreateRejection(error)) {
+                    const rejection = videoCreateRejected(error instanceof Error ? error.message : String(error));
+                    throw rejection;
+                }
+                throw error;
+            }
         },
-        { resolution: videoChargeResolution(config.vquality), seconds: videoChargeSeconds(config.videoSeconds) },
+        {
+            resolution: videoChargeResolution(config.vquality),
+            seconds: videoChargeSeconds(config.videoSeconds),
+            onCharged: (jobId) => options?.onBillingJobCreated?.(jobId),
+            refundOnError: (error) => Boolean(error && typeof error === "object" && "videoCreateRejected" in error && error.videoCreateRejected === true),
+        },
     );
 }
 

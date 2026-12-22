@@ -319,26 +319,38 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
     }
 }
 
-export async function withChargedGeneration<T>(model: string, kind: "image" | "video" | "audio", units: number, run: () => Promise<T>, charge?: { resolution?: string; seconds?: number }): Promise<T> {
+export type ChargedGenerationOptions = { resolution?: string; seconds?: number; onCharged?: (jobId: string) => void; refundOnError?: (error: unknown) => boolean };
+
+export async function finishChargedGeneration(jobId: string) {
+    if (!jobId || isAdminAccount()) return;
+    try {
+        await finishGeneration(jobId);
+    } catch (error) {
+        console.error("[billing] generation finished but job status update failed", { jobId, error });
+    }
+}
+
+export async function withChargedGeneration<T>(model: string, kind: "image" | "video" | "audio", units: number, run: () => Promise<T>, charge?: ChargedGenerationOptions): Promise<T> {
     if (isAdminAccount()) return run();
     const target = resolveBillingChargeModel(model);
     const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });
     const previousJobId = getActiveBillingJob();
     setActiveBillingJob(charged.jobId);
+    charge?.onCharged?.(charged.jobId);
     window.dispatchEvent(new Event("nww-billing-refresh"));
     try {
         const result = await run();
-        try {
-            await finishGeneration(charged.jobId);
-        } catch (settlementError) {
-            console.error("[billing] generation finished but job status update failed", { jobId: charged.jobId, settlementError });
-        }
+        await finishChargedGeneration(charged.jobId);
         return result;
     } catch (error) {
-        try {
-            await refundGeneration(charged.jobId, error instanceof Error ? error.message : "failed");
-        } catch (refundError) {
-            console.error("[billing] generation failed and refund request failed", { jobId: charged.jobId, refundError });
+        if (charge?.refundOnError?.(error)) {
+            try {
+                await refundGeneration(charged.jobId, error instanceof Error ? error.message : "upstream_rejected");
+            } catch (refundError) {
+                console.error("[billing] rejected generation refund request failed", { jobId: charged.jobId, refundError });
+            }
+        } else {
+            console.warn("[billing] generation failed after precharge; charge retained for recovery or review", { jobId: charged.jobId, error });
         }
         throw error;
     } finally {

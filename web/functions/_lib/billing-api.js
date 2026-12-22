@@ -14,7 +14,8 @@
 const STATE_VERSION = 1;
 const SESSION_COOKIE = "nww_session";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const JOB_TTL_MS = 3 * 60 * 60 * 1000;
+// 未结生成 job 不自动退款：超时/刷新中断时保留预扣，等待任务恢复或人工核查。
+const JOB_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 100000;
 const LEDGER_LIMIT = 5000;
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
@@ -500,9 +501,7 @@ function prunePublishedModels(state) {
 function pruneState(state, now) {
     state.sessions = state.sessions.filter((item) => item && item.expiresAt > now);
     for (const job of state.jobs) {
-        if (job.status === "open" && job.expiresAt <= now) {
-            refundJobInPlace(state, job, "timeout");
-        }
+        // Open jobs never auto-refund. Client timeout/refresh can interrupt polling while the upstream task continues.
     }
     state.jobs = state.jobs.filter((job) => job.status === "open" || now - job.createdAt < 7 * 24 * 60 * 60 * 1000);
     if (state.ledger.length > LEDGER_LIMIT) state.ledger = state.ledger.slice(-LEDGER_LIMIT);

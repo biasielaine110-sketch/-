@@ -731,6 +731,7 @@ export type CanvasNodeMetadata = {
         provider: "openai" | "plugin" | "jusuanhub" | "apipath" | "scenora" | "autodl" | "huimiao" | "hfsy" | "aimasker";
         model: string;
         apiKey?: string;
+        billingJobId?: string;
         createdAt?: number;
     };
     /**

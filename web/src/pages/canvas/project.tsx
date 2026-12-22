@@ -30,6 +30,7 @@ import { buildCanvasAgentSystemPrompt, resolveCanvasAgent } from "@/constant/can
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { isJusuanhubUpscaleTarget, requestVideoGeneration, requestVideoUpscale, resolveUpscaleSourceVideoUrl, resumeVideoGeneration, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
+import { finishChargedGeneration } from "@/lib/billing-client";
 import { defaultConfig, encodeChannelModel, isCursorAgentModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
 import { autodlH3DurationSeconds, isAutodlH3ComfyVideoModel, normalizeAutodlH3Resolution, resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
@@ -8175,12 +8176,24 @@ function AtelierCanvasPage() {
                                 // the RunningHub graph maps it onto `ref_videos.ref_video_0`.
                                 // 已剔除本节点 / 下游成片，避免同窗重生把上一段塞进参考位。
                                 referenceVideos,
+                                onBillingJobCreated: (billingJobId) => {
+                                    const next = nodesRef.current.map((item) => item.id === videoId
+                                        ? { ...item, metadata: { ...item.metadata, videoTask: { ...(item.metadata?.videoTask || {}), id: item.metadata?.videoTask?.id || "", provider: item.metadata?.videoTask?.provider || "openai", model: item.metadata?.videoTask?.model || generationConfig.model, billingJobId } } }
+                                        : item);
+                                    nodesRef.current = next;
+                                    setNodes(next);
+                                    updateProject(projectId, { nodes: next, connections: connectionsRef.current, chatSessions: chatSessionsRef.current });
+                                    void flushCanvasStorePersist({ urgent: true });
+                                },
                                 onTaskCreated: (task) => {
                                     const stamp = {
                                         id: task.id,
                                         provider: task.provider,
                                         model: task.model,
                                         ...(task.apiKey ? { apiKey: task.apiKey } : {}),
+                                        ...(nodesRef.current.find((item) => item.id === videoId)?.metadata?.videoTask?.billingJobId
+                                            ? { billingJobId: nodesRef.current.find((item) => item.id === videoId)?.metadata?.videoTask?.billingJobId }
+                                            : {}),
                                         createdAt: Date.now(),
                                     };
                                     const next = nodesRef.current.map((item) =>
@@ -10905,6 +10918,7 @@ function AtelierCanvasPage() {
                 );
                 if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
                 const video = await storeGeneratedVideo(videoResult);
+                if (taskMeta.billingJobId) await finishChargedGeneration(taskMeta.billingJobId);
                 const videoSize = fitNodeSize(video.width || latest.width, video.height || latest.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const meta = videoMetadata(video);
                 const live = nodesRef.current.find((item) => item.id === latest.id) || latest;
