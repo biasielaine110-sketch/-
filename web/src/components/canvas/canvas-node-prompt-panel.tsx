@@ -16,6 +16,7 @@ import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
 import { estimatedVideoCharge, findBillingPriceEntry, formatEstimatedVideoCharge, videoChargeResolution } from "@/lib/billing-price";
+import { reconcileVideoSecondsForConfig, typedVideoSecondsAllowedForConfig, videoSecondsInRangeForConfig } from "@/components/video-settings-panel";
 import { getBillingCatalogPrices, subscribeBillingCatalogPrices } from "@/lib/billing-runtime";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatDuration } from "@/lib/image-utils";
@@ -122,6 +123,14 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
     // 主按钮文案：默认走词库的「生成」，内嵌方（MochiAni 的「预检」）可以整条覆盖。
     const submitLabel = generateLabel ?? t("canvas.promptPanel.generate");
     const generateText = estimatedPrice ? `${submitLabel} · ${estimatedPrice}` : submitLabel;
+
+    useEffect(() => {
+        if (mode !== "video") return;
+        const raw = String(node.metadata?.seconds || "").trim();
+        if (raw && typedVideoSecondsAllowedForConfig(config, raw) && !videoSecondsInRangeForConfig(config, raw)) return;
+        const next = reconcileVideoSecondsForConfig(config, raw || config.videoSeconds);
+        if (next && next !== raw) onConfigChange(node.id, { seconds: next });
+    }, [config, mode, node.id, node.metadata?.seconds, onConfigChange]);
 
     // Restore prompts when switching nodes, or when chat skills / external writers bump promptSyncAt.
     useEffect(() => {
@@ -773,8 +782,16 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         videoSeconds: (() => {
             const seconds = node.metadata?.seconds || huimiaoVideoDefaults.videoSeconds || autodlVideoDefaults.videoSeconds || globalConfig.videoSeconds || defaultConfig.videoSeconds;
             if (mode !== "video") return seconds;
-            // 不在节点每次重渲染时提前 clamp；输入框需要保留用户正在编辑的值。
-            return String(seconds);
+            const nextConfig = {
+                ...globalConfig,
+                model,
+                videoModel: model,
+                vquality: node.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || globalConfig.vquality || defaultConfig.vquality,
+                videoSeconds: String(seconds),
+            };
+            const raw = String(seconds || "").trim();
+            if (raw && typedVideoSecondsAllowedForConfig(nextConfig, raw) && !videoSecondsInRangeForConfig(nextConfig, raw)) return raw;
+            return reconcileVideoSecondsForConfig(nextConfig, raw);
         })(),
         videoResolution: node.metadata?.videoResolution || globalConfig.videoResolution || "",
         vquality: node.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || globalConfig.vquality || defaultConfig.vquality,

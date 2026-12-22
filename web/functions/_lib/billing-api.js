@@ -903,7 +903,8 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
 
     const method = (request.method || "GET").toUpperCase();
     const billed = ["POST", "PUT", "PATCH"].includes(method) && isBilledUpstreamPath(targetUrl.pathname) && !isPollUpstreamPath(targetUrl.pathname);
-    const requestedJobId = String(headers.get("x-nww-job") || "").trim();
+    // 代理转发前会从出站头里去掉 x-nww-job，校验必须读原始请求，否则普通账户的生图/对话/视频都会被判成没做积分校验。
+    const requestedJobId = String(request.headers.get("x-nww-job") || headers.get("x-nww-job") || "").trim();
     const requestedJob = requestedJobId ? state.jobs.find((job) => job.id === requestedJobId && job.userId === user.id && job.status === "open" && job.expiresAt > now) : null;
     if (requestedJobId && !requestedJob) {
         return { ok: false, status: 402, message: "积分任务无效或已过期，请重新发起生成" };
@@ -924,7 +925,7 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
             // 非 JSON 或流式请求继续使用 URL/host 回退匹配。
         }
     }
-    const requestedChannelId = String(headers.get("x-nww-channel") || "").trim();
+    const requestedChannelId = String(request.headers.get("x-nww-channel") || headers.get("x-nww-channel") || "").trim();
     if (billed && user.role !== "admin" && requestedJob && requestedModel && requestedJob.model !== requestedModel) {
         return { ok: false, status: 402, message: "积分任务与请求模型不匹配，请重新发起生成" };
     }

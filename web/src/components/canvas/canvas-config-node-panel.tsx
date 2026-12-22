@@ -11,6 +11,7 @@ import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
 import { estimatedVideoCharge, findBillingPriceEntry, formatEstimatedVideoCharge, videoChargeResolution } from "@/lib/billing-price";
+import { reconcileVideoSecondsForConfig, typedVideoSecondsAllowedForConfig, videoSecondsInRangeForConfig } from "@/components/video-settings-panel";
 import { getBillingCatalogPrices, subscribeBillingCatalogPrices } from "@/lib/billing-runtime";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatDuration } from "@/lib/image-utils";
@@ -41,6 +42,14 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
     const billingPrices = useSyncExternalStore(subscribeBillingCatalogPrices, getBillingCatalogPrices, getBillingCatalogPrices);
     const estimatedPrice = mode === "video" ? formatEstimatedVideoCharge(estimatedVideoCharge(findBillingPriceEntry(billingPrices, config.channelId || "", config.model), config.videoSeconds, videoChargeResolution(config.vquality))) : "";
     const generateText = estimatedPrice ? `${t("canvas.configNode.generate")} · ${estimatedPrice}` : t("canvas.configNode.generate");
+
+    useEffect(() => {
+        if (mode !== "video") return;
+        const raw = String(node.metadata?.seconds || "").trim();
+        if (raw && typedVideoSecondsAllowedForConfig(config, raw) && !videoSecondsInRangeForConfig(config, raw)) return;
+        const next = reconcileVideoSecondsForConfig(config, raw || config.videoSeconds);
+        if (next && next !== raw) onConfigChange(node.id, { seconds: next });
+    }, [config, mode, node.id, node.metadata?.seconds, onConfigChange]);
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
@@ -240,9 +249,16 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         videoSeconds: (() => {
             const seconds = node.metadata?.seconds || huimiaoVideoDefaults.videoSeconds || autodlVideoDefaults.videoSeconds || globalConfig.videoSeconds || defaultConfig.videoSeconds;
             if (mode !== "video") return seconds;
-            // 保留节点里用户手写的原始值；VideoSettingsPanel 在失焦/提交阶段再按模型规格校验。
-            // 这里提前 clamp 会把 30–45 秒模型的输入过程（例如 33）重置掉。
-            return String(seconds);
+            const nextConfig = {
+                ...globalConfig,
+                model,
+                videoModel: model,
+                vquality: node.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || globalConfig.vquality || defaultConfig.vquality,
+                videoSeconds: String(seconds),
+            };
+            const raw = String(seconds || "").trim();
+            if (raw && typedVideoSecondsAllowedForConfig(nextConfig, raw) && !videoSecondsInRangeForConfig(nextConfig, raw)) return raw;
+            return reconcileVideoSecondsForConfig(nextConfig, raw);
         })(),
         videoResolution: node.metadata?.videoResolution || globalConfig.videoResolution || "",
         vquality: node.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || globalConfig.vquality || defaultConfig.vquality,

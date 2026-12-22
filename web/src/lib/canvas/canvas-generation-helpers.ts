@@ -3,7 +3,7 @@ import i18n from "@/i18n";
 import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
-import { clampVideoSecondsForModel } from "@/components/video-settings-panel";
+import { videoSecondsDefaultForConfig } from "@/components/video-settings-panel";
 import { ensureImageThumbnail, refreshImageUrl, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { refreshMediaUrl, resolveMediaUrl } from "@/services/file-storage";
 import { isLocalMediaLibraryPermissionLost } from "@/services/local-media-library";
@@ -869,7 +869,11 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
             const seconds = node?.metadata?.seconds || huimiaoVideoDefaults.videoSeconds || autodlVideoDefaults.videoSeconds || config.videoSeconds || defaultConfig.videoSeconds;
             if (mode !== "video") return seconds;
             const vquality = node?.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || config.vquality || defaultConfig.vquality;
-            return String(clampVideoSecondsForModel(seconds, { ...config, model, videoModel: model, vquality, videoSeconds: seconds }));
+            const nextConfig = { ...config, model, videoModel: model, vquality, videoSeconds: String(seconds) };
+            const raw = String(seconds || "").trim();
+            // 空值落到该模型最高档；越界值原样留下，提交时再拒绝，避免把 6 秒悄悄改成 30/45。
+            if (!raw) return String(videoSecondsDefaultForConfig(nextConfig));
+            return raw;
         })(),
         videoResolution: node?.metadata?.videoResolution || config.videoResolution || "",
         vquality: node?.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || config.vquality || defaultConfig.vquality,

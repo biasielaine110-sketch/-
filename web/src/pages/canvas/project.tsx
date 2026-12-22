@@ -29,7 +29,7 @@ import {
 import { buildCanvasAgentSystemPrompt, resolveCanvasAgent } from "@/constant/canvas-agents";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
-import { isJusuanhubUpscaleTarget, requestVideoGeneration, requestVideoUpscale, resolveUpscaleSourceVideoUrl, resumeVideoGeneration, storeGeneratedVideo, uploadProviderMediaFile } from "@/services/api/video";
+import { isJusuanhubUpscaleTarget, requestVideoGeneration, requestVideoUpscale, resolveUpscaleSourceVideoUrl, resumeVideoGeneration, storeGeneratedVideo, uploadProviderMediaFile, videoDurationSubmitError } from "@/services/api/video";
 import { finishChargedGeneration } from "@/lib/billing-client";
 import { defaultConfig, encodeChannelModel, isCursorAgentModel, modelOptionLabel, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { parseComfyApiWorkflow, resolveNativeH3VideoSettingDefaults, shouldUseNativeComfyUi } from "@/lib/comfyui-native";
@@ -347,7 +347,7 @@ import { canRenderMergedVideo, MERGE_RENDER_EMPTY, MERGE_RENDER_UNSUPPORTED, ren
 import { BATCH_VIDEO_GENERATE_GAP_MS, buildBatchGeneratePlan, isBatchGeneratableNode, planBatchGenerateSchedule } from "@/lib/canvas/batch-generate";
 import { buildVideoBatchPatch, collectVideoBatchTargets, hasVideoBatchChange, planVideoBatchPatches, unionChoices, type VideoBatchPatchInput } from "@/lib/canvas/video-batch-settings";
 import { buildImageBatchPatch, collectImageBatchTargets, hasImageBatchChange, imageBatchMetadataPatch, type ImageBatchPatchInput } from "@/lib/canvas/image-batch-settings";
-import { clampVideoSecondsForModel, videoResolutionChoicesFor, videoSecondsChoicesFor, videoSecondsMaxFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
+import { clampVideoSecondsForModel, typedVideoSecondsAllowedForConfig, videoResolutionChoicesFor, videoSecondsChoicesFor, videoSecondsInRangeForConfig, videoSecondsMaxFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
 import { CanvasVideoBatchDialog } from "@/components/canvas/canvas-video-batch-dialog";
 import { CanvasImageBatchDialog } from "@/components/canvas/canvas-image-batch-dialog";
 import { attachNodesToGroup, collectGroupMembers, isGroupableNode, resolveGroupFrame } from "@/lib/canvas/canvas-grouping";
@@ -5847,20 +5847,24 @@ function AtelierCanvasPage() {
                     }
                     const nextMode = nextPatch.generationMode || node.metadata?.generationMode || (node.type === CanvasNodeType.Video ? "video" : "");
                     if (nextMode === "video" || node.type === CanvasNodeType.Video) {
-                        const mergedModel = String(nextPatch.model || node.metadata?.model || effectiveConfig.videoModel || effectiveConfig.model || "");
+                        // 与节点面板同一套模型解析：偏好里的 videoModel 可能已不在可选列表，面板实际用的是回落后的模型。
+                        const mergedModel = resolveModelForCapability(effectiveConfig, String(nextPatch.model || node.metadata?.model || "") || undefined, "video");
                         const mergedQuality = String(nextPatch.vquality || node.metadata?.vquality || effectiveConfig.vquality || "");
                         const mergedSeconds = String(nextPatch.seconds || node.metadata?.seconds || effectiveConfig.videoSeconds || "");
                         if (mergedSeconds) {
-                            const clamped = String(
-                                clampVideoSecondsForModel(mergedSeconds, {
-                                    ...effectiveConfig,
-                                    model: mergedModel,
-                                    videoModel: mergedModel,
-                                    vquality: mergedQuality,
-                                    videoSeconds: mergedSeconds,
-                                }),
-                            );
-                            if (clamped !== mergedSeconds) nextPatch = { ...nextPatch, seconds: clamped };
+                            const clampConfig = {
+                                ...effectiveConfig,
+                                model: mergedModel,
+                                videoModel: mergedModel,
+                                vquality: mergedQuality,
+                                videoSeconds: mergedSeconds,
+                            };
+                            // 输入 33 时会先出现前缀 3；这时不能按区间收口，否则后面的数字写不进去。
+                            const typingPrefix = typedVideoSecondsAllowedForConfig(clampConfig, mergedSeconds) && !videoSecondsInRangeForConfig(clampConfig, mergedSeconds);
+                            if (!typingPrefix) {
+                                const clamped = String(clampVideoSecondsForModel(mergedSeconds, clampConfig));
+                                if (clamped !== mergedSeconds) nextPatch = { ...nextPatch, seconds: clamped };
+                            }
                         }
                     }
                     return applyNodeConfigPatch(node, nextPatch);
@@ -7419,6 +7423,13 @@ function AtelierCanvasPage() {
                 openConfigDialog(true);
                 return;
             }
+            if (mode === "video") {
+                const durationError = await videoDurationSubmitError(generationConfig);
+                if (durationError) {
+                    message.error(durationError);
+                    return;
+                }
+            }
             // 点生成的瞬间预热本地库权限（有用户手势）。出图后的 persist 只后台镜像，绝不在这里卡「生成中」。
             void warmLocalMediaLibraryAccess();
 
@@ -8694,6 +8705,13 @@ function AtelierCanvasPage() {
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true);
                 return;
+            }
+            if (node.type === CanvasNodeType.Video || sourceNode.type === CanvasNodeType.Video) {
+                const durationError = await videoDurationSubmitError(generationConfig);
+                if (durationError) {
+                    message.error(durationError);
+                    return;
+                }
             }
 
             const context = hasSavedImageMetadata ? null : await hydrateNodeGenerationContext(buildNodeGenerationContext(sourceNode.id, nodesRef.current, connectionsRef.current, sourceNode.metadata?.prompt || node.metadata?.prompt || ""));

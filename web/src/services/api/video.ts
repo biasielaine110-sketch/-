@@ -24,6 +24,7 @@ import { describeQuotaLock, noteModelQuotaFailure, withModelQuotaGuard } from "@
 import { withChargedGeneration } from "@/lib/billing-client";
 import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import { videoChargeResolution, videoChargeSeconds } from "@/lib/billing-price";
+import { durationForVideoResolution, parseVideoDurationSpec, videoDurationRangeMessage, videoDurationSpecHasBounds, videoSecondsInSpec } from "@/lib/canvas/video-duration-spec";
 import { isTransientRequestError } from "@/lib/transient-request-error";
 // 传输层判定与请求体估算抽到 `net-transport`，与生图/音频共用同一口径（唯一咽喉）。
 import { PROXY_BODY_SAFE_BYTES, estimateBodyBytes, isProxiedApiUrl, isTransportFailure } from "./net-transport";
@@ -141,40 +142,45 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoCreateRejection = Error & { videoCreateRejected: true };
 
-type VideoDurationBounds = { min: number; max: number };
-
-function readVideoDurationBounds(config: AiConfig): VideoDurationBounds {
+function readManualVideoDurationSpec(config: AiConfig) {
     const selected = decodeChannelModel(config.model || config.videoModel);
     const modelName = selected?.model || config.model || config.videoModel || "";
     const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
     const model = channel?.models.find((item) => item.name === modelName);
-    const raw = String(model?.videoInfo?.durationByResolution?.[config.vquality] || model?.videoInfo?.duration || "").trim();
-    if (!raw) return { min: 1, max: 30 };
-    const values = raw
-        .split(/[,，/|]/)
-        .map((item) => Number(String(item).replace(/s$/i, "").trim()))
-        .filter((item) => Number.isFinite(item) && item > 0);
-    if (values.length > 1 || (values.length === 1 && /[,，/|]/.test(raw))) {
-        return { min: Math.min(...values), max: Math.max(...values) };
-    }
-    const range = raw.match(/(\d+)\s*[–\-~～到至]\s*(\d+)/);
-    if (range) return { min: Math.max(1, Number(range[1])), max: Math.max(Number(range[1]), Number(range[2])) };
-    const single = raw.match(/\d+/);
-    if (single) {
-        const value = Math.max(1, Number(single[0]));
-        return { min: value, max: value };
-    }
-    return { min: 1, max: 30 };
+    const raw = durationForVideoResolution(
+        {
+            duration: model?.videoInfo?.duration,
+            durationByResolution: model?.videoInfo?.durationByResolution,
+        },
+        config.vquality,
+    );
+    return parseVideoDurationSpec(raw);
 }
 
-function assertVideoDurationInRange(config: AiConfig) {
-    const raw = String(config.videoSeconds || "").trim();
-    if (!raw || !/^\d+$/.test(raw)) return;
-    const seconds = Number(raw);
-    const bounds = readVideoDurationBounds(config);
-    if (seconds < bounds.min || seconds > bounds.max) {
-        throw new Error(`视频时长必须在 ${bounds.min}-${bounds.max} 秒范围内`);
+async function readVideoDurationSpec(config: AiConfig) {
+    const selected = decodeChannelModel(config.model || config.videoModel);
+    const modelName = selected?.model || config.model || config.videoModel || "";
+    const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
+    const model = channel?.models.find((item) => item.name === modelName);
+    try {
+        const { videoDurationSpecForModel } = await import("@/lib/canvas/video-model-info");
+        return videoDurationSpecForModel(model || modelName, config.vquality);
+    } catch {
+        return readManualVideoDurationSpec(config);
     }
+}
+
+export async function videoDurationSubmitError(config: AiConfig) {
+    const spec = await readVideoDurationSpec(config);
+    if (!videoDurationSpecHasBounds(spec)) return "";
+    const raw = String(config.videoSeconds || "").trim();
+    if (videoSecondsInSpec(raw, spec)) return "";
+    return videoDurationRangeMessage(spec);
+}
+
+async function assertVideoDurationInRange(config: AiConfig) {
+    const message = await videoDurationSubmitError(config);
+    if (message) throw new Error(message);
 }
 
 function videoCreateRejected(message: string): VideoCreateRejection {
@@ -871,7 +877,7 @@ function definitiveDownloadError(message: string): Error {
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
     const selectedModel = (config.model || config.videoModel).trim();
-    assertVideoDurationInRange(config);
+    await assertVideoDurationInRange(config);
     return withChargedGeneration(
         // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
         selectedModel,
@@ -924,6 +930,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 }
 
 async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationTask> {
+    await assertVideoDurationInRange(config);
     const selectedModel = (config.model || config.videoModel).trim();
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
     const script = resolveModelScript(config, selectedModel);
@@ -7200,10 +7207,16 @@ function assertVideoConfig(config: AiConfig, model: string) {
 }
 
 function normalizeVideoSeconds(value: string, config?: AiConfig) {
-    // 目录模型各自有专属 normalize；通用模型使用配置中的视频规格，保留区间内的手写秒数。
-    const seconds = Math.floor(Number(value) || 6);
-    const bounds = config ? readVideoDurationBounds(config) : { min: 1, max: 30 };
-    return String(Math.max(bounds.min, Math.min(bounds.max, seconds)));
+    // 提交前已经 assert；这里只把合法秒数收成整数字符串，不再把越界值静默夹进区间。
+    const seconds = Math.floor(Number(value));
+    if (config) {
+        const spec = readManualVideoDurationSpec(config);
+        if (videoDurationSpecHasBounds(spec) && !videoSecondsInSpec(seconds, spec)) {
+            throw new Error(videoDurationRangeMessage(spec));
+        }
+    }
+    if (Number.isFinite(seconds) && seconds > 0) return String(seconds);
+    return "6";
 }
 
 /** Seedance Mini T2V accepts duration 4–15 only. */

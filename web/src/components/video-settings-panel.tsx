@@ -17,6 +17,7 @@ import { type CanvasTheme } from "@/lib/canvas-theme";
 import { normalizeSubtitleCropMode } from "@/lib/video-subtitle-crop";
 import { isZhenzhenMuseVideoModel } from "@/services/api/video";
 import { channelModelEntry, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { durationPillsFromRange, reconcileVideoSeconds, typedVideoSecondsAllowed, videoDurationSpecHasBounds, videoSecondsInSpec } from "@/lib/canvas/video-duration-spec";
 import { durationForVideoResolution, parseVideoDurationSpec, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import {
     FISHER_LORA_STRENGTH_OPTIONS,
@@ -717,37 +718,65 @@ function durationSpecForConfig(config: AiConfig) {
 
 function constrainSecondChoices(config: AiConfig, choices: number[]) {
     const spec = durationSpecForConfig(config);
-    if (!spec.min && !spec.max && !spec.choices.length) return choices;
+    if (!videoDurationSpecHasBounds(spec)) return choices;
     if (spec.choices.length) {
         if (!choices.length) return spec.choices;
         const allowed = new Set(spec.choices);
         const matched = choices.filter((item) => allowed.has(item));
         return matched.length ? matched : spec.choices;
     }
-    if (!choices.length) return choices;
     const matched = choices.filter((item) => item >= spec.min && item <= spec.max);
-    return matched.length ? matched : choices;
+    if (matched.length >= 2) return matched;
+    const generated = durationPillsFromRange(spec.min, spec.max);
+    return generated.length ? generated : matched.length ? matched : choices;
 }
 
 function constrainSecondsMax(config: AiConfig, max: number) {
     const spec = durationSpecForConfig(config);
-    if (!spec.max) return max;
-    if (!max) return spec.max;
-    return Math.min(max, spec.max);
+    // 渠道手填时长覆盖族默认上限：模型写了 30–45，就不能再被通用 30 秒天花板卡住。
+    if (spec.max > 0) return spec.max;
+    return max;
 }
 
-function videoSecondsMinForConfig(config: AiConfig) {
+export function videoSecondsMinForConfig(config: AiConfig) {
     const spec = durationSpecForConfig(config);
     if (spec.min > 0) return spec.min;
     const choices = videoSecondsChoicesFor(config);
     return choices.length ? Math.min(...choices) : 1;
 }
 
-function videoSecondsDefaultForConfig(config: AiConfig) {
+export function videoSecondsDefaultForConfig(config: AiConfig) {
+    const spec = durationSpecForConfig(config);
+    if (spec.choices.length) return spec.choices[spec.choices.length - 1];
+    if (spec.max > 0) return spec.max;
     const max = videoSecondsMaxFor(config);
     if (max > 0) return max;
     const choices = videoSecondsChoicesFor(config);
     return choices.length ? Math.max(...choices) : 30;
+}
+
+export function reconcileVideoSecondsForConfig(config: AiConfig, raw: unknown = config.videoSeconds) {
+    const spec = durationSpecForConfig(config);
+    if (!videoDurationSpecHasBounds(spec)) {
+        const text = String(raw ?? "").trim();
+        return text || String(videoSecondsDefaultForConfig(config));
+    }
+    return reconcileVideoSeconds(raw, spec, videoSecondsDefaultForConfig(config));
+}
+
+export function typedVideoSecondsAllowedForConfig(config: AiConfig, raw: unknown) {
+    const spec = durationSpecForConfig(config);
+    if (!videoDurationSpecHasBounds(spec)) {
+        const text = String(raw ?? "").trim();
+        return !text || /^\d+$/.test(text);
+    }
+    return typedVideoSecondsAllowed(raw, spec, videoSecondsMinForConfig(config), videoSecondsMaxFor(config) || videoSecondsDefaultForConfig(config));
+}
+
+export function videoSecondsInRangeForConfig(config: AiConfig, raw: unknown = config.videoSeconds) {
+    const spec = durationSpecForConfig(config);
+    if (!videoDurationSpecHasBounds(spec)) return /^\d+$/.test(String(raw ?? "").trim()) && Number(raw) > 0;
+    return videoSecondsInSpec(raw, spec);
 }
 
 /** 给外部（批量设置）用：某个视频配置下可选的分辨率档位。 */
@@ -857,8 +886,9 @@ export function clampVideoSecondsForModel(desired: unknown, config: AiConfig, fa
     if (!seconds) seconds = parsePositive(fallbackSeconds);
     if (!seconds) seconds = parsePositive(config.videoSeconds);
     if (!seconds) seconds = ceiling;
+    if (seconds < minimum || seconds > ceiling) return ceiling;
 
-    return Math.max(minimum, Math.min(ceiling, seconds));
+    return seconds;
 }
 
 export const videoSecondOptions = secondOptions.map((value) => String(value));
@@ -964,6 +994,16 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     }, [aimaskerRequestConfig]);
     const qualityChoices = useMemo(() => constrainResolutionChoices(config, resolutionChoicesForFlags(flags, model)), [config, flags, model, huimiaoCatalogTick, aimaskerCatalogTick]);
     const selectedQuality = qualityChoices.length === 1 ? qualityChoices[0].value : "";
+    useEffect(() => {
+        if (museVideo) return;
+        const raw = String(config.videoSeconds || "").trim();
+        const specHasBounds = videoDurationSpecHasBounds(durationSpecForConfig(config));
+        if (!specHasBounds) return;
+        // 输入过程中的前缀（例如准备写成 33 时的 3）先留着，失焦或提交再收口。
+        if (raw && typedVideoSecondsAllowedForConfig(config, raw) && !videoSecondsInRangeForConfig(config, raw)) return;
+        const next = reconcileVideoSecondsForConfig(config, raw);
+        if (next !== raw) onConfigChange("videoSeconds", next);
+    }, [config, museVideo, onConfigChange]);
     /**
      * 超分模型：清晰度改成超分档位（720p/1080p/…），点「生成」走超分 API（接入参考视频或本节点成片）。
      * 同时也能在「视频工具 → 超分」里跑同一套模型。
@@ -996,7 +1036,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         const resolutionChoices = constrainResolutionChoices(config, autodlH3ResolutionOptions(model).map((value) => ({ value, label: autodlH3ResolutionDisplay(value) }))).map((item) => item.value);
         const resolution = normalizeAutodlH3Resolution(config.vquality, model);
         const durationMax = constrainSecondsMax(config, autodlH3DurationMax(model));
-        const seconds = normalizeAutodlH3Duration(config.videoSeconds, model);
+        const seconds = reconcileVideoSecondsForConfig(config, normalizeAutodlH3Duration(config.videoSeconds, model));
         const durationChoices = constrainSecondChoices(config, autodlH3DurationOptions(model));
         return (
             <ImageSettingsTheme theme={theme}>
@@ -1027,12 +1067,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             min={videoSecondsMinForConfig(config)}
                             max={durationMax}
                             theme={theme}
-                            onChange={(value) => onConfigChange("videoSeconds", value)}
+                            onChange={(value) => {
+                                if (!typedVideoSecondsAllowedForConfig(config, value)) return;
+                                onConfigChange("videoSeconds", value);
+                            }}
                             onBlur={() => {
-                                const raw = String(config.videoSeconds || "").trim();
-                                const max = durationMax || videoSecondsDefaultForConfig(config);
-                                const value = /^\d+$/.test(raw) ? Number(raw) : max;
-                                onConfigChange("videoSeconds", String(Math.max(videoSecondsMinForConfig(config), Math.min(max, value))));
+                                onConfigChange("videoSeconds", reconcileVideoSecondsForConfig(config, config.videoSeconds));
                             }}
                         />
                     </SettingGroup>
@@ -1043,7 +1083,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
 
     // 输入框必须显示原始字符串，而不是在每次按键后先归一化。30–45 秒范围里输入 33 时，
     // 第一键会暂时形成 "3"；若这里立刻夹到最小值 30，第二键永远无法组成 33。
-    const seconds = config.videoSeconds || String(videoSecondsDefaultForConfig(config));
+    // 旧节点常残留全局默认 6 秒；超出当前模型区间时改显示最高档，例如 45。
+    const seconds = reconcileVideoSecondsForConfig(config, config.videoSeconds);
     // H3 ComfyUI 系只收横/竖：`auto` 与 1:1 之类也在提交时被收敛，面板就按收敛后的值显示，
     // 免得出现「一个 pill 都不亮、实际却按 16:9 出片」。
     // 通联 apipath H3 同理：老配置里的 9:16 / 1:1 在 15S / 30S 上会被收成 16:9，按收敛值显示。
@@ -1410,11 +1451,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             // 第一个字符 3 会先被夹到最小值 30，第二个字符就无法再组成 33。
                             onChange={(value) => {
                                 const raw = String(value ?? "").trim();
+                                if (!typedVideoSecondsAllowedForConfig(config, raw)) return;
                                 onConfigChange("videoSeconds", raw);
                             }}
                             onBlur={() => {
                                 const raw = String(config.videoSeconds || "").trim();
-                                const requestedSeconds = /^\d+$/.test(raw) ? raw : String(videoSecondsDefaultForConfig(config));
+                                const requestedSeconds = /^\d+$/.test(raw) && videoSecondsInRangeForConfig(config, raw) ? raw : String(videoSecondsDefaultForConfig(config));
                                 const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, requestedSeconds, apipathResolution) : "";
                                 if (apipathTarget && apipathTarget !== apipathResolution) onConfigChange("vquality", apipathTarget);
                                 const normalized = scenoraCatalog
@@ -1440,9 +1482,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                                       : wenxiRh
                                                         ? Number(requestedSeconds)
                                                         : Number(requestedSeconds);
-                                const min = videoSecondsMinForConfig(apipathTarget ? { ...config, vquality: apipathTarget } : config);
-                                const max = videoSecondsMaxFor(apipathTarget ? { ...config, vquality: apipathTarget } : config) || normalized;
-                                onConfigChange("videoSeconds", String(Math.max(min, Math.min(max, normalized))));
+                                const nextConfig = apipathTarget ? { ...config, vquality: apipathTarget } : config;
+                                const normalizedText = String(normalized);
+                                onConfigChange(
+                                    "videoSeconds",
+                                    videoSecondsInRangeForConfig(nextConfig, normalizedText) ? normalizedText : String(videoSecondsDefaultForConfig(nextConfig)),
+                                );
                             }}
                         />
                     </div>
@@ -1652,7 +1697,7 @@ export function videoSizeLabel(value: string) {
 
 export function videoSecondsLabel(value: string) {
     if (String(value).trim() === "-1") return i18n.t("settingsPanels.video.smart");
-    return `${value || "6"}s`;
+    return `${value || ""}s`.replace(/^s$/, "");
 }
 
 export function normalizeVideoSizeValue(value: string) {

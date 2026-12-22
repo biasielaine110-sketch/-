@@ -129,9 +129,17 @@ function apiProxyPlugin(): Plugin {
                         const headerBag = new Headers();
                         for (const [key, value] of Object.entries(headers)) headerBag.set(key, value);
                         const cookie = req.headers.cookie;
+                        const billingHeaders = new Headers();
+                        if (cookie) billingHeaders.set("cookie", Array.isArray(cookie) ? cookie.join("; ") : cookie);
+                        // 出站头会丢掉 x-nww-job；本地代理校验要带上原始扣费任务和渠道。
+                        for (const name of ["x-nww-job", "x-nww-channel"]) {
+                            const value = req.headers[name];
+                            if (!value) continue;
+                            billingHeaders.set(name, Array.isArray(value) ? value.join(", ") : value);
+                        }
                         const billingRequest = new Request(`http://localhost${req.url || "/api-proxy"}`, {
                             method: req.method || "GET",
-                            headers: cookie ? { cookie: Array.isArray(cookie) ? cookie.join("; ") : cookie } : undefined,
+                            headers: billingHeaders,
                         });
                         const billing = await authorizeProxyRequest(billingRequest, targetUrl, headerBag, body ? new Uint8Array(body) : undefined, getLocalBillingStore());
                         if (!billing.ok) {
