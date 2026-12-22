@@ -349,7 +349,8 @@ export const defaultConfig: AiConfig = {
     sunoTitle: "",
     sunoStyle: "",
     sunoVocalGender: "",
-    videoSeconds: "6",
+    // Empty means use the selected model's maximum supported duration in the video panel.
+    videoSeconds: "",
     videoResolution: "",
     vquality: "720",
     videoGenerateAudio: "true",
@@ -751,7 +752,9 @@ export const useConfigStore = create<ConfigStore>()(
                         sunoVocalGender: config.sunoVocalGender || "",
                         reasoningEffort: config.reasoningEffort || "auto",
                         apiTransport: config.apiTransport === "direct" ? "direct" : "proxy",
-                        videoSeconds: config.videoSeconds || "6",
+                        // `6` was the former global default, not an explicit user choice. Clear it
+                        // during hydration so each video model can default to its own maximum.
+                        videoSeconds: config.videoSeconds === "6" ? "" : config.videoSeconds || "",
                         videoResolution: config.videoResolution || "",
                         vquality: config.vquality || "720",
                         videoGenerateAudio: config.videoGenerateAudio || "true",
