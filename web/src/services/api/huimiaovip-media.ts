@@ -172,7 +172,7 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxVideos: 5,
         maxPromptChars: 20000,
     },
-    // Kling 4.5 Preview J：参考素材和提示词上限暂沿用 Kling 4.0 J，以实时目录为准。
+    // Kling 4.5 Preview J：3–45 秒、480p/1080p；实时目录可覆盖细节。
     "hm-video-kling-4.5-preview-j": {
         submitModel: "hm-video-kling-4.5-preview-j",
         resolution: "480p",

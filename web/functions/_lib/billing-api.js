@@ -759,8 +759,40 @@ function collectChannelKeys(channel) {
     return keys;
 }
 
-export function matchChannelApiKey(channels, targetUrl) {
+function collectModelKeys(channel, modelName) {
+    const name = String(modelName || "").trim().toLowerCase();
+    if (!name || !channel || !Array.isArray(channel.models)) return [];
+    const model = channel.models.find((item) => String(item?.name || "").trim().toLowerCase() === name);
+    if (!model) return [];
+    const keys = [];
+    const push = (value) => {
+        const key = String(value || "").trim();
+        if (key && !keys.includes(key)) keys.push(key);
+    };
+    push(model.apiKey);
+    if (Array.isArray(model.apiKeys)) model.apiKeys.forEach(push);
+    return keys;
+}
+
+function channelMatchesHost(channel, host) {
+    if (!channel || !host) return false;
+    const hosts = [channelHost(channel.baseUrl)];
+    if (Array.isArray(channel.models)) {
+        for (const model of channel.models) hosts.push(channelHost(model?.baseUrl));
+    }
+    return hosts.includes(host);
+}
+
+export function matchChannelApiKey(channels, targetUrl, options = {}) {
     const host = channelHost(targetUrl);
+    const requestedChannelId = String(options.channelId || "").trim();
+    const requestedModel = String(options.model || "").trim();
+    if (requestedChannelId && Array.isArray(channels)) {
+        const exact = channels.find((item) => String(item?.id || "").trim() === requestedChannelId);
+        if (exact && channelMatchesHost(exact, host)) {
+            return collectModelKeys(exact, requestedModel)[0] || collectChannelKeys(exact)[0] || "";
+        }
+    }
     if (!host || !Array.isArray(channels)) return "";
     // 同一 Funnel 下 /、/qf、/muse 属于不同服务，不能按列表顺序混用密钥。
     if (host === "wb2api.tailb5bc86.ts.net") {
@@ -876,13 +908,28 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
         if (!openJob) return { ok: false, status: 402, message: "请先通过积分校验再生成" };
     }
 
-    const apiKey = matchChannelApiKey(state.channels, targetUrl.toString());
+    let requestedModel = "";
+    if (body && String(headers.get("content-type") || "").toLowerCase().includes("application/json")) {
+        try {
+            const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
+            const parsed = JSON.parse(new TextDecoder().decode(bytes));
+            requestedModel = String(parsed?.model || parsed?.model_name || "").trim();
+        } catch {
+            // 非 JSON 或流式请求继续使用 URL/host 回退匹配。
+        }
+    }
+    const requestedChannelId = String(headers.get("x-nww-channel") || "").trim();
+    const apiKey = matchChannelApiKey(state.channels, targetUrl.toString(), {
+        channelId: requestedChannelId,
+        model: requestedModel,
+    });
     if (apiKey) {
         if (emptyAuthHeader(headers.get("authorization"))) headers.set("authorization", `Bearer ${apiKey}`);
         if (!String(headers.get("x-api-key") || "").trim()) headers.set("x-api-key", apiKey);
         if (!String(headers.get("x-goog-api-key") || "").trim()) headers.set("x-goog-api-key", apiKey);
     }
     headers.delete("x-nww-job");
+    headers.delete("x-nww-channel");
     headers.delete("cookie");
 
     let nextBody = body;

@@ -146,8 +146,8 @@ export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
     // 星桥 WF 的公开目录标注为 Flash，但按次线路的模型 ID 省略了 flash。
     { capabilities: ["video"], patterns: [/^seedance2\.6-wf-720p$/], familyKey: "seedance26flash", label: "seedance2.6-flash" },
     { capabilities: ["video"], allPatterns: [/(?:^|[^0-9.])2[.\-_]6(?![0-9])/, /flash/], familyKey: "seedance26flash", label: "seedance2.6-flash" },
-    // 同时识别 keling4.5 和渠道实际使用的 kling4.5（含 kling-4.5）。
-    { capabilities: ["video"], patterns: [/ke?ling[-_\s]*4[.\-_]5(?![0-9])/], familyKey: "keling", label: "keling" },
+    // 同时识别 kling4.5 和历史拼写 keling4.5（含 kling-4.5）。
+    { capabilities: ["video"], patterns: [/ke?ling[-_\s]*4[.\-_]5(?![0-9])/], familyKey: "kling", label: "kling" },
     { tokens: ["h3"], familyKey: "minimaxh3", label: "minimax h3" },
 
     // ---------------------------------- 视频 ----------------------------------

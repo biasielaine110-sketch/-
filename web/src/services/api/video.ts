@@ -16,7 +16,7 @@ import {
 import { dataUrlToFile, compressReferenceDataUrl, getDataUrlByteSize } from "@/lib/image-utils";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
-import { boolConfig, buildApiUrl, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { boolConfig, buildApiUrl, decodeChannelModel, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { resolveApiTransport, proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, forceProxyApiUrl, isKnownDirectCorsUrl, isLocalNetworkUrl, isTunnelCorsUrl, rewriteLocalMediaUrl } from "@/lib/api-proxy";
 import { publicBaseForLocalGateway } from "@/lib/local-gateway";
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
@@ -161,8 +161,12 @@ function aiApiUrl(config: AiConfig, path: string) {
 }
 
 function aiHeaders(config: AiConfig, contentType?: string) {
+    const selected = decodeChannelModel(config.model || config.videoModel);
+    const channelId = config.channelId || selected?.channelId;
+    const channel = channelId ? config.channels.find((item) => item.id === channelId) : undefined;
     return {
         Authorization: `Bearer ${config.apiKey}`,
+        ...(channel ? { "X-Nww-Channel": channel.id } : {}),
         ...(contentType ? { "Content-Type": contentType } : {}),
     };
 }

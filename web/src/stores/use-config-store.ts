@@ -129,6 +129,8 @@ export type ImageQuickToolsPreference = {
 };
 
 export type AiConfig = {
+    /** Selected published channel for server-side billing proxy credential routing. */
+    channelId?: string;
     channelMode: "remote" | "local";
     baseUrl: string;
     apiKey: string;
@@ -1032,6 +1034,7 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
     const api = resolveChannelModelApiGroup(channel, model, config.apiTransport);
     return {
         ...config,
+        channelId: channel.id,
         model: modelName,
         baseUrl: api.baseUrl,
         apiKey: api.apiKey,

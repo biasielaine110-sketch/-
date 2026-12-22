@@ -1,7 +1,7 @@
 import axios from "axios";
 
 import i18n from "@/i18n";
-import { buildApiUrl, isCursorAgentModel, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel, type ReasoningEffort } from "@/stores/use-config-store";
+import { buildApiUrl, decodeChannelModel, isCursorAgentModel, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig, type ModelChannel, type ReasoningEffort } from "@/stores/use-config-store";
 import { requestCursorAgentChat } from "@/services/api/cursor-agent";
 import { stripAgentProgressEnglish, wrapOnDeltaStripAgentProgress } from "@/lib/strip-agent-progress-english";
 import { proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
@@ -3147,8 +3147,12 @@ async function postApimartImageJson<T>(config: AiConfig, path: string, body: Rec
 }
 
 function aiHeaders(config: AiConfig, contentType?: string) {
+    const selected = decodeChannelModel(config.model || config.textModel);
+    const channelId = config.channelId || selected?.channelId;
+    const channel = channelId ? config.channels.find((item) => item.id === channelId) : undefined;
     return {
         Authorization: `Bearer ${config.apiKey}`,
+        ...(channel ? { "X-Nww-Channel": channel.id } : {}),
         ...(contentType ? { "Content-Type": contentType } : {}),
     };
 }

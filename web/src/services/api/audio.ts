@@ -31,7 +31,7 @@ import {
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { withChargedGeneration } from "@/lib/billing-client";
 import { shouldForceBillingProxy } from "@/lib/billing-runtime";
-import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { buildApiUrl, decodeChannelModel, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { forceProxyApiUrl, proxyApiUrl, proxyMediaUrl, isKnownDirectCorsUrl, isTunnelCorsUrl } from "@/lib/api-proxy";
 import { withModelQuotaGuard } from "@/lib/model-quota-lockout";
 import { isProxiedApiUrl, isTransportFailure, withProxyFallback } from "./net-transport";
@@ -65,8 +65,12 @@ function aiApiUrl(config: AiConfig, path: string) {
 }
 
 function aiHeaders(config: AiConfig) {
+    const selected = decodeChannelModel(config.model || config.audioModel);
+    const channelId = config.channelId || selected?.channelId;
+    const channel = channelId ? config.channels.find((item) => item.id === channelId) : undefined;
     return {
         Authorization: `Bearer ${config.apiKey}`,
+        ...(channel ? { "X-Nww-Channel": channel.id } : {}),
         "Content-Type": "application/json",
     };
 }
