@@ -821,10 +821,8 @@ function isDiscreteDurationList(values: number[] | undefined): values is number[
     if (!values?.length) return false;
     const unique = [...new Set(values)].sort((a, b) => a - b);
     if (unique.length <= 1) return true;
-    for (let index = 1; index < unique.length; index += 1) {
-        if (unique[index] - unique[index - 1] !== 1) return true;
-    }
-    return false;
+    if (unique.length > 4) return false;
+    return unique.some((value, index) => index > 0 && value - unique[index - 1] > 5);
 }
 
 /** 画布的画质档（`480` / `720` / `1080` / `2k`）→ 目录写法（`480p` / `720p` / `1080p` / `2k`）。 */

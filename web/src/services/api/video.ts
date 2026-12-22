@@ -4691,10 +4691,8 @@ function isDiscreteDurationList(values: readonly number[] | null | undefined): b
     if (!values?.length) return false;
     const unique = [...new Set(values)].sort((a, b) => a - b);
     if (unique.length <= 1) return true;
-    for (let index = 1; index < unique.length; index += 1) {
-        if (unique[index] - unique[index - 1] !== 1) return true;
-    }
-    return false;
+    if (unique.length > 4) return false;
+    return unique.some((value, index) => index > 0 && value - unique[index - 1] > 5);
 }
 
 function scenoraSnapRatio(spec: ScenoraCatalogVideoSpec, size: string) {
