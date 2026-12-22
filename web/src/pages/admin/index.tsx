@@ -345,11 +345,9 @@ export default function AdminPage() {
 
     const updateResolutionPrice = (name: string, resolution: string, value: number | string | null) => {
         const current = readPriceEntry(pricesRef.current[name]);
-        writePrice(name, {
-            amount: current.amount,
-            unit: current.unit,
-            byResolution: { ...current.byResolution, [resolution]: roundCreditAmount(value) },
-        });
+        const byResolution = { ...current.byResolution, [resolution]: roundCreditAmount(value) };
+        const amount = Math.max(0, ...Object.values(byResolution));
+        writePrice(name, { amount, unit: current.unit, byResolution });
     };
 
     const updateVideoSpec = (id: string, patch: Partial<AdminVideoSpecDraft>) => {
@@ -384,7 +382,8 @@ export default function AdminPage() {
             return;
         }
         const byResolution = Object.fromEntries(resolutions.map((resolution) => [resolution, current.byResolution[resolution] || current.amount]));
-        writePrice(name, { amount: current.amount, unit: current.unit, byResolution });
+        const amount = Math.max(0, ...Object.values(byResolution));
+        writePrice(name, { amount, unit: current.unit, byResolution });
     };
     const applyVideoSpecsToChannels = (channels: ModelChannel[]) =>
         channels.map((channel) => ({
