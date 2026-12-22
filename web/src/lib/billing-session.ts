@@ -125,7 +125,7 @@ export async function refreshBillingCatalog(): Promise<string | undefined> {
             const active = useAccountStore.getState().user;
             if (session !== sessionGeneration || active?.role !== "user" || active.id !== currentUser.id) return;
             if (!Array.isArray(catalog.channels) || !catalog.prices) throw new Error("模型目录响应不完整");
-            if (Number(catalog.catalogUpdatedAt) < Number(appliedCatalogToken?.split(":")[0])) return appliedCatalogToken || undefined;
+            // catalogToken 已含内容指纹；目录内容改变时即使时间戳未推进也必须应用新快照。
             setBillingCatalogPrices(catalog.prices as BillingPriceMap);
             // 管理员标色随目录下发（普通用户只读展示；2026-12-20 用户第 02 条）。
             setBillingModelColors(catalog.modelColors);

@@ -757,6 +757,13 @@ export function videoSecondsMinForConfig(config: AiConfig) {
 }
 
 export function videoSecondsDefaultForConfig(config: AiConfig) {
+    const info = videoInfoForConfig(config);
+    // 模型切换时不应受旧分辨率影响：汇总该模型所有已发布分辨率的最大时长。
+    const allSpecs = [info.duration, ...Object.values(info.durationByResolution || {})]
+        .map((value) => parseVideoDurationSpec(value))
+        .filter((item) => videoDurationSpecHasBounds(item));
+    const allMax = Math.max(0, ...allSpecs.flatMap((item) => [item.max, ...item.choices]));
+    if (allMax > 0) return allMax;
     const spec = durationSpecForConfig(config);
     if (spec.choices.length) return spec.choices[spec.choices.length - 1];
     if (spec.max > 0) return spec.max;

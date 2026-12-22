@@ -41,6 +41,10 @@ function registerMailText(code) {
     return `你的注册验证码是 ${code}，${CODE_TTL_MINUTES} 分钟内有效。如果不是你本人操作，请忽略这封邮件。`;
 }
 
+function adminGrantMailText(code) {
+    return `管理员积分变更验证码是 ${code}，${CODE_TTL_MINUTES} 分钟内有效。请在管理页面完成发放或扣减；如果不是你本人操作，请忽略这封邮件。`;
+}
+
 function utf8Base64(value) {
     const bytes = new TextEncoder().encode(String(value || ""));
     let binary = "";
@@ -48,7 +52,9 @@ function utf8Base64(value) {
     return btoa(binary);
 }
 
-async function sendByResend(env, to, code) {
+async function sendByResend(env, to, code, purpose = "register") {
+    const subject = purpose === "admin-grant" ? "管理员积分变更验证码" : "注册验证码";
+    const text = purpose === "admin-grant" ? adminGrantMailText(code) : registerMailText(code);
     const response = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -58,8 +64,8 @@ async function sendByResend(env, to, code) {
         body: JSON.stringify({
             from: mailFrom(env),
             to: [to],
-            subject: "注册验证码",
-            text: registerMailText(code),
+            subject,
+            text,
         }),
     });
     if (!response.ok) {
@@ -105,7 +111,9 @@ function createSmtpIo(readChunk, writeBytes, close) {
     return { command, close };
 }
 
-async function runSmtpConversation(io, env, to, code) {
+async function runSmtpConversation(io, env, to, code, purpose = "register") {
+    const subject = purpose === "admin-grant" ? "管理员积分变更验证码" : "注册验证码";
+    const text = purpose === "admin-grant" ? adminGrantMailText(code) : registerMailText(code);
     await io.command(null, [220]);
     await io.command("EHLO localhost", [250]);
     await io.command("AUTH LOGIN", [334]);
@@ -118,18 +126,18 @@ async function runSmtpConversation(io, env, to, code) {
     const payload = [
         `From: ${encodeSmtpLine(from)}`,
         `To: ${encodeSmtpLine(to)}`,
-        "Subject: =?UTF-8?B?" + utf8Base64("注册验证码") + "?=",
+        "Subject: =?UTF-8?B?" + utf8Base64(subject) + "?=",
         "MIME-Version: 1.0",
         "Content-Type: text/plain; charset=UTF-8",
         "",
-        registerMailText(code),
+        text,
         ".",
     ].join("\r\n");
     await io.command(payload, [250]);
     await io.command("QUIT", [221, 250]).catch(() => {});
 }
 
-async function sendByNodeSmtp(env, to, code) {
+async function sendByNodeSmtp(env, to, code, purpose = "register") {
     const tls = await import("node:tls");
     const host = smtpHost(env);
     const port = Number(env.SMTP_PORT || 465);
@@ -166,13 +174,13 @@ async function sendByNodeSmtp(env, to, code) {
         () => socket.end(),
     );
     try {
-        await runSmtpConversation(io, env, to, code);
+        await runSmtpConversation(io, env, to, code, purpose);
     } finally {
         io.close();
     }
 }
 
-async function sendByCloudflareSmtp(env, to, code) {
+async function sendByCloudflareSmtp(env, to, code, purpose = "register") {
     const { connect } = await import("cloudflare:sockets");
     const host = smtpHost(env);
     const port = Number(env.SMTP_PORT || 465);
@@ -197,13 +205,13 @@ async function sendByCloudflareSmtp(env, to, code) {
         },
     );
     try {
-        await runSmtpConversation(io, env, to, code);
+        await runSmtpConversation(io, env, to, code, purpose);
     } finally {
         await io.close();
     }
 }
 
-async function sendBySmtp(env, to, code) {
+async function sendBySmtp(env, to, code, purpose = "register") {
     const host = smtpHost(env);
     const port = Number(env.SMTP_PORT || 465);
     if (!host) throw new Error("无法识别 SMTP 服务器，请填写 SMTP_HOST");
@@ -215,8 +223,8 @@ async function sendBySmtp(env, to, code) {
     } catch {
         useCloudflare = false;
     }
-    if (useCloudflare) await sendByCloudflareSmtp(env, to, code);
-    else await sendByNodeSmtp(env, to, code);
+    if (useCloudflare) await sendByCloudflareSmtp(env, to, code, purpose);
+    else await sendByNodeSmtp(env, to, code, purpose);
 }
 
 async function writeDevInbox(to, code) {
@@ -230,11 +238,12 @@ async function writeDevInbox(to, code) {
 
 /**
  * @param {Record<string, string | undefined>} env
- * @param {{ to: string, code: string }} payload
+ * @param {{ to: string, code: string, purpose?: "register" | "admin-grant" }} payload
  */
 export async function sendRegisterCodeEmail(env, payload) {
     const to = String(payload.to || "").trim().toLowerCase();
     const code = String(payload.code || "").trim();
+    const purpose = payload.purpose === "admin-grant" ? "admin-grant" : "register";
     if (!to || !code) throw new Error("发信参数不完整");
     if (!isMailConfigured(env)) throw new Error("尚未配置发信邮箱，请先设置 SMTP 或 Resend");
     if (isMailDevInbox(env)) {
@@ -242,8 +251,8 @@ export async function sendRegisterCodeEmail(env, payload) {
         return;
     }
     if (String(env.RESEND_API_KEY || "").trim()) {
-        await sendByResend(env, to, code);
+        await sendByResend(env, to, code, purpose);
         return;
     }
-    await sendBySmtp(env, to, code);
+    await sendBySmtp(env, to, code, purpose);
 }

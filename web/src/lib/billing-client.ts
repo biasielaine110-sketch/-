@@ -34,9 +34,13 @@ export type BillingLedgerItem = {
 type BillingResponse<T> = T & { ok: boolean; error?: string };
 
 async function billingRequest<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(path, {
+    const requestPath = /\/api\/billing\/(catalog|catalog-version)(?:\?|$)/.test(path)
+        ? `${path}${path.includes("?") ? "&" : "?"}_=${Date.now()}`
+        : path;
+    const response = await fetch(requestPath, {
         credentials: "include",
         ...init,
+        cache: "no-store",
         headers: {
             "Content-Type": "application/json",
             ...(init?.headers || {}),
@@ -163,7 +167,14 @@ export function fetchAdminUsers() {
     return billingRequest<{ users: BillingUser[] }>("/api/billing/admin/users");
 }
 
-export function grantAdminCredits(userId: string, amount: number, note?: string) {
+export function requestAdminGrantCode() {
+    return billingRequest<{ cooldownSec: number }>("/api/billing/admin/grant/code", {
+        method: "POST",
+        body: "{}",
+    });
+}
+
+export function grantAdminCredits(userId: string, amount: number, code: string, note?: string) {
     return billingRequest<{
         user: BillingUser;
         amount: number;
@@ -171,7 +182,7 @@ export function grantAdminCredits(userId: string, amount: number, note?: string)
         balanceAfter: number;
     }>("/api/billing/admin/grant", {
         method: "POST",
-        body: JSON.stringify({ userId, amount, note }),
+        body: JSON.stringify({ userId, amount, code, note }),
     });
 }
 

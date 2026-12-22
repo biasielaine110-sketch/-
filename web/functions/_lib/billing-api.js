@@ -1421,8 +1421,57 @@ async function handleBillingRequestInner(request, store, env = {}) {
             return jsonResponse({ ok: true, users: state.users.map(publicUser) });
         }
 
+        if (path === "/api/billing/admin/grant/code" && method === "POST") {
+            const token = readCookie(request, SESSION_COOKIE);
+            const email = "15175757742@163.com";
+            const current = (state.emailCodes || []).find((item) => item.purpose === "admin-grant" && item.userId === user.id && item.sessionToken === token);
+            if (current && now - current.sentAt < EMAIL_CODE_COOLDOWN_MS) {
+                await store.write(state);
+                return errorResponse("验证码已发送，请稍后再试", 429);
+            }
+            const { sendRegisterCodeEmail } = await import("./billing-mail.js");
+            const code = randomEmailCode();
+            try {
+                await sendRegisterCodeEmail(env, { to: email, code, purpose: "admin-grant" });
+            } catch (error) {
+                await store.write(state);
+                return errorResponse(error instanceof Error ? error.message : "验证码发送失败", 503);
+            }
+            const salt = randomId(8);
+            state.emailCodes = (state.emailCodes || []).filter((item) => !(item.purpose === "admin-grant" && item.userId === user.id));
+            state.emailCodes.push({
+                purpose: "admin-grant",
+                userId: user.id,
+                sessionToken: token,
+                email,
+                salt,
+                codeHash: await hashPassword(code, salt),
+                expiresAt: now + EMAIL_CODE_TTL_MS,
+                sentAt: now,
+                attempts: 0,
+            });
+            await store.write(state);
+            return jsonResponse({ ok: true, cooldownSec: Math.round(EMAIL_CODE_COOLDOWN_MS / 1000) });
+        }
+
         if (path === "/api/billing/admin/grant" && method === "POST") {
             const body = await readJson(request);
+            const token = readCookie(request, SESSION_COOKIE);
+            const code = String(body.code || "").trim();
+            const pending = (state.emailCodes || []).find((item) => item.purpose === "admin-grant" && item.userId === user.id && item.sessionToken === token);
+            if (!pending || pending.expiresAt <= now || pending.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+                state.emailCodes = (state.emailCodes || []).filter((item) => item !== pending);
+                await store.write(state);
+                return errorResponse("验证码无效或已过期，请重新获取", 400);
+            }
+            const hashedCode = await hashPassword(code, pending.salt);
+            if (!/^\d{6}$/.test(code) || !timingSafeEqual(hashedCode, pending.codeHash)) {
+                pending.attempts = Number(pending.attempts || 0) + 1;
+                if (pending.attempts >= EMAIL_CODE_MAX_ATTEMPTS) state.emailCodes = state.emailCodes.filter((item) => item !== pending);
+                await store.write(state);
+                return errorResponse("验证码不对", 400);
+            }
+            state.emailCodes = state.emailCodes.filter((item) => item !== pending);
             const target = findUser(state, String(body.userId || "")) || findUserByName(state, String(body.username || ""));
             const rawAmount = Number(body.amount);
             const amount = roundCredits(rawAmount);

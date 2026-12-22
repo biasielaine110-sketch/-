@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { videoChargeResolution } from "@/lib/billing-price";
+import { videoSecondsDefaultForConfig } from "@/components/video-settings-panel";
 import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, normalizeReverseVideoTarget, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
 import { DEFAULT_EPISODE_SECONDS, DEFAULT_EPISODE_SOURCE_TYPE, EPISODE_DEFAULT_REQUIREMENT, EPISODE_SECONDS_MAX, EPISODE_SECONDS_MIN, EPISODE_SPLIT_SKILL_LABEL, novelCharsForEpisodeSeconds, planNovelSplit, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, type EpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 import { asScriptSchemeId, SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
@@ -891,7 +892,11 @@ export function CanvasReverseVideoNodeContent({
                             value={isMochianiVideoEngine(target.videoEngine) ? MOCHIANI_VIDEO_ENGINE : effectiveVideoModel}
                             onChange={(model) => {
                                 if (isMochianiVideoEngine(model)) patchTarget({ videoEngine: MOCHIANI_VIDEO_ENGINE });
-                                else patchTarget({ videoEngine: undefined, model });
+                                else {
+                                    const nextConfig = { ...globalConfig, model, videoModel: model, vquality: effectiveQuality };
+                                    const seconds = videoSecondsDefaultForConfig(nextConfig);
+                                    patchTarget({ videoEngine: undefined, model, seconds: String(seconds), episodeSeconds: String(seconds) });
+                                }
                             }}
                             capability="video"
                             placeholder="视频模型"
@@ -1368,7 +1373,11 @@ export function CanvasReverseVideoNodeContent({
                                         value={isMochianiVideoEngine(target.videoEngine) ? MOCHIANI_VIDEO_ENGINE : effectiveVideoModel}
                                         onChange={(model) => {
                                             if (isMochianiVideoEngine(model)) patchTarget({ videoEngine: MOCHIANI_VIDEO_ENGINE });
-                                            else patchTarget({ videoEngine: undefined, model });
+                                            else {
+                                                const nextConfig = { ...globalConfig, model, videoModel: model, vquality: effectiveQuality };
+                                                const seconds = videoSecondsDefaultForConfig(nextConfig);
+                                                patchTarget({ videoEngine: undefined, model, seconds: String(seconds), episodeSeconds: String(seconds) });
+                                            }
                                         }}
                                         capability="video"
                                         placeholder="视频模型"

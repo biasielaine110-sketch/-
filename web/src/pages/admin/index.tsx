@@ -6,7 +6,7 @@ import { Navigate } from "react-router-dom";
 
 import { CapabilityGroupHeader } from "@/components/layout/capability-group-header";
 import { useOrderDrag } from "@/hooks/use-order-drag";
-import { deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, publishedModelId, saveAdminPublishedModels, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type BillingLedgerItem, type BillingUser } from "@/lib/billing-client";
+import { deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, requestAdminGrantCode, publishedModelId, saveAdminPublishedModels, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type BillingLedgerItem, type BillingUser } from "@/lib/billing-client";
 import { copyTextToClipboard } from "@/components/canvas/canvas-text-clipboard-menu";
 import { adminPriceResolutions, capabilitySupportsResolutionPrice, priceHasResolutionSplit, readPriceEntry, readTokenPrice, roundCreditAmount, type BillingPriceEntry, type BillingPriceMap, type BillingPriceUnit } from "@/lib/billing-price";
 import { setBillingCatalogPrices } from "@/lib/billing-runtime";
@@ -65,6 +65,11 @@ export default function AdminPage() {
     const [published, setPublished] = useState<string[]>([]);
     const [grantUserId, setGrantUserId] = useState("");
     const [grantAmount, setGrantAmount] = useState<number>(100);
+    const [grantCode, setGrantCode] = useState("");
+    const [grantCodeSending, setGrantCodeSending] = useState(false);
+    const [grantCodeReady, setGrantCodeReady] = useState(false);
+    const [priceQuery, setPriceQuery] = useState("");
+    const [priceChannelId, setPriceChannelId] = useState("");
     const [query, setQuery] = useState("");
     const [capability, setCapability] = useState<"all" | ModelCapability>("all");
     const [channelId, setChannelId] = useState("");
@@ -142,7 +147,14 @@ export default function AdminPage() {
         const rowById = new Map(rows.map((row) => [row.id, row]));
         return published.map((id) => rowById.get(id)).filter((row): row is AdminModelRow => Boolean(row));
     }, [published, rows]);
-    const publishedGroups = useMemo(() => groupByCapability(publishedRows, (row) => row.capability), [publishedRows]);
+    const filteredPublishedRows = useMemo(() => {
+        const keyword = priceQuery.trim().toLowerCase();
+        return publishedRows.filter((row) => {
+            if (priceChannelId && row.channelId !== priceChannelId) return false;
+            return !keyword || `${row.channelName} ${row.name}`.toLowerCase().includes(keyword);
+        });
+    }, [priceChannelId, priceQuery, publishedRows]);
+    const publishedGroups = useMemo(() => groupByCapability(filteredPublishedRows, (row) => row.capability), [filteredPublishedRows]);
     const syncCapabilityGroups = useMemo(
         () =>
             groupByCapability(visibleRows, (row) => row.capability).map((group) => ({
@@ -432,16 +444,40 @@ export default function AdminPage() {
 
     const saveAndSyncPublished = () => {
         void savePublished()
-            .then(() => message.success(t("admin.publishOk")))
+            .then(() => message.success(`${t("admin.publishOk")}（普通用户通常在 15 秒内自动同步）`))
             .catch((error) => message.error(error instanceof Error ? error.message : t("admin.publishFailed")));
+    };
+
+    const sendGrantCode = async () => {
+        setGrantCodeSending(true);
+        try {
+            await requestAdminGrantCode();
+            setGrantCode("");
+            setGrantCodeReady(true);
+            message.success("验证码已发送到管理员邮箱");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "验证码发送失败");
+        } finally {
+            setGrantCodeSending(false);
+        }
     };
 
     const adjustCredits = (sign: 1 | -1) => {
         const amount = Math.round((Number(grantAmount) || 0) * 10000) / 10000;
         if (!grantUserId || amount <= 0) return;
+        if (!grantCodeReady) {
+            void sendGrantCode();
+            return;
+        }
+        if (!/^\d{6}$/.test(grantCode.trim())) {
+            message.error("请输入 6 位邮箱验证码");
+            return;
+        }
         const delta = sign * amount;
-        void grantAdminCredits(grantUserId, delta)
+        void grantAdminCredits(grantUserId, delta, grantCode.trim())
             .then((payload) => {
+                setGrantCode("");
+                setGrantCodeReady(false);
                 setUsers((current) => current.map((item) => (item.id === payload.user.id ? payload.user : item)));
                 message.success(`${t("admin.grantOk")}：${payload.balanceBefore} ${delta >= 0 ? "+" : "-"} ${Math.abs(delta)} = ${payload.balanceAfter}`);
             })
@@ -612,6 +648,10 @@ export default function AdminPage() {
                             ))}
                         </select>
                         <InputNumber min={0.01} step={0.01} value={grantAmount} onChange={(value) => setGrantAmount(Math.round((Number(value) || 0) * 10000) / 10000)} />
+                        {grantCodeReady ? <Input className="max-w-40" value={grantCode} maxLength={6} inputMode="numeric" placeholder="邮箱验证码" onChange={(event) => setGrantCode(event.target.value.replace(/\D/g, ""))} /> : null}
+                        <Button loading={grantCodeSending} disabled={!grantUserId} onClick={() => void sendGrantCode()}>
+                            {grantCodeReady ? "重新发送验证码" : "发送验证码"}
+                        </Button>
                         <Button type="primary" disabled={!grantUserId} onClick={() => adjustCredits(1)}>
                             {t("admin.grant")}
                         </Button>
@@ -895,6 +935,11 @@ export default function AdminPage() {
                     </div>
                     <p className="mt-1 text-xs text-stone-500">{t("admin.priceHint")}</p>
                     <p className="mt-1 text-xs text-stone-500">{t("admin.groupCollapseHint")}</p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <Input allowClear className="max-w-xs" value={priceQuery} placeholder="搜索模型或渠道" onChange={(event) => setPriceQuery(event.target.value)} />
+                        <Select className="min-w-44" value={priceChannelId} options={channelOptions} onChange={setPriceChannelId} showSearch optionFilterProp="label" />
+                        <span className="text-xs text-stone-500">{filteredPublishedRows.length} / {publishedRows.length}</span>
+                    </div>
                     <div className="mt-3 space-y-3">
                         {publishedGroups.length ? (
                             publishedGroups.map((group) => {
