@@ -758,8 +758,12 @@ export function videoSecondsMinForConfig(config: AiConfig) {
 
 export function videoSecondsDefaultForConfig(config: AiConfig) {
     const info = videoInfoForConfig(config);
-    // 模型切换时不应受旧分辨率影响：汇总该模型所有已发布分辨率的最大时长。
-    const allSpecs = [info.duration, ...Object.values(info.durationByResolution || {})]
+    // 管理员按分辨率配置时，durationByResolution 是积分价格页的权威规格；
+    // duration 可能仍保留渠道目录的旧默认值（例如 4–45s），不能拿它覆盖已改成 4–40s 的映射。
+    // 只有没有分辨率映射时才回退到整体 duration。
+    const mappedDurations = Object.values(info.durationByResolution || {}).filter((value) => String(value || "").trim());
+    const durationValues = mappedDurations.length ? mappedDurations : [info.duration];
+    const allSpecs = durationValues
         .map((value) => parseVideoDurationSpec(value))
         .filter((item) => videoDurationSpecHasBounds(item));
     const allMax = Math.max(0, ...allSpecs.flatMap((item) => [item.max, ...item.choices]));
