@@ -4671,12 +4671,12 @@ export function isScenoraCatalogVideoModel(model: string) {
     return Boolean(modelOptionName(model).trim());
 }
 
-/** 秒数吸附：有实时档位表就取最近档，否则夹在 min..max。 */
+/** 连续秒数区间保留手写值；只有固定离散档位才吸附到最近合法秒数。 */
 function scenoraSnapDuration(spec: ScenoraCatalogVideoSpec, seconds: string | number) {
     const raw = Number(seconds);
     const value = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : Math.round(spec.durationFallback);
     const options = spec.durations?.length ? spec.durations : [];
-    if (options.length) {
+    if (isDiscreteDurationList(options)) {
         let best = options[0];
         for (const option of options) {
             const distance = Math.abs(option - value);
@@ -4685,6 +4685,16 @@ function scenoraSnapDuration(spec: ScenoraCatalogVideoSpec, seconds: string | nu
         return best;
     }
     return Math.max(spec.durationMin, Math.min(spec.durationMax, value));
+}
+
+function isDiscreteDurationList(values: readonly number[] | null | undefined): boolean {
+    if (!values?.length) return false;
+    const unique = [...new Set(values)].sort((a, b) => a - b);
+    if (unique.length <= 1) return true;
+    for (let index = 1; index < unique.length; index += 1) {
+        if (unique[index] - unique[index - 1] !== 1) return true;
+    }
+    return false;
 }
 
 function scenoraSnapRatio(spec: ScenoraCatalogVideoSpec, size: string) {
@@ -6549,11 +6559,14 @@ export function apipathCatalogDurationValue(model: string, seconds: string, reso
     const raw = Math.floor(Number(seconds) || spec.durationFallback);
     // 🔴 分级时长优先：月牙 720p 只能到 10s，超了这一档提交会被直接拒且不扣费。
     const graded = apipathCatalogDurationOptionsFor(spec, resolution);
-    if (graded?.length) {
-        return graded.reduce((best, item) => (Math.abs(item - raw) < Math.abs(best - raw) ? item : best));
+    if (isDiscreteDurationList(graded || [])) {
+        return graded!.reduce((best, item) => (Math.abs(item - raw) < Math.abs(best - raw) ? item : best));
     }
-    if (spec.durationOptions) {
-        return spec.durationOptions.reduce((best, item) => (Math.abs(item - raw) < Math.abs(best - raw) ? item : best));
+    if (graded?.length) {
+        return Math.max(Math.min(...graded), Math.min(Math.max(...graded), raw));
+    }
+    if (isDiscreteDurationList(spec.durationOptions || [])) {
+        return spec.durationOptions!.reduce((best, item) => (Math.abs(item - raw) < Math.abs(best - raw) ? item : best));
     }
     return Math.max(spec.durationMin, Math.min(spec.durationMax, raw));
 }

@@ -977,7 +977,9 @@ export function huimiaoDurationValue(model: string, seconds: string | number): n
 export function snapHuimiaoDuration(spec: HuimiaoVideoSpec, seconds: string | number): number {
     const raw = Math.round(Number(seconds) || 0);
     const value = raw > 0 ? raw : Math.round(spec.durationFallback);
-    if (spec.durations?.length) {
+    // 连续区间（4–30、3–45 这种）保留手写秒数，只夹上下限。
+    // durations 若只是少数固定档（只有 15、只有 30/45），才吸附到最近合法值。
+    if (isDiscreteDurationList(spec.durations)) {
         return spec.durations.reduce((best, item) => {
             const distance = Math.abs(item - value);
             const bestDistance = Math.abs(best - value);
@@ -985,6 +987,16 @@ export function snapHuimiaoDuration(spec: HuimiaoVideoSpec, seconds: string | nu
         });
     }
     return Math.max(spec.durationMin, Math.min(spec.durationMax, value));
+}
+
+function isDiscreteDurationList(values: number[] | undefined): values is number[] {
+    if (!values?.length) return false;
+    const unique = [...new Set(values)].sort((a, b) => a - b);
+    if (unique.length <= 1) return true;
+    for (let index = 1; index < unique.length; index += 1) {
+        if (unique[index] - unique[index - 1] !== 1) return true;
+    }
+    return false;
 }
 
 /** 画布的画质档（`480` / `720` / `1080` / `2k`）→ 目录写法（`480p` / `720p` / `1080p` / `2k`）。 */

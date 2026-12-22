@@ -806,7 +806,8 @@ export function aimaskerDurationValue(model: string, seconds: string | number): 
 export function snapAimaskerDuration(spec: AimaskerVideoSpec, seconds: string | number): number {
     const raw = Math.round(Number(seconds) || 0);
     const value = raw > 0 ? raw : Math.round(spec.durationFallback);
-    if (spec.durations?.length) {
+    // 连续区间保留手写秒数；只有 13 / 15 / 30 / 45 这类离散档位才吸附。
+    if (isDiscreteDurationList(spec.durations)) {
         return spec.durations.reduce((best, item) => {
             const distance = Math.abs(item - value);
             const bestDistance = Math.abs(best - value);
@@ -814,6 +815,16 @@ export function snapAimaskerDuration(spec: AimaskerVideoSpec, seconds: string | 
         });
     }
     return Math.max(spec.durationMin, Math.min(spec.durationMax, value));
+}
+
+function isDiscreteDurationList(values: number[] | undefined): values is number[] {
+    if (!values?.length) return false;
+    const unique = [...new Set(values)].sort((a, b) => a - b);
+    if (unique.length <= 1) return true;
+    for (let index = 1; index < unique.length; index += 1) {
+        if (unique[index] - unique[index - 1] !== 1) return true;
+    }
+    return false;
 }
 
 /** 画布的画质档（`480` / `720` / `1080` / `2k`）→ 目录写法（`480p` / `720p` / `1080p` / `2k`）。 */

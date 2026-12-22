@@ -1399,26 +1399,31 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             max={constrainSecondsMax(config, secondsMaxForFlags(flags, model, apipathResolution))}
                             theme={theme}
                             onChange={(value) => {
-                                const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, value, apipathResolution) : "";
+                                const raw = String(value ?? "").trim();
+                                if (!raw || !/^\d+$/.test(raw)) {
+                                    onConfigChange("videoSeconds", raw);
+                                    return;
+                                }
+                                const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, raw, apipathResolution) : "";
                                 if (apipathTarget && apipathTarget !== apipathResolution) onConfigChange("vquality", apipathTarget);
                                 onConfigChange(
                                     "videoSeconds",
                                     scenoraCatalog
-                                        ? String(scenoraCatalogDurationValue(model, value))
+                                        ? String(scenoraCatalogDurationValue(model, raw))
                                         : huimiaoCatalog
-                                          ? String(huimiaoDurationValue(model, value))
+                                          ? String(huimiaoDurationValue(model, raw))
                                           : aimaskerCatalog
-                                            ? String(aimaskerDurationValue(model, value))
+                                            ? String(aimaskerDurationValue(model, raw))
                                             : hfsyCatalog
-                                              ? String(snapHfsyDuration(hfsyVideoSpec(model), value))
+                                              ? String(snapHfsyDuration(hfsyVideoSpec(model), raw))
                                               : apipathCatalog
-                                                ? String(apipathCatalogDurationValue(model, value, apipathTarget || apipathResolution))
+                                                ? String(apipathCatalogDurationValue(model, raw, apipathTarget || apipathResolution))
                                               : aicostSeedance25
-                                                ? String(aicostSeedance25DurationValue(model, value))
+                                                ? String(aicostSeedance25DurationValue(model, raw))
                                                 : xingqiaoCatalog
-                                                  ? String(xingqiaoCatalogDurationValue(model, value))
+                                                  ? String(xingqiaoCatalogDurationValue(model, raw))
                                                   : manxueCatalog
-                                                    ? String(manxueCatalogDurationValue(model, value))
+                                                    ? String(manxueCatalogDurationValue(model, raw))
                                                     : fisherRh || fisherLightRh
                                                       ? String(Math.min(12, Math.max(2, Number(value) || 2)))
                                                       : singularityLightRh
