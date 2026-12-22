@@ -960,6 +960,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         };
     }, [aimaskerRequestConfig]);
     const qualityChoices = useMemo(() => constrainResolutionChoices(config, resolutionChoicesForFlags(flags, model)), [config, flags, model, huimiaoCatalogTick, aimaskerCatalogTick]);
+    const selectedQuality = qualityChoices.length === 1 ? qualityChoices[0].value : "";
     /**
      * 超分模型：清晰度改成超分档位（720p/1080p/…），点「生成」走超分 API（接入参考视频或本节点成片）。
      * 同时也能在「视频工具 → 超分」里跑同一套模型。
@@ -1091,6 +1092,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                       : fisherComfyH3
                         ? normalizeWorkFisherResolution(config.vquality, model)
                         : normalizeVideoResolutionValue(config.vquality);
+    const effectiveResolution = selectedQuality || resolution;
     const steps = config.videoSteps || "40";
     const refImageSize = (config.videoRefImageSize || "max") === "max" ? "max" : "match";
     const samplerName = config.videoSamplerName || "dpmpp_2m";
@@ -1310,7 +1312,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         {qualityChoices.map((item) => (
                             <OptionPill
                                 key={item.value}
-                                selected={resolution === item.value}
+                                selected={effectiveResolution === item.value}
                                 theme={theme}
                                 onClick={() => {
                                     onConfigChange("vquality", item.value);
@@ -1556,15 +1558,21 @@ export function videoSettingsSummary(config: AiConfig) {
     }
     // 映流 scenora：按分档 SKU 实际提交值。
     if (isScenoraVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isScenoraCatalogVideoModel(model)) {
-        return `${scenoraCatalogResolutionValue(model, config.vquality)} · ${videoSizeLabel(scenoraCatalogRatioValue(model, config.size))} · ${scenoraCatalogDurationValue(model, config.videoSeconds)}s`;
+        const choices = videoResolutionChoicesFor(config);
+        const resolution = choices.length === 1 ? choices[0].value : scenoraCatalogResolutionValue(model, config.vquality);
+        return `${resolution} · ${videoSizeLabel(scenoraCatalogRatioValue(model, config.size))} · ${scenoraCatalogDurationValue(model, config.videoSeconds)}s`;
     }
     // 灰苗 huimiao：按模型目录实际提交值（分辨率由型号定，画幅/时长按白名单收敛）。
     if (isHuimiaovipVideoHost(resolveModelRequestConfig(config, model).baseUrl || "")) {
-        return `${huimiaoResolutionValue(model, config.vquality)} · ${videoSizeLabel(huimiaoRatioValue(model, config.size))} · ${huimiaoDurationValue(model, config.videoSeconds)}s`;
+        const choices = videoResolutionChoicesFor(config);
+        const resolution = choices.length === 1 ? choices[0].value : huimiaoResolutionValue(model, config.vquality);
+        return `${resolution} · ${videoSizeLabel(huimiaoRatioValue(model, config.size))} · ${huimiaoDurationValue(model, config.videoSeconds)}s`;
     }
     // AiMasker：按 `capabilities` 实际提交值（分辨率档位受限、时长吸附到 durations）。
     if (isAimaskerVideoHost(resolveModelRequestConfig(config, model).baseUrl || "")) {
-        return `${aimaskerResolutionValue(model, config.vquality)} · ${videoSizeLabel(aimaskerRatioValue(model, config.size))} · ${aimaskerDurationValue(model, config.videoSeconds)}s`;
+        const choices = videoResolutionChoicesFor(config);
+        const resolution = choices.length === 1 ? choices[0].value : aimaskerResolutionValue(model, config.vquality);
+        return `${resolution} · ${videoSizeLabel(aimaskerRatioValue(model, config.size))} · ${aimaskerDurationValue(model, config.videoSeconds)}s`;
     }
     // hfsyapi `sd-*`：分辨率由型号锁死（sd-2.5-flash-720-fixed → 720p），画幅/时长按白名单收敛。
     if (isHfsyapiHost(resolveModelRequestConfig(config, model).baseUrl || "") && isHfsyVideoCreateModel(model) && !isHfsyUpscaleModel(model)) {
@@ -1577,7 +1585,8 @@ export function videoSettingsSummary(config: AiConfig) {
         const parts: string[] = [];
         // 🔴 摘要必须和提交体同序同源：先定分辨率，再按它收敛画幅与时长
         // （月牙 720p 只到 10s；全分辨率 auto 只在 720p）。
-        const resolution = apipathCatalogResolutionValue(model, config.vquality);
+        const choices = videoResolutionChoicesFor(config);
+        const resolution = choices.length === 1 ? choices[0].value : apipathCatalogResolutionValue(model, config.vquality);
         if (resolution) parts.push(resolution);
         const ratio = apipathCatalogRatioValue(model, config.size, resolution);
         if (ratio) parts.push(videoSizeLabel(ratio));
@@ -1586,15 +1595,21 @@ export function videoSettingsSummary(config: AiConfig) {
     }
     // aicost.me Seedance2.5：按型号白名单写摘要（AF/MM 固定 720p、时长夹到 4–30 / 5–30）。
     if (isAicostJsonVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isAicostSeedance25VideoModel(model)) {
-        return `${aicostSeedance25ResolutionValue(model, config.vquality)} · ${videoSizeLabel(aicostSeedance25RatioValue(model, config.size))} · ${aicostSeedance25DurationValue(model, config.videoSeconds)}s`;
+        const choices = videoResolutionChoicesFor(config);
+        const resolution = choices.length === 1 ? choices[0].value : aicostSeedance25ResolutionValue(model, config.vquality);
+        return `${resolution} · ${videoSizeLabel(aicostSeedance25RatioValue(model, config.size))} · ${aicostSeedance25DurationValue(model, config.videoSeconds)}s`;
     }
     // 星桥目录：按型号白名单写摘要（oy 4–15、ip/magi 4–30）。
     if (isXingqiaoVideoHost(resolveModelRequestConfig(config, model).baseUrl || "") && isXingqiaoCatalogVideoModel(model)) {
-        return `${xingqiaoCatalogResolutionValue(model, config.vquality)} · ${videoSizeLabel(xingqiaoCatalogRatioValue(model, config.size))} · ${xingqiaoCatalogDurationValue(model, config.videoSeconds)}s`;
+        const choices = videoResolutionChoicesFor(config);
+        const resolution = choices.length === 1 ? choices[0].value : xingqiaoCatalogResolutionValue(model, config.vquality);
+        return `${resolution} · ${videoSizeLabel(xingqiaoCatalogRatioValue(model, config.size))} · ${xingqiaoCatalogDurationValue(model, config.videoSeconds)}s`;
     }
     // 满血目录：duration/ratio/resolution 按 docs 白名单。
     if (isManxueVideoHost(resolveModelRequestConfig(config, model).baseUrl || "") && isManxueCatalogVideoModel(model)) {
-        return `${manxueCatalogResolutionValue(model, config.vquality)} · ${videoSizeLabel(manxueCatalogRatioValue(model, config.size))} · ${manxueCatalogDurationValue(model, config.videoSeconds)}s`;
+        const choices = videoResolutionChoicesFor(config);
+        const resolution = choices.length === 1 ? choices[0].value : manxueCatalogResolutionValue(model, config.vquality);
+        return `${resolution} · ${videoSizeLabel(manxueCatalogRatioValue(model, config.size))} · ${manxueCatalogDurationValue(model, config.videoSeconds)}s`;
     }
     // 聚算 Hub 只有 544p / 768p 两档，摘要必须按「实际会被提交的档位」写。
     if (isJusuanhubMediaBaseUrl(resolveModelRequestConfig(config, model).baseUrl)) {
@@ -1605,7 +1620,9 @@ export function videoSettingsSummary(config: AiConfig) {
     if ((isWorkFisherVideoHost(requestBaseUrl) || isSeedanceVideoHost(requestBaseUrl)) && isWorkFisherH3ComfyuiModel(model)) {
         return `${normalizeWorkFisherResolution(config.vquality, model)} · ${videoSizeLabel(normalizeWorkFisherH3ComfyuiRatio(config.size))} · ${videoSecondsLabel(config.videoSeconds)}`;
     }
-    const base = `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.size)} · ${videoSecondsLabel(config.videoSeconds)}`;
+    const genericResolutionChoices = videoResolutionChoicesFor(config);
+    const effectiveGenericResolution = genericResolutionChoices.length === 1 ? genericResolutionChoices[0].value : config.vquality;
+    const base = `${videoResolutionLabel(effectiveGenericResolution)} · ${videoSizeLabel(config.size)} · ${videoSecondsLabel(config.videoSeconds)}`;
     if (isMinimaxH3FisherWorkflowId(model) || isWorkFisherLightAiAppId(model) || isMinimaxH3SingularityLightAiAppId(model)) {
         const instance = normalizeRunningHubInstanceType(config.videoRhInstanceType);
         const label = instance === "plus" ? "Plus" : instance === "ultra" ? "Ultra" : "Standard";
