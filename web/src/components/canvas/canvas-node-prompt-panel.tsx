@@ -16,7 +16,7 @@ import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
 import { estimatedImageCharge, estimatedVideoCharge, findBillingPriceEntry, formatEstimatedCharge, imageChargeResolution, videoChargeResolution } from "@/lib/billing-price";
-import { reconcileVideoSecondsForConfig, typedVideoSecondsAllowedForConfig, videoSecondsInRangeForConfig } from "@/components/video-settings-panel";
+import { reconcileVideoSecondsForConfig, typedVideoSecondsAllowedForConfig, videoSecondsDefaultForConfig, videoSecondsInRangeForConfig } from "@/components/video-settings-panel";
 import { getBillingCatalogPrices, subscribeBillingCatalogPrices } from "@/lib/billing-runtime";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatDuration } from "@/lib/image-utils";
@@ -591,7 +591,25 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                 本地渠道的 ModelPicker 在那儿选了也不生效）。风格 / 镜头照旧保留。 */}
                             {hideModelRow ? null : (
                                 <>
-                                    <ModelChannelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[160px]" />
+                                    <ModelChannelPicker
+                                        config={config}
+                                        value={config.model}
+                                        onChange={(model) => {
+                                            const nextConfig = {
+                                                ...config,
+                                                model,
+                                                videoModel: model,
+                                                videoSeconds: "",
+                                            };
+                                            onConfigChange(node.id, {
+                                                model,
+                                                seconds: String(videoSecondsDefaultForConfig(nextConfig)),
+                                            });
+                                        }}
+                                        capability="video"
+                                        onMissingConfig={() => openConfigDialog(true)}
+                                        className="max-w-[160px]"
+                                    />
                                     <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                                 </>
                             )}

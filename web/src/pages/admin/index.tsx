@@ -430,6 +430,12 @@ export default function AdminPage() {
         setVideoSpecs(buildVideoSpecDrafts(nextChannels));
     };
 
+    const saveAndSyncPublished = () => {
+        void savePublished()
+            .then(() => message.success(t("admin.publishOk")))
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.publishFailed")));
+    };
+
     const adjustCredits = (sign: 1 | -1) => {
         const amount = Math.round((Number(grantAmount) || 0) * 10000) / 10000;
         if (!grantUserId || amount <= 0) return;
@@ -766,18 +772,12 @@ export default function AdminPage() {
                 <section className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                         <h2 className="text-sm font-medium">{t("admin.syncTitle")}</h2>
-                        <Button
-                            type="primary"
-                            onClick={() => {
-                                void savePublished()
-                                    .then(() => message.success(t("admin.syncOk")))
-                                    .catch((error) => message.error(error instanceof Error ? error.message : t("admin.syncFailed")));
-                            }}
-                        >
-                            {t("admin.saveSync")}
+                        <Button type="primary" onClick={saveAndSyncPublished}>
+                            {t("admin.publishAll")}
                         </Button>
                     </div>
                     <p className="mt-1 text-xs text-stone-500">{t("admin.syncHint")}</p>
+                    <p className="mt-1 text-xs text-sky-600 dark:text-sky-400">{t("admin.publishHint")}</p>
                     <p className="mt-1 text-xs text-stone-500">{t("admin.groupCollapseHint")}</p>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                         <Input allowClear className="max-w-xs" value={query} placeholder={t("admin.syncSearch")} onChange={(event) => setQuery(event.target.value)} />
@@ -892,16 +892,6 @@ export default function AdminPage() {
                 <section className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
                     <div className="flex items-center justify-between gap-3">
                         <h2 className="text-sm font-medium">{t("admin.priceTitle")}</h2>
-                        <Button
-                            type="primary"
-                            onClick={() => {
-                                void savePublished()
-                                    .then(() => message.success(t("admin.priceOk")))
-                                    .catch((error) => message.error(error instanceof Error ? error.message : t("admin.priceFailed")));
-                            }}
-                        >
-                            {t("admin.savePrices")}
-                        </Button>
                     </div>
                     <p className="mt-1 text-xs text-stone-500">{t("admin.priceHint")}</p>
                     <p className="mt-1 text-xs text-stone-500">{t("admin.groupCollapseHint")}</p>
