@@ -736,6 +736,17 @@ function constrainSecondsMax(config: AiConfig, max: number) {
     return Math.min(max, spec.max);
 }
 
+function videoSecondsMinForConfig(config: AiConfig) {
+    return durationSpecForConfig(config).min || 1;
+}
+
+function videoSecondsDefaultForConfig(config: AiConfig) {
+    const max = videoSecondsMaxFor(config);
+    if (max > 0) return max;
+    const choices = videoSecondsChoicesFor(config);
+    return choices.length ? Math.max(...choices) : 30;
+}
+
 /** 给外部（批量设置）用：某个视频配置下可选的分辨率档位。 */
 export function videoResolutionChoicesFor(config: AiConfig): Array<{ value: string; label: string }> {
     return constrainResolutionChoices(config, resolutionChoicesForFlags(resolveVideoSettingFlags(config), config.model || config.videoModel || ""));
@@ -838,13 +849,13 @@ export function clampVideoSecondsForModel(desired: unknown, config: AiConfig, fa
     const choices = videoSecondsChoicesFor(config);
     const ceiling = max > 0 ? max : choices.length ? Math.max(...choices) : 30;
 
+    const minimum = videoSecondsMinForConfig(config);
     let seconds = parsePositive(desired);
     if (!seconds) seconds = parsePositive(fallbackSeconds);
     if (!seconds) seconds = parsePositive(config.videoSeconds);
-    if (!seconds && choices.length) seconds = choices[0];
-    if (!seconds) seconds = 6;
+    if (!seconds) seconds = ceiling;
 
-    return Math.max(1, Math.min(ceiling, seconds));
+    return Math.max(minimum, Math.min(ceiling, seconds));
 }
 
 export const videoSecondOptions = secondOptions.map((value) => String(value));
@@ -1009,10 +1020,16 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </div>
                         <NumberInput
                             value={seconds}
-                            min={1}
+                            min={videoSecondsMinForConfig(config)}
                             max={durationMax}
                             theme={theme}
-                            onChange={(value) => onConfigChange("videoSeconds", normalizeAutodlH3Duration(value, model))}
+                            onChange={(value) => onConfigChange("videoSeconds", value)}
+                            onBlur={() => {
+                                const raw = String(config.videoSeconds || "").trim();
+                                const max = durationMax || videoSecondsDefaultForConfig(config);
+                                const value = /^\d+$/.test(raw) ? Number(raw) : max;
+                                onConfigChange("videoSeconds", String(Math.max(videoSecondsMinForConfig(config), Math.min(max, value))));
+                            }}
                         />
                     </SettingGroup>
                 </div>
@@ -1022,23 +1039,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
 
     // 输入框必须显示原始字符串，而不是在每次按键后先归一化。30–45 秒范围里输入 33 时，
     // 第一键会暂时形成 "3"；若这里立刻夹到最小值 30，第二键永远无法组成 33。
-    const seconds = config.videoSeconds || (scenoraCatalog
-        ? String(scenoraCatalogDurationValue(model, ""))
-        : huimiaoCatalog
-          ? String(huimiaoDurationValue(model, ""))
-          : aimaskerCatalog
-            ? String(aimaskerDurationValue(model, ""))
-            : hfsyCatalog
-              ? String(snapHfsyDuration(hfsyVideoSpec(model), ""))
-              : apipathCatalog
-                ? String(apipathCatalogDurationValue(model, "5", apipathResolution))
-                : aicostSeedance25
-                  ? String(aicostSeedance25DurationValue(model, "5"))
-                  : xingqiaoCatalog
-                    ? String(xingqiaoCatalogDurationValue(model, "5"))
-                    : manxueCatalog
-                      ? String(manxueCatalogDurationValue(model, "30"))
-                      : "6");
+    const seconds = config.videoSeconds || String(videoSecondsDefaultForConfig(config));
     // H3 ComfyUI 系只收横/竖：`auto` 与 1:1 之类也在提交时被收敛，面板就按收敛后的值显示，
     // 免得出现「一个 pill 都不亮、实际却按 16:9 出片」。
     // 通联 apipath H3 同理：老配置里的 9:16 / 1:1 在 15S / 30S 上会被收成 16:9，按收敛值显示。
@@ -1397,7 +1398,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         ))}
                         <NumberInput
                             value={seconds}
-                            min={1}
+                            min={videoSecondsMinForConfig(config)}
                             max={constrainSecondsMax(config, secondsMaxForFlags(flags, model, apipathResolution))}
                             theme={theme}
                             // 输入阶段只保存原始数字。若每次 keydown 都按模型范围归一化，用户输入 33 时，
@@ -1408,35 +1409,35 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             }}
                             onBlur={() => {
                                 const raw = String(config.videoSeconds || "").trim();
-                                if (!raw || !/^\d+$/.test(raw)) return;
-                                const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, raw, apipathResolution) : "";
+                                const requestedSeconds = /^\d+$/.test(raw) ? raw : String(videoSecondsDefaultForConfig(config));
+                                const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, requestedSeconds, apipathResolution) : "";
                                 if (apipathTarget && apipathTarget !== apipathResolution) onConfigChange("vquality", apipathTarget);
-                                onConfigChange(
-                                    "videoSeconds",
-                                    scenoraCatalog
-                                        ? String(scenoraCatalogDurationValue(model, raw))
-                                        : huimiaoCatalog
-                                          ? String(huimiaoDurationValue(model, raw))
-                                          : aimaskerCatalog
-                                            ? String(aimaskerDurationValue(model, raw))
-                                            : hfsyCatalog
-                                              ? String(snapHfsyDuration(hfsyVideoSpec(model), raw))
-                                              : apipathCatalog
-                                                ? String(apipathCatalogDurationValue(model, raw, apipathTarget || apipathResolution))
-                                                : aicostSeedance25
-                                                  ? String(aicostSeedance25DurationValue(model, raw))
-                                                  : xingqiaoCatalog
-                                                    ? String(xingqiaoCatalogDurationValue(model, raw))
-                                                    : manxueCatalog
-                                                      ? String(manxueCatalogDurationValue(model, raw))
-                                                      : fisherRh || fisherLightRh
-                                                        ? String(Math.min(12, Math.max(2, Number(raw) || 2)))
-                                                        : singularityLightRh
-                                                          ? String(Math.min(30, Math.max(2, Number(raw) || 2)))
-                                                          : wenxiRh
-                                                            ? String(Math.min(15, Math.max(2, Number(raw) || 2)))
-                                                            : raw,
-                                );
+                                const normalized = scenoraCatalog
+                                    ? scenoraCatalogDurationValue(model, requestedSeconds)
+                                    : huimiaoCatalog
+                                      ? huimiaoDurationValue(model, requestedSeconds)
+                                      : aimaskerCatalog
+                                        ? aimaskerDurationValue(model, requestedSeconds)
+                                        : hfsyCatalog
+                                          ? snapHfsyDuration(hfsyVideoSpec(model), requestedSeconds)
+                                          : apipathCatalog
+                                            ? apipathCatalogDurationValue(model, requestedSeconds, apipathTarget || apipathResolution)
+                                            : aicostSeedance25
+                                              ? aicostSeedance25DurationValue(model, requestedSeconds)
+                                              : xingqiaoCatalog
+                                                ? xingqiaoCatalogDurationValue(model, requestedSeconds)
+                                                : manxueCatalog
+                                                  ? manxueCatalogDurationValue(model, requestedSeconds)
+                                                  : fisherRh || fisherLightRh
+                                                    ? Number(requestedSeconds)
+                                                    : singularityLightRh
+                                                      ? Number(requestedSeconds)
+                                                      : wenxiRh
+                                                        ? Number(requestedSeconds)
+                                                        : Number(requestedSeconds);
+                                const min = videoSecondsMinForConfig(apipathTarget ? { ...config, vquality: apipathTarget } : config);
+                                const max = videoSecondsMaxFor(apipathTarget ? { ...config, vquality: apipathTarget } : config) || normalized;
+                                onConfigChange("videoSeconds", String(Math.max(min, Math.min(max, normalized))));
                             }}
                         />
                     </div>
