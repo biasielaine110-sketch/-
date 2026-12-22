@@ -1489,7 +1489,7 @@ export default {
             organizeVideoPrompts45sMessage: "梳理成45秒一段且每个镜头不超5秒的视频提示词内容",
             confirmGenerateVideo: "确认并生视频",
             confirmGenerateVideoHint: "一键确认方案并开始生视频",
-            confirmGenerateVideoMessage: "确认，铺成每个视频节点45秒，并填入相关视频提示词内容，同时需要把每个镜头相关的资产图和音频链接进去，注意需要按照资产及音频的命名锁定正确的图片及顺序。",
+            confirmGenerateVideoMessage: "确认，按镜头顺序整理并铺设视频链路：每个视频节点必须由多个连续镜头组成，按镜头时长累计剪辑成约40秒或45秒的视频（优先45秒，素材时长不适合时可用约40秒），填入覆盖该节点全部镜头的完整视频提示词。必须根据资产及音频的名称逐镜锁定正确的资产图和音频，并按剧本镜头顺序连接到对应视频节点；先合并多个镜头，再创建视频节点。严禁每个镜头创建一个视频节点，也不要把一个镜头单独拆成一个视频节点。",
             createVideoMerge: "创建视频合并",
             createVideoMergeHint: "创建视频合并节点，并把相关镜头视频接入时间线",
             createVideoMergeMessage: "创建视频合并节点，并将这几个镜头输入到该视频合并节点内。",

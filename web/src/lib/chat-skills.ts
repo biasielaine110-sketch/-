@@ -386,7 +386,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_nodes",
                     description:
-                        "PREFERRED for multiple videos. TWO intents: (A) 创建节点+写提示词 → generate=false (default), create all nodes with prompts and return immediately; (B) 创建节点+写提示词+生成视频 → generate=true: create ALL nodes first, then run generation on those video nodes in parallel and wait until each finishes. Never generate without visible nodes. Layout col3: set shot_no. Aspect/resolution from Canvas gear only.",
+                        "PREFERRED for multiple videos. When laying out a script, group multiple consecutive shots into each video node so the combined duration is about 40 or 45 seconds (prefer 45; use about 40 when source durations fit better). Never create one video node per shot or split one shot into its own node. Each prompt must cover every shot in that group. Match each shot's asset images and audio by exact canvas node names and script order; include all matching node ids in reference_node_ids so they connect to the video node. Set seconds to 40 or 45 for each grouped video. TWO intents: (A) create nodes + prompts → generate=false (default); (B) also generate → generate=true: create ALL nodes first, then generate in parallel and wait. Never generate without visible nodes. Layout col3. Aspect/resolution from Canvas gear only.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -407,7 +407,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                                             description: "Shot number — places this video beside the matching keyframe in column2.",
                                         },
                                         model: { type: "string", description: "Optional VIDEO model / workflow id only when the user names one" },
-                                        seconds: { type: "string", description: "Duration in seconds, e.g. 5 / 10 / 15" },
+                                        seconds: { type: "string", description: "Duration in seconds. For a script video chain / 铺视频链路 use 45 (or 40 when the grouped shots fit better); otherwise e.g. 5 / 10 / 15" },
                                         reference_node_ids: {
                                             type: "array",
                                             items: { type: "string" },
@@ -429,7 +429,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                 function: {
                     name: "create_video_node",
                     description:
-                        "ONLY for a SINGLE video. Prefer create_video_nodes for batches. generate=false (default): create+write prompt only. generate=true: create the video node then generate on it and wait. Aspect/resolution from Canvas gear only.",
+                        "ONLY for a SINGLE video. Prefer create_video_nodes for batches. generate=false (default): create+write prompt only. generate=true: create the video node then generate on it and wait. Aspect/resolution from Canvas gear only. If the user asks to lay out a script video chain / 铺视频链路, do not call this once per shot; use create_video_nodes and group consecutive shots into about 40- or 45-second videos.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -444,7 +444,7 @@ const BUILTIN_CHAT_SKILLS: ChatSkillDefinition[] = [
                                 description: "Shot number — places this video beside the matching keyframe.",
                             },
                             model: { type: "string", description: "Optional VIDEO model / workflow id only when the user names one; omit to use the canvas gear / preference. Never the chat/text model." },
-                            seconds: { type: "string", description: "Duration in seconds, e.g. 5 / 10 / 15" },
+                            seconds: { type: "string", description: "Duration in seconds. For a script video chain / 铺视频链路 use 45 (or 40 when the grouped shots fit better); otherwise e.g. 5 / 10 / 15" },
                             reference_node_ids: {
                                 type: "array",
                                 items: { type: "string" },

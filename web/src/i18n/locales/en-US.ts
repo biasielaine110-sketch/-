@@ -1479,7 +1479,7 @@ export default {
             organizeVideoPrompts45sMessage: "梳理成45秒一段且每个镜头不超5秒的视频提示词内容",
             confirmGenerateVideo: "Confirm and generate video",
             confirmGenerateVideoHint: "Confirm the plan and start video generation",
-            confirmGenerateVideoMessage: "Confirmed. Lay out the video nodes at 45 seconds each and fill in the corresponding video prompts. Link the relevant asset images and audio for each shot, using the asset and audio names to lock in the correct images and order.",
+            confirmGenerateVideoMessage: "Confirmed. Organize the shots in script order and build the video chain. Each video node must combine multiple consecutive shots into one complete prompt for an approximately 40- or 45-second video (prefer 45 seconds; use about 40 seconds when the footage durations fit better). Match each shot to its asset images and audio by their names, then connect them to the corresponding video node in the correct order. Combine multiple shots before creating each video node. Never create one video node per shot or split a single shot into its own video node.",
 
             createVideoMerge: "Create video merge",
             createVideoMergeHint: "Create a video-merge node and feed these shot videos into its timeline",
