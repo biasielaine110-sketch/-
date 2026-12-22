@@ -1145,7 +1145,8 @@ export function readHuimiaoTaskState(payload: unknown): HuimiaoTaskState {
         return { status: "failed", error: readHuimiaoTaskError(direct) };
     }
     if (status !== "completed" && status !== "succeeded") return { status: "pending" };
-    const downloadUrl = String(direct?.download_url || direct?.url || direct?.video_url || "").trim();
+    const metadata = readRecord(direct?.metadata);
+    const downloadUrl = String(direct?.download_url || direct?.url || direct?.video_url || metadata?.download_url || metadata?.url || metadata?.video_url || "").trim();
     return { status: "completed", downloadUrl };
 }
 

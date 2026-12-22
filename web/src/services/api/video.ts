@@ -194,7 +194,7 @@ function usesBillingVideoCredentials(config: AiConfig) {
  * 历史上从 6 分钟 → 15 分钟仍不够：部分渠道慢模型（长片 / 排队）实测可到约 **1.5 小时**。
  * 按墙钟给 **2 小时**余量；用户点取消（`signal`）随时能停，不受这条影响。
  */
-const VIDEO_POLL_MAX_WAIT_MS = 2 * 60 * 60 * 1000;
+const VIDEO_POLL_MAX_WAIT_MS = 45 * 60 * 1000;
 const VIDEO_POLL_INTERVAL_MS = 2500;
 
 /**
