@@ -121,8 +121,11 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
                           skipped: result.skillPackSkipped,
                           order: Math.max(result.skillOrderCount, 0),
                           hidden: Math.max(result.skillHiddenCount, 0),
+                          billing: result.importedBilling ? t("config.billingIncludedShort") : "",
                       })
-                    : t("config.imported"),
+                    : result.importedBilling
+                      ? t("config.importedWithBilling")
+                      : t("config.imported"),
             );
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("config.importFailed"));
@@ -143,8 +146,8 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
             };
             message.success(
                 result.method === "draft"
-                    ? t("config.exportedToFolderSkillView", { name: result.fileName, folder: result.folderName || "", ...counts })
-                    : t("config.exportedSkillView", counts),
+                    ? t("config.exportedToFolderSkillView", { name: result.fileName, folder: result.folderName || "", billing: result.includesBilling ? t("config.billingIncludedShort") : "", ...counts })
+                    : t("config.exportedSkillView", { billing: result.includesBilling ? t("config.billingIncludedShort") : "", ...counts }),
             );
             setExportOpen(false);
         } catch (error) {

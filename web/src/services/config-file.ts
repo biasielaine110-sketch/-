@@ -6,16 +6,28 @@ import {
     type ExportedChatSkill,
 } from "@/lib/chat-skills";
 import { resolveCanvasProjectIdFromLocation, saveBlobAs, type SaveBlobResult } from "@/lib/fs/save-blob";
+import { fetchAdminChannels, saveAdminPublishedModels } from "@/lib/billing-client";
+import { setBillingCatalogPrices } from "@/lib/billing-runtime";
+import type { BillingPriceMap } from "@/lib/billing-price";
 import type { LocalSkillPack } from "@/lib/chat-skill-pack";
+import { useAccountStore } from "@/stores/use-account-store";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
-import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { useConfigStore, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+
+type ExportedBillingConfig = {
+    channels: ModelChannel[];
+    prices: BillingPriceMap;
+    publishedModels: string[];
+};
 
 type AppConfigFile = {
     app: "infinite-canvas";
     version: 1;
     exportedAt: string;
     config: AiConfig | Omit<AiConfig, "textPrompts">;
+    /** 管理员积分与价格表页面的发布配置；不包含用户余额、积分流水和兑换卡密。 */
+    billing?: ExportedBillingConfig;
     /** 用户安装的本地技能（工具包 / 文档技能）；旧版配置文件可能没有该字段 */
     chatSkillPacks?: LocalSkillPack[];
     /**
@@ -40,6 +52,8 @@ export type ExportAppConfigOptions = {
     includeTextPrompts?: boolean;
     /** When false, omit local canvas agents. Default true. */
     includeCanvasAgents?: boolean;
+    /** When true, include administrator billing publication settings. Default true for admin accounts. */
+    includeBilling?: boolean;
 };
 
 /**
@@ -49,6 +63,8 @@ export type ExportAppConfigOptions = {
  * 就能确认这份文件到底有没有把技能、排序、显隐都带出来，不用打开 JSON 数。
  */
 export type ExportAppConfigResult = SaveBlobResult & {
+    /** 是否带出了管理员积分与价格表的发布配置。 */
+    includesBilling: boolean;
     /** 快照里的技能总数（内置 + 本地） */
     skillCount: number;
     /** 真正写进文件的本地技能本体个数 */
@@ -64,6 +80,8 @@ export type ExportAppConfigResult = SaveBlobResult & {
  * `-1` 表示文件里根本没有该字段（旧版导出 / 手工改过的文件）——此时本地设置**保持原样**。
  */
 export type ImportAppConfigResult = {
+    /** 是否恢复了管理员积分与价格表的发布配置。 */
+    importedBilling: boolean;
     skillCount: number;
     skillPackCount: number;
     skillPackSkipped: number;
@@ -82,6 +100,14 @@ export async function exportAppConfig(options?: ExportAppConfigOptions): Promise
               return rest;
           })();
     const skillState = useChatSkillPacksStore.getState();
+    const includeBilling = options?.includeBilling ?? useAccountStore.getState().user?.role === "admin";
+    const billing = includeBilling && useAccountStore.getState().user?.role === "admin"
+        ? await fetchAdminChannels().then((payload) => ({
+              channels: (payload.channels || []) as ModelChannel[],
+              prices: payload.prices || {},
+              publishedModels: payload.publishedModels || [],
+          }))
+        : undefined;
     // 技能三件套（清单 / 排序 / 显隐）**无条件**导出，且排序写成全量：
     //  - 清单让文件自带「这台机器上都有哪些技能」，导入端不依赖两个 id 数组；
     //  - 全量排序保证另一台机器渲染顺序一致（半截排序会把没登记的技能甩到末尾）；
@@ -92,6 +118,7 @@ export async function exportAppConfig(options?: ExportAppConfigOptions): Promise
         version: 1,
         exportedAt: new Date().toISOString(),
         config: exportConfig,
+        ...(billing ? { billing } : {}),
         chatSkills: snapshot.skills,
         chatSkillOrder: snapshot.order,
         chatSkillHiddenIds: snapshot.hiddenIds,
@@ -104,6 +131,7 @@ export async function exportAppConfig(options?: ExportAppConfigOptions): Promise
     });
     return {
         ...saved,
+        includesBilling: Boolean(billing),
         skillCount: snapshot.skills.length,
         skillPackCount: skillState.packs.length,
         skillOrderCount: snapshot.order.length,
@@ -153,7 +181,17 @@ export async function importAppConfig(file: File): Promise<ImportAppConfigResult
     if (Array.isArray(data.canvasAgents)) {
         useCanvasAgentsStore.getState().importAgents(data.canvasAgents);
     }
+    let importedBilling = false;
+    if (data.billing && useAccountStore.getState().user?.role === "admin") {
+        if (!Array.isArray(data.billing.channels) || !Array.isArray(data.billing.publishedModels) || !data.billing.prices || typeof data.billing.prices !== "object") {
+            throw new Error(i18n.t("config.invalidFile"));
+        }
+        const payload = await saveAdminPublishedModels(data.billing.publishedModels, data.billing.prices, data.billing.channels);
+        setBillingCatalogPrices(payload.prices || data.billing.prices);
+        importedBilling = true;
+    }
     return {
+        importedBilling,
         // 旧版文件没有清单快照，就用技能本体的条数当「文件里有几个技能」。
         skillCount: view.skillCount || (Array.isArray(data.chatSkillPacks) ? data.chatSkillPacks.length : 0),
         skillPackCount,
