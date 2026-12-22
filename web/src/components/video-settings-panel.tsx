@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type FocusEvent, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
@@ -775,6 +775,17 @@ export function reconcileVideoSecondsForConfig(config: AiConfig, raw: unknown = 
     return reconcileVideoSeconds(raw, spec, videoSecondsDefaultForConfig(config));
 }
 
+/**
+ * 输入框确认时使用严格归一：合法的完整秒数保留，前缀、空值和越界值都回到当前规格的最大值。
+ * 不能复用 reconcileVideoSecondsForConfig，因为它需要在输入过程中保留例如 "3" 这样的前缀，才能继续输入 "33"。
+ */
+export function commitVideoSecondsForConfig(config: AiConfig, raw: unknown = config.videoSeconds) {
+    const text = String(raw ?? "").trim();
+    return videoSecondsInRangeForConfig(config, text)
+        ? text
+        : String(videoSecondsDefaultForConfig(config));
+}
+
 export function typedVideoSecondsAllowedForConfig(config: AiConfig, raw: unknown) {
     const spec = durationSpecForConfig(config);
     if (!videoDurationSpecHasBounds(spec)) {
@@ -1089,8 +1100,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 if (!typedVideoSecondsAllowedForConfig(config, value)) return;
                                 onConfigChange("videoSeconds", value);
                             }}
-                            onBlur={() => {
-                                onConfigChange("videoSeconds", reconcileVideoSecondsForConfig(config, config.videoSeconds));
+                            onCommit={(value) => {
+                                onConfigChange("videoSeconds", commitVideoSecondsForConfig(config, value));
                             }}
                         />
                     </SettingGroup>
@@ -1443,9 +1454,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 if (!typedVideoSecondsAllowedForConfig(config, raw)) return;
                                 onConfigChange("videoSeconds", raw);
                             }}
-                            onBlur={() => {
-                                const raw = String(config.videoSeconds || "").trim();
-                                const requestedSeconds = /^\d+$/.test(raw) && videoSecondsInRangeForConfig(config, raw) ? raw : String(videoSecondsDefaultForConfig(config));
+                            onCommit={(value) => {
+                                const requestedSeconds = commitVideoSecondsForConfig(config, value);
                                 const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, requestedSeconds, apipathResolution) : "";
                                 if (apipathTarget && apipathTarget !== apipathResolution) onConfigChange("vquality", apipathTarget);
                                 const normalized = videoInfoForConfig(config).hasAuthoritativeVideoSpec
@@ -1759,8 +1769,31 @@ function DimensionInput({ prefix, value, disabled, theme, onChange }: { prefix: 
     );
 }
 
-function NumberInput({ value, min, max, theme, onChange, onBlur }: { value: string; min: number; max: number; theme: CanvasTheme; onChange: (value: string) => void; onBlur?: () => void }) {
-    return <input type="number" min={min} max={max} className="h-9 rounded-full border bg-transparent px-3 text-center text-sm outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }} value={value} onChange={(event) => onChange(event.target.value)} onBlur={onBlur} onMouseDown={(event) => event.stopPropagation()} />;
+function NumberInput({ value, min, max, theme, onChange, onCommit }: { value: string; min: number; max: number; theme: CanvasTheme; onChange: (value: string) => void; onCommit?: (value: string) => void }) {
+    const commit = (event: FocusEvent<HTMLInputElement> | KeyboardEvent<HTMLInputElement>) => {
+        onCommit?.(event.currentTarget.value);
+    };
+
+    return (
+        <input
+            type="number"
+            min={min}
+            max={max}
+            className="h-9 rounded-full border bg-transparent px-3 text-center text-sm outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }}
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            onBlur={commit}
+            onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                    event.preventDefault();
+                    commit(event);
+                    event.currentTarget.blur();
+                }
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+        />
+    );
 }
 
 function SizePreview({ width, height, color }: { width: number; height: number; color: string }) {
