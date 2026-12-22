@@ -200,6 +200,16 @@ function originKey(url: string): string {
     }
 }
 
+function isLoopbackOrigin(origin: string) {
+    try {
+        const target = new URL(origin);
+        const host = target.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\./.test(host);
+    } catch {
+        return false;
+    }
+}
+
 /** 读某个地址楼层的可达性结论（同步）。过期的结论按「没探过」处理，逼调用方重探。 */
 export function loopbackReachability(url: string): LoopbackReachability {
     const key = originKey(url);
@@ -255,7 +265,7 @@ export function probeLoopbackReachability(
     timeoutMs = 2500,
 ): Promise<LoopbackReachability> {
     const key = originKey(url);
-    if (!key) return Promise.resolve("unknown");
+    if (!key || !isLoopbackOrigin(key)) return Promise.resolve("unknown");
     const inflight = reachabilityInflight.get(key);
     if (inflight) return inflight;
 

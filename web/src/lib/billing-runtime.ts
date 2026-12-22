@@ -5,6 +5,7 @@ import type { BillingPriceMap } from "@/lib/billing-price";
 let forceProxy = false;
 let catalogReady = false;
 let activeJobId = "";
+const activeJobsByModel = new Map<string, string>();
 let systemConfigEditable = true;
 let catalogPrices: BillingPriceMap = {};
 const catalogPriceListeners = new Set<() => void>();
@@ -66,10 +67,23 @@ export function canEditSystemConfig() {
     return systemConfigEditable;
 }
 
-export function setActiveBillingJob(jobId: string) {
+function refreshActiveJobId() {
+    const values = Array.from(activeJobsByModel.values());
+    activeJobId = values.length ? values[values.length - 1] : "";
+}
+
+export function setActiveBillingJob(jobId: string, model?: string) {
+    const key = String(model || "").trim();
+    if (key) {
+        if (jobId) activeJobsByModel.set(key, jobId);
+        else activeJobsByModel.delete(key);
+        refreshActiveJobId();
+        return;
+    }
     activeJobId = jobId;
 }
 
-export function getActiveBillingJob() {
-    return activeJobId;
+export function getActiveBillingJob(model?: string) {
+    const key = String(model || "").trim();
+    return key ? activeJobsByModel.get(key) || "" : activeJobId;
 }

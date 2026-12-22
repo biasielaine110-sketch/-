@@ -902,11 +902,25 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
     if (!user) return { ok: false, status: 401, message: "请先登录" };
 
     const method = (request.method || "GET").toUpperCase();
-    const billed = ["POST", "PUT", "PATCH"].includes(method) && isBilledUpstreamPath(targetUrl.pathname) && !isPollUpstreamPath(targetUrl.pathname);
+    let requestedModel = "";
+    let parsedBody = null;
+    if (body && String(headers.get("content-type") || "").toLowerCase().includes("application/json")) {
+        try {
+            const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
+            parsedBody = JSON.parse(new TextDecoder().decode(bytes));
+            requestedModel = String(parsedBody?.model || parsedBody?.model_name || "").trim();
+        } catch {
+            // 非 JSON 或流式请求继续使用 URL/host 回退匹配。
+        }
+    }
+    // 模型选择器的健康探测会用空 prompt/input 触发上游参数校验；它不是用户生成，不能要求积分 job，
+    // 也不能消耗积分。健康探测可能在另一个生成 job 运行时并发发生，所以这里必须在 job 校验前排除。
+    const healthProbe = Boolean(parsedBody && (parsedBody.prompt === "" || parsedBody.input === ""));
+    const billed = !healthProbe && ["POST", "PUT", "PATCH"].includes(method) && isBilledUpstreamPath(targetUrl.pathname) && !isPollUpstreamPath(targetUrl.pathname);
     // 代理转发前会从出站头里去掉 x-nww-job，校验必须读原始请求，否则普通账户的生图/对话/视频都会被判成没做积分校验。
     const requestedJobId = String(request.headers.get("x-nww-job") || headers.get("x-nww-job") || "").trim();
     const requestedJob = requestedJobId ? state.jobs.find((job) => job.id === requestedJobId && job.userId === user.id && job.status === "open" && job.expiresAt > now) : null;
-    if (requestedJobId && !requestedJob) {
+    if (requestedJobId && !requestedJob && billed) {
         return { ok: false, status: 402, message: "积分任务无效或已过期，请重新发起生成" };
     }
     if (billed && user.role !== "admin") {
@@ -915,23 +929,14 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
         }
     }
 
-    let requestedModel = "";
-    if (body && String(headers.get("content-type") || "").toLowerCase().includes("application/json")) {
-        try {
-            const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
-            const parsed = JSON.parse(new TextDecoder().decode(bytes));
-            requestedModel = String(parsed?.model || parsed?.model_name || "").trim();
-        } catch {
-            // 非 JSON 或流式请求继续使用 URL/host 回退匹配。
-        }
-    }
-    const requestedChannelId = String(request.headers.get("x-nww-channel") || headers.get("x-nww-channel") || "").trim();
     if (billed && user.role !== "admin" && requestedJob && requestedModel && requestedJob.model !== requestedModel) {
         return { ok: false, status: 402, message: "积分任务与请求模型不匹配，请重新发起生成" };
     }
+    const requestedChannelId = String(request.headers.get("x-nww-channel") || headers.get("x-nww-channel") || "").trim();
     if (billed && user.role !== "admin" && requestedJob?.channelId && requestedChannelId && requestedJob.channelId !== requestedChannelId) {
         return { ok: false, status: 402, message: "积分任务与请求渠道不匹配，请重新发起生成" };
     }
+
     const apiKey = matchChannelApiKey(state.channels, targetUrl.toString(), {
         channelId: requestedChannelId,
         model: requestedModel,

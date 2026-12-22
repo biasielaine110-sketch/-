@@ -270,6 +270,30 @@ function isAdminAccount() {
     return useAccountStore.getState().user?.role === "admin";
 }
 
+function modelFromRequestBody(body: unknown) {
+    if (typeof body === "string") {
+        try {
+            const parsed = JSON.parse(body) as { model?: unknown; model_name?: unknown };
+            return String(parsed?.model || parsed?.model_name || "").trim();
+        } catch {
+            return "";
+        }
+    }
+    if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
+        return String(body.get("model") || body.get("model_name") || "").trim();
+    }
+    if (body && typeof body === "object" && !Array.isArray(body)) {
+        const record = body as { model?: unknown; model_name?: unknown };
+        return String(record.model || record.model_name || "").trim();
+    }
+    return "";
+}
+
+function activeJobForRequest(model: string) {
+    const requestModel = String(model || "").trim();
+    return requestModel ? getActiveBillingJob(requestModel) : getActiveBillingJob();
+}
+
 /**
  * 计费用的模型标识。
  *
@@ -295,13 +319,13 @@ export function resolveBillingChargeModel(value: string): BillingChargeModel {
 }
 
 export async function withChargedChat<T>(model: string, messages: unknown, run: () => Promise<T>, outputText?: () => string): Promise<T> {
-    if (getActiveBillingJob()) return run();
     if (isAdminAccount()) return run();
-    const inputTokens = estimateMessagesTokens(messages);
     const target = resolveBillingChargeModel(model);
+    if (getActiveBillingJob(target.model)) return run();
+    const inputTokens = estimateMessagesTokens(messages);
     const charged = await chargeGeneration(target.model, "text", 1, { channelId: target.channelId, inputTokens, maxOutputTokens: CHAT_HOLD_OUTPUT_TOKENS });
-    const previousJobId = getActiveBillingJob();
-    setActiveBillingJob(charged.jobId);
+    const previousJobId = getActiveBillingJob(target.model);
+    setActiveBillingJob(charged.jobId, target.model);
     beginChatUsage();
     window.dispatchEvent(new Event("nww-billing-refresh"));
     try {
@@ -314,7 +338,7 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
         throw error;
     } finally {
         endChatUsage();
-        setActiveBillingJob(previousJobId);
+        setActiveBillingJob(previousJobId, target.model);
         window.dispatchEvent(new Event("nww-billing-refresh"));
     }
 }
@@ -334,8 +358,8 @@ export async function withChargedGeneration<T>(model: string, kind: "image" | "v
     if (isAdminAccount()) return run();
     const target = resolveBillingChargeModel(model);
     const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });
-    const previousJobId = getActiveBillingJob();
-    setActiveBillingJob(charged.jobId);
+    const previousJobId = getActiveBillingJob(target.model);
+    setActiveBillingJob(charged.jobId, target.model);
     charge?.onCharged?.(charged.jobId);
     window.dispatchEvent(new Event("nww-billing-refresh"));
     try {
@@ -354,7 +378,7 @@ export async function withChargedGeneration<T>(model: string, kind: "image" | "v
         }
         throw error;
     } finally {
-        setActiveBillingJob(previousJobId);
+        setActiveBillingJob(previousJobId, target.model);
         window.dispatchEvent(new Event("nww-billing-refresh"));
     }
 }
@@ -367,7 +391,11 @@ export function installBillingRequestPatches() {
 
     const nativeFetch = window.fetch.bind(window);
     window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-        const jobId = getActiveBillingJob();
+        const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        // 计费接口本身不需要也不应携带上游生成 job，避免旧 job 污染下一次 charge。
+        if (/\/api\/billing\//i.test(requestUrl)) return nativeFetch(input, init);
+        const requestBody = init?.body ?? (input instanceof Request ? input.body : undefined);
+        const jobId = activeJobForRequest(modelFromRequestBody(requestBody));
         if (!jobId) return nativeFetch(input, init);
         const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
         if (!headers.has("X-Nww-Job")) headers.set("X-Nww-Job", jobId);
@@ -376,7 +404,12 @@ export function installBillingRequestPatches() {
     };
 
     axios.interceptors.request.use((config) => {
-        const jobId = getActiveBillingJob();
+        const requestUrl = String(config.url || "");
+        if (/\/api\/billing\//i.test(requestUrl)) {
+            config.withCredentials = true;
+            return config;
+        }
+        const jobId = activeJobForRequest(modelFromRequestBody(config.data));
         if (jobId) {
             config.headers = config.headers || {};
             config.headers["X-Nww-Job"] = jobId;
