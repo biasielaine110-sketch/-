@@ -1020,23 +1020,25 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         );
     }
 
-    const seconds = scenoraCatalog
-        ? String(scenoraCatalogDurationValue(model, config.videoSeconds || ""))
+    // 输入框必须显示原始字符串，而不是在每次按键后先归一化。30–45 秒范围里输入 33 时，
+    // 第一键会暂时形成 "3"；若这里立刻夹到最小值 30，第二键永远无法组成 33。
+    const seconds = config.videoSeconds || (scenoraCatalog
+        ? String(scenoraCatalogDurationValue(model, ""))
         : huimiaoCatalog
-          ? String(huimiaoDurationValue(model, config.videoSeconds || ""))
+          ? String(huimiaoDurationValue(model, ""))
           : aimaskerCatalog
-            ? String(aimaskerDurationValue(model, config.videoSeconds || ""))
+            ? String(aimaskerDurationValue(model, ""))
             : hfsyCatalog
-            ? String(snapHfsyDuration(hfsyVideoSpec(model), config.videoSeconds || ""))
-            : apipathCatalog
-              ? String(apipathCatalogDurationValue(model, config.videoSeconds || "5", apipathResolution))
-              : aicostSeedance25
-                ? String(aicostSeedance25DurationValue(model, config.videoSeconds || "5"))
-                : xingqiaoCatalog
-                  ? String(xingqiaoCatalogDurationValue(model, config.videoSeconds || "5"))
-                  : manxueCatalog
-                    ? String(manxueCatalogDurationValue(model, config.videoSeconds || "30"))
-                    : config.videoSeconds || "6";
+              ? String(snapHfsyDuration(hfsyVideoSpec(model), ""))
+              : apipathCatalog
+                ? String(apipathCatalogDurationValue(model, "5", apipathResolution))
+                : aicostSeedance25
+                  ? String(aicostSeedance25DurationValue(model, "5"))
+                  : xingqiaoCatalog
+                    ? String(xingqiaoCatalogDurationValue(model, "5"))
+                    : manxueCatalog
+                      ? String(manxueCatalogDurationValue(model, "30"))
+                      : "6");
     // H3 ComfyUI 系只收横/竖：`auto` 与 1:1 之类也在提交时被收敛，面板就按收敛后的值显示，
     // 免得出现「一个 pill 都不亮、实际却按 16:9 出片」。
     // 通联 apipath H3 同理：老配置里的 9:16 / 1:1 在 15S / 30S 上会被收成 16:9，按收敛值显示。
@@ -1398,12 +1400,15 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             min={1}
                             max={constrainSecondsMax(config, secondsMaxForFlags(flags, model, apipathResolution))}
                             theme={theme}
+                            // 输入阶段只保存原始数字。若每次 keydown 都按模型范围归一化，用户输入 33 时，
+                            // 第一个字符 3 会先被夹到最小值 30，第二个字符就无法再组成 33。
                             onChange={(value) => {
                                 const raw = String(value ?? "").trim();
-                                if (!raw || !/^\d+$/.test(raw)) {
-                                    onConfigChange("videoSeconds", raw);
-                                    return;
-                                }
+                                onConfigChange("videoSeconds", raw);
+                            }}
+                            onBlur={() => {
+                                const raw = String(config.videoSeconds || "").trim();
+                                if (!raw || !/^\d+$/.test(raw)) return;
                                 const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, raw, apipathResolution) : "";
                                 if (apipathTarget && apipathTarget !== apipathResolution) onConfigChange("vquality", apipathTarget);
                                 onConfigChange(
@@ -1418,19 +1423,19 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                               ? String(snapHfsyDuration(hfsyVideoSpec(model), raw))
                                               : apipathCatalog
                                                 ? String(apipathCatalogDurationValue(model, raw, apipathTarget || apipathResolution))
-                                              : aicostSeedance25
-                                                ? String(aicostSeedance25DurationValue(model, raw))
-                                                : xingqiaoCatalog
-                                                  ? String(xingqiaoCatalogDurationValue(model, raw))
-                                                  : manxueCatalog
-                                                    ? String(manxueCatalogDurationValue(model, raw))
-                                                    : fisherRh || fisherLightRh
-                                                      ? String(Math.min(12, Math.max(2, Number(value) || 2)))
-                                                      : singularityLightRh
-                                                        ? String(Math.min(30, Math.max(2, Number(value) || 2)))
-                                                        : wenxiRh
-                                                          ? String(Math.min(15, Math.max(2, Number(value) || 2)))
-                                                          : value,
+                                                : aicostSeedance25
+                                                  ? String(aicostSeedance25DurationValue(model, raw))
+                                                  : xingqiaoCatalog
+                                                    ? String(xingqiaoCatalogDurationValue(model, raw))
+                                                    : manxueCatalog
+                                                      ? String(manxueCatalogDurationValue(model, raw))
+                                                      : fisherRh || fisherLightRh
+                                                        ? String(Math.min(12, Math.max(2, Number(raw) || 2)))
+                                                        : singularityLightRh
+                                                          ? String(Math.min(30, Math.max(2, Number(raw) || 2)))
+                                                          : wenxiRh
+                                                            ? String(Math.min(15, Math.max(2, Number(raw) || 2)))
+                                                            : raw,
                                 );
                             }}
                         />
@@ -1536,8 +1541,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
 }
 
 export function videoSettingsSummary(config: AiConfig) {
-    const clampedSeconds = String(clampVideoSecondsForModel(config.videoSeconds, config));
-    if (clampedSeconds !== String(config.videoSeconds || "")) config = { ...config, videoSeconds: clampedSeconds };
+    // 摘要只读当前配置，不在渲染阶段回写/重算手写秒数；真正提交前再按模型规则校验。
     const model = config.model || config.videoModel || "";
     if (isAutodlH3ComfyVideoModel(model, resolveModelRequestConfig(config, model).baseUrl)) {
         return `${autodlH3ResolutionLabel(config.vquality, model)} · ${normalizeAutodlH3Duration(config.videoSeconds, model)}s`;
@@ -1709,8 +1713,8 @@ function DimensionInput({ prefix, value, disabled, theme, onChange }: { prefix: 
     );
 }
 
-function NumberInput({ value, min, max, theme, onChange }: { value: string; min: number; max: number; theme: CanvasTheme; onChange: (value: string) => void }) {
-    return <input type="number" min={min} max={max} className="h-9 rounded-full border bg-transparent px-3 text-center text-sm outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }} value={value} onChange={(event) => onChange(event.target.value)} onMouseDown={(event) => event.stopPropagation()} />;
+function NumberInput({ value, min, max, theme, onChange, onBlur }: { value: string; min: number; max: number; theme: CanvasTheme; onChange: (value: string) => void; onBlur?: () => void }) {
+    return <input type="number" min={min} max={max} className="h-9 rounded-full border bg-transparent px-3 text-center text-sm outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }} value={value} onChange={(event) => onChange(event.target.value)} onBlur={onBlur} onMouseDown={(event) => event.stopPropagation()} />;
 }
 
 function SizePreview({ width, height, color }: { width: number; height: number; color: string }) {

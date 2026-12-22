@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUp, Clock, GripVertical, LoaderCircle, Maximize2, Square, WandSparkles, X } from "lucide-react";
 import { App, Button, Tooltip } from "antd";
 import dayjs from "dayjs";
@@ -15,7 +15,8 @@ import { resolveH3OptimizeSystemPrompt } from "@/lib/canvas/h3-prompt-optimize";
 import { resolveNativeH3VideoSettingDefaults } from "@/lib/comfyui-native";
 import { resolveAutodlH3VideoSettingDefaults } from "@/lib/autodl-h3-comfy";
 import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
-import { clampVideoSecondsForModel } from "@/components/video-settings-panel";
+import { estimatedVideoCharge, findBillingPriceEntry, formatEstimatedVideoCharge, videoChargeResolution } from "@/lib/billing-price";
+import { getBillingCatalogPrices, subscribeBillingCatalogPrices } from "@/lib/billing-runtime";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatDuration } from "@/lib/image-utils";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -100,6 +101,8 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = modeOverride ?? defaultMode(node.type);
     const config = buildNodeConfig(globalConfig, node, mode);
+    const billingPrices = useSyncExternalStore(subscribeBillingCatalogPrices, getBillingCatalogPrices, getBillingCatalogPrices);
+    const estimatedPrice = mode === "video" ? formatEstimatedVideoCharge(estimatedVideoCharge(findBillingPriceEntry(billingPrices, config.channelId || "", config.model), config.videoSeconds, videoChargeResolution(config.vquality))) : "";
 
     // Inline text-mode 「优化」 still uses the H3 instruction (skill → library fallback).
     const h3PromptSource = useMemo(() => resolveH3OptimizeSystemPrompt(skillPacks, textPrompts), [skillPacks, textPrompts]);
@@ -118,6 +121,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
     const promptPlaceholder = t(`canvas.promptPanel.${mode === "text" && hasTextContent ? "editText" : mode}`);
     // 主按钮文案：默认走词库的「生成」，内嵌方（MochiAni 的「预检」）可以整条覆盖。
     const submitLabel = generateLabel ?? t("canvas.promptPanel.generate");
+    const generateText = estimatedPrice ? `${submitLabel} · ${estimatedPrice}` : submitLabel;
 
     // Restore prompts when switching nodes, or when chat skills / external writers bump promptSyncAt.
     useEffect(() => {
@@ -691,7 +695,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                     >
                                         <span className="flex items-center gap-1.5">
                                             <ArrowUp className="size-4" />
-                                            {generateLabel ? <span className="text-xs font-medium">{generateLabel}</span> : null}
+                                            <span className="text-xs font-medium">{generateText}</span>
                                         </span>
                                     </Button>
                                     <Button
@@ -725,7 +729,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                         ) : (
                                             <>
                                                 <ArrowUp className="size-4" />
-                                                {generateLabel ? <span className="text-xs font-medium">{generateLabel}</span> : null}
+                                                <span className="text-xs font-medium">{generateText}</span>
                                             </>
                                         )}
                                     </span>
@@ -769,8 +773,8 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
         videoSeconds: (() => {
             const seconds = node.metadata?.seconds || huimiaoVideoDefaults.videoSeconds || autodlVideoDefaults.videoSeconds || globalConfig.videoSeconds || defaultConfig.videoSeconds;
             if (mode !== "video") return seconds;
-            const vquality = node.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || globalConfig.vquality || defaultConfig.vquality;
-            return String(clampVideoSecondsForModel(seconds, { ...globalConfig, model, videoModel: model, vquality, videoSeconds: seconds }));
+            // 不在节点每次重渲染时提前 clamp；输入框需要保留用户正在编辑的值。
+            return String(seconds);
         })(),
         videoResolution: node.metadata?.videoResolution || globalConfig.videoResolution || "",
         vquality: node.metadata?.vquality || huimiaoVideoDefaults.vquality || autodlVideoDefaults.vquality || nativeVideoDefaults.vquality || globalConfig.vquality || defaultConfig.vquality,

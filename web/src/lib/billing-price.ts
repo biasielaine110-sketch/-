@@ -103,6 +103,19 @@ export function videoChargeSeconds(videoSeconds?: string) {
     return Math.max(1, Math.min(180, seconds || 1));
 }
 
+/** 生成按钮显示用：按当前视频时长和分辨率估算本次扣费。 */
+export function estimatedVideoCharge(entry: BillingPriceEntry | undefined, videoSeconds?: string, resolution?: string) {
+    const parsed = readPriceEntry(entry);
+    const unitPrice = priceAmountForResolution(catalogPriceFromEntry(entry), resolution);
+    if (!(unitPrice > 0)) return 0;
+    return roundChargeAmount(parsed.unit === "per_second" ? unitPrice * videoChargeSeconds(videoSeconds) : unitPrice);
+}
+
+export function formatEstimatedVideoCharge(amount: number) {
+    if (!(amount > 0)) return "";
+    return `${amount % 1 === 0 ? amount.toFixed(0) : amount.toFixed(2).replace(/0+$/, "")}积分`;
+}
+
 export function isTokenPriceUnit(unit: unknown) {
     return unit === "per_1m_tokens" || unit === "per_1k_tokens";
 }
