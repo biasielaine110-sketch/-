@@ -32,6 +32,8 @@ export type ResolvedVideoModelInfo = {
     hasDisplay: boolean;
     /** 是否含手填覆盖（用于编辑器提示「已覆盖默认」）。 */
     hasOverride: boolean;
+    /** 管理员发布了分辨率/时长规格时，该规格作为节点和请求校验的权威来源。 */
+    hasAuthoritativeVideoSpec: boolean;
 };
 
 export type { VideoDurationSpec };
@@ -152,6 +154,8 @@ export function resolveVideoModelInfo(model: Pick<ChannelModel, "name" | "capabi
     // When the overall value is later changed, those old mirrored values look like explicit
     // per-resolution overrides and mask the new range. Drop only entries that still equal
     // the inferred catalog default; preserve entries that differ as deliberate overrides.
+    const hasManualResolution = Boolean(manual.resolution);
+    const hasManualDuration = Boolean(manual.duration || Object.keys(manual.durationByResolution || {}).length);
     const manualDurationByResolution = manual.duration && manual.duration !== inferred.duration
         ? Object.fromEntries(
               Object.entries(manual.durationByResolution || {}).filter(([, value]) => String(value || "").trim() !== inferred.duration),
@@ -170,6 +174,7 @@ export function resolveVideoModelInfo(model: Pick<ChannelModel, "name" | "capabi
         note,
         hasDisplay: Boolean(resolution || duration || Object.keys(durationByResolution).length || ratios || eta || note),
         hasOverride: Boolean(manual.resolution || manual.duration || (manual.durationByResolution && Object.keys(manual.durationByResolution).length) || manual.ratios || manual.eta || manual.note),
+        hasAuthoritativeVideoSpec: hasManualResolution || hasManualDuration,
     };
 }
 

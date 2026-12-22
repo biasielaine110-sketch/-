@@ -142,19 +142,23 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoCreateRejection = Error & { videoCreateRejected: true };
 
-function readManualVideoDurationSpec(config: AiConfig) {
+function readManualVideoInfo(config: AiConfig) {
     const selected = decodeChannelModel(config.model || config.videoModel);
     const modelName = selected?.model || config.model || config.videoModel || "";
     const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
-    const model = channel?.models.find((item) => item.name === modelName);
-    const raw = durationForVideoResolution(
-        {
-            duration: model?.videoInfo?.duration,
-            durationByResolution: model?.videoInfo?.durationByResolution,
-        },
-        config.vquality,
-    );
-    return parseVideoDurationSpec(raw);
+    return channel?.models.find((item) => item.name === modelName)?.videoInfo;
+}
+
+function readManualVideoDurationSpec(config: AiConfig) {
+    const info = readManualVideoInfo(config);
+    return parseVideoDurationSpec(durationForVideoResolution(info || {}, config.vquality));
+}
+
+function manualVideoResolutions(config: AiConfig) {
+    return String(readManualVideoInfo(config)?.resolution || "")
+        .split(/[·,，/|]/)
+        .map((item) => item.trim())
+        .filter(Boolean);
 }
 
 async function readVideoDurationSpec(config: AiConfig) {
@@ -1287,7 +1291,11 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
         : isSeedanceVideoModel(model)
           ? normalizeSeedanceSeconds(config.videoSeconds)
           : normalizeVideoSeconds(config.videoSeconds, config);
-    const resolution = h3Comfy ? normalizeAutodlH3Resolution(config.vquality, model, config.size) : normalizeVideoResolution(config.vquality);
+    const manualResolutions = manualVideoResolutions(config);
+    const configuredResolution = manualResolutions.length
+        ? (manualResolutions.find((item) => videoChargeResolution(item) === videoChargeResolution(config.vquality)) || manualResolutions[0])
+        : config.vquality;
+    const resolution = h3Comfy ? normalizeAutodlH3Resolution(configuredResolution, model, config.size) : normalizeVideoResolution(configuredResolution);
     // Seedance / Doubao scripts often bind `size` into the API `ratio` field by mistake.
     // For those models, pass the ratio enum in both `ratio` and `size`.
     const seedance = isSeedanceVideoModel(model);
@@ -5165,8 +5173,12 @@ async function createScenoraVideoTask(
     const spec = lookup.spec ? applyScenoraLiveSpec(baseSpec, lookup.spec, config.vquality || "") : baseSpec;
 
     const submitModel = spec.submitModel;
-    const resolution = spec.resolution;
-    const duration = scenoraSnapDuration(spec, config.videoSeconds || "");
+    const adminResolutions = manualVideoResolutions(config);
+    const resolution = adminResolutions.length
+        ? (adminResolutions.find((item) => videoChargeResolution(item) === videoChargeResolution(config.vquality)) || adminResolutions[0])
+        : spec.resolution;
+    const adminDuration = durationForVideoResolution(readManualVideoInfo(config) || {}, config.vquality);
+    const duration = adminDuration ? Math.floor(Number(config.videoSeconds) || 0) : scenoraSnapDuration(spec, config.videoSeconds || "");
     const ratio = scenoraSnapRatio(spec, config.size || "");
     const imageRefs = await resolveScenoraImageRefs(config, references, spec.maxImages, options);
     const videoRefs =
@@ -5490,12 +5502,20 @@ async function createHuimiaovipVideoTask(
     const baseSpec = huimiaoVideoSpec(modelName);
     const live = await fetchHuimiaoLiveModel(config, modelName, options).catch(() => null as HuimiaoLiveModel | null);
     const spec = applyHuimiaoLiveModel(baseSpec, live);
+    const selected = decodeChannelModel(config.model || config.videoModel);
+    const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
+    const channelModel = channel?.models.find((item) => item.name === modelName);
+    const adminVideoInfo = channelModel?.videoInfo || {};
+    const adminResolutions = String(adminVideoInfo.resolution || "").split(/[·,，/|]/).map((item) => item.trim()).filter(Boolean);
+    const authoritative = Boolean(adminResolutions.length || String(adminVideoInfo.duration || "").trim() || Object.keys(adminVideoInfo.durationByResolution || {}).length);
 
-    const duration = snapHuimiaoDuration(spec, config.videoSeconds || spec.durationFallback);
+    const requestedDuration = authoritative ? config.videoSeconds : snapHuimiaoDuration(spec, config.videoSeconds || spec.durationFallback);
+    const duration = Math.floor(Number(requestedDuration) || 0);
     const ratio = snapHuimiaoRatio(spec, config.size || "");
-    // 画布的画质档是 `480` / `720` / `1080`，目录里是 `480p` / `720p` / `1080p`：先归一再匹配。
+    // 管理员发布规格优先；无管理员规格时仍按灰苗静态 / 实时目录校正。
     const wantedResolution = normalizeHuimiaoQuality(config.vquality || "");
-    const resolutionValue = spec.resolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : spec.resolution;
+    const allowedResolutions = authoritative && adminResolutions.length ? adminResolutions.map(normalizeHuimiaoQuality) : spec.resolutions;
+    const resolutionValue = allowedResolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : (allowedResolutions[0] || spec.resolution);
 
     const imageUrls = await resolveHuimiaoHttpsImages(config, references, spec.maxImages, options);
     const audioUrls = await resolveHuimiaoHttpsMedia(options?.referenceAudios || [], "audio", spec.maxAudios, options);
@@ -5799,12 +5819,19 @@ async function createAimaskerVideoTask(
     const baseSpec = aimaskerVideoSpec(modelName);
     const live = await fetchAimaskerLiveModel(config, modelName, options).catch(() => null as AimaskerLiveModel | null);
     const spec = applyAimaskerLiveModel(baseSpec, live);
+    const selected = decodeChannelModel(config.model || config.videoModel);
+    const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
+    const channelModel = channel?.models.find((item) => item.name === modelName);
+    const adminVideoInfo = channelModel?.videoInfo || {};
+    const adminResolutions = String(adminVideoInfo.resolution || "").split(/[·,，/|]/).map((item) => item.trim()).filter(Boolean);
+    const authoritative = Boolean(adminResolutions.length || String(adminVideoInfo.duration || "").trim() || Object.keys(adminVideoInfo.durationByResolution || {}).length);
 
-    const seconds = snapAimaskerDuration(spec, config.videoSeconds || spec.durationFallback);
+    const seconds = authoritative ? Math.floor(Number(config.videoSeconds) || 0) : snapAimaskerDuration(spec, config.videoSeconds || spec.durationFallback);
     const ratio = snapAimaskerRatio(spec, config.size || "");
-    // 画布的画质档是 `480` / `720` / `1080`，目录里是 `480p` / `720p` / `1080p`：先归一再匹配。
+    // 管理员发布规格优先；无管理员规格时仍按 AiMasker 静态 / 实时目录校正。
     const wantedResolution = normalizeAimaskerQuality(config.vquality || "");
-    const resolutionValue = spec.resolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : spec.resolution;
+    const allowedResolutions = authoritative && adminResolutions.length ? adminResolutions.map(normalizeAimaskerQuality) : spec.resolutions;
+    const resolutionValue = allowedResolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : (allowedResolutions[0] || spec.resolution);
 
     // 官方 guide：references 优先 url，受理后后台准备素材 —— 避免先卡在导入轮询「像没反应」。
     let referenceList = await resolveAimaskerReferences(config, references, options, spec, false);
@@ -5940,7 +5967,8 @@ async function createHfsyVideoTask(
     if (!promptText) throw new Error(apiText("videoTaskCreateFailed"));
 
     const spec = hfsyVideoSpec(modelName);
-    const duration = snapHfsyDuration(spec, config.videoSeconds);
+    const adminDuration = durationForVideoResolution(readManualVideoInfo(config) || {}, config.vquality);
+    const duration = adminDuration ? Math.floor(Number(config.videoSeconds) || 0) : snapHfsyDuration(spec, config.videoSeconds);
     const ratio = snapHfsyRatio(spec, config.size || "");
     const imageUrls = await resolveHuimiaoHttpsImages(config, references, spec.maxImages, options);
     const audioUrls = await resolveHuimiaoHttpsMedia(options?.referenceAudios || [], "audio", spec.maxAudios, options);
@@ -6738,13 +6766,17 @@ export function buildApipathCatalogVideoPayload(
     // （月牙 720p 只到 10s；全分辨率 auto 只在 720p 可用）。
     // 🔴 2026-12-07 起「时长优先」：分级模型选的秒数当前档收不了、但另一档收得了 → 跟着时长换分辨率，
     //    免得用户选 20s 却被静默收成 10s（面板上也是同一套联动）。
-    let resolution = apipathCatalogResolutionValue(name, config.vquality || "");
+    const adminResolutions = manualVideoResolutions(config);
+    let resolution = adminResolutions.length
+        ? (adminResolutions.find((item) => videoChargeResolution(item) === videoChargeResolution(config.vquality)) || adminResolutions[0])
+        : apipathCatalogResolutionValue(name, config.vquality || "");
+    const adminDuration = durationForVideoResolution(readManualVideoInfo(config) || {}, resolution);
     const wantedSeconds = Math.floor(Number(config.videoSeconds) || 0);
-    if (wantedSeconds > 0) {
+    if (!adminDuration && wantedSeconds > 0) {
         const followed = apipathCatalogResolutionForSeconds(name, wantedSeconds, resolution);
         if (followed && followed !== resolution) resolution = followed;
     }
-    const duration = apipathCatalogDurationValue(name, config.videoSeconds || "", resolution);
+    const duration = adminDuration ? wantedSeconds : apipathCatalogDurationValue(name, config.videoSeconds || "", resolution);
     const ratio = apipathCatalogRatioValue(name, config.size || "", resolution);
     const payload: Record<string, unknown> = {
         // Muse 等：显示名与后台编码不同，提交必须用 submitModel。

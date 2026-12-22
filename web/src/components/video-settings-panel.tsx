@@ -14,7 +14,6 @@ import {
     normalizeAutodlH3Resolution,
 } from "@/lib/autodl-h3-comfy";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { normalizeSubtitleCropMode } from "@/lib/video-subtitle-crop";
 import { isZhenzhenMuseVideoModel } from "@/services/api/video";
 import { channelModelEntry, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import { durationPillsFromRange, reconcileVideoSeconds, typedVideoSecondsAllowed, videoDurationSpecHasBounds, videoSecondsInSpec } from "@/lib/canvas/video-duration-spec";
@@ -703,7 +702,14 @@ function resolutionKey(value: string) {
 }
 
 function constrainResolutionChoices(config: AiConfig, choices: Array<{ value: string; label: string }>) {
-    const allowed = splitVideoResolutions(videoInfoForConfig(config).resolution);
+    const info = videoInfoForConfig(config);
+    const allowed = splitVideoResolutions(info.resolution);
+    if (info.hasAuthoritativeVideoSpec && allowed.length) {
+        return allowed.map((value) => {
+            const match = choices.find((item) => resolutionKey(item.value) === resolutionKey(value) || resolutionKey(item.label) === resolutionKey(value));
+            return match || { value, label: value };
+        });
+    }
     if (!allowed.length || !choices.length) return choices;
     const allowedSet = new Set(allowed.map((item) => resolutionKey(item)));
     const matched = choices.filter((item) => allowedSet.has(resolutionKey(item.value)) || allowedSet.has(resolutionKey(item.label)));
@@ -717,8 +723,13 @@ function durationSpecForConfig(config: AiConfig) {
 }
 
 function constrainSecondChoices(config: AiConfig, choices: number[]) {
-    const spec = durationSpecForConfig(config);
+    const info = videoInfoForConfig(config);
+    const spec = parseVideoDurationSpec(durationForVideoResolution(info, config.vquality));
     if (!videoDurationSpecHasBounds(spec)) return choices;
+    if (info.hasAuthoritativeVideoSpec) {
+        if (spec.choices.length) return spec.choices;
+        return durationPillsFromRange(spec.min, spec.max);
+    }
     if (spec.choices.length) {
         if (!choices.length) return spec.choices;
         const allowed = new Set(spec.choices);
@@ -1284,34 +1295,6 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </div>
                     </SettingGroup>
                 ) : null}
-                {/* 字幕：H3 会把硬字幕烧进画面（图里没有字幕节点、节点也没有字幕开关，连静音镜都照样出字）。
-                    2026-10-26 用户要求：从 Fisher 专属组提到通用视频设置，且默认**关**（谁要谁开）。
-                    仍然只在 RunningHub 渠道生成的视频上生效（裁切重编码那段代码只在 makeRunningHub 里）。 */}
-                <SettingGroup title={t("settingsPanels.video.cropSubtitlesGroup")} color={theme.node.muted}>
-                    <div
-                        className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px]"
-                        style={{ borderColor: theme.node.stroke, color: theme.node.muted }}
-                    >
-                        <span>{t("settingsPanels.video.cropSubtitles")}</span>
-                        <div className="flex shrink-0 gap-2">
-                            <OptionPill selected={normalizeSubtitleCropMode(config.videoCropSubtitles) === "fill"} theme={theme} onClick={() => onConfigChange("videoCropSubtitles", "fill")}>
-                                {t("settingsPanels.video.cropSubtitlesFill")}
-                            </OptionPill>
-                            <OptionPill selected={normalizeSubtitleCropMode(config.videoCropSubtitles) === "crop"} theme={theme} onClick={() => onConfigChange("videoCropSubtitles", "crop")}>
-                                {t("settingsPanels.video.cropSubtitlesCrop")}
-                            </OptionPill>
-                            <OptionPill selected={normalizeSubtitleCropMode(config.videoCropSubtitles) === "blur"} theme={theme} onClick={() => onConfigChange("videoCropSubtitles", "blur")}>
-                                {t("settingsPanels.video.cropSubtitlesBlur")}
-                            </OptionPill>
-                            <OptionPill selected={normalizeSubtitleCropMode(config.videoCropSubtitles) === null} theme={theme} onClick={() => onConfigChange("videoCropSubtitles", "false")}>
-                                {t("settingsPanels.video.cropSubtitlesOff")}
-                            </OptionPill>
-                        </div>
-                    </div>
-                    <div className="rounded-xl border px-3 py-2 text-[11px] leading-5 opacity-70" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
-                        {t("settingsPanels.video.cropSubtitlesHint")}
-                    </div>
-                </SettingGroup>
                 {/* 通联冲锋号不发 resolution → qualityChoices 空，整组隐藏，别露出可手填的清晰度框。 */}
                 {!catalogStylePanel || qualityChoices.length > 0 ? (
                 <SettingGroup title={t("settingsPanels.video.quality")} color={theme.node.muted}>
@@ -1465,29 +1448,31 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 const requestedSeconds = /^\d+$/.test(raw) && videoSecondsInRangeForConfig(config, raw) ? raw : String(videoSecondsDefaultForConfig(config));
                                 const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, requestedSeconds, apipathResolution) : "";
                                 if (apipathTarget && apipathTarget !== apipathResolution) onConfigChange("vquality", apipathTarget);
-                                const normalized = scenoraCatalog
-                                    ? scenoraCatalogDurationValue(model, requestedSeconds)
-                                    : huimiaoCatalog
-                                      ? huimiaoDurationValue(model, requestedSeconds)
-                                      : aimaskerCatalog
-                                        ? aimaskerDurationValue(model, requestedSeconds)
-                                        : hfsyCatalog
-                                          ? snapHfsyDuration(hfsyVideoSpec(model), requestedSeconds)
-                                          : apipathCatalog
-                                            ? apipathCatalogDurationValue(model, requestedSeconds, apipathTarget || apipathResolution)
-                                            : aicostSeedance25
-                                              ? aicostSeedance25DurationValue(model, requestedSeconds)
-                                              : xingqiaoCatalog
-                                                ? xingqiaoCatalogDurationValue(model, requestedSeconds)
-                                                : manxueCatalog
-                                                  ? manxueCatalogDurationValue(model, requestedSeconds)
-                                                  : fisherRh || fisherLightRh
-                                                    ? Number(requestedSeconds)
-                                                    : singularityLightRh
+                                const normalized = videoInfoForConfig(config).hasAuthoritativeVideoSpec
+                                    ? Number(requestedSeconds)
+                                    : scenoraCatalog
+                                      ? scenoraCatalogDurationValue(model, requestedSeconds)
+                                      : huimiaoCatalog
+                                        ? huimiaoDurationValue(model, requestedSeconds)
+                                        : aimaskerCatalog
+                                          ? aimaskerDurationValue(model, requestedSeconds)
+                                          : hfsyCatalog
+                                            ? snapHfsyDuration(hfsyVideoSpec(model), requestedSeconds)
+                                            : apipathCatalog
+                                              ? apipathCatalogDurationValue(model, requestedSeconds, apipathTarget || apipathResolution)
+                                              : aicostSeedance25
+                                                ? aicostSeedance25DurationValue(model, requestedSeconds)
+                                                : xingqiaoCatalog
+                                                  ? xingqiaoCatalogDurationValue(model, requestedSeconds)
+                                                  : manxueCatalog
+                                                    ? manxueCatalogDurationValue(model, requestedSeconds)
+                                                    : fisherRh || fisherLightRh
                                                       ? Number(requestedSeconds)
-                                                      : wenxiRh
+                                                      : singularityLightRh
                                                         ? Number(requestedSeconds)
-                                                        : Number(requestedSeconds);
+                                                        : wenxiRh
+                                                          ? Number(requestedSeconds)
+                                                          : Number(requestedSeconds);
                                 const nextConfig = apipathTarget ? { ...config, vquality: apipathTarget } : config;
                                 const normalizedText = String(normalized);
                                 onConfigChange(
