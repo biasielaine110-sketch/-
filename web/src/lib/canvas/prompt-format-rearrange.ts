@@ -258,24 +258,23 @@ export function convertPromptToScheme04FormatDeterministic(prompt: string): stri
         cursor += seconds;
         const shotProse = shot.prose.join("");
         const subject = withPeriod(firstField(shot.fields, "visual", "action") || shotProse || "无");
-        const blocking = withPeriod(firstField(shot.fields, "blocking") || firstField(shot.fields, "scene") || shotProse || "无");
+        // 只有原文真的给了站位字段才在块尾补「人物站位，」段；否则不再把散行/画面描述抄一遍。
+        // 口径与 `buildScheme04PipelineVideoPrompt` 一致：无站位内容时该段整块省略。
+        const blocking = withPeriod(firstField(shot.fields, "blocking"));
         const dialogueLines = shot.dialogues.map((item) => `${item.speaker}：“${item.text}。”`);
         const lines = [
             `- **第${index + 1}镜**`,
             `- **时长：**${Math.round(seconds)}秒，${formatTimecode(start)}—${formatTimecode(cursor)}。`,
             `- **景别／机位：**${withPeriod(firstField(shot.fields, "shotcam", "shot", "cam") || "无")}`,
             `- **运镜：**${withPeriod(firstField(shot.fields, "move") || "无")}`,
-            `- **人物站位与构图：**${withPeriod(firstField(shot.fields, "blocking", "shotcam") || "无")}`,
+            `- **人物站位与构图：**${blocking || "无。"}`,
             `- **主体与动作：**${subject}`,
             `- **光影与色调：**${withPeriod(firstField(shot.fields, "light") || "无")}`,
             `- **转场建议：**${withPeriod(firstField(shot.fields, "transition") || (index < shots.length - 1 ? "直切至下一镜" : "收尾"))}`,
             `- **对白：**`,
             dialogueLines.length ? dialogueLines.join("\n") : "无",
-            "",
-            "---",
-            "人物站位，",
-            blocking,
         ];
+        if (blocking) lines.push("", "---", "人物站位，", blocking);
         return lines.join("\n");
     });
 
