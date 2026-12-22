@@ -242,7 +242,11 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                 const value = raw.trim();
                 if (value) next[field] = value;
                 else delete next[field];
-                if (field === "resolution" || field === "duration") {
+                if (field === "duration") {
+                    // 改整体时长范围时，旧的自动镜像 durationByResolution 会遮住新范围，
+                    // 例如旧值 4–45 让每档继续显示 4/5/6…；清掉映射后各分辨率统一继承新范围。
+                    delete next.durationByResolution;
+                } else if (field === "resolution") {
                     const resolved = resolveVideoModelInfo({ ...model, videoInfo: next });
                     next.durationByResolution = defaultDurationByResolution(resolved.resolution, resolved.duration, next.durationByResolution);
                 }

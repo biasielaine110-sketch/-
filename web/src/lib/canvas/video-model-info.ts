@@ -148,7 +148,16 @@ export function resolveVideoModelInfo(model: Pick<ChannelModel, "name" | "capabi
     const manual = normalizeChannelModelVideoInfo(entry.videoInfo) || {};
     const resolution = manual.resolution || inferred.resolution || "";
     const duration = manual.duration || inferred.duration || "";
-    const durationByResolution = defaultDurationByResolution(resolution, duration, manual.durationByResolution || inferred.durationByResolution);
+    // The editor historically mirrored the overall duration into durationByResolution.
+    // When the overall value is later changed, those old mirrored values look like explicit
+    // per-resolution overrides and mask the new range. Drop only entries that still equal
+    // the inferred catalog default; preserve entries that differ as deliberate overrides.
+    const manualDurationByResolution = manual.duration && manual.duration !== inferred.duration
+        ? Object.fromEntries(
+              Object.entries(manual.durationByResolution || {}).filter(([, value]) => String(value || "").trim() !== inferred.duration),
+          )
+        : manual.durationByResolution;
+    const durationByResolution = defaultDurationByResolution(resolution, duration, manualDurationByResolution || inferred.durationByResolution);
     const ratios = manual.ratios || inferred.ratios || "";
     const eta = manual.eta || "";
     const note = manual.note || "";
