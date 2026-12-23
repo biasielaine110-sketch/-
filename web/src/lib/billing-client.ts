@@ -1,5 +1,7 @@
 import axios from "axios";
 
+declare const __NWW_BUILD_ID__: string;
+
 import { getActiveBillingJob, setActiveBillingJob } from "@/lib/billing-runtime";
 import { useAccountStore } from "@/stores/use-account-store";
 import type { BillingPriceMap } from "@/lib/billing-price";
@@ -406,27 +408,15 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
 
 export type ChargedGenerationOptions = { resolution?: string; seconds?: number; onCharged?: (jobId: string) => void | Promise<void>; refundOnError?: (error: unknown) => boolean };
 
-/** 读取当前页面实际加载的 Vite 入口资源名（文件名含内容 hash）。 */
-function currentSiteEntryAsset() {
-    if (typeof document === "undefined") return "";
-    const script = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]');
-    return script?.src ? new URL(script.src, window.location.href).pathname : "";
-}
-
-/** 获取服务端当前 index.html 指向的入口资源名，跳过浏览器/CDN缓存。 */
-async function fetchLatestSiteEntryAsset() {
-    const url = new URL("/", window.location.origin);
-    url.searchParams.set("_site_version", `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+async function fetchLatestSiteBuildId() {
+    const url = new URL("/site-version.json", window.location.origin);
+    url.searchParams.set("_", `${Date.now()}-${Math.random().toString(36).slice(2)}`);
     const response = await fetch(url.toString(), { cache: "no-store", credentials: "same-origin" });
     if (!response.ok) throw new Error(`无法检查网站版本 (${response.status})`);
-    const html = await response.text();
-    const scripts = html.match(/<script\b[^>]*>/gi) || [];
-    for (const tag of scripts) {
-        if (!/\btype=["']module["']/i.test(tag)) continue;
-        const src = tag.match(/\bsrc=["']([^"']+)["']/i)?.[1];
-        if (src && /\/assets\//.test(src)) return new URL(src, window.location.origin).pathname;
-    }
-    throw new Error("无法识别服务器当前网站版本");
+    const payload = (await response.json()) as { buildId?: unknown };
+    const buildId = String(payload.buildId || "").trim();
+    if (!buildId) throw new Error("服务器没有返回网站版本");
+    return buildId;
 }
 
 /**
@@ -442,15 +432,13 @@ async function blockForSiteRefresh(reason: "outdated" | "check-failed"): Promise
 async function ensureLatestSiteBeforeGeneration() {
     if (typeof window === "undefined") return;
 
-    const currentEntry = currentSiteEntryAsset();
-    if (currentEntry) {
-        try {
-            const latestEntry = await fetchLatestSiteEntryAsset();
-            if (latestEntry !== currentEntry) await blockForSiteRefresh("outdated");
-        } catch (error) {
-            console.error("[billing] site version check failed; generation is blocked", error);
-            await blockForSiteRefresh("check-failed");
-        }
+    try {
+        const currentBuildId = String(__NWW_BUILD_ID__ || "").trim();
+        const latestBuildId = await fetchLatestSiteBuildId();
+        if (!currentBuildId || latestBuildId !== currentBuildId) await blockForSiteRefresh("outdated");
+    } catch (error) {
+        console.error("[billing] site version check failed; generation is blocked", error);
+        await blockForSiteRefresh("check-failed");
     }
 
     const { getAppliedCatalogToken, isBillingCatalogApplied } = await import("@/lib/billing-session");

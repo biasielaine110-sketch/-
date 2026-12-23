@@ -1,6 +1,6 @@
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import { authorizeProxyRequest } from "./functions/_lib/billing-api.js";
 import { getLocalBillingStore, handleLocalBilling } from "./api/billing-node.js";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
+const siteBuildId = process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA || process.env.BUILD_ID || `build-${Date.now()}`;
 
 /**
  * work-fisher（`rh-*` 工作流模型）的 `/v1/videos` 请求/响应落盘到 `video-diag.log`。
@@ -280,6 +281,13 @@ function cursorAgentPlugin(): Plugin {
 function billingPlugin(): Plugin {
     const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
         const pathname = (req.url || "").split("?")[0] || "";
+        if (pathname === "/site-version.json") {
+            res.statusCode = 200;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store, max-age=0");
+            res.end(JSON.stringify({ buildId: siteBuildId }));
+            return;
+        }
         if (!pathname.startsWith("/api/billing")) {
             next();
             return;
@@ -386,11 +394,29 @@ function manualChunks(id: string) {
 
 export default defineConfig({
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), billingPlugin(), apiProxyPlugin(), canvasBridgePlugin(), mioraQueuePlugin(), cursorAgentPlugin(), tempMediaPlugin()],
+    plugins: [
+        react(),
+        billingPlugin(),
+        apiProxyPlugin(),
+        canvasBridgePlugin(),
+        mioraQueuePlugin(),
+        cursorAgentPlugin(),
+        tempMediaPlugin(),
+        {
+            name: "write-site-version",
+            apply: "build",
+            closeBundle() {
+                writeFileSync(resolve(webDir, "dist/site-version.json"), JSON.stringify({ buildId: siteBuildId }), "utf8");
+            },
+        },
+    ],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),
         },
+    },
+    define: {
+        __NWW_BUILD_ID__: JSON.stringify(siteBuildId),
     },
     build: {
         rollupOptions: {
