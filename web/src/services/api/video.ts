@@ -141,6 +141,13 @@ const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiE
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; extraImages?: string[] };
 export type VideoCreateRejection = Error & { videoCreateRejected: true };
+export type VideoBackendFailure = Error & { videoBackendFailure: true };
+
+function isMarkedVideoError(error: unknown, key: "videoCreateRejected" | "videoBackendFailure") {
+    if (!error || typeof error !== "object") return false;
+    const record = error as Record<string, unknown>;
+    return record[key] === true;
+}
 
 function readManualVideoInfo(config: AiConfig) {
     const selected = decodeChannelModel(config.model || config.videoModel);
@@ -197,6 +204,10 @@ function videoCreateRejected(message: string): VideoCreateRejection {
     return Object.assign(new Error(message), { videoCreateRejected: true as const });
 }
 
+function videoBackendFailure(message: string): VideoBackendFailure {
+    return Object.assign(new Error(message), { videoBackendFailure: true as const });
+}
+
 function isDefinitiveVideoCreateRejection(error: unknown) {
     if (!axios.isAxiosError(error) || !error.response) return false;
     const status = error.response.status;
@@ -216,7 +227,10 @@ export type VideoGenerationTask = {
      */
     apiKey?: string;
 };
-export type VideoGenerationTaskState = { status: "pending" } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
+export type VideoGenerationTaskState =
+    | { status: "pending" }
+    | { status: "completed"; result: VideoGenerationResult }
+    | { status: "failed"; error: string };
 
 /** Results for scripted (plugin) video models, which run their own create+poll in one shot at task creation. */
 const pluginVideoResults = new Map<string, VideoGenerationResult>();
@@ -918,7 +932,9 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
                 billingJobId = jobId;
                 options?.onBillingJobCreated?.(jobId);
             },
-            refundOnError: (error) => Boolean(error && typeof error === "object" && "videoCreateRejected" in error && error.videoCreateRejected === true),
+            refundOnError: (error) =>
+                isMarkedVideoError(error, "videoCreateRejected") ||
+                isMarkedVideoError(error, "videoBackendFailure"),
         },
     );
 }
@@ -933,7 +949,7 @@ export async function resumeVideoGeneration(config: AiConfig, task: VideoGenerat
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const state = await pollVideoGenerationTask(config, task, options);
         if (state.status === "completed") return state.result;
-        if (state.status === "failed") throw new Error(state.error);
+        if (state.status === "failed") throw videoBackendFailure(state.error);
         await delay(VIDEO_POLL_INTERVAL_MS, options?.signal);
     }
     throw new Error(apiText("videoTimeout", { provider: "" }));
