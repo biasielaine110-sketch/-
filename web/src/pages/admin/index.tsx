@@ -474,7 +474,11 @@ export default function AdminPage() {
 
     const saveAndSyncPublished = () => {
         void savePublished()
-            .then(() => message.success(`${t("admin.publishOk")}（普通用户通常在 15 秒内自动同步）`))
+            .then(() => {
+                // 同一浏览器的普通用户标签页立即探测；跨设备仍由 5 秒轮询兜底。
+                window.dispatchEvent(new Event("nww-billing-refresh"));
+                message.success(`${t("admin.publishOk")}（普通用户通常在 5 秒内自动同步）`);
+            })
             .catch((error) => message.error(error instanceof Error ? error.message : t("admin.publishFailed")));
     };
 

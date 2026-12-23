@@ -4,7 +4,8 @@ import { fetchBillingCatalogVersion } from "@/lib/billing-client";
 import { getAppliedCatalogToken, refreshBillingCatalog } from "@/lib/billing-session";
 import type { BillingRole } from "@/lib/billing-client";
 
-const POLL_INTERVAL_MS = 15_000;
+// 版本探测已从服务端写请求队列中解耦；缩短轮询窗口，让跨设备发布更快到达。
+const POLL_INTERVAL_MS = 5_000;
 
 /**
  * 普通账户目录自动同步。

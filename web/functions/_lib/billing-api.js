@@ -1023,6 +1023,11 @@ function enqueueBilling(task) {
  * @param {Record<string, string | undefined>} [env]
  */
 export async function handleBillingRequest(request, store, env = {}) {
+    // 目录版本探测只读且很轻量，不应被积分扣费、代理鉴权或管理员写入排队阻塞。
+    // 完整目录读取与所有写请求仍走队列，保持状态写入的原子顺序。
+    if (request.method === "GET" && billingPath(request) === "/api/billing/catalog-version") {
+        return handleBillingRequestInner(request, store, env, { skipMaintenance: true });
+    }
     return enqueueBilling(() => handleBillingRequestInner(request, store, env));
 }
 
@@ -1031,7 +1036,7 @@ export async function handleBillingRequest(request, store, env = {}) {
  * @param {BillingStore} store
  * @param {Record<string, string | undefined>} [env]
  */
-async function handleBillingRequestInner(request, store, env = {}) {
+async function handleBillingRequestInner(request, store, env = {}, options = {}) {
     if (request.method === "OPTIONS") {
         return new Response(null, { status: 204, headers: { "Access-Control-Allow-Headers": "content-type", "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS" } });
     }
@@ -1253,7 +1258,7 @@ async function handleBillingRequestInner(request, store, env = {}) {
         // 轻量目录版本探测：普通账户轮询这个接口比对 catalogToken，变化了才重拉完整 catalog。
         // 令牌 = catalogUpdatedAt + 目录内容指纹：任何一次保存（哪怕漏推进时间戳）内容变了都能被发现。
         if (path === "/api/billing/catalog-version" && method === "GET") {
-            await persistMaintenance();
+            if (!options.skipMaintenance) await persistMaintenance();
             return jsonResponse({ ok: true, catalogUpdatedAt: state.catalogUpdatedAt, catalogToken: catalogToken(state) });
         }
 
