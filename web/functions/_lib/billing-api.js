@@ -1323,7 +1323,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
             const body = await readJson(request);
             const expectedBuildId = String(env.CF_PAGES_COMMIT_SHA || env.GITHUB_SHA || env.BUILD_ID || env.SITE_BUILD_ID || "").trim();
             const submittedBuildId = String(body.siteBuildId || "").trim();
-            if (env.CF_PAGES === "1" && (!expectedBuildId || submittedBuildId !== expectedBuildId)) {
+            if (!expectedBuildId || submittedBuildId !== expectedBuildId) {
                 await store.write(state);
                 return errorResponse("网站版本已过期，请刷新到最新版本后再生成", 409);
             }

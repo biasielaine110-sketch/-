@@ -278,6 +278,8 @@ export function publishedModelId(channelId: string, modelName: string) {
     return `${channelId.trim()}::${modelName.trim()}`;
 }
 
+let verifiedSiteBuildId = "";
+
 async function chargeGeneration(model: string, kind: "image" | "video" | "text" | "audio", units: number, charge?: { resolution?: string; seconds?: number; inputTokens?: number; maxOutputTokens?: number; channelId?: string }) {
     return billingRequest<{ jobId: string; amount: number; credits: number }>("/api/billing/charge", {
         method: "POST",
@@ -285,7 +287,7 @@ async function chargeGeneration(model: string, kind: "image" | "video" | "text" 
             model,
             kind,
             units,
-            siteBuildId: __NWW_BUILD_ID__,
+            siteBuildId: verifiedSiteBuildId || __NWW_BUILD_ID__,
             // 渠道 id：同名模型在不同渠道是两条独立线路，计费必须按线路精确命中（用户 2026-12-20 第 01 条）。
             channelId: charge?.channelId,
             resolution: charge?.resolution,
@@ -413,7 +415,7 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
 export type ChargedGenerationOptions = { resolution?: string; seconds?: number; onCharged?: (jobId: string) => void | Promise<void>; refundOnError?: (error: unknown) => boolean };
 
 async function fetchLatestSiteBuildId() {
-    const url = new URL("/site-version.json", window.location.origin);
+    const url = new URL("/api/site-version", window.location.origin);
     url.searchParams.set("_", `${Date.now()}-${Math.random().toString(36).slice(2)}`);
     const response = await fetch(url.toString(), { cache: "no-store", credentials: "same-origin" });
     if (!response.ok) throw new Error(`无法检查网站版本 (${response.status})`);
@@ -439,7 +441,9 @@ async function ensureLatestSiteBeforeGeneration() {
     try {
         const currentBuildId = String(__NWW_BUILD_ID__ || "").trim();
         const latestBuildId = await fetchLatestSiteBuildId();
-        if (!currentBuildId || latestBuildId !== currentBuildId) await blockForSiteRefresh("outdated");
+        if (!currentBuildId) await blockForSiteRefresh("check-failed");
+        if (latestBuildId !== currentBuildId) await blockForSiteRefresh("outdated");
+        verifiedSiteBuildId = latestBuildId;
     } catch (error) {
         console.error("[billing] site version check failed; generation is blocked", error);
         await blockForSiteRefresh("check-failed");
