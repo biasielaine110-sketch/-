@@ -109,7 +109,9 @@ export function durationPillsFromRange(min: number, max: number) {
     if (!(min > 0) || !(max >= min)) return [] as number[];
     if (min === max) return [min];
     const span = max - min;
-    const step = span >= 15 ? 5 : span >= 8 ? 2 : 1;
+    // 4–45 这类连续区间需要一组可点的固定秒数，不能只留手动输入。
+    // 跨度越大步长越大，同时保证首尾都在，按钮数量控制在大约十个以内。
+    const step = span > 60 ? 10 : span > 24 ? 5 : span > 12 ? 2 : 1;
     const pills: number[] = [];
     for (let value = min; value <= max; value += step) pills.push(value);
     if (pills[pills.length - 1] !== max) pills.push(max);

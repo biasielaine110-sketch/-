@@ -610,7 +610,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                         onMissingConfig={() => openConfigDialog(true)}
                                         className="max-w-[160px]"
                                     />
-                                    <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                                    <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-3" onConfigChange={(key, value, extra) => onConfigChange(node.id, videoConfigPatch(key, value, extra))} />
                                 </>
                             )}
                             {/* 视频窗口的风格模板：控件与内容跟图片节点完全一致（用户 2026-11-08 第 04 条），
@@ -855,7 +855,8 @@ function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: Can
     };
 }
 
-function videoConfigPatch(key: keyof AiConfig, value: string) {
+function videoConfigPatch(key: keyof AiConfig, value: string, extra?: { videoSeconds?: string }) {
+    if (key === "vquality" && extra?.videoSeconds) return { vquality: value, seconds: extra.videoSeconds };
     if (key === "videoSeconds") return { seconds: value };
     if (key === "videoGenerateAudio") return { generateAudio: value };
     if (key === "videoWatermark") return { watermark: value };

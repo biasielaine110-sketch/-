@@ -743,6 +743,14 @@ function constrainSecondChoices(config: AiConfig, _choices: number[]) {
     return durationPillsFromRange(spec.min, spec.max);
 }
 
+/** 当前分辨率在积分价里配置的最长秒数。没配时长时返回 0，调用方不要改秒数。 */
+export function videoSecondsDefaultForResolution(config: AiConfig) {
+    const spec = durationSpecForConfig(config);
+    if (spec.choices.length) return spec.choices[spec.choices.length - 1];
+    if (spec.max > 0) return spec.max;
+    return 0;
+}
+
 function constrainSecondsMax(config: AiConfig, max: number) {
     const spec = durationSpecForConfig(config);
     // 管理员写了时长就用该范围上限；没写时不借用渠道静态上限。
@@ -947,6 +955,7 @@ type VideoSettingsPanelProps = {
             | "videoFisherStyleFields"
             | "videoRhInstanceType",
         value: string,
+        extra?: { videoSeconds?: string },
     ) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
@@ -1087,7 +1096,16 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     <SettingGroup title={t("settingsPanels.video.resolution")} color={theme.node.muted}>
                         <div className={`grid gap-2 ${resolutionChoices.some((value) => value.includes("(")) ? "grid-cols-2" : "grid-cols-3"}`}>
                             {resolutionChoices.map((value) => (
-                                <OptionPill key={value} selected={resolution === value} theme={theme} onClick={() => onConfigChange("vquality", value)}>
+                                <OptionPill
+                                    key={value}
+                                    selected={resolution === value}
+                                    theme={theme}
+                                    onClick={() => {
+                                        const nextConfig = { ...config, vquality: value };
+                                        const resolutionMax = videoSecondsDefaultForResolution(nextConfig);
+                                        onConfigChange("vquality", value, resolutionMax > 0 ? { videoSeconds: String(resolutionMax) } : undefined);
+                                    }}
+                                >
                                     {autodlH3ResolutionDisplay(value, model)}
                                 </OptionPill>
                             ))}
@@ -1370,15 +1388,17 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                 selected={effectiveResolution === item.value}
                                 theme={theme}
                                 onClick={() => {
-                                    onConfigChange("vquality", item.value);
-                                    // 通联分级时长：降到窄档（月牙 720p 最多 10s）时，把超出的秒数收回来，
-                                    // 不然摘要上写着「720p · 20s」，提交却被吸附成 10s。
-                                    let nextSeconds = seconds;
-                                    if (apipathCatalog && !videoInfoForConfig(config).billingDurationConfigured) {
+                                    // 选分辨率后，手动秒数改成该分辨率在积分价里配置的最长秒数。
+                                    // 必须和分辨率同一次提交：两次 onConfigChange 会各自读旧节点，后一次把前一次盖掉。
+                                    const nextConfig = { ...config, vquality: item.value };
+                                    const resolutionMax = videoSecondsDefaultForResolution(nextConfig);
+                                    let nextSeconds = "";
+                                    if (resolutionMax > 0) {
+                                        nextSeconds = String(resolutionMax);
+                                    } else if (apipathCatalog) {
                                         nextSeconds = String(apipathCatalogDurationValue(model, seconds, item.value));
                                     }
-                                    const capped = String(clampVideoSecondsForModel(nextSeconds, { ...config, vquality: item.value, videoSeconds: nextSeconds }));
-                                    if (capped !== String(seconds)) onConfigChange("videoSeconds", capped);
+                                    onConfigChange("vquality", item.value, nextSeconds ? { videoSeconds: nextSeconds } : undefined);
                                 }}
                             >
                                 {item.label}
