@@ -1177,8 +1177,9 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
         }
 
         if (path === "/api/billing/ledger" && method === "GET") {
+            if (user.role !== "admin") return errorResponse("只有管理员可以查看积分流水", 403);
             await persistMaintenance();
-            const items = state.ledger.filter((item) => item.userId === user.id).slice(-100).reverse();
+            const items = state.ledger.slice(-100).reverse();
             return jsonResponse({ ok: true, items });
         }
 

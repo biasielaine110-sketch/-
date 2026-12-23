@@ -4,7 +4,6 @@ import { Keyboard, LogOut, Settings2, SlidersHorizontal, Sparkles } from "lucide
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
-import { CreditsLedgerModal } from "@/components/layout/credits-ledger-modal";
 import { RedeemCodeModal } from "@/components/layout/redeem-code-modal";
 import { UserPreferencesModal } from "@/components/layout/user-preferences-modal";
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
@@ -29,7 +28,6 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const openPreferencesDialog = useConfigStore((state) => state.openPreferencesDialog);
     const user = useAccountStore((state) => state.user);
-    const [ledgerOpen, setLedgerOpen] = useState(false);
     const [redeemOpen, setRedeemOpen] = useState(false);
     const canvasTheme = canvasThemes[theme];
     const naturalIconClass = "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-stone-600 transition-colors hover:bg-black/5 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-white/10 dark:hover:text-white [&_svg]:size-4";
@@ -53,15 +51,13 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                         {user.username}
                     </span>
                 ) : (
-                    <button
-                        type="button"
-                        className="mr-1 block max-w-[11rem] truncate text-xs text-stone-500 transition-colors hover:text-stone-950 dark:text-stone-400 dark:hover:text-stone-100"
+                    <span
+                        className="mr-1 block max-w-[11rem] truncate text-xs text-stone-500 dark:text-stone-400"
                         title={`${user.username} · ${Number(user.credits).toLocaleString(undefined, { maximumFractionDigits: 8 })}${t("account.creditsUnit")}`}
-                        onClick={() => setLedgerOpen(true)}
                     >
                         {user.username} · {formatCredits(Number(user.credits))}
                         {t("account.creditsUnit")}
-                    </button>
+                    </span>
                 )
             ) : null}
             {isAdmin ? null : (
@@ -77,7 +73,6 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
                     </button>
                 </Tooltip>
             )}
-            {isAdmin ? null : <CreditsLedgerModal open={ledgerOpen} onClose={() => setLedgerOpen(false)} />}
             {isAdmin ? null : <RedeemCodeModal open={redeemOpen} onClose={() => setRedeemOpen(false)} />}
             {isAdmin ? (
                 <Link to="/admin" className="px-1 text-xs text-stone-500 hover:text-stone-950 dark:hover:text-stone-100">
