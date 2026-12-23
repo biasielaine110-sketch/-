@@ -140,6 +140,8 @@ export type ImageQuickToolsPreference = {
 export type AiConfig = {
     /** Selected published channel for server-side billing proxy credential routing. */
     channelId?: string;
+    /** Per-generation billing job; injected into upstream proxy requests, never persisted. */
+    billingJobId?: string;
     channelMode: "remote" | "local";
     baseUrl: string;
     apiKey: string;

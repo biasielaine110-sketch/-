@@ -888,18 +888,20 @@ function definitiveDownloadError(message: string): Error {
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
     const selectedModel = (config.model || config.videoModel).trim();
     await assertVideoDurationInRange(config);
+    let billingJobId = "";
     return withChargedGeneration(
         // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
         selectedModel,
         "video",
         1,
         async () => {
+            const requestConfig = billingJobId ? { ...config, billingJobId } : config;
             let creating = true;
             try {
-                const task = await createVideoGenerationTask(config, prompt, references, options);
+                const task = await createVideoGenerationTask(requestConfig, prompt, references, options);
                 creating = false;
                 options?.onTaskCreated?.(task);
-                return resumeVideoGeneration(config, task, options);
+                return resumeVideoGeneration(requestConfig, task, options);
             } catch (error) {
                 if (creating && isDefinitiveVideoCreateRejection(error)) {
                     const rejection = videoCreateRejected(error instanceof Error ? error.message : String(error));
@@ -911,7 +913,10 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
         {
             resolution: videoChargeResolution(config.vquality),
             seconds: videoChargeSeconds(config.videoSeconds),
-            onCharged: (jobId) => options?.onBillingJobCreated?.(jobId),
+            onCharged: (jobId) => {
+                billingJobId = jobId;
+                options?.onBillingJobCreated?.(jobId);
+            },
             refundOnError: (error) => Boolean(error && typeof error === "object" && "videoCreateRejected" in error && error.videoCreateRejected === true),
         },
     );
@@ -2029,8 +2034,13 @@ export function buildVideoUpscaleRequestBody(input: {
 export async function requestVideoUpscale(config: AiConfig, options: VideoUpscaleOptions): Promise<VideoGenerationResult> {
     const selectedModel = (config.model || config.videoModel).trim();
     // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
-    return withChargedGeneration(selectedModel, "video", 1, () => requestVideoUpscaleInner(config, options), {
+    let billingJobId = "";
+    return withChargedGeneration(selectedModel, "video", 1, () => requestVideoUpscaleInner(
+        billingJobId ? { ...config, billingJobId } : config,
+        options,
+    ), {
         resolution: videoChargeResolution(options.resolution || config.vquality),
+        onCharged: (jobId) => { billingJobId = jobId; },
         seconds: videoChargeSeconds(config.videoSeconds),
     });
 }

@@ -941,7 +941,7 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
         return { ok: false, status: 402, message: "积分任务与请求模型不匹配，请重新发起生成" };
     }
     const requestedChannelId = String(request.headers.get("x-nww-channel") || headers.get("x-nww-channel") || "").trim();
-    if (billed && user.role !== "admin" && requestedJob?.channelId && requestedChannelId && requestedJob.channelId !== requestedChannelId) {
+    if (billed && user.role !== "admin" && requestedJob?.channelId && requestedJob.channelId !== requestedChannelId) {
         return { ok: false, status: 402, message: "积分任务与请求渠道不匹配，请重新发起生成" };
     }
 

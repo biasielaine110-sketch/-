@@ -10924,8 +10924,11 @@ function AtelierCanvasPage() {
                 }),
             );
             try {
+                const resumeConfig = taskMeta.billingJobId
+                    ? Object.assign({}, generationConfig, { billingJobId: taskMeta.billingJobId })
+                    : generationConfig;
                 const videoResult = await resumeVideoGeneration(
-                    generationConfig,
+                    resumeConfig,
                     {
                         id: taskMeta.id,
                         provider: taskMeta.provider,
