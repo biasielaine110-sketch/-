@@ -1338,6 +1338,25 @@ function normalizeDialogueForMatch(value: unknown): string {
         .replace(/\s+/gu, "");
 }
 
+/** 对白修复只拿汉字比较；人名、编号、标点和空白都不参与。 */
+function dialogueHanText(value: unknown): string {
+    return String(value ?? "").match(/[\p{Script=Han}]/gu)?.join("") || "";
+}
+
+/**
+ * 源文里所有足够长的汉字片段。
+ * 人物说话行是优先候选，但普通叙述里的原句也要保留：
+ * 「只有两条活路」不一定带引号或人名，分镜表仍必须逐字照搬。
+ */
+function extractSourceHanSegments(sourceText: string): string[] {
+    const segments: string[] = [];
+    for (const match of String(sourceText || "").matchAll(/[\p{Script=Han}]{4,160}/gu)) {
+        const segment = match[0];
+        if (segment) segments.push(segment);
+    }
+    return Array.from(new Set(segments));
+}
+
 function extractSourceDialogueLines(sourceText: string): string[] {
     const lines: string[] = [];
     const quoted = /(?:^|\n)\s*(?:\*\*)?[^\n：:]{1,24}(?:\*\*)?\s*[：:]\s*[“"「]([^”"」]{2,120})[”"」]/gu;
@@ -1374,26 +1393,21 @@ function dialogueEditDistance(left: string, right: string): number {
     return rows[left.length];
 }
 
-function repairDialogueFragment(fragment: string, sourceLines: readonly string[]): string {
-    const normalized = normalizeDialogueForMatch(fragment);
-    if (normalized.length < 4 || normalized.length > 120) return fragment;
-    const exact = sourceLines.find((line) => normalizeDialogueForMatch(line) === normalized);
-    if (exact) return exact;
-    // 分镜表经常只放原句的前半段。长度差超过两个字时不能整句替换，
-    // 但可以在唯一的原句内部寻找同长度窗口，把“字条”这种一两个错字拉回原文。
+function repairDialogueWindow(han: string, sourceLines: readonly string[]): string {
+    if (han.length < 4 || han.length > 24) return han;
     const windows: string[] = [];
     for (const line of sourceLines) {
-        const candidate = normalizeDialogueForMatch(line);
-        if (candidate.length < normalized.length || candidate.length > normalized.length + 80) continue;
-        for (let index = 0; index <= candidate.length - normalized.length; index += 1) {
-            windows.push(candidate.slice(index, index + normalized.length));
+        const candidate = dialogueHanText(line);
+        if (candidate.length < han.length || candidate.length > han.length + 160) continue;
+        for (let index = 0; index <= candidate.length - han.length; index += 1) {
+            windows.push(candidate.slice(index, index + han.length));
         }
     }
     let best = "";
     let bestDistance = Number.POSITIVE_INFINITY;
     let ties = 0;
     for (const candidate of windows) {
-        const distance = dialogueEditDistance(normalized, candidate);
+        const distance = dialogueEditDistance(han, candidate);
         if (distance === 0 || distance > 2) continue;
         if (distance < bestDistance) {
             best = candidate;
@@ -1403,7 +1417,47 @@ function repairDialogueFragment(fragment: string, sourceLines: readonly string[]
             ties += 1;
         }
     }
-    return best && ties === 1 ? best : fragment;
+    return best && ties === 1 ? best : han;
+}
+
+function repairDialogueFragment(fragment: string, sourceLines: readonly string[]): string {
+    const normalized = normalizeDialogueForMatch(fragment);
+    if (normalized.length < 4 || normalized.length > 160) return fragment;
+    const exact = sourceLines.find((line) => normalizeDialogueForMatch(line) === normalized);
+    if (exact) return exact;
+    // 标签和台词可能连成一个汉字串，例如「原文台词脚行不吃字阀的粮」。
+    // 先修最长的连续片段，修完后再看更短的片段，避免被前面的标签拖过长度上限。
+    const runs = fragment.match(/[\p{Script=Han}]{4,24}/gu) || [];
+    if (runs.length !== 1) {
+        let changed = fragment;
+        for (const run of [...runs].sort((left, right) => right.length - left.length)) {
+            const repairedRun = repairDialogueWindow(run, sourceLines);
+            if (repairedRun !== run) changed = changed.replace(run, repairedRun);
+        }
+        if (changed !== fragment) return changed;
+    }
+    const han = runs.length === 1 ? runs[0] : "";
+    if (han.length < 4 || han.length > 24) return fragment;
+    // 分镜表经常只放原句的前半段。长度差超过两个字时不能整句替换，
+    // 但可以在唯一的原句内部寻找同长度窗口，把“字条”这种一两个错字拉回原文。
+    const best = repairDialogueWindow(han, sourceLines);
+    if (!best || best === han) return fragment;
+    let cursor = 0;
+    return fragment.replace(/[\p{Script=Han}]+/gu, (run) => {
+        const replacement = best.slice(cursor, cursor + run.length);
+        cursor += run.length;
+        return replacement || run;
+    });
+}
+
+/** 长文本里的台词按句修复，保留句读、引号和人名等非汉字结构。 */
+function repairDialogueText(value: unknown, sourceLines: readonly string[]): string {
+    const text = storyScriptCellText(value);
+    if (!text || text === "无" || text === "无。") return text;
+    return text
+        .split(/(?<=[。！？!?，,])/u)
+        .map((part) => repairDialogueFragment(part, sourceLines))
+        .join("");
 }
 
 /**
@@ -1411,16 +1465,19 @@ function repairDialogueFragment(fragment: string, sourceLines: readonly string[]
  * 带引号和直接输出的无引号原句都处理；近邻原句不唯一时保留模型输出，避免擅自改写。
  */
 export function repairStoryScriptDialogue(rows: readonly StoryScriptRow[], sourceText: string): StoryScriptRow[] {
-    const sourceLines = extractSourceDialogueLines(sourceText);
+    // 人物说话行优先，普通叙述里的原句补在后面。窗口匹配要求唯一，
+    // 所以多出来的叙述片段不会把另一句不相关的台词改掉。
+    const sourceLines = Array.from(new Set([...extractSourceDialogueLines(sourceText), ...extractSourceHanSegments(sourceText)]));
     if (!sourceLines.length) return [...rows];
     return rows.map((row) => {
-        const dialogue = storyScriptCellText(row.dialogue);
-        if (!dialogue || dialogue === "无") return row;
-        const repaired = dialogue
-            .split(/(?<=[。！？!?])/u)
-            .map((part) => repairDialogueFragment(part, sourceLines))
-            .join("");
-        return repaired === dialogue ? row : { ...row, dialogue: repaired };
+        const dialogue = repairDialogueText(row.dialogue, sourceLines);
+        const video = repairDialogueText(row.video_motion_prompt, sourceLines);
+        if (dialogue === storyScriptCellText(row.dialogue) && video === storyScriptCellText(row.video_motion_prompt)) return row;
+        return {
+            ...row,
+            ...(dialogue === storyScriptCellText(row.dialogue) ? {} : { dialogue }),
+            ...(video === storyScriptCellText(row.video_motion_prompt) ? {} : { video_motion_prompt: video }),
+        };
     });
 }
 
