@@ -50,6 +50,9 @@ async function billingRequest<T>(path: string, init?: RequestInit): Promise<T> {
     });
     const payload = (await response.json().catch(() => ({}))) as BillingResponse<T>;
     if (!response.ok || payload.ok === false) {
+        if (response.status === 409 && /网站版本已过期/.test(String(payload.error || "")) && typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("nww-site-version-blocked", { detail: { reason: "outdated" } }));
+        }
         throw new Error(payload.error || `请求失败 (${response.status})`);
     }
     return payload;
@@ -282,6 +285,7 @@ async function chargeGeneration(model: string, kind: "image" | "video" | "text" 
             model,
             kind,
             units,
+            siteBuildId: __NWW_BUILD_ID__,
             // 渠道 id：同名模型在不同渠道是两条独立线路，计费必须按线路精确命中（用户 2026-12-20 第 01 条）。
             channelId: charge?.channelId,
             resolution: charge?.resolution,
