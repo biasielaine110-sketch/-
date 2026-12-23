@@ -380,6 +380,7 @@ export function resolveBillingChargeModel(value: string): BillingChargeModel {
 
 export async function withChargedChat<T>(model: string, messages: unknown, run: () => Promise<T>, outputText?: () => string): Promise<T> {
     if (isAdminAccount()) return run();
+    await ensureLatestSiteBeforeGeneration();
     const target = resolveBillingChargeModel(model);
     if (getActiveBillingJob(target.model)) return run();
     const inputTokens = estimateMessagesTokens(messages);
@@ -405,6 +406,26 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
 
 export type ChargedGenerationOptions = { resolution?: string; seconds?: number; onCharged?: (jobId: string) => void | Promise<void>; refundOnError?: (error: unknown) => boolean };
 
+/**
+ * 生成前版本闸门：旧页面不得先扣费再刷新。
+ * 当前目录令牌来自页面实际应用的目录快照；服务端令牌始终强制探测，避免浏览器缓存或轮询尚未命中。
+ */
+async function ensureLatestSiteBeforeGeneration() {
+    if (typeof window === "undefined") return;
+    const { getAppliedCatalogToken, isBillingCatalogApplied } = await import("@/lib/billing-session");
+    if (!isBillingCatalogApplied()) return;
+
+    const applied = getAppliedCatalogToken();
+    if (!applied) return;
+    const snapshot = await fetchBillingCatalogVersion(applied);
+    const latest = String(snapshot.catalogToken || snapshot.catalogUpdatedAt || "");
+    if (!latest || latest === applied) return;
+
+    // 推送消息保存在服务端；刷新后新页面会重新挂载 AdminPushGate 并继续轮询。
+    window.location.reload();
+    throw new Error("网站正在更新，请等待刷新完成后重新点击生成");
+}
+
 export async function finishChargedGeneration(jobId: string) {
     if (!jobId || isAdminAccount()) return;
     try {
@@ -416,6 +437,7 @@ export async function finishChargedGeneration(jobId: string) {
 
 export async function withChargedGeneration<T>(model: string, kind: "image" | "video" | "audio", units: number, run: () => Promise<T>, charge?: ChargedGenerationOptions): Promise<T> {
     if (isAdminAccount()) return run();
+    await ensureLatestSiteBeforeGeneration();
     const target = resolveBillingChargeModel(model);
     const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });
     const previousJobId = getActiveBillingJob(target.model);
