@@ -189,7 +189,7 @@ export function explainJusuanhubErrorCode(code: string, details?: unknown): stri
         const limitRaw = Number(record.limit);
         const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? String(Math.floor(limitRaw)) : "1";
         const tier = typeof record.tierName === "string" && record.tierName.trim() ? `，当前档位「${record.tierName.trim()}」` : "";
-        return `这是账号的并发名额上限${tier}：同时只能有 ${limit} 条未完成的视频任务，已有一条在跑，所以这一条没进队（跟 Key、余额、提示词都无关）。请等上一条出片再提交；要连发就去门户 /keys 给 Key 勾「立即名额满时自动转闲时」，或升级会员。`;
+        return `这是账号的并发名额上限${tier}：同时只能有 ${limit} 条未完成的媒体任务，已有任务仍在运行，所以这一条没进队（跟 Key、余额、提示词都无关）。请等上一条完成后再提交；要连发就去门户 /keys 给 Key 勾「立即名额满时自动转闲时」，或升级会员。`;
     }
     if (key === "source_fetch_failed") {
         return "上游下载不到参考素材：这张图/视频的公网地址在他们的网络里取不到。请换成公网可访问的直链（本站临时托管 /api/temp-media 通常能拉，境外图床常不行），或断开参考图重试。";

@@ -84,6 +84,7 @@ import {
     countStoryScriptTemplateShots,
     createStoryScriptVoiceLookup,
     dedupeStoryScriptAssetDescriptions,
+    repairStoryScriptDialogue,
     getStoryScriptAssetColumns,
     getStoryScriptColumns,
     getStoryScriptColumnsWithExtras,
@@ -12670,7 +12671,7 @@ function AtelierCanvasPage() {
                  * 每镜都得有这些人 / 这个场景 / 这些道具，不再靠模型「记不记得」。
                  */
                 const castRows = backfillStoryScriptCastNames(parsedRows, presetId, { sourceText });
-                const dedupedRows = dedupeStoryScriptAssetDescriptions(castRows.rows, presetId);
+                const dedupedRows = repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(castRows.rows, presetId), sourceText);
                 /**
                  * 第四套方案：把 `video_motion_prompt` 确定性收敛成八段标签块。
                  * 模版在场时上面那层覆盖已经给了逐字原文（本函数幂等，合规就一个字都不动）；
@@ -13161,7 +13162,7 @@ function AtelierCanvasPage() {
                     // 单镜重写常把「后面几镜」的描述又写全了（模型看不到整表已经去重过）——
                     // 这里再跑一遍幂等去重，保证「首现镜写全、其余留空」在单镜改动后依然成立。
                     // 出场角色同口径兜底（单镜重写最容易只留说话的人；段头名单一并喂进去）。
-                    workingRows = dedupeStoryScriptAssetDescriptions(backfillStoryScriptCastNames(workingRows, presetId, { sourceText }).rows, presetId);
+                    workingRows = repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(backfillStoryScriptCastNames(workingRows, presetId, { sourceText }).rows, presetId), sourceText);
                     done += 1;
                     setNodes((prev) =>
                         prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptStatus: "loading", scriptRows: workingRows, scriptRaw: storyScriptToMarkdown(workingRows, node.metadata?.scriptTitle, presetId) } } : node)),

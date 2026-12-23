@@ -25,6 +25,7 @@ import { isSiteTempMediaConfiguredError, uploadSiteTempMedia } from "@/lib/site-
 import { fetchRemoteImageBlob, imageToDataUrl } from "@/services/image-storage";
 import {
     buildJusuanhubImageRequestBody,
+    describeJusuanhubUpstreamError,
     isJusuanhubMediaBaseUrl,
     JUSUANHUB_BILLING_PROXY_SENTINEL,
     orderJusuanhubApiKeys,
@@ -32,7 +33,7 @@ import {
     readJusuanhubJobState,
     readJusuanhubOutputUrls,
 } from "./jusuanhub-media";
-import { runWithJusuanhubKeyFailover, runWithJusuanhubRetry } from "./jusuanhub-retry";
+import { appendJusuanhubKeyFailoverSummary, runWithJusuanhubKeyFailover, runWithJusuanhubRetry } from "./jusuanhub-retry";
 import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import type { ReferenceImage } from "@/types/image";
 
@@ -4078,6 +4079,15 @@ async function fetchJusuanhubImageDataUrl(config: AiConfig, url: string, options
  * 为什么 n 个独立 job 而不是上游的 `n` 字段：`n>1` 时它返回的是 `batch.jobs[]`，
  * 一条新形状就多一处解析；这里 n 最多 4，并发发 4 个单图 job，形状永远只有一个。
  */
+const jusuanhubImageQueues = new Map<string, Promise<void>>();
+
+function jusuanhubImageQueueKey(config: AiConfig): string {
+    const baseUrl = String(config.baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+    const keys = Array.from(new Set((config.apiKeys?.length ? config.apiKeys : [config.apiKey]).map((key) => String(key || "").trim()).filter(Boolean))).sort();
+    const accountScope = shouldForceBillingProxy() ? `billing-proxy:${config.channelId || "default"}` : keys.join("|");
+    return `${baseUrl}::${accountScope}`;
+}
+
 async function requestJusuanhubImages(
     config: AiConfig,
     prompt: string,
@@ -4085,27 +4095,44 @@ async function requestJusuanhubImages(
     count: number,
     options?: RequestOptions,
 ): Promise<GeneratedImageResult[]> {
-    const model = (config.model || config.imageModel).trim();
-    const imageUrls = await collectJusuanhubReferenceUrls(references, 10, options?.signal);
-    const body = buildJusuanhubImageRequestBody({
-        model,
-        prompt: withSystemPrompt(config, prompt),
-        size: config.size,
-        quality: config.quality,
-        imageUrls,
+    const queueKey = jusuanhubImageQueueKey(config);
+    const previous = jusuanhubImageQueues.get(queueKey) || Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+        release = resolve;
     });
-    const total = Math.max(1, Math.min(4, Math.floor(Number(count) || 1)));
-    const submitted = await Promise.all(Array.from({ length: total }, () => submitJusuanhubImageJob(config, body, options)));
-    const results: GeneratedImageResult[] = [];
-    for (const item of submitted) {
-        // 🔴 每个 job 可能落在不同账户上（多 Key 随机）：轮询 / 取字节必须用它自己那把 Key。
-        const jobConfig = item.apiKey && item.apiKey !== config.apiKey ? { ...config, apiKey: item.apiKey } : config;
-        const outputUrls = item.urls.length ? item.urls : await waitJusuanhubJob(jobConfig, item.jobId, options);
-        for (const url of outputUrls) {
-            results.push({ id: nanoid(), dataUrl: await fetchJusuanhubImageDataUrl(jobConfig, url, options) });
+    jusuanhubImageQueues.set(queueKey, current);
+    await previous;
+    try {
+        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const model = (config.model || config.imageModel).trim();
+        const imageUrls = await collectJusuanhubReferenceUrls(references, 10, options?.signal);
+        const body = buildJusuanhubImageRequestBody({
+            model,
+            prompt: withSystemPrompt(config, prompt),
+            size: config.size,
+            quality: config.quality,
+            imageUrls,
+        });
+        const total = Math.max(1, Math.min(4, Math.floor(Number(count) || 1)));
+        const results: GeneratedImageResult[] = [];
+        // 聚算额度按账号统计未完成 job。串行完成上一张后再提交下一张，避免 limit=1 账号被并发建单打满。
+        for (let index = 0; index < total; index += 1) {
+            if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+            const item = await submitJusuanhubImageJob(config, body, options);
+            if (item.jobId) options?.onTaskCreated?.({ id: item.jobId });
+            // 🔴 每个 job 可能落在不同账户上（多 Key 随机）：轮询 / 取字节必须用它自己那把 Key。
+            const jobConfig = item.apiKey && item.apiKey !== config.apiKey ? { ...config, apiKey: item.apiKey } : config;
+            const outputUrls = item.urls.length ? item.urls : await waitJusuanhubJob(jobConfig, item.jobId, options);
+            for (const url of outputUrls) {
+                results.push({ id: nanoid(), dataUrl: await fetchJusuanhubImageDataUrl(jobConfig, url, options) });
+            }
         }
+        return results;
+    } finally {
+        release();
+        if (jusuanhubImageQueues.get(queueKey) === current) jusuanhubImageQueues.delete(queueKey);
     }
-    return results;
 }
 
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
@@ -4151,6 +4178,11 @@ async function requestGenerationInner(config: AiConfig, prompt: string, options?
             // 多 Key：提交时随机顺序逐个试，失败换下一个（见 submitJusuanhubImageJob）。
             return await requestJusuanhubImages(requestConfig, prompt, [], n, options);
         } catch (error) {
+            const upstreamHint = describeJusuanhubUpstreamError(error);
+            if (upstreamHint) {
+                const message = appendJusuanhubKeyFailoverSummary(error, upstreamHint);
+                throw new Error(normalizeImageApiErrorMessage(message, requestConfig.model));
+            }
             throw new Error(normalizeImageApiErrorMessage(readAxiosError(error, apiText("requestFailed")), requestConfig.model));
         }
     }
@@ -4327,6 +4359,11 @@ async function requestEditInner(config: AiConfig, prompt: string, references: Re
             // 同上：提交时按随机顺序换 Key，轮询/取字节跟随实际提交的那个账户。
             return await requestJusuanhubImages(requestConfig, requestPrompt, references, n, options);
         } catch (error) {
+            const upstreamHint = describeJusuanhubUpstreamError(error);
+            if (upstreamHint) {
+                const message = appendJusuanhubKeyFailoverSummary(error, upstreamHint);
+                throw new Error(normalizeImageApiErrorMessage(message, requestConfig.model));
+            }
             throw new Error(normalizeImageApiErrorMessage(readAxiosError(error, apiText("requestFailed")), requestConfig.model));
         }
     }

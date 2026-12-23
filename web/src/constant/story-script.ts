@@ -370,7 +370,7 @@ You generate a structured story-script table from an uploaded script excerpt.
 1. Break the story into clear numbered shots with sequential \`shot_no\`, starting from 1.
 2. Each row must include all schema fields. Do not omit fields.
 3. Prefer concrete visual language over vague abstraction. Every shot should feel filmable.
-4. Dialogue should be short and only present when appropriate. If no dialogue is needed, output \`无\`.
+4. Dialogue must be copied verbatim from the source when the source already contains dialogue. Do not rewrite, polish, correct, synonym-replace, add, or remove any word. A sentence may be split across shots, but every fragment must remain an exact contiguous substring of the original. Output \`无\` only when the source has no dialogue for that shot.
 5. If a field has no meaningful content, prefer \`无\` instead of vague placeholders.
 6. Keep all fields in Simplified Chinese except technical tokens when naturally needed.
 7. Fill \`scene\` (场景) / \`scene_description\` (场景描述) / \`prop\` (道具) / \`prop_description\` (道具描述) / \`blocking\` (人物站位) with concrete, filmable content; use \`无\` only when the shot genuinely has no such object.
@@ -515,6 +515,7 @@ const STORY_SCRIPT_COMMON_RULES = [
     "请严格按照影视制片表格思路输出，不要输出散文摘要。",
     "请让分镜提示词和视频运动提示词都采用括号分段 + 号连接的格式。",
     "缺失对白时写 `无`。",
+    "🔴 对白保真：源剧本中已经出现的对白 / 台词必须逐字复制到 `dialogue`（或 `台词/旁白`）列，保留原有汉字、数字、否定词、数量词和关键名词；不得润色、改写、纠错、同义替换、补写或删减。一个完整句子可按镜头拆分，但每个字词必须与原句一致、顺序不变；无法确定归属时原句仍要保留，不能凭空改成新台词。只有源文没有对应对白时才可写 `无`。",
     "分镜提示词必须像高质量图像生成提示词，视频运动提示词必须像高质量视频运动提示词，而不是简单一句概括。",
 ];
 
@@ -1331,6 +1332,75 @@ export function withStoryScriptStyle(prompt: string, style?: unknown, options?: 
  * 预设自带的 `style_prompt` 列优先；用户用「新建列」把风格单独拎出去时（列名如「场景风格」「风格提示词」），
  * 自建列里第一个非空值兜底 —— 否则一键铺链明明看得到那一列，却不会把它带进图片 / 视频节点。
  */
+function normalizeDialogueForMatch(value: unknown): string {
+    return String(value ?? "")
+        .replace(/[“”"「」『』【】\[\]（）()：:，,。！？!?、；;…—–\-]/gu, "")
+        .replace(/\s+/gu, "");
+}
+
+function extractSourceDialogueLines(sourceText: string): string[] {
+    const lines: string[] = [];
+    const pattern = /(?:^|\n)\s*(?:\*\*)?[^\n：:]{1,24}(?:\*\*)?\s*[：:]\s*[“"「]([^”"」]{2,120})[”"」]/gu;
+    for (const match of sourceText.matchAll(pattern)) {
+        const line = match[1]?.trim();
+        if (line) lines.push(line);
+    }
+    return Array.from(new Set(lines));
+}
+
+function dialogueEditDistance(left: string, right: string): number {
+    const rows = Array.from({ length: left.length + 1 }, (_, index) => index);
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+        let previous = rows[0];
+        rows[0] = rightIndex;
+        for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+            const current = rows[leftIndex];
+            rows[leftIndex] = left[leftIndex - 1] === right[rightIndex - 1]
+                ? previous
+                : Math.min(previous, rows[leftIndex], rows[leftIndex - 1]) + 1;
+            previous = current;
+        }
+    }
+    return rows[left.length];
+}
+
+function repairDialogueFragment(fragment: string, sourceLines: readonly string[]): string {
+    const normalized = normalizeDialogueForMatch(fragment);
+    if (normalized.length < 4) return fragment;
+    const exact = sourceLines.find((line) => normalizeDialogueForMatch(line).includes(normalized));
+    if (exact) return exact;
+    let best = "";
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const line of sourceLines) {
+        const candidate = normalizeDialogueForMatch(line);
+        if (Math.abs(candidate.length - normalized.length) > 2) continue;
+        const distance = dialogueEditDistance(normalized, candidate);
+        if (distance < bestDistance) {
+            best = line;
+            bestDistance = distance;
+        }
+    }
+    return bestDistance <= 2 ? best : fragment;
+}
+
+/**
+ * 源文已有明确对白时，纠正模型的近似错字（例如“两条”→“字条”）。
+ * 只处理带角色名和引号的对白；无法唯一接近原文时保留模型输出，避免擅自改写。
+ */
+export function repairStoryScriptDialogue(rows: readonly StoryScriptRow[], sourceText: string): StoryScriptRow[] {
+    const sourceLines = extractSourceDialogueLines(sourceText);
+    if (!sourceLines.length) return [...rows];
+    return rows.map((row) => {
+        const dialogue = storyScriptCellText(row.dialogue);
+        if (!dialogue || dialogue === "无") return row;
+        const repaired = dialogue
+            .split(/(?<=[。！？!?])/u)
+            .map((part) => repairDialogueFragment(part, sourceLines))
+            .join("");
+        return repaired === dialogue ? row : { ...row, dialogue: repaired };
+    });
+}
+
 export function resolveStoryScriptStyleText(row: StoryScriptRow, extras?: readonly StoryScriptExtraColumn[] | null): string {
     const own = typeof row.style_prompt === "string" ? storyScriptCellText(row.style_prompt) : "";
     if (own) return own;
