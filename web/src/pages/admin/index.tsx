@@ -180,6 +180,17 @@ export default function AdminPage() {
         [configChannels, t],
     );
 
+    const reloadCredits = async () => {
+        const [userPayload, redeemPayload] = await Promise.all([fetchAdminUsers(), fetchAdminRedeem().catch(() => null)]);
+        setUsers(userPayload.users);
+        const nextSubAccounts = userPayload.users.filter((item) => item.role !== "admin");
+        setGrantUserId((current) => (nextSubAccounts.some((item) => item.id === current) ? current : nextSubAccounts[0]?.id || ""));
+        if (redeemPayload) {
+            setRedeemCodes(redeemPayload.codes || []);
+            setRedeemLinks(redeemPayload.links || []);
+        }
+    };
+
     const reload = async () => {
         const [userPayload, channelPayload] = await Promise.all([fetchAdminUsers(), fetchAdminChannels()]);
         setUsers(userPayload.users);
@@ -232,7 +243,24 @@ export default function AdminPage() {
 
     useEffect(() => {
         if (user?.role !== "admin") return;
-        void reload().catch((error) => message.error(error instanceof Error ? error.message : t("admin.loadFailed")));
+        let disposed = false;
+        const refresh = () => {
+            if (disposed || document.visibilityState === "hidden") return;
+            void reloadCredits().catch((error) => {
+                if (!disposed) message.error(error instanceof Error ? error.message : t("admin.loadFailed"));
+            });
+        };
+        refresh();
+        // 普通用户可能随时用卡密充值。管理页不能只在首次打开时拉一次，否则余额会停在旧值。
+        const timer = window.setInterval(refresh, 15000);
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+        return () => {
+            disposed = true;
+            window.clearInterval(timer);
+            window.removeEventListener("focus", refresh);
+            document.removeEventListener("visibilitychange", refresh);
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [user?.role]);
 
@@ -794,8 +822,13 @@ export default function AdminPage() {
                             { title: t("admin.redeemColBatch"), dataIndex: "batch", width: 110, render: (value: string) => value || "—" },
                             {
                                 title: t("admin.redeemColStatus"),
-                                width: 120,
-                                render: (_, record) => (record.usedBy ? <span className="text-stone-400">{t("admin.redeemUsed")}</span> : <span className="text-emerald-600">{t("admin.redeemUnused")}</span>),
+                                width: 220,
+                                render: (_, record) => {
+                                    if (!record.usedBy) return <span className="text-emerald-600">{t("admin.redeemUnused")}</span>;
+                                    const redeemer = users.find((item) => item.id === record.usedBy);
+                                    const name = redeemer?.username || record.usedBy;
+                                    return <span className="text-stone-500">{name} 充值 {Number(record.amount).toLocaleString(undefined, { maximumFractionDigits: 4 })} 积分</span>;
+                                },
                             },
                             {
                                 title: t("admin.actions"),
