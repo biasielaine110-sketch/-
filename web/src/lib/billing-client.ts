@@ -406,24 +406,52 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
 
 export type ChargedGenerationOptions = { resolution?: string; seconds?: number; onCharged?: (jobId: string) => void | Promise<void>; refundOnError?: (error: unknown) => boolean };
 
+/** 读取当前页面实际加载的 Vite 入口资源名（文件名含内容 hash）。 */
+function currentSiteEntryAsset() {
+    if (typeof document === "undefined") return "";
+    const script = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]');
+    return script?.src ? new URL(script.src, window.location.href).pathname : "";
+}
+
+/** 获取服务端当前 index.html 指向的入口资源名，跳过浏览器/CDN缓存。 */
+async function fetchLatestSiteEntryAsset() {
+    const url = new URL("/", window.location.origin);
+    url.searchParams.set("_site_version", `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    const response = await fetch(url.toString(), { cache: "no-store", credentials: "same-origin" });
+    if (!response.ok) throw new Error(`无法检查网站版本 (${response.status})`);
+    const html = await response.text();
+    const entry = html.match(/<script\b[^>]*type=["']module["'][^>]*src=["']([^"']*\/assets\/[^"']+)["']/i)
+        || html.match(/<script\b[^>]*src=["']([^"']*\/assets\/[^"']+)["'][^>]*type=["']module["']/i);
+    return entry?.[1] ? new URL(entry[1], window.location.origin).pathname : "";
+}
+
 /**
- * 生成前版本闸门：旧页面不得先扣费再刷新。
- * 当前目录令牌来自页面实际应用的目录快照；服务端令牌始终强制探测，避免浏览器缓存或轮询尚未命中。
+ * 生成前版本闸门：先比较静态网站入口 hash，再检查已应用的计费目录。
+ * 纯前端发版由 index.html 的 Vite 入口 hash 识别，目录令牌则继续识别价格/模型变化。
  */
 async function ensureLatestSiteBeforeGeneration() {
     if (typeof window === "undefined") return;
+
+    const currentEntry = currentSiteEntryAsset();
+    if (currentEntry) {
+        const latestEntry = await fetchLatestSiteEntryAsset();
+        if (latestEntry && latestEntry !== currentEntry) {
+            // 推送消息保存在服务端；刷新后新页面会重新挂载 AdminPushGate 并继续轮询。
+            window.location.reload();
+            throw new Error("网站正在更新，请等待刷新完成后重新点击生成");
+        }
+    }
+
     const { getAppliedCatalogToken, isBillingCatalogApplied } = await import("@/lib/billing-session");
     if (!isBillingCatalogApplied()) return;
-
     const applied = getAppliedCatalogToken();
     if (!applied) return;
     const snapshot = await fetchBillingCatalogVersion(applied);
     const latest = String(snapshot.catalogToken || snapshot.catalogUpdatedAt || "");
-    if (!latest || latest === applied) return;
-
-    // 推送消息保存在服务端；刷新后新页面会重新挂载 AdminPushGate 并继续轮询。
-    window.location.reload();
-    throw new Error("网站正在更新，请等待刷新完成后重新点击生成");
+    if (latest && latest !== applied) {
+        window.location.reload();
+        throw new Error("网站正在更新，请等待刷新完成后重新点击生成");
+    }
 }
 
 export async function finishChargedGeneration(jobId: string) {
