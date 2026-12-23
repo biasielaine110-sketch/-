@@ -1461,30 +1461,6 @@ function repairDialogueText(value: unknown, sourceLines: readonly string[]): str
 }
 
 /**
- * 剧本里的对白按出现顺序抽取，供分镜表直接覆盖。
- * 只认明确台词：引号内的话，以及 `人名：台词` / `**人名**：台词`。
- * 普通叙述不再参与，避免把剧情说明整段写进对白列。
- */
-export function extractStoryScriptSourceDialogue(sourceText: string): string[] {
-    return extractSourceDialogueLines(sourceText);
-}
-
-/**
- * 分镜表对白的最终口径：剧本里抽出几句，就按顺序覆盖前几行的 `dialogue`。
- * 不再拿模型输出做模糊纠错——一个字对不上就整句换回剧本原文。
- * 剧本台词比分镜行少时，多出来的行保持原值；剧本没有明确台词时整表不动。
- */
-export function overlayStoryScriptDialogueFromSource(rows: readonly StoryScriptRow[], sourceText: string): StoryScriptRow[] {
-    const sourceLines = extractStoryScriptSourceDialogue(sourceText);
-    if (!sourceLines.length) return [...rows];
-    return rows.map((row, index) => {
-        const sourceLine = sourceLines[index];
-        if (!sourceLine) return row;
-        return storyScriptCellText(row.dialogue) === sourceLine ? row : { ...row, dialogue: sourceLine };
-    });
-}
-
-/**
  * 源文已有明确对白时，纠正模型的近似错字（例如“两条”→“字条”）。
  * 带引号和直接输出的无引号原句都处理；近邻原句不唯一时保留模型输出，避免擅自改写。
  */

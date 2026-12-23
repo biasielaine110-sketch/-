@@ -85,7 +85,6 @@ import {
     createStoryScriptVoiceLookup,
     dedupeStoryScriptAssetDescriptions,
     repairStoryScriptDialogue,
-    overlayStoryScriptDialogueFromSource,
     getStoryScriptAssetColumns,
     getStoryScriptColumns,
     getStoryScriptColumnsWithExtras,
@@ -12687,7 +12686,7 @@ function AtelierCanvasPage() {
                  * 贴了用户那份全片分镜时按镜号整段填入；没有就保留模型按格式段生成的内容。
                  * 三套互斥：第四套要标签块、第五 / 六套要整段，绝不能同时跑。
                  */
-                const schemeRows = directorScheme
+                const finalRows = directorScheme
                     ? normalizeStoryScriptDirectorRows(dedupedRows, presetId)
                     : museScheme
                       ? normalizeStoryScriptMuseRows(applyMuseVideoScriptOverlay(dedupedRows, sourceText, presetId), presetId)
@@ -12701,8 +12700,6 @@ function AtelierCanvasPage() {
                               ? // ????????????????/???????????sourceText ?????
                                 applyNovideoVideoPromptOverlay(dedupedRows, scriptPrompts.shot || scriptPrompts.system || sourceText, presetId)
                               : dedupedRows;
-                // 所有方案处理完后再覆盖：对白列只保留剧本原文，模型改写的字不再落表。
-                const finalRows = overlayStoryScriptDialogueFromSource(schemeRows, sourceText);
                 /**
                  * **自动沿用**（`metadata.scriptAssetInheritAuto`，默认关）：生成 / 重生成分镜表后，
                  * 把来源集里「这一集真的会用到的」资产名锁搬过来 —— 只搬名字锁，**不搬逐镜挂图**。
@@ -13165,10 +13162,7 @@ function AtelierCanvasPage() {
                     // 单镜重写常把「后面几镜」的描述又写全了（模型看不到整表已经去重过）——
                     // 这里再跑一遍幂等去重，保证「首现镜写全、其余留空」在单镜改动后依然成立。
                     // 出场角色同口径兜底（单镜重写最容易只留说话的人；段头名单一并喂进去）。
-                    workingRows = overlayStoryScriptDialogueFromSource(
-                        repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(backfillStoryScriptCastNames(workingRows, presetId, { sourceText }).rows, presetId), sourceText),
-                        sourceText,
-                    );
+                    workingRows = repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(backfillStoryScriptCastNames(workingRows, presetId, { sourceText }).rows, presetId), sourceText);
                     done += 1;
                     setNodes((prev) =>
                         prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptStatus: "loading", scriptRows: workingRows, scriptRaw: storyScriptToMarkdown(workingRows, node.metadata?.scriptTitle, presetId) } } : node)),
