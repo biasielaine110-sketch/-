@@ -15962,8 +15962,13 @@ function AtelierCanvasPage() {
                              */
                             // 报错后不自动再生成（用户 2026-12-09）：失败节点停在 error，等用户手动点再生。
                             // 其它段照常按节拍点生成；整条链路不再因「换模型重试仍失败」而暂停。
-                            const fireVideoGenerate = (target: { nodeId: string; prompt: string }) =>
-                                Promise.resolve(generateNodeRef.current?.(target.nodeId, "video", target.prompt)).catch(() => undefined);
+                            const fireVideoGenerate = (target: { nodeId: string; prompt: string }) => {
+                                const generate = generateNodeRef.current;
+                                if (!generate) {
+                                    throw new Error("视频批量生成器尚未就绪");
+                                }
+                                return Promise.resolve(generate(target.nodeId, "video", target.prompt)).catch(() => undefined);
+                            };
                             const videoNodeOf = (targetNodeId: string) => nodesRef.current.find((item) => item.id === targetNodeId);
                             const stopNow = () => shouldStop();
                             const superviseVideo = async (target: { nodeId: string; prompt: string; index: number }) => {
@@ -15985,16 +15990,43 @@ function AtelierCanvasPage() {
                             } else {
                                 void (async () => {
                                     const jobs: Promise<void>[] = [];
+                                    let firedCount = 0;
+                                    let stopReason = "completed";
                                     try {
                                         for (const target of targets) {
                                             // ????????????????? 10 ?????????
                                             // ?? ? 10 ?????????????????
-                                            if (stopNow()) break;
+                                            if (stopNow()) {
+                                                stopReason = "paused-before-slot";
+                                                break;
+                                            }
                                             // ?????????????????? 10 ???????????????
                                             await waitScriptPipelineGenerateSlot();
-                                            if (stopNow()) break;
+                                            if (stopNow()) {
+                                                stopReason = "paused-after-slot";
+                                                break;
+                                            }
+                                            firedCount += 1;
                                             jobs.push(superviseVideo(target));
                                         }
+                                        if (firedCount !== targets.length && stopReason === "completed") {
+                                            stopReason = "incomplete-without-pause";
+                                            console.error("[script-pipeline] video launch count mismatch", {
+                                                nodeId,
+                                                targetCount: targets.length,
+                                                firedCount,
+                                                stopReason,
+                                            });
+                                            message.error(
+                                                `视频批量发射不完整：目标 ${targets.length} 条，实际发射 ${firedCount} 条，请检查后重试`,
+                                            );
+                                        }
+                                        console.info("[script-pipeline] video launch summary", {
+                                            nodeId,
+                                            targetCount: targets.length,
+                                            firedCount,
+                                            stopReason,
+                                        });
                                         await Promise.all(jobs);
                                     } finally {
                                         // ??????????????????????? finally?
