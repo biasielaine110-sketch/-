@@ -12,10 +12,15 @@ export function AdminPushGate() {
     const user = useAccountStore((state) => state.user);
     const [message, setMessage] = useState<BillingPushMessage | null>(null);
     const [siteUpdateRequired, setSiteUpdateRequired] = useState(false);
+    const [siteUpdateReason, setSiteUpdateReason] = useState<"outdated" | "check-failed">("outdated");
     const activeId = useRef("");
 
     useEffect(() => {
-        const onSiteVersionBlocked = () => setSiteUpdateRequired(true);
+        const onSiteVersionBlocked = (event: Event) => {
+            const detail = (event as CustomEvent<{ reason?: "outdated" | "check-failed" }>).detail;
+            setSiteUpdateReason(detail?.reason === "check-failed" ? "check-failed" : "outdated");
+            setSiteUpdateRequired(true);
+        };
         window.addEventListener("nww-site-version-blocked", onSiteVersionBlocked);
         return () => window.removeEventListener("nww-site-version-blocked", onSiteVersionBlocked);
     }, []);
@@ -101,7 +106,7 @@ export function AdminPushGate() {
             zIndex={2100}
             footer={<Button type="primary" block onClick={acknowledgeSiteUpdate}>确认并刷新</Button>}
         >
-            <p className="text-sm leading-6 text-stone-700 dark:text-stone-200">当前网站版本已过期。请确认刷新到最新版本后再继续操作；确认前画布操作和生成都会被阻止。</p>
+            <p className="text-sm leading-6 text-stone-700 dark:text-stone-200">{siteUpdateReason === "check-failed" ? "暂时无法确认当前网站版本。为避免使用旧版本生成，请确认刷新网站后再继续操作。" : "当前网站版本已过期。请确认刷新到最新版本后再继续操作；确认前画布操作和生成都会被阻止。"}</p>
         </Modal>
         <Modal
             open={!siteUpdateRequired && Boolean(message)}

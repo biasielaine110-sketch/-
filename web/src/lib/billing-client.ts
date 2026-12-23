@@ -420,25 +420,36 @@ async function fetchLatestSiteEntryAsset() {
     const response = await fetch(url.toString(), { cache: "no-store", credentials: "same-origin" });
     if (!response.ok) throw new Error(`无法检查网站版本 (${response.status})`);
     const html = await response.text();
-    const entry = html.match(/<script\b[^>]*type=["']module["'][^>]*src=["']([^"']*\/assets\/[^"']+)["']/i)
-        || html.match(/<script\b[^>]*src=["']([^"']*\/assets\/[^"']+)["'][^>]*type=["']module["']/i);
-    return entry?.[1] ? new URL(entry[1], window.location.origin).pathname : "";
+    const scripts = html.match(/<script\b[^>]*>/gi) || [];
+    for (const tag of scripts) {
+        if (!/\btype=["']module["']/i.test(tag)) continue;
+        const src = tag.match(/\bsrc=["']([^"']+)["']/i)?.[1];
+        if (src && /\/assets\//.test(src)) return new URL(src, window.location.origin).pathname;
+    }
+    throw new Error("无法识别服务器当前网站版本");
 }
 
 /**
  * 生成前版本闸门：先比较静态网站入口 hash，再检查已应用的计费目录。
  * 纯前端发版由 index.html 的 Vite 入口 hash 识别，目录令牌则继续识别价格/模型变化。
  */
+async function blockForSiteRefresh(reason: "outdated" | "check-failed"): Promise<never> {
+    window.dispatchEvent(new CustomEvent("nww-site-version-blocked", { detail: { reason } }));
+    // 全局门禁确认并刷新前不允许生成流程继续。
+    return new Promise<never>(() => {});
+}
+
 async function ensureLatestSiteBeforeGeneration() {
     if (typeof window === "undefined") return;
 
     const currentEntry = currentSiteEntryAsset();
     if (currentEntry) {
-        const latestEntry = await fetchLatestSiteEntryAsset();
-        if (latestEntry && latestEntry !== currentEntry) {
-            // 全局门禁显示不可关闭的确认框；确认后刷新。该 Promise 不继续，保证本次不扣费/不发请求。
-            window.dispatchEvent(new CustomEvent("nww-site-version-blocked", { detail: { reason: "outdated" } }));
-            await new Promise<never>(() => {});
+        try {
+            const latestEntry = await fetchLatestSiteEntryAsset();
+            if (latestEntry !== currentEntry) await blockForSiteRefresh("outdated");
+        } catch (error) {
+            console.error("[billing] site version check failed; generation is blocked", error);
+            await blockForSiteRefresh("check-failed");
         }
     }
 
@@ -446,11 +457,13 @@ async function ensureLatestSiteBeforeGeneration() {
     if (!isBillingCatalogApplied()) return;
     const applied = getAppliedCatalogToken();
     if (!applied) return;
-    const snapshot = await fetchBillingCatalogVersion(applied);
-    const latest = String(snapshot.catalogToken || snapshot.catalogUpdatedAt || "");
-    if (latest && latest !== applied) {
-        window.location.reload();
-        throw new Error("网站正在更新，请等待刷新完成后重新点击生成");
+    try {
+        const snapshot = await fetchBillingCatalogVersion(applied);
+        const latest = String(snapshot.catalogToken || snapshot.catalogUpdatedAt || "");
+        if (latest && latest !== applied) await blockForSiteRefresh("outdated");
+    } catch (error) {
+        console.error("[billing] catalog version check failed; generation is blocked", error);
+        await blockForSiteRefresh("check-failed");
     }
 }
 
