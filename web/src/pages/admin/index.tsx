@@ -729,6 +729,16 @@ export default function AdminPage() {
                         <Button disabled={!grantUserId} onClick={() => adjustCredits(-1)}>
                             {t("admin.deduct")}
                         </Button>
+                        <Button
+                            type="primary"
+                            disabled={!grantUserId}
+                            onClick={() => {
+                                const target = subAccounts.find((item) => item.id === grantUserId);
+                                if (target) openPush(target);
+                            }}
+                        >
+                            {t("adminPush.open")}
+                        </Button>
                     </div>
                     <Table
                         className="mt-4"
