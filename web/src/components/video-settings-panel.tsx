@@ -735,13 +735,12 @@ function durationSpecForConfig(config: AiConfig) {
     return parseVideoDurationSpec(durationForVideoResolution(info, config.vquality));
 }
 
-function constrainSecondChoices(config: AiConfig, choices: number[]) {
+function constrainSecondChoices(config: AiConfig, _choices: number[]) {
     const spec = durationSpecForConfig(config);
-    // 时长档位只认管理员模型积分价。没填写时不展示渠道静态时长。
+    // 时长档位只认管理员模型积分价，不用渠道静态档位填补。
     if (!videoDurationSpecHasBounds(spec)) return [];
     if (spec.choices.length) return spec.choices;
-    const generated = durationPillsFromRange(spec.min, spec.max);
-    return generated.length ? generated : choices.filter((item) => item >= spec.min && item <= spec.max);
+    return durationPillsFromRange(spec.min, spec.max);
 }
 
 function constrainSecondsMax(config: AiConfig, max: number) {
