@@ -731,16 +731,18 @@ function constrainResolutionChoices(config: AiConfig, choices: Array<{ value: st
 
 function durationSpecForConfig(config: AiConfig) {
     const info = videoInfoForConfig(config);
-    if (!info.billingDurationConfigured) return parseVideoDurationSpec("");
-    return parseVideoDurationSpec(durationForVideoResolution(info, config.vquality));
+    // 管理员在积分价里写了时长，就只认那份；没写时才用模型展示规格。
+    // 以前没读到 billingVideoInfo 就直接返回空规格，连续区间（4–45s）的固定秒数按钮会被整组藏掉。
+    const source = info.billingDurationConfigured ? info : { duration: info.duration, durationByResolution: info.durationByResolution };
+    return parseVideoDurationSpec(durationForVideoResolution(source, config.vquality));
 }
 
-function constrainSecondChoices(config: AiConfig, _choices: number[]) {
+function constrainSecondChoices(config: AiConfig, fallbackChoices: number[]) {
     const spec = durationSpecForConfig(config);
-    // 时长档位只认管理员模型积分价，不用渠道静态档位填补。
-    if (!videoDurationSpecHasBounds(spec)) return [];
     if (spec.choices.length) return spec.choices;
-    return durationPillsFromRange(spec.min, spec.max);
+    if (spec.min > 0 && spec.max >= spec.min) return durationPillsFromRange(spec.min, spec.max);
+    // 规格还没同步到节点时，保留一组固定秒数，不能只剩手动输入框。
+    return fallbackChoices.filter((value) => Number.isFinite(value) && value > 0);
 }
 
 /** 当前分辨率在积分价里配置的最长秒数。没配时长时返回 0，调用方不要改秒数。 */
@@ -767,19 +769,20 @@ export function videoSecondsMinForConfig(config: AiConfig) {
 
 export function videoSecondsDefaultForConfig(config: AiConfig) {
     const info = videoInfoForConfig(config);
-    // 管理员按分辨率配置时，durationByResolution 是积分价格页的权威规格；
-    // duration 可能仍保留渠道目录的旧默认值（例如 4–45s），不能拿它覆盖已改成 4–40s 的映射。
-    // 只有没有分辨率映射时才回退到整体 duration。
+    // 先看当前分辨率自己的最长秒数。选了 480p 就用 480p 的上限，
+    // 不能因为别的分辨率更长，就把当前分辨率也抬到那个值。
+    const current = videoSecondsDefaultForResolution(config);
+    if (current > 0) return current;
+    // 还没选分辨率时，才在管理员配置的各分辨率里取最长秒数。
     const mappedDurations = Object.values(info.durationByResolution || {}).filter((value) => String(value || "").trim());
-    const durationValues = mappedDurations.length ? mappedDurations : [info.duration];
+    const durationValues = info.billingDurationConfigured && mappedDurations.length ? mappedDurations : [info.duration];
     const allSpecs = durationValues
         .map((value) => parseVideoDurationSpec(value))
         .filter((item) => videoDurationSpecHasBounds(item));
     const allMax = Math.max(0, ...allSpecs.flatMap((item) => [item.max, ...item.choices]));
     if (allMax > 0) return allMax;
-    const spec = durationSpecForConfig(config);
-    if (spec.choices.length) return spec.choices[spec.choices.length - 1];
-    if (spec.max > 0) return spec.max;
+    const choices = videoSecondsChoicesFor(config);
+    if (choices.length) return Math.max(...choices);
     return 30;
 }
 
@@ -798,9 +801,10 @@ export function reconcileVideoSecondsForConfig(config: AiConfig, raw: unknown = 
  */
 export function commitVideoSecondsForConfig(config: AiConfig, raw: unknown = config.videoSeconds) {
     const text = String(raw ?? "").trim();
-    return videoSecondsInRangeForConfig(config, text)
-        ? text
-        : String(videoSecondsDefaultForConfig(config));
+    if (videoSecondsInRangeForConfig(config, text)) return text;
+    // 越界时回到当前分辨率的最长秒数。没有分辨率规格时，再用模型整体最长秒数。
+    const resolutionMax = videoSecondsDefaultForResolution(config);
+    return String(resolutionMax > 0 ? resolutionMax : videoSecondsDefaultForConfig(config));
 }
 
 export function typedVideoSecondsAllowedForConfig(config: AiConfig, raw: unknown) {
