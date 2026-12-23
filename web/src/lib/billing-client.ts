@@ -334,6 +334,13 @@ async function settleGeneration(jobId: string, usage: { inputTokens: number; out
     });
 }
 
+function isBillingCancellation(error: unknown) {
+    if (typeof DOMException !== "undefined" && error instanceof DOMException && error.name === "AbortError") return true;
+    if (!error || typeof error !== "object") return false;
+    const record = error as { name?: unknown; code?: unknown; message?: unknown };
+    return record.name === "AbortError" || record.name === "CanceledError" || record.code === "ERR_CANCELED";
+}
+
 function isAdminAccount() {
     return useAccountStore.getState().user?.role === "admin";
 }
@@ -403,7 +410,10 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
         await settleGeneration(charged.jobId, usage).catch(() => {});
         return result;
     } catch (error) {
-        await refundGeneration(charged.jobId, error instanceof Error ? error.message : "failed").catch(() => {});
+        // 用户点「取消」只是中止本地等待；请求可能已经到达文本模型，不能按失败退预扣。
+        if (!isBillingCancellation(error)) {
+            await refundGeneration(charged.jobId, error instanceof Error ? error.message : "failed").catch(() => {});
+        }
         throw error;
     } finally {
         endChatUsage();

@@ -1340,10 +1340,20 @@ function normalizeDialogueForMatch(value: unknown): string {
 
 function extractSourceDialogueLines(sourceText: string): string[] {
     const lines: string[] = [];
-    const pattern = /(?:^|\n)\s*(?:\*\*)?[^\n：:]{1,24}(?:\*\*)?\s*[：:]\s*[“"「]([^”"」]{2,120})[”"」]/gu;
-    for (const match of sourceText.matchAll(pattern)) {
+    const quoted = /(?:^|\n)\s*(?:\*\*)?[^\n：:]{1,24}(?:\*\*)?\s*[：:]\s*[“"「]([^”"」]{2,120})[”"」]/gu;
+    for (const match of sourceText.matchAll(quoted)) {
         const line = match[1]?.trim();
         if (line) lines.push(line);
+    }
+    // 人物说话有两种常见写法：
+    // ① `张三：“明天吃什么？”`，引号内是台词；
+    // ② `**娄把头**：脚行不吃军阀的粮`，加粗人名后的整段是台词，不要求再加引号。
+    // 冒号可能位于 `**` 外侧，所以先整行识别，再只保留冒号后的说话内容。
+    const spoken = /(?:^|\n)\s*(?:\*\*)?\s*[\p{Script=Han}A-Za-z0-9][\p{Script=Han}A-Za-z0-9·]{0,23}\s*(?:\*\*)?\s*[：:]\s*([^\n]{2,160})/gu;
+    for (const match of String(sourceText || "").matchAll(spoken)) {
+        const line = match[1]?.trim().replace(/^[“"「]|[”"」]$/gu, "").trim();
+        const normalized = normalizeDialogueForMatch(line);
+        if (normalized.length >= 4 && normalized.length <= 120) lines.push(line);
     }
     return Array.from(new Set(lines));
 }
@@ -1366,26 +1376,31 @@ function dialogueEditDistance(left: string, right: string): number {
 
 function repairDialogueFragment(fragment: string, sourceLines: readonly string[]): string {
     const normalized = normalizeDialogueForMatch(fragment);
-    if (normalized.length < 4) return fragment;
-    const exact = sourceLines.find((line) => normalizeDialogueForMatch(line).includes(normalized));
+    if (normalized.length < 4 || normalized.length > 120) return fragment;
+    const exact = sourceLines.find((line) => normalizeDialogueForMatch(line) === normalized);
     if (exact) return exact;
     let best = "";
     let bestDistance = Number.POSITIVE_INFINITY;
+    let ties = 0;
     for (const line of sourceLines) {
         const candidate = normalizeDialogueForMatch(line);
         if (Math.abs(candidate.length - normalized.length) > 2) continue;
         const distance = dialogueEditDistance(normalized, candidate);
+        if (distance === 0 || distance > 2) continue;
         if (distance < bestDistance) {
             best = line;
             bestDistance = distance;
+            ties = 1;
+        } else if (distance === bestDistance && normalizeDialogueForMatch(best) !== candidate) {
+            ties += 1;
         }
     }
-    return bestDistance <= 2 ? best : fragment;
+    return best && ties === 1 ? best : fragment;
 }
 
 /**
  * 源文已有明确对白时，纠正模型的近似错字（例如“两条”→“字条”）。
- * 只处理带角色名和引号的对白；无法唯一接近原文时保留模型输出，避免擅自改写。
+ * 带引号和直接输出的无引号原句都处理；近邻原句不唯一时保留模型输出，避免擅自改写。
  */
 export function repairStoryScriptDialogue(rows: readonly StoryScriptRow[], sourceText: string): StoryScriptRow[] {
     const sourceLines = extractSourceDialogueLines(sourceText);
