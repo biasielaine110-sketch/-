@@ -85,7 +85,9 @@ export default function AdminPage() {
     const [ledgerUser, setLedgerUser] = useState<BillingUser | null>(null);
     const [ledgerItems, setLedgerItems] = useState<BillingLedgerItem[]>([]);
     const [ledgerLoading, setLedgerLoading] = useState(false);
+    const [pushOpen, setPushOpen] = useState(false);
     const [pushUser, setPushUser] = useState<BillingUser | null>(null);
+    const [pushTarget, setPushTarget] = useState<"single" | "all">("single");
     const [pushKind, setPushKind] = useState<AdminPushKind>("refresh");
     const [pushTitle, setPushTitle] = useState("");
     const [pushContent, setPushContent] = useState("");
@@ -577,19 +579,32 @@ export default function AdminPage() {
     };
 
     const openPush = (target: BillingUser) => {
+        setPushOpen(true);
+        setPushTarget("single");
         setPushUser(target);
         setPushKind("refresh");
         setPushTitle("");
         setPushContent("");
     };
 
+    const openAllPush = () => {
+        setPushOpen(true);
+        setPushTarget("all");
+        setPushUser(null);
+        setPushKind("refresh");
+        setPushTitle("");
+        setPushContent("");
+    };
+
     const sendPush = () => {
-        if (!pushUser || (pushKind === "notice" && !pushContent.trim()) || pushSending) return;
+        if (pushTarget === "single" && !pushUser) return;
+        if ((pushKind === "notice" && !pushContent.trim()) || pushSending) return;
         setPushSending(true);
-        void sendAdminPush({ userId: pushUser.id, kind: pushKind, title: pushTitle.trim(), content: pushContent.trim() })
-            .then(() => {
+        void sendAdminPush({ userId: pushTarget === "all" ? "__all__" : pushUser!.id, kind: pushKind, title: pushTitle.trim(), content: pushContent.trim() })
+            .then((payload) => {
+                setPushOpen(false);
                 setPushUser(null);
-                message.success(t("adminPush.sent"));
+                message.success(t("adminPush.sentCount", { count: payload.sentCount }));
             })
             .catch((error) => message.error(error instanceof Error ? error.message : t("adminPush.sendFailed")))
             .finally(() => setPushSending(false));
@@ -738,6 +753,9 @@ export default function AdminPage() {
                             }}
                         >
                             {t("adminPush.open")}
+                        </Button>
+                        <Button onClick={openAllPush} disabled={!subAccounts.some((item) => !item.disabled)}>
+                            {t("adminPush.allOpen")}
                         </Button>
                     </div>
                     <Table
@@ -1207,15 +1225,28 @@ const parsed = readPriceEntry(readRowPrice(row));
                 />
             </Modal>
             <Modal
-                title={pushUser ? t("adminPush.modalTitle", { name: pushUser.username }) : t("adminPush.modalTitle", { name: "" })}
-                open={Boolean(pushUser)}
-                onCancel={() => setPushUser(null)}
+                title={pushTarget === "all" ? t("adminPush.allModalTitle") : t("adminPush.modalTitle", { name: pushUser?.username || "" })}
+                open={pushOpen}
+                onCancel={() => {
+                    setPushOpen(false);
+                    setPushUser(null);
+                }}
                 onOk={sendPush}
                 okText={t("adminPush.send")}
                 confirmLoading={pushSending}
                 destroyOnHidden
             >
                 <div className="space-y-3">
+                    <Segmented
+                        block
+                        value={pushTarget}
+                        onChange={(value) => setPushTarget(value as "single" | "all")}
+                        options={[
+                            { label: t("adminPush.single"), value: "single" },
+                            { label: t("adminPush.all"), value: "all" },
+                        ]}
+                    />
+                    {pushTarget === "all" ? <p className="text-xs text-stone-500">{t("adminPush.allHint", { count: subAccounts.filter((item) => !item.disabled).length })}</p> : null}
                     <Segmented
                         block
                         value={pushKind}

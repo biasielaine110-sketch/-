@@ -122,7 +122,7 @@ export type BillingPushMessage = {
 };
 
 export function sendAdminPush(input: { userId: string; kind: AdminPushKind; title?: string; content?: string }) {
-    return billingRequest<{ message: BillingPushMessage }>("/api/billing/admin/push", {
+    return billingRequest<{ message: BillingPushMessage; sentCount: number }>("/api/billing/admin/push", {
         method: "POST",
         body: JSON.stringify(input),
     });

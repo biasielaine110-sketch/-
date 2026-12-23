@@ -30,7 +30,9 @@ export function AdminPushGate() {
                     activeId.current = next.id;
                     setMessage(next);
                 })
-                .catch(() => {});
+                .catch((error) => {
+                    if (!disposed) console.warn("[admin-push] pending push poll failed", error);
+                });
         };
         poll();
         const timer = window.setInterval(poll, POLL_INTERVAL_MS);

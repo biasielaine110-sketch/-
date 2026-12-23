@@ -1551,13 +1551,17 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
             const kind = body.kind === "refresh" ? "refresh" : body.kind === "notice" ? "notice" : "";
             const title = String(body.title || "").trim().slice(0, 120);
             const content = String(body.content || "").trim().slice(0, 4000);
-            const target = findUser(state, targetUserId);
-            if (!target || target.role !== "user") return errorResponse("普通用户不存在", 404);
+            const isBroadcast = targetUserId === "__all__";
+            const selectedTarget = isBroadcast ? null : findUser(state, targetUserId);
+            if (!isBroadcast && (!selectedTarget || selectedTarget.role !== "user")) return errorResponse("普通用户不存在", 404);
+            if (!isBroadcast && selectedTarget.disabled) return errorResponse("该普通用户已停用，无法接收推送", 409);
+            const targets = isBroadcast
+                ? state.users.filter((item) => item.role === "user" && !item.disabled)
+                : [selectedTarget];
+            if (!targets.length) return errorResponse("没有可接收推送的普通用户", 404);
             if (!kind) return errorResponse("推送类型无效", 400);
             if (kind === "notice" && !content) return errorResponse("请输入推送说明", 400);
-            const item = {
-                id: randomId(8),
-                targetUserId: target.id,
+            const shared = {
                 kind,
                 title: title || (kind === "refresh" ? "管理员要求刷新网站" : "管理员通知"),
                 content: content || "请确认后刷新网站。",
@@ -1567,9 +1571,15 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 acknowledgedBy: "",
                 actorId: user.id,
             };
-            state.pushMessages = [...(state.pushMessages || []), item].slice(-200);
+            const items = targets.map((target) => ({ id: randomId(8), targetUserId: target.id, ...shared }));
+            state.pushMessages = [...(state.pushMessages || []), ...items].slice(-200);
             await store.write(state);
-            return jsonResponse({ ok: true, message: { id: item.id, targetUserId: item.targetUserId, kind: item.kind, title: item.title, content: item.content, createdAt: item.createdAt, expiresAt: item.expiresAt } });
+            return jsonResponse({
+                ok: true,
+                sentCount: items.length,
+                target: isBroadcast ? "__all__" : targets[0].id,
+                message: { id: items[0].id, targetUserId: isBroadcast ? "__all__" : items[0].targetUserId, kind: shared.kind, title: shared.title, content: shared.content, createdAt: shared.createdAt, expiresAt: shared.expiresAt },
+            });
         }
 
         if (path === "/api/billing/admin/grant/code" && method === "POST") {
