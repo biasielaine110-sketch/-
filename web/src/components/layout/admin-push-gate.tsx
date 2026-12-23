@@ -11,7 +11,30 @@ export function AdminPushGate() {
     const { t } = useTranslation();
     const user = useAccountStore((state) => state.user);
     const [message, setMessage] = useState<BillingPushMessage | null>(null);
+    const [siteUpdateRequired, setSiteUpdateRequired] = useState(false);
     const activeId = useRef("");
+
+    useEffect(() => {
+        const onSiteVersionBlocked = () => setSiteUpdateRequired(true);
+        window.addEventListener("nww-site-version-blocked", onSiteVersionBlocked);
+        return () => window.removeEventListener("nww-site-version-blocked", onSiteVersionBlocked);
+    }, []);
+
+    useEffect(() => {
+        const app = document.getElementById("nww-account-app");
+        if (!app) return;
+        if (siteUpdateRequired) {
+            app.setAttribute("inert", "");
+            app.setAttribute("aria-busy", "true");
+        } else {
+            app.removeAttribute("inert");
+            app.removeAttribute("aria-busy");
+        }
+        return () => {
+            app.removeAttribute("inert");
+            app.removeAttribute("aria-busy");
+        };
+    }, [siteUpdateRequired]);
 
     useEffect(() => {
         if (user?.role !== "user") {
@@ -62,9 +85,26 @@ export function AdminPushGate() {
 
     if (user?.role !== "user") return null;
 
+    const acknowledgeSiteUpdate = () => {
+        window.location.reload();
+    };
+
     return (
+        <>
+            <Modal
+                open={siteUpdateRequired}
+            title="网站版本需要更新"
+            closable={false}
+            maskClosable={false}
+            keyboard={false}
+            centered
+            zIndex={2100}
+            footer={<Button type="primary" block onClick={acknowledgeSiteUpdate}>确认并刷新</Button>}
+        >
+            <p className="text-sm leading-6 text-stone-700 dark:text-stone-200">当前网站版本已过期。请确认刷新到最新版本后再继续操作；确认前画布操作和生成都会被阻止。</p>
+        </Modal>
         <Modal
-            open={Boolean(message)}
+            open={!siteUpdateRequired && Boolean(message)}
             title={message?.title || t("adminPush.title")}
             closable={false}
             maskClosable={false}
@@ -75,5 +115,6 @@ export function AdminPushGate() {
             <p className="whitespace-pre-wrap text-sm leading-6 text-stone-700 dark:text-stone-200">{message?.content}</p>
             {message?.kind === "refresh" ? <p className="mt-3 text-xs text-stone-500">{t("adminPush.refreshHint")}</p> : null}
         </Modal>
+        </>
     );
 }

@@ -70,7 +70,7 @@ export function AccountGate({ children }: { children: ReactNode }) {
     if (user) {
         return (
             <>
-                {children}
+                <div id="nww-account-app">{children}</div>
                 <AdminPushGate />
             </>
         );

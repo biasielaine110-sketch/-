@@ -436,9 +436,9 @@ async function ensureLatestSiteBeforeGeneration() {
     if (currentEntry) {
         const latestEntry = await fetchLatestSiteEntryAsset();
         if (latestEntry && latestEntry !== currentEntry) {
-            // 推送消息保存在服务端；刷新后新页面会重新挂载 AdminPushGate 并继续轮询。
-            window.location.reload();
-            throw new Error("网站正在更新，请等待刷新完成后重新点击生成");
+            // 全局门禁显示不可关闭的确认框；确认后刷新。该 Promise 不继续，保证本次不扣费/不发请求。
+            window.dispatchEvent(new CustomEvent("nww-site-version-blocked", { detail: { reason: "outdated" } }));
+            await new Promise<never>(() => {});
         }
     }
 
