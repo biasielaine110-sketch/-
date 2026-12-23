@@ -388,14 +388,14 @@ function catalogFingerprint(state) {
         const models = (Array.isArray(channel.models) ? channel.models : []).map((model) => {
             if (!model || typeof model !== "object") return "";
             const price = model.price && typeof model.price === "object" ? roundPriceAmount(model.price.amount) : roundPriceAmount(model.price);
-            // Admin video duration settings live on the channel model, not in the price map.
-            // Include the relevant fields so published per-resolution ranges invalidate catalog caches.
-            const videoInfo = model.videoInfo && typeof model.videoInfo === "object" ? model.videoInfo : {};
-            const durationByResolution = Object.keys(videoInfo.durationByResolution || {})
+            // Only administrator-published billingVideoInfo controls user-facing duration limits.
+            // Include it in the fingerprint so catalog polling notices every authoritative change.
+            const billingVideoInfo = model.billingVideoInfo && typeof model.billingVideoInfo === "object" ? model.billingVideoInfo : {};
+            const durationByResolution = Object.keys(billingVideoInfo.durationByResolution || {})
                 .sort()
-                .map((resolution) => `${resolution}:${String(videoInfo.durationByResolution[resolution] || "").trim()}`)
+                .map((resolution) => `${resolution}:${String(billingVideoInfo.durationByResolution[resolution] || "").trim()}`)
                 .join(",");
-            const videoSpec = `${String(videoInfo.resolution || "").trim()}|${String(videoInfo.duration || "").trim()}|${durationByResolution}`;
+            const videoSpec = `${String(billingVideoInfo.resolution || "").trim()}|${String(billingVideoInfo.duration || "").trim()}|${durationByResolution}`;
             return `${model.name}/${model.capability || ""}/${model.enabled === false ? 0 : 1}/${price}/${model.canvasName || ""}/${model.family || ""}/${videoSpec}`;
         });
         return `${channel.id}/${channel.enabled === false ? 0 : 1}/${models.join(",")}`;

@@ -146,7 +146,7 @@ function readManualVideoInfo(config: AiConfig) {
     const selected = decodeChannelModel(config.model || config.videoModel);
     const modelName = selected?.model || config.model || config.videoModel || "";
     const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
-    return channel?.models.find((item) => item.name === modelName)?.videoInfo;
+    return channel?.models.find((item) => item.name === modelName)?.billingVideoInfo;
 }
 
 function readManualVideoDurationSpec(config: AiConfig) {
@@ -161,17 +161,23 @@ function manualVideoResolutions(config: AiConfig) {
         .filter(Boolean);
 }
 
-async function readVideoDurationSpec(config: AiConfig) {
-    const selected = decodeChannelModel(config.model || config.videoModel);
-    const modelName = selected?.model || config.model || config.videoModel || "";
-    const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
-    const model = channel?.models.find((item) => item.name === modelName);
-    try {
-        const { videoDurationSpecForModel } = await import("@/lib/canvas/video-model-info");
-        return videoDurationSpecForModel(model || modelName, config.vquality);
-    } catch {
-        return readManualVideoDurationSpec(config);
-    }
+function readVideoDurationSpec(config: AiConfig) {
+    return readManualVideoDurationSpec(config);
+}
+
+/** Use the administrator-published duration unchanged after the shared range check. */
+function adminVideoSeconds(config: AiConfig, fallback = 0) {
+    const seconds = Math.floor(Number(config.videoSeconds));
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : fallback;
+}
+
+function adminDurationConfigured(config: AiConfig) {
+    return videoDurationSpecHasBounds(readManualVideoDurationSpec(config));
+}
+
+function providerVideoSeconds(config: AiConfig, providerValue: string | number) {
+    // 管理员时长是唯一约束来源；未配置时也不让渠道静态/实时目录改写用户秒数。
+    return adminVideoSeconds(config, Number(providerValue) || 1);
 }
 
 export async function videoDurationSubmitError(config: AiConfig) {
@@ -1286,11 +1292,12 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
     const ratio = normalizeVideoRatio(config.size);
     const pixelSize = normalizeVideoSize(config.size);
     const h3Comfy = isAutodlH3ComfyVideoModel(model, config.baseUrl);
-    const seconds = h3Comfy
+    const normalizedSeconds = h3Comfy
         ? normalizeAutodlH3Duration(config.videoSeconds, model)
         : isSeedanceVideoModel(model)
           ? normalizeSeedanceSeconds(config.videoSeconds)
           : normalizeVideoSeconds(config.videoSeconds, config);
+    const seconds = String(providerVideoSeconds(config, normalizedSeconds));
     const manualResolutions = manualVideoResolutions(config);
     const configuredResolution = manualResolutions.length
         ? (manualResolutions.find((item) => videoChargeResolution(item) === videoChargeResolution(config.vquality)) || manualResolutions[0])
@@ -1308,7 +1315,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
             images: refs,
             params: {
                 seconds,
-                duration: h3Comfy ? autodlH3DurationSeconds(config.videoSeconds, model) : Number(seconds) || seconds,
+                duration: Number(seconds) || seconds,
                 size: seedance ? ratio : pixelSize,
                 pixelSize,
                 resolution,
@@ -2506,7 +2513,7 @@ async function createWorkFisherVideoTask(config: AiConfig, model: string, prompt
     const h3Comfyui = isWorkFisherH3ComfyuiModel(modelName);
     const ratio = h3Comfyui ? normalizeWorkFisherH3ComfyuiRatio(config.size) : normalizeVideoRatio(config.size);
     const resolution = normalizeWorkFisherResolution(config.vquality, modelName);
-    const seconds = workFisherSeconds(config.videoSeconds);
+    const seconds = String(providerVideoSeconds(config, workFisherSeconds(config.videoSeconds)));
     const generateAudio = boolConfig(config.videoGenerateAudio, true);
 
     // 参考图：文档只收公开 URL（不收 data URI），本地图先传到上游 /v1/files/upload 换成 URL。
@@ -2782,6 +2789,7 @@ async function createSeedanceH3ComfyuiVideoTask(config: AiConfig, model: string,
     if (!promptText) console.warn(`[seedance-h3-comfyui] ${modelOptionName(model)} 这次没有提示词，上游可能按工作流自带的示例提示词出片`);
     const images = await resolveSeedanceH3ComfyuiImages(config, references, options);
     const payload = buildSeedanceH3ComfyuiPayload(config, model, promptText, images);
+    payload.seconds = String(providerVideoSeconds(config, payload.seconds));
     // 排查参数类 400 时最需要的就是「我们到底发了什么」——payload 里没有密钥，线上也打（提示词截断到 300 字）。
     console.info("[seedance-h3-comfyui] create video body", {
         model: payload.model,
@@ -2828,7 +2836,8 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
 
     const ratio = normalizeVideoRatio(config.size);
     const seedance = isSeedanceVideoModel(model);
-    const seconds = seedance ? normalizeSeedanceSeconds(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds, config);
+    const providerSeconds = seedance ? normalizeSeedanceSeconds(config.videoSeconds) : normalizeVideoSeconds(config.videoSeconds, config);
+    const seconds = String(providerVideoSeconds(config, providerSeconds));
     // New API Go：`Alias.duration` 是 int（manjuapi 等）；`seconds` 仍可是字符串枚举。
     // 以前 `duration: seconds`（字符串）会炸：cannot unmarshal string into Go struct field .Alias.duration of type int。
     const durationNum = Math.max(1, Math.floor(Number(seconds) || 5));
@@ -3320,6 +3329,9 @@ async function createJsonReferenceVideoTask(
             ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceAudios || [], "audio", catalog.maxAudios, options)
             : [];
     const payload = buildJsonVideoRequestBody(config, modelName, prompt, images, videos, audios);
+    const seconds = providerVideoSeconds(config, payload.seconds);
+    payload.seconds = Number(seconds);
+    if (payload.duration !== undefined) payload.duration = Number(seconds);
     // 参考图是 data URL 时 body 会很大：交给 aiUrlForBody 决定是否绕开站点代理。
     const { url: postUrl, bypass } = aiUrlForBody(config, "/videos", payload);
     try {
@@ -3439,7 +3451,7 @@ function isGoFormBoolUnmarshalError(error: unknown) {
 async function createMetasoH3VideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: RequestOptions): Promise<VideoGenerationTask> {
     if (!references.length) throw new Error(apiText("metasoH3ImageRequired"));
     const modelName = resolveMetasoDirectModelName(model);
-    const seconds = normalizeMetasoH3Seconds(config.videoSeconds);
+    const seconds = providerVideoSeconds(config, normalizeMetasoH3Seconds(config.videoSeconds));
     const size = normalizeMetasoH3Size(config.size, config.vquality);
     const trimmedPrompt = prompt.trim();
     if (!trimmedPrompt) throw new Error(apiText("videoTaskCreateFailed"));
@@ -3599,7 +3611,9 @@ async function resizeImageDataUrlToExactSize(dataUrl: string, size: string) {
  */
 async function createRelayMiniMaxH3VideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: RequestOptions): Promise<VideoGenerationTask> {
     const modelName = modelOptionName(model).trim() || "minimax-h3";
-    const secondsNum = Math.min(15, Math.max(4, Math.floor(Number(config.videoSeconds) || 5)));
+    const secondsNum = adminDurationConfigured(config)
+        ? adminVideoSeconds(config, 5)
+        : Math.min(15, Math.max(4, Math.floor(Number(config.videoSeconds) || 5)));
     const seconds = String(secondsNum);
     const ratio = normalizeVideoRatio(config.size);
     const size = normalizeRelayH3Size(config.size, config.vquality);
@@ -4131,6 +4145,7 @@ async function createManxueCatalogVideoTask(
         }
     }
     const payload = buildManxueCatalogVideoPayload(config, modelName, promptText, images, httpsAudios);
+    payload.duration = Number(providerVideoSeconds(config, Number(payload.duration) || 1));
     console.info("[manxue] create video body", {
         model: payload.model,
         mode: payload.mode,
@@ -4223,7 +4238,7 @@ async function resolveXingqiaoH3Images(config: AiConfig, references: ReferenceIm
 
 async function createXingqiaoH3VideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: RequestOptions): Promise<VideoGenerationTask> {
     const modelName = modelOptionName(model).trim() || "minimaxh3";
-    const seconds = normalizeXingqiaoH3Seconds(config.videoSeconds);
+    const seconds = String(providerVideoSeconds(config, normalizeXingqiaoH3Seconds(config.videoSeconds)));
     // 4/6/8 秒最多 8 张参考图，15/20/30 秒最多 9 张（文档「排查参考图不生效」章节）。
     const maxRefs = Number(seconds) <= 8 ? 8 : 9;
     const size = normalizeXingqiaoH3Size(config.size);
@@ -5177,8 +5192,8 @@ async function createScenoraVideoTask(
     const resolution = adminResolutions.length
         ? (adminResolutions.find((item) => videoChargeResolution(item) === videoChargeResolution(config.vquality)) || adminResolutions[0])
         : spec.resolution;
-    const adminDuration = durationForVideoResolution(readManualVideoInfo(config) || {}, config.vquality);
-    const duration = adminDuration ? Math.floor(Number(config.videoSeconds) || 0) : scenoraSnapDuration(spec, config.videoSeconds || "");
+    const adminDuration = adminDurationConfigured(config);
+    const duration = adminDuration ? adminVideoSeconds(config, spec.durationFallback) : scenoraSnapDuration(spec, config.videoSeconds || "");
     const ratio = scenoraSnapRatio(spec, config.size || "");
     const imageRefs = await resolveScenoraImageRefs(config, references, spec.maxImages, options);
     const videoRefs =
@@ -5505,11 +5520,11 @@ async function createHuimiaovipVideoTask(
     const selected = decodeChannelModel(config.model || config.videoModel);
     const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
     const channelModel = channel?.models.find((item) => item.name === modelName);
-    const adminVideoInfo = channelModel?.videoInfo || {};
-    const adminResolutions = String(adminVideoInfo.resolution || "").split(/[·,，/|]/).map((item) => item.trim()).filter(Boolean);
-    const authoritative = Boolean(adminResolutions.length || String(adminVideoInfo.duration || "").trim() || Object.keys(adminVideoInfo.durationByResolution || {}).length);
+    const billingVideoInfo = channelModel?.billingVideoInfo || {};
+    const adminResolutions = String(billingVideoInfo.resolution || "").split(/[·,，/|]/).map((item) => item.trim()).filter(Boolean);
+    const authoritative = Boolean(String(billingVideoInfo.duration || "").trim() || Object.keys(billingVideoInfo.durationByResolution || {}).length);
 
-    const requestedDuration = authoritative ? config.videoSeconds : snapHuimiaoDuration(spec, config.videoSeconds || spec.durationFallback);
+    const requestedDuration = authoritative ? adminVideoSeconds(config, spec.durationFallback) : snapHuimiaoDuration(spec, config.videoSeconds || spec.durationFallback);
     const duration = Math.floor(Number(requestedDuration) || 0);
     const ratio = snapHuimiaoRatio(spec, config.size || "");
     // 管理员发布规格优先；无管理员规格时仍按灰苗静态 / 实时目录校正。
@@ -5822,11 +5837,11 @@ async function createAimaskerVideoTask(
     const selected = decodeChannelModel(config.model || config.videoModel);
     const channel = selected ? config.channels.find((item) => item.id === selected.channelId) : resolveModelChannel(config, modelName);
     const channelModel = channel?.models.find((item) => item.name === modelName);
-    const adminVideoInfo = channelModel?.videoInfo || {};
-    const adminResolutions = String(adminVideoInfo.resolution || "").split(/[·,，/|]/).map((item) => item.trim()).filter(Boolean);
-    const authoritative = Boolean(adminResolutions.length || String(adminVideoInfo.duration || "").trim() || Object.keys(adminVideoInfo.durationByResolution || {}).length);
+    const billingVideoInfo = channelModel?.billingVideoInfo || {};
+    const adminResolutions = String(billingVideoInfo.resolution || "").split(/[·,，/|]/).map((item) => item.trim()).filter(Boolean);
+    const authoritative = Boolean(String(billingVideoInfo.duration || "").trim() || Object.keys(billingVideoInfo.durationByResolution || {}).length);
 
-    const seconds = authoritative ? Math.floor(Number(config.videoSeconds) || 0) : snapAimaskerDuration(spec, config.videoSeconds || spec.durationFallback);
+    const seconds = authoritative ? adminVideoSeconds(config, spec.durationFallback) : snapAimaskerDuration(spec, config.videoSeconds || spec.durationFallback);
     const ratio = snapAimaskerRatio(spec, config.size || "");
     // 管理员发布规格优先；无管理员规格时仍按 AiMasker 静态 / 实时目录校正。
     const wantedResolution = normalizeAimaskerQuality(config.vquality || "");
@@ -5967,8 +5982,8 @@ async function createHfsyVideoTask(
     if (!promptText) throw new Error(apiText("videoTaskCreateFailed"));
 
     const spec = hfsyVideoSpec(modelName);
-    const adminDuration = durationForVideoResolution(readManualVideoInfo(config) || {}, config.vquality);
-    const duration = adminDuration ? Math.floor(Number(config.videoSeconds) || 0) : snapHfsyDuration(spec, config.videoSeconds);
+    const adminDuration = adminDurationConfigured(config);
+    const duration = adminDuration ? adminVideoSeconds(config, spec.durationMin) : snapHfsyDuration(spec, config.videoSeconds);
     const ratio = snapHfsyRatio(spec, config.size || "");
     const imageUrls = await resolveHuimiaoHttpsImages(config, references, spec.maxImages, options);
     const audioUrls = await resolveHuimiaoHttpsMedia(options?.referenceAudios || [], "audio", spec.maxAudios, options);
@@ -6130,7 +6145,9 @@ export function apipathH3SecondsMax(model: string) {
 /** 提交体。只发该模型白名单里的字段 —— 不发 generation_mode / count / 素材时长。导出供探针断言。 */
 export function buildApipathH3VideoPayload(config: AiConfig, model: string, prompt: string, images: string[] = []) {
     const name = modelOptionName(model);
-    const duration = apipathH3DurationValue(name, config.videoSeconds || "");
+    const duration = adminDurationConfigured(config)
+        ? adminVideoSeconds(config, apipathH3DurationValue(name, config.videoSeconds || ""))
+        : apipathH3DurationValue(name, config.videoSeconds || "");
     const ratio = apipathH3RatioValue(name, config.size || "");
     const resolution = apipathH3Resolution(name);
     return {
@@ -6770,8 +6787,8 @@ export function buildApipathCatalogVideoPayload(
     let resolution = adminResolutions.length
         ? (adminResolutions.find((item) => videoChargeResolution(item) === videoChargeResolution(config.vquality)) || adminResolutions[0])
         : apipathCatalogResolutionValue(name, config.vquality || "");
-    const adminDuration = durationForVideoResolution(readManualVideoInfo(config) || {}, resolution);
-    const wantedSeconds = Math.floor(Number(config.videoSeconds) || 0);
+    const adminDuration = adminDurationConfigured(config);
+    const wantedSeconds = adminVideoSeconds(config, 0);
     if (!adminDuration && wantedSeconds > 0) {
         const followed = apipathCatalogResolutionForSeconds(name, wantedSeconds, resolution);
         if (followed && followed !== resolution) resolution = followed;

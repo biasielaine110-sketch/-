@@ -687,7 +687,19 @@ export function sizeChoicesForFlags(flags: VideoSettingFlags, model = "", resolu
 function videoInfoForConfig(config: AiConfig) {
     const value = config.model || config.videoModel || "";
     const entry = channelModelEntry(config, value);
-    return resolveVideoModelInfo(entry || modelOptionName(value));
+    const displayInfo = resolveVideoModelInfo(entry || modelOptionName(value));
+    const billingInfo = entry?.billingVideoInfo;
+    const duration = String(billingInfo?.duration || "").trim();
+    const durationByResolution = billingInfo?.durationByResolution || {};
+    const hasBillingDuration = Boolean(duration || Object.keys(durationByResolution).length);
+    return {
+        ...displayInfo,
+        duration: hasBillingDuration ? duration : "",
+        durationByResolution: hasBillingDuration ? durationByResolution : {},
+        hasAuthoritativeVideoSpec: Boolean(billingInfo?.resolution || hasBillingDuration),
+        billingResolutionConfigured: Boolean(billingInfo?.resolution),
+        billingDurationConfigured: hasBillingDuration,
+    };
 }
 
 function resolutionKey(value: string) {
@@ -719,34 +731,24 @@ function constrainResolutionChoices(config: AiConfig, choices: Array<{ value: st
 
 function durationSpecForConfig(config: AiConfig) {
     const info = videoInfoForConfig(config);
+    if (!info.billingDurationConfigured) return parseVideoDurationSpec("");
     return parseVideoDurationSpec(durationForVideoResolution(info, config.vquality));
 }
 
 function constrainSecondChoices(config: AiConfig, choices: number[]) {
-    const info = videoInfoForConfig(config);
-    const spec = parseVideoDurationSpec(durationForVideoResolution(info, config.vquality));
-    if (!videoDurationSpecHasBounds(spec)) return choices;
-    if (info.hasAuthoritativeVideoSpec) {
-        if (spec.choices.length) return spec.choices;
-        return durationPillsFromRange(spec.min, spec.max);
-    }
-    if (spec.choices.length) {
-        if (!choices.length) return spec.choices;
-        const allowed = new Set(spec.choices);
-        const matched = choices.filter((item) => allowed.has(item));
-        return matched.length ? matched : spec.choices;
-    }
-    const matched = choices.filter((item) => item >= spec.min && item <= spec.max);
-    if (matched.length >= 2) return matched;
+    const spec = durationSpecForConfig(config);
+    // 时长档位只认管理员模型积分价。没填写时不展示渠道静态时长。
+    if (!videoDurationSpecHasBounds(spec)) return [];
+    if (spec.choices.length) return spec.choices;
     const generated = durationPillsFromRange(spec.min, spec.max);
-    return generated.length ? generated : matched.length ? matched : choices;
+    return generated.length ? generated : choices.filter((item) => item >= spec.min && item <= spec.max);
 }
 
 function constrainSecondsMax(config: AiConfig, max: number) {
     const spec = durationSpecForConfig(config);
-    // 渠道手填时长覆盖族默认上限：模型写了 30–45，就不能再被通用 30 秒天花板卡住。
+    // 管理员写了时长就用该范围上限；没写时不借用渠道静态上限。
     if (spec.max > 0) return spec.max;
-    return max;
+    return videoInfoForConfig(config).billingDurationConfigured ? 0 : max;
 }
 
 export function videoSecondsMinForConfig(config: AiConfig) {
@@ -771,10 +773,7 @@ export function videoSecondsDefaultForConfig(config: AiConfig) {
     const spec = durationSpecForConfig(config);
     if (spec.choices.length) return spec.choices[spec.choices.length - 1];
     if (spec.max > 0) return spec.max;
-    const max = videoSecondsMaxFor(config);
-    if (max > 0) return max;
-    const choices = videoSecondsChoicesFor(config);
-    return choices.length ? Math.max(...choices) : 30;
+    return 30;
 }
 
 export function reconcileVideoSecondsForConfig(config: AiConfig, raw: unknown = config.videoSeconds) {
@@ -889,6 +888,7 @@ export function videoSecondsChoicesFor(config: AiConfig): number[] {
 export function videoSecondsMaxFor(config: AiConfig): number {
     const model = config.model || config.videoModel || "";
     if (isZhenzhenMuseVideoModel(model) || isApimartMuseVideoModel(model)) return 0;
+    if (!videoInfoForConfig(config).billingDurationConfigured) return 0;
     const flags = resolveVideoSettingFlags(config);
     if (flags.h3Comfy) return constrainSecondsMax(config, autodlH3DurationMax(model));
     return constrainSecondsMax(config, secondsMaxForFlags(flags, model, apipathCatalogResolutionValue(model, config.vquality || "")));
@@ -1375,7 +1375,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                                     // 通联分级时长：降到窄档（月牙 720p 最多 10s）时，把超出的秒数收回来，
                                     // 不然摘要上写着「720p · 20s」，提交却被吸附成 10s。
                                     let nextSeconds = seconds;
-                                    if (apipathCatalog) {
+                                    if (apipathCatalog && !videoInfoForConfig(config).billingDurationConfigured) {
                                         nextSeconds = String(apipathCatalogDurationValue(model, seconds, item.value));
                                     }
                                     const capped = String(clampVideoSecondsForModel(nextSeconds, { ...config, vquality: item.value, videoSeconds: nextSeconds }));
@@ -1467,33 +1467,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             }}
                             onCommit={(value) => {
                                 const requestedSeconds = commitVideoSecondsForConfig(config, value);
-                                const apipathTarget = apipathCatalog ? apipathCatalogResolutionForSeconds(model, requestedSeconds, apipathResolution) : "";
-                                if (apipathTarget && apipathTarget !== apipathResolution) onConfigChange("vquality", apipathTarget);
-                                const normalized = videoInfoForConfig(config).hasAuthoritativeVideoSpec
-                                    ? Number(requestedSeconds)
-                                    : scenoraCatalog
-                                      ? scenoraCatalogDurationValue(model, requestedSeconds)
-                                      : huimiaoCatalog
-                                        ? huimiaoDurationValue(model, requestedSeconds)
-                                        : aimaskerCatalog
-                                          ? aimaskerDurationValue(model, requestedSeconds)
-                                          : hfsyCatalog
-                                            ? snapHfsyDuration(hfsyVideoSpec(model), requestedSeconds)
-                                            : apipathCatalog
-                                              ? apipathCatalogDurationValue(model, requestedSeconds, apipathTarget || apipathResolution)
-                                              : aicostSeedance25
-                                                ? aicostSeedance25DurationValue(model, requestedSeconds)
-                                                : xingqiaoCatalog
-                                                  ? xingqiaoCatalogDurationValue(model, requestedSeconds)
-                                                  : manxueCatalog
-                                                    ? manxueCatalogDurationValue(model, requestedSeconds)
-                                                    : fisherRh || fisherLightRh
-                                                      ? Number(requestedSeconds)
-                                                      : singularityLightRh
-                                                        ? Number(requestedSeconds)
-                                                        : wenxiRh
-                                                          ? Number(requestedSeconds)
-                                                          : Number(requestedSeconds);
+                                const apipathTarget = "";
+                                const normalized = Number(requestedSeconds);
                                 const nextConfig = apipathTarget ? { ...config, vquality: apipathTarget } : config;
                                 const normalizedText = String(normalized);
                                 onConfigChange(
@@ -1607,7 +1582,8 @@ export function videoSettingsSummary(config: AiConfig) {
     // 摘要只读当前配置，不在渲染阶段回写/重算手写秒数；真正提交前再按模型规则校验。
     const model = config.model || config.videoModel || "";
     if (isAutodlH3ComfyVideoModel(model, resolveModelRequestConfig(config, model).baseUrl)) {
-        return `${autodlH3ResolutionLabel(config.vquality, model)} · ${normalizeAutodlH3Duration(config.videoSeconds, model)}s`;
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : normalizeAutodlH3Duration(config.videoSeconds, model);
+        return `${autodlH3ResolutionLabel(config.vquality, model)} · ${duration}s`;
     }
     // muse 的时长 / 清晰度是服务端写死的，别把画布上的旋钮值写进摘要（会骗人）。
     if (isZhenzhenMuseVideoModel(model) || isApimartMuseVideoModel(model)) return `720p · 10s`;
@@ -1620,25 +1596,29 @@ export function videoSettingsSummary(config: AiConfig) {
     if (isScenoraVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isScenoraCatalogVideoModel(model)) {
         const choices = videoResolutionChoicesFor(config);
         const resolution = choices.length === 1 ? choices[0].value : scenoraCatalogResolutionValue(model, config.vquality);
-        return `${resolution} · ${videoSizeLabel(scenoraCatalogRatioValue(model, config.size))} · ${scenoraCatalogDurationValue(model, config.videoSeconds)}s`;
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : scenoraCatalogDurationValue(model, config.videoSeconds);
+        return `${resolution} · ${videoSizeLabel(scenoraCatalogRatioValue(model, config.size))} · ${duration}s`;
     }
     // 灰苗 huimiao：按模型目录实际提交值（分辨率由型号定，画幅/时长按白名单收敛）。
     if (isHuimiaovipVideoHost(resolveModelRequestConfig(config, model).baseUrl || "")) {
         const choices = videoResolutionChoicesFor(config);
         const resolution = choices.length === 1 ? choices[0].value : huimiaoResolutionValue(model, config.vquality);
-        return `${resolution} · ${videoSizeLabel(huimiaoRatioValue(model, config.size))} · ${huimiaoDurationValue(model, config.videoSeconds)}s`;
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : huimiaoDurationValue(model, config.videoSeconds);
+        return `${resolution} · ${videoSizeLabel(huimiaoRatioValue(model, config.size))} · ${duration}s`;
     }
     // AiMasker：按 `capabilities` 实际提交值（分辨率档位受限、时长吸附到 durations）。
     if (isAimaskerVideoHost(resolveModelRequestConfig(config, model).baseUrl || "")) {
         const choices = videoResolutionChoicesFor(config);
         const resolution = choices.length === 1 ? choices[0].value : aimaskerResolutionValue(model, config.vquality);
-        return `${resolution} · ${videoSizeLabel(aimaskerRatioValue(model, config.size))} · ${aimaskerDurationValue(model, config.videoSeconds)}s`;
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : aimaskerDurationValue(model, config.videoSeconds);
+        return `${resolution} · ${videoSizeLabel(aimaskerRatioValue(model, config.size))} · ${duration}s`;
     }
     // hfsyapi `sd-*`：分辨率由型号锁死（sd-2.5-flash-720-fixed → 720p），画幅/时长按白名单收敛。
     if (isHfsyapiHost(resolveModelRequestConfig(config, model).baseUrl || "") && isHfsyVideoCreateModel(model) && !isHfsyUpscaleModel(model)) {
         const spec = hfsyVideoSpec(model);
         const resolution = spec.resolution || normalizeVideoResolutionValue(config.vquality);
-        return `${resolution} · ${videoSizeLabel(snapHfsyRatio(spec, config.size))} · ${snapHfsyDuration(spec, config.videoSeconds)}s`;
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : snapHfsyDuration(spec, config.videoSeconds);
+        return `${resolution} · ${videoSizeLabel(snapHfsyRatio(spec, config.size))} · ${duration}s`;
     }
     // 通联目录视频：同样按实际提交值（蓝精灵无画幅、冲锋号无分辨率）。
     if (isApipathVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isApipathCatalogVideoModel(model)) {
@@ -1650,26 +1630,30 @@ export function videoSettingsSummary(config: AiConfig) {
         if (resolution) parts.push(resolution);
         const ratio = apipathCatalogRatioValue(model, config.size, resolution);
         if (ratio) parts.push(videoSizeLabel(ratio));
-        parts.push(`${apipathCatalogDurationValue(model, config.videoSeconds, resolution)}s`);
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : apipathCatalogDurationValue(model, config.videoSeconds, resolution);
+        parts.push(`${duration}s`);
         return parts.join(" · ");
     }
     // aicost.me Seedance2.5：按型号白名单写摘要（AF/MM 固定 720p、时长夹到 4–30 / 5–30）。
     if (isAicostJsonVideoHost(resolveModelRequestConfig(config, model).baseUrl) && isAicostSeedance25VideoModel(model)) {
         const choices = videoResolutionChoicesFor(config);
         const resolution = choices.length === 1 ? choices[0].value : aicostSeedance25ResolutionValue(model, config.vquality);
-        return `${resolution} · ${videoSizeLabel(aicostSeedance25RatioValue(model, config.size))} · ${aicostSeedance25DurationValue(model, config.videoSeconds)}s`;
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : aicostSeedance25DurationValue(model, config.videoSeconds);
+        return `${resolution} · ${videoSizeLabel(aicostSeedance25RatioValue(model, config.size))} · ${duration}s`;
     }
     // 星桥目录：按型号白名单写摘要（oy 4–15、ip/magi 4–30）。
     if (isXingqiaoVideoHost(resolveModelRequestConfig(config, model).baseUrl || "") && isXingqiaoCatalogVideoModel(model)) {
         const choices = videoResolutionChoicesFor(config);
         const resolution = choices.length === 1 ? choices[0].value : xingqiaoCatalogResolutionValue(model, config.vquality);
-        return `${resolution} · ${videoSizeLabel(xingqiaoCatalogRatioValue(model, config.size))} · ${xingqiaoCatalogDurationValue(model, config.videoSeconds)}s`;
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : xingqiaoCatalogDurationValue(model, config.videoSeconds);
+        return `${resolution} · ${videoSizeLabel(xingqiaoCatalogRatioValue(model, config.size))} · ${duration}s`;
     }
     // 满血目录：duration/ratio/resolution 按 docs 白名单。
     if (isManxueVideoHost(resolveModelRequestConfig(config, model).baseUrl || "") && isManxueCatalogVideoModel(model)) {
         const choices = videoResolutionChoicesFor(config);
         const resolution = choices.length === 1 ? choices[0].value : manxueCatalogResolutionValue(model, config.vquality);
-        return `${resolution} · ${videoSizeLabel(manxueCatalogRatioValue(model, config.size))} · ${manxueCatalogDurationValue(model, config.videoSeconds)}s`;
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : manxueCatalogDurationValue(model, config.videoSeconds);
+        return `${resolution} · ${videoSizeLabel(manxueCatalogRatioValue(model, config.size))} · ${duration}s`;
     }
     // 聚算 Hub 只有 544p / 768p 两档，摘要必须按「实际会被提交的档位」写。
     if (isJusuanhubMediaBaseUrl(resolveModelRequestConfig(config, model).baseUrl)) {

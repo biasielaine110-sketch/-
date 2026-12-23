@@ -14,7 +14,7 @@ import { createAdminRedeemCodes, deleteAdminRedeemCodes, fetchAdminRedeem, saveA
 import { defaultDurationByResolution, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import { groupByCapability, readCollapsedGroups, reorderIds, writeCollapsedGroups } from "@/lib/model-capability-groups";
 import { useAccountStore } from "@/stores/use-account-store";
-import { isChannelEnabled, isChannelModelEnabled, modelOptionsFromChannels, normalizeChannelModelVideoInfo, useConfigStore, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { isChannelEnabled, isChannelModelEnabled, modelOptionsFromChannels, normalizeBillingVideoInfo, useConfigStore, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 
 type AdminVideoSpecDraft = {
     resolution: string;
@@ -33,11 +33,14 @@ type AdminModelRow = {
 };
 
 function videoSpecDraftFromModel(model: ChannelModel): AdminVideoSpecDraft {
-    const info = resolveVideoModelInfo(model);
+    const info = model.billingVideoInfo || {};
+    const display = resolveVideoModelInfo(model);
+    const resolution = info.resolution || display.resolution;
+    const duration = info.duration || "";
     return {
-        resolution: info.resolution,
-        duration: info.duration,
-        durationByResolution: defaultDurationByResolution(info.resolution, info.duration, info.durationByResolution),
+        resolution,
+        duration,
+        durationByResolution: { ...(info.durationByResolution || {}) },
     };
 }
 
@@ -404,15 +407,14 @@ export default function AdminPage() {
                 if (model.capability !== "video") return model;
                 const draft = videoSpecs[`${channel.id}::${model.name}`];
                 if (!draft) return model;
-                const videoInfo = normalizeChannelModelVideoInfo({
-                    ...(model.videoInfo || {}),
+                const billingVideoInfo = normalizeBillingVideoInfo({
                     resolution: draft.resolution,
                     duration: draft.duration,
                     durationByResolution: draft.durationByResolution,
                 });
                 const next = { ...model };
-                if (videoInfo) next.videoInfo = videoInfo;
-                else delete next.videoInfo;
+                if (billingVideoInfo) next.billingVideoInfo = billingVideoInfo;
+                else delete next.billingVideoInfo;
                 return next;
             }),
         }));

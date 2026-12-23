@@ -63,6 +63,13 @@ export type ChannelModelVideoInfo = {
     note?: string;
 };
 
+export type BillingVideoInfo = {
+    /** 管理员模型积分价界面配置的权威视频时长规格。 */
+    resolution?: string;
+    duration?: string;
+    durationByResolution?: Record<string, string>;
+};
+
 export type ChannelModel = {
     name: string;
     /** Name shown on the canvas. Empty means the external model name. Never sent as the API model. */
@@ -94,8 +101,10 @@ export type ChannelModel = {
     script?: string;
     /** 手工填的单价；只有 `amount > 0` 才持久化（见 `normalizeModelPrice`）。 */
     price?: ChannelModelPrice;
-    /** 生视频规格摘要（选择器可见；可手填覆盖目录默认）。 */
+    /** 生视频规格摘要（选择器展示；不作为管理员积分时长约束）。 */
     videoInfo?: ChannelModelVideoInfo;
+    /** 管理员模型积分价界面发布的权威视频规格，普通用户节点和请求校验只读此字段。 */
+    billingVideoInfo?: BillingVideoInfo;
     /** When false the model stays in the channel but is hidden from pickers. Defaults to true. */
     enabled?: boolean;
 };
@@ -890,6 +899,24 @@ export function normalizeChannelModelVideoInfo(info: Partial<ChannelModelVideoIn
     return Object.keys(next).length ? next : undefined;
 }
 
+export function normalizeBillingVideoInfo(info: Partial<BillingVideoInfo> | null | undefined): BillingVideoInfo | undefined {
+    if (!info) return undefined;
+    const resolution = String(info.resolution || "").trim();
+    const duration = String(info.duration || "").trim();
+    const durationByResolution: Record<string, string> = {};
+    for (const [key, value] of Object.entries(info.durationByResolution || {})) {
+        const resolutionKey = String(key || "").trim();
+        const durationValue = String(value || "").trim();
+        if (resolutionKey && durationValue) durationByResolution[resolutionKey] = durationValue;
+    }
+    if (!resolution && !duration && !Object.keys(durationByResolution).length) return undefined;
+    return {
+        ...(resolution ? { resolution } : {}),
+        ...(duration ? { duration } : {}),
+        ...(Object.keys(durationByResolution).length ? { durationByResolution } : {}),
+    };
+}
+
 export function normalizeChannelModels(models: Array<string | ChannelModel> | undefined): ChannelModel[] {
     const seen = new Set<string>();
     const result: ChannelModel[] = [];
@@ -903,6 +930,7 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const family = typeof item === "string" ? undefined : item.family?.trim() || undefined;
         const price = typeof item === "string" ? undefined : normalizeModelPrice(item.price);
         const videoInfo = typeof item === "string" ? undefined : normalizeChannelModelVideoInfo(item.videoInfo);
+        const billingVideoInfo = typeof item === "string" ? undefined : normalizeBillingVideoInfo(item.billingVideoInfo);
         const apiFormat = typeof item === "string" || item.apiFormat == null ? undefined : normalizeApiFormat(item.apiFormat);
         const enabled = typeof item === "string" || item.enabled == null ? undefined : Boolean(item.enabled);
         // Per-model independent API: only persisted when actually set, so models without an
@@ -915,6 +943,7 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         if (family) entry.family = family;
         if (price) entry.price = price;
         if (videoInfo) entry.videoInfo = videoInfo;
+        if (billingVideoInfo) entry.billingVideoInfo = billingVideoInfo;
         if (apiFormat) entry.apiFormat = apiFormat;
         if (enabled === false) entry.enabled = false;
         if (modelBaseUrl) entry.baseUrl = normalizeProviderBaseUrl(modelBaseUrl);
