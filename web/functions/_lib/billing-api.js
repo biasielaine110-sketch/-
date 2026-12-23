@@ -1745,7 +1745,22 @@ export function createKvBillingStore(kv, key = "billing:v1") {
         },
         async write(state) {
             if (!kv) throw new Error("billing KV is not bound");
-            await kv.put(key, JSON.stringify(normalizeState(state)));
+            const serialized = JSON.stringify(normalizeState(state));
+            // Cloudflare KV limits writes to the same key to roughly one per second.
+            // Generation precharge and completion/refund can arrive close together, so retry
+            // only rate-limit failures with backoff instead of failing a valid generation.
+            const retryDelays = [1200, 2400, 4800];
+            for (let attempt = 0; ; attempt += 1) {
+                try {
+                    await kv.put(key, serialized);
+                    return;
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    const rateLimited = /(?:\\b429\\b|too many requests)/i.test(message);
+                    if (!rateLimited || attempt >= retryDelays.length) throw error;
+                    await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+                }
+            }
         },
     };
 }
