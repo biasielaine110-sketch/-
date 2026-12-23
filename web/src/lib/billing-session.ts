@@ -164,14 +164,27 @@ export async function refreshBillingUser() {
 }
 
 export async function bootstrapBillingSession() {
+    let readyTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-        const { user } = await fetchBillingMe();
-        await applyBillingSession(user);
-        return user;
+        const bootstrap = (async () => {
+            const { user } = await fetchBillingMe();
+            await applyBillingSession(user);
+            return user;
+        })();
+        // 登录态/目录接口可能在网络异常时一直 pending。不要因此永久挡住整张画布；
+        // 登录态请求完成后即使目录较慢，用户界面也先解锁，目录响应稍后仍会正常应用。
+        await Promise.race([
+            bootstrap,
+            new Promise<null>((resolve) => {
+                readyTimer = setTimeout(() => resolve(null), 10000);
+            }),
+        ]);
+        return useAccountStore.getState().user;
     } catch {
         await applyBillingSession(null);
         return null;
     } finally {
+        if (readyTimer) clearTimeout(readyTimer);
         useAccountStore.getState().setReady(true);
     }
 }
