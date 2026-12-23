@@ -23,7 +23,7 @@ function applyCreditPrices(channels: ModelChannel[], prices: BillingPriceMap | u
 }
 
 function applyCatalogChannels(channels: ModelChannel[]) {
-    // 空目录是有效的撤销发布，渠道和模型必须一起替换。
+    // 空目录只有在服务端返回完整且合法的目录响应后才会到这里。
     useConfigStore.setState(({ config }) => ({
         config: { ...config, channels, models: channels.length ? modelOptionsFromChannels(channels) : [] },
     }));
@@ -31,6 +31,8 @@ function applyCatalogChannels(channels: ModelChannel[]) {
 
 /** 最近一次成功应用到页面的目录令牌（服务端 catalogToken）。轮询 hook 用它当基线，避免用「当前服务端令牌」当基线导致旧页面永远不刷新。 */
 let appliedCatalogToken: string | null = null;
+/** 即使旧版服务端没有返回 token，也要记住目录响应已经成功应用过。 */
+let catalogApplied = false;
 /** 目录拉取进行中时复用同一个 Promise，避免登录瞬间 hook 与 applyBillingSession 并发双拉。 */
 let catalogRefreshInFlight: Promise<string | undefined> | null = null;
 
@@ -38,10 +40,15 @@ export function getAppliedCatalogToken(): string | null {
     return appliedCatalogToken;
 }
 
+export function isBillingCatalogApplied(): boolean {
+    return catalogApplied;
+}
+
 let sessionGeneration = 0;
 export async function applyBillingSession(user: BillingUser | null) {
     const session = ++sessionGeneration;
     appliedCatalogToken = null;
+    catalogApplied = false;
     catalogRefreshInFlight = null;
     const previous = useAccountStore.getState().user;
     const changed = previous?.id !== user?.id || previous?.role !== user?.role;
@@ -105,7 +112,8 @@ export async function applyBillingSession(user: BillingUser | null) {
     }
 
     snapshotChannelsForBilling();
-    if (changed) applyCatalogChannels([]);
+    // 目录刷新成功前保留当前有效目录，避免登录、充值或网络抖动造成模型瞬间被清空。
+    // 服务端返回完整目录后由 refreshBillingCatalog 原子替换；合法空目录仍会被应用。
     setBillingRuntime({ forceProxy: true, catalogReady: false, systemConfigEditable: false });
     await refreshBillingCatalog();
 }
@@ -134,6 +142,7 @@ export async function refreshBillingCatalog(): Promise<string | undefined> {
             // 基线：优先用服务端令牌；旧版服务端只回 catalogUpdatedAt 时用它兜底，
             // 否则 appliedCatalogToken 恒为 null，轮询会每轮都全量重拉。
             appliedCatalogToken = catalog.catalogToken || (catalog.catalogUpdatedAt ? String(catalog.catalogUpdatedAt) : null);
+            catalogApplied = true;
             return appliedCatalogToken || undefined;
         } finally {
             if (session === sessionGeneration) catalogRefreshInFlight = null;

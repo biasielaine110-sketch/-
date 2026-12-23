@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { fetchBillingCatalogVersion } from "@/lib/billing-client";
-import { getAppliedCatalogToken, refreshBillingCatalog } from "@/lib/billing-session";
+import { getAppliedCatalogToken, isBillingCatalogApplied, refreshBillingCatalog } from "@/lib/billing-session";
 import type { BillingRole } from "@/lib/billing-client";
 
 // 版本探测已从服务端写请求队列中解耦；缩短轮询窗口，让跨设备发布更快到达。
@@ -41,8 +41,8 @@ export function useBillingCatalogSync(role: BillingRole | undefined) {
                 const next = String(snapshot.catalogToken || snapshot.catalogUpdatedAt || "");
                 if (!next) return;
                 const applied = getAppliedCatalogToken();
-                // 目录还没成功应用过（或页面处于旧目录）→ 先拉一次对齐，不能只记基线。
-                if (!applied) {
+                // 目录还没成功应用过，或当前目录曾被清空后 token 仍残留，都必须重拉。
+                if (!isBillingCatalogApplied() || !applied) {
                     await refreshBillingCatalog();
                     return;
                 }
