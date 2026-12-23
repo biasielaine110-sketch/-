@@ -110,6 +110,35 @@ export function fetchAdminBillingLedger(userId: string) {
     return billingRequest<{ user: BillingUser; items: BillingLedgerItem[] }>(`/api/billing/admin/ledger?userId=${encodeURIComponent(userId)}`);
 }
 
+export type AdminPushKind = "refresh" | "notice";
+export type BillingPushMessage = {
+    id: string;
+    targetUserId?: string;
+    kind: AdminPushKind;
+    title: string;
+    content: string;
+    createdAt: number;
+    expiresAt: number;
+};
+
+export function sendAdminPush(input: { userId: string; kind: AdminPushKind; title?: string; content?: string }) {
+    return billingRequest<{ message: BillingPushMessage }>("/api/billing/admin/push", {
+        method: "POST",
+        body: JSON.stringify(input),
+    });
+}
+
+export function fetchPendingBillingPushes() {
+    return billingRequest<{ items: BillingPushMessage[] }>("/api/billing/push/pending");
+}
+
+export function acknowledgeBillingPush(id: string) {
+    return billingRequest<{ acknowledged: boolean }>("/api/billing/push/ack", {
+        method: "POST",
+        body: JSON.stringify({ id }),
+    });
+}
+
 export type BillingRedeemLink = { id: string; label: string; url: string };
 export type BillingRedeemCode = {
     id: string;

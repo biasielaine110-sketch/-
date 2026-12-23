@@ -130,6 +130,7 @@ export function emptyBillingState() {
         emailCodes: [],
         redeemCodes: [],
         redeemLinks: [],
+        pushMessages: [],
     };
 }
 
@@ -249,6 +250,7 @@ function normalizeState(raw) {
         emailCodes: Array.isArray(raw.emailCodes) ? raw.emailCodes : [],
         redeemCodes: Array.isArray(raw.redeemCodes) ? raw.redeemCodes.map(normalizeRedeemCode).filter(Boolean) : [],
         redeemLinks: Array.isArray(raw.redeemLinks) ? raw.redeemLinks.map(normalizeRedeemLink).filter(Boolean) : [],
+        pushMessages: Array.isArray(raw.pushMessages) ? raw.pushMessages.map(normalizePushMessage).filter(Boolean) : [],
     };
 }
 
@@ -299,6 +301,28 @@ function normalizeRedeemLink(raw) {
     const url = String(raw.url || "").trim();
     if (!url) return null;
     return { id: String(raw.id || ""), label: String(raw.label || "").trim(), url };
+}
+
+function normalizePushMessage(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const kind = raw.kind === "refresh" ? "refresh" : raw.kind === "notice" ? "notice" : "";
+    const targetUserId = String(raw.targetUserId || "").trim();
+    const id = String(raw.id || "").trim();
+    const createdAt = Number(raw.createdAt) || 0;
+    const expiresAt = Number(raw.expiresAt) || 0;
+    if (!id || !targetUserId || !kind || !createdAt || !expiresAt) return null;
+    return {
+        id,
+        targetUserId,
+        kind,
+        title: String(raw.title || "").trim().slice(0, 120),
+        content: String(raw.content || "").trim().slice(0, 4000),
+        createdAt,
+        expiresAt,
+        acknowledgedAt: Number(raw.acknowledgedAt) || 0,
+        acknowledgedBy: String(raw.acknowledgedBy || "").trim(),
+        actorId: String(raw.actorId || "").trim(),
+    };
 }
 
 /** 生成一批随机卡密：`NWW-XXXX-XXXX-XXXX`，去掉了易混字符 0/O/1/I。 */
@@ -514,6 +538,7 @@ function pruneState(state, now) {
     state.jobs = state.jobs.filter((job) => job.status === "open" || now - job.createdAt < 7 * 24 * 60 * 60 * 1000);
     if (state.ledger.length > LEDGER_LIMIT) state.ledger = state.ledger.slice(-LEDGER_LIMIT);
     state.emailCodes = (state.emailCodes || []).filter((item) => item && item.expiresAt > now);
+    state.pushMessages = (state.pushMessages || []).filter((item) => item && item.expiresAt > now);
 }
 
 async function setUserPassword(user, password) {
@@ -1193,6 +1218,33 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
             return jsonResponse({ ok: true, user: publicUser(target), items });
         }
 
+        if (path === "/api/billing/push/pending" && method === "GET") {
+            if (user.role !== "user") return errorResponse("只有普通用户可以接收推送", 403);
+            const items = (state.pushMessages || [])
+                .filter((item) => item.targetUserId === user.id && !item.acknowledgedAt && item.expiresAt > now)
+                .sort((left, right) => left.createdAt - right.createdAt)
+                .map(({ id, kind, title, content, createdAt, expiresAt }) => ({ id, kind, title, content, createdAt, expiresAt }));
+            await persistMaintenance();
+            return jsonResponse({ ok: true, items });
+        }
+
+        if (path === "/api/billing/push/ack" && method === "POST") {
+            if (user.role !== "user") return errorResponse("只有普通用户可以确认推送", 403);
+            const body = await readJson(request);
+            const id = String(body.id || "").trim();
+            const item = (state.pushMessages || []).find((message) => message.id === id && message.targetUserId === user.id);
+            if (!item || item.expiresAt <= now) {
+                await store.write(state);
+                return jsonResponse({ ok: true, acknowledged: false });
+            }
+            if (!item.acknowledgedAt) {
+                item.acknowledgedAt = now;
+                item.acknowledgedBy = user.id;
+            }
+            await store.write(state);
+            return jsonResponse({ ok: true, acknowledged: true });
+        }
+
         // 自助充值入口信息：商品链接（管理员可配）+ 当前可兑换的卡密面额档位。
         if (path === "/api/billing/redeem/info" && method === "GET") {
             await persistMaintenance();
@@ -1336,7 +1388,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 model,
                 kind,
                 jobId: job.id,
-                ...(note ? { note } : {}),
+                note: [`生成${kind}`, note].filter(Boolean).join(" · "),
                 createdAt: now,
             });
             await store.write(state);
@@ -1491,6 +1543,33 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
         if (path === "/api/billing/admin/users" && method === "GET") {
             await persistMaintenance();
             return jsonResponse({ ok: true, users: state.users.map(publicUser) });
+        }
+
+        if (path === "/api/billing/admin/push" && method === "POST") {
+            const body = await readJson(request);
+            const targetUserId = String(body.userId || "").trim();
+            const kind = body.kind === "refresh" ? "refresh" : body.kind === "notice" ? "notice" : "";
+            const title = String(body.title || "").trim().slice(0, 120);
+            const content = String(body.content || "").trim().slice(0, 4000);
+            const target = findUser(state, targetUserId);
+            if (!target || target.role !== "user") return errorResponse("普通用户不存在", 404);
+            if (!kind) return errorResponse("推送类型无效", 400);
+            if (kind === "notice" && !content) return errorResponse("请输入推送说明", 400);
+            const item = {
+                id: randomId(8),
+                targetUserId: target.id,
+                kind,
+                title: title || (kind === "refresh" ? "管理员要求刷新网站" : "管理员通知"),
+                content: content || "请确认后刷新网站。",
+                createdAt: now,
+                expiresAt: now + 24 * 60 * 60 * 1000,
+                acknowledgedAt: 0,
+                acknowledgedBy: "",
+                actorId: user.id,
+            };
+            state.pushMessages = [...(state.pushMessages || []), item].slice(-200);
+            await store.write(state);
+            return jsonResponse({ ok: true, message: { id: item.id, targetUserId: item.targetUserId, kind: item.kind, title: item.title, content: item.content, createdAt: item.createdAt, expiresAt: item.expiresAt } });
         }
 
         if (path === "/api/billing/admin/grant/code" && method === "POST") {

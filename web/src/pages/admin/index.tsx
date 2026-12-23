@@ -6,7 +6,7 @@ import { Navigate } from "react-router-dom";
 
 import { CapabilityGroupHeader } from "@/components/layout/capability-group-header";
 import { useOrderDrag } from "@/hooks/use-order-drag";
-import { deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, requestAdminGrantCode, publishedModelId, saveAdminPublishedModels, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type BillingLedgerItem, type BillingUser } from "@/lib/billing-client";
+import { deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, requestAdminGrantCode, publishedModelId, saveAdminPublishedModels, sendAdminPush, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type AdminPushKind, type BillingLedgerItem, type BillingUser } from "@/lib/billing-client";
 import { copyTextToClipboard } from "@/components/canvas/canvas-text-clipboard-menu";
 import { adminPriceResolutions, capabilitySupportsResolutionPrice, priceHasResolutionSplit, readPriceEntry, readTokenPrice, roundCreditAmount, type BillingPriceEntry, type BillingPriceMap, type BillingPriceUnit } from "@/lib/billing-price";
 import { setBillingCatalogPrices } from "@/lib/billing-runtime";
@@ -85,6 +85,11 @@ export default function AdminPage() {
     const [ledgerUser, setLedgerUser] = useState<BillingUser | null>(null);
     const [ledgerItems, setLedgerItems] = useState<BillingLedgerItem[]>([]);
     const [ledgerLoading, setLedgerLoading] = useState(false);
+    const [pushUser, setPushUser] = useState<BillingUser | null>(null);
+    const [pushKind, setPushKind] = useState<AdminPushKind>("refresh");
+    const [pushTitle, setPushTitle] = useState("");
+    const [pushContent, setPushContent] = useState("");
+    const [pushSending, setPushSending] = useState(false);
     const [syncCollapsed, setSyncCollapsed] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:admin-sync-cap-collapsed"));
     const [priceCollapsed, setPriceCollapsed] = useState<Record<string, boolean>>(() => readCollapsedGroups("infinite-canvas:admin-price-cap-collapsed"));
     const [redeemCodes, setRedeemCodes] = useState<BillingRedeemCode[]>([]);
@@ -265,7 +270,7 @@ export default function AdminPage() {
         };
         refresh();
         // 普通用户可能随时用卡密充值。管理页不能只在首次打开时拉一次，否则余额会停在旧值。
-        const timer = window.setInterval(refresh, 15000);
+        const timer = window.setInterval(refresh, 5000);
         window.addEventListener("focus", refresh);
         document.addEventListener("visibilitychange", refresh);
         return () => {
@@ -571,6 +576,25 @@ export default function AdminPage() {
             .finally(() => setLedgerLoading(false));
     };
 
+    const openPush = (target: BillingUser) => {
+        setPushUser(target);
+        setPushKind("refresh");
+        setPushTitle("");
+        setPushContent("");
+    };
+
+    const sendPush = () => {
+        if (!pushUser || (pushKind === "notice" && !pushContent.trim()) || pushSending) return;
+        setPushSending(true);
+        void sendAdminPush({ userId: pushUser.id, kind: pushKind, title: pushTitle.trim(), content: pushContent.trim() })
+            .then(() => {
+                setPushUser(null);
+                message.success(t("adminPush.sent"));
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("adminPush.sendFailed")))
+            .finally(() => setPushSending(false));
+    };
+
     const confirmDeleteUser = () => {
         if (!deleteUser) return;
         void deleteAdminUser(deleteUser.id)
@@ -732,6 +756,9 @@ export default function AdminPage() {
                                         <div className="flex flex-wrap gap-2">
                                             <Button size="small" onClick={() => openUserLedger(record)}>
                                                 {t("admin.viewLedger")}
+                                            </Button>
+                                            <Button size="small" type="primary" onClick={() => openPush(record)}>
+                                                {t("adminPush.open")}
                                             </Button>
                                             <Button
                                                 size="small"
@@ -1168,6 +1195,36 @@ const parsed = readPriceEntry(readRowPrice(row));
                         { title: t("admin.ledgerNote"), dataIndex: "note", render: (value: string, record: BillingLedgerItem) => [value, record.jobId ? `job ${record.jobId}` : ""].filter(Boolean).join(" · ") || "—" },
                     ]}
                 />
+            </Modal>
+            <Modal
+                title={pushUser ? t("adminPush.modalTitle", { name: pushUser.username }) : t("adminPush.modalTitle", { name: "" })}
+                open={Boolean(pushUser)}
+                onCancel={() => setPushUser(null)}
+                onOk={sendPush}
+                okText={t("adminPush.send")}
+                confirmLoading={pushSending}
+                destroyOnHidden
+            >
+                <div className="space-y-3">
+                    <Segmented
+                        block
+                        value={pushKind}
+                        onChange={(value) => setPushKind(value as AdminPushKind)}
+                        options={[
+                            { label: t("adminPush.refresh"), value: "refresh" },
+                            { label: t("adminPush.notice"), value: "notice" },
+                        ]}
+                    />
+                    <Input value={pushTitle} maxLength={120} placeholder={t("adminPush.titlePlaceholder")} onChange={(event) => setPushTitle(event.target.value)} />
+                    <Input.TextArea
+                        rows={5}
+                        maxLength={4000}
+                        value={pushContent}
+                        placeholder={pushKind === "refresh" ? t("adminPush.refreshPlaceholder") : t("adminPush.noticePlaceholder")}
+                        onChange={(event) => setPushContent(event.target.value)}
+                    />
+                    <p className="text-xs text-stone-500">{t("adminPush.hint")}</p>
+                </div>
             </Modal>
             <Modal
                 title={t("admin.setPasswordTitle")}

@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { useBillingCatalogSync } from "@/hooks/use-billing-catalog-sync";
 import { AuthLoading, AuthShell } from "@/components/layout/auth-shell";
+import { AdminPushGate } from "@/components/layout/admin-push-gate";
 import { loginBilling, registerBilling, sendRegisterCode } from "@/lib/billing-client";
 import { applyBillingSession, bootstrapBillingSession } from "@/lib/billing-session";
 import { cn } from "@/lib/utils";
@@ -66,7 +67,14 @@ export function AccountGate({ children }: { children: ReactNode }) {
 
     if (!ready) return <AuthLoading label={t("account.loading")} />;
 
-    if (user) return <>{children}</>;
+    if (user) {
+        return (
+            <>
+                {children}
+                <AdminPushGate />
+            </>
+        );
+    }
 
     const switchMode = (next: "login" | "register") => {
         setMode(next);
