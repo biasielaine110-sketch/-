@@ -1400,6 +1400,72 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
             return jsonResponse({ ok: true, credits: user.credits, amount: job.amount });
         }
 
+        if (path === "/api/billing/recover" && method === "POST") {
+            if (user.role === "admin") {
+                await store.write(state);
+                return jsonResponse({ ok: true, jobId: "", amount: 0, credits: roundCredits(user.credits), reused: true });
+            }
+            const body = await readJson(request);
+            const recoveryKey = String(body.recoveryKey || "").trim();
+            const model = String(body.model || "").trim();
+            const channelId = String(body.channelId || "").trim();
+            if (!recoveryKey || !model) return errorResponse("历史视频任务缺少恢复标识", 400);
+            const existing = [...state.jobs].reverse().find((item) => item.userId === user.id && item.recoveryKey === recoveryKey && item.status !== "refunded");
+            if (existing) {
+                await store.write(state);
+                return jsonResponse({ ok: true, jobId: existing.id, amount: existing.amount, credits: roundCredits(user.credits), reused: true });
+            }
+            if (!isPublishedModel(state, model, channelId)) {
+                await store.write(state);
+                return errorResponse("该模型尚未同步到服务端，暂不可用", 400);
+            }
+            const priceEntry = findPriceEntry(state.prices, channelId, model);
+            const price = priceAmount(priceEntry, body.resolution);
+            if (!price) {
+                await store.write(state);
+                return errorResponse("管理员尚未给该模型设置积分价格", 400);
+            }
+            const seconds = Math.max(1, Math.min(180, Math.round(Number(body.seconds) || 1)));
+            const units = Math.max(1, Math.min(15, Math.round(Number(body.units) || 1)));
+            const unit = priceUnit(priceEntry);
+            const amount = roundCredits(price * (unit === "per_second" ? seconds : units));
+            if (roundCredits(user.credits) < amount) {
+                await store.write(state);
+                return errorResponse("积分不足，无法补扣历史视频任务", 402);
+            }
+            user.credits = roundCredits(user.credits - amount);
+            const job = {
+                id: randomId(8),
+                userId: user.id,
+                model,
+                channelId,
+                kind: "video",
+                amount,
+                holdAmount: amount,
+                unit,
+                status: "done",
+                recoveryKey,
+                recoveredAt: now,
+                createdAt: now,
+                expiresAt: now + JOB_TTL_MS,
+            };
+            state.jobs.push(job);
+            appendLedger(state, {
+                id: randomId(8),
+                userId: user.id,
+                type: "charge",
+                amount: -amount,
+                balanceAfter: user.credits,
+                model,
+                kind: "video",
+                jobId: job.id,
+                note: `历史视频补扣 · ${recoveryKey}`,
+                createdAt: now,
+            });
+            await store.write(state);
+            return jsonResponse({ ok: true, jobId: job.id, amount, credits: user.credits, reused: false });
+        }
+
         if (path === "/api/billing/finish" && method === "POST") {
             const body = await readJson(request);
             const job = state.jobs.find((item) => item.id === String(body.jobId || "") && item.userId === user.id);

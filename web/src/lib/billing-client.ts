@@ -268,6 +268,21 @@ async function finishGeneration(jobId: string) {
     });
 }
 
+export async function recoverChargedVideoTask(input: {
+    recoveryKey: string;
+    model: string;
+    channelId?: string;
+    resolution?: string;
+    seconds?: number;
+    units?: number;
+}) {
+    if (isAdminAccount()) return { jobId: "", amount: 0, credits: 0, reused: true };
+    return billingRequest<{ jobId: string; amount: number; credits: number; reused?: boolean }>("/api/billing/recover", {
+        method: "POST",
+        body: JSON.stringify({ kind: "video", ...input }),
+    });
+}
+
 async function refundGeneration(jobId: string, reason: string) {
     return billingRequest<{ credits: number }>("/api/billing/refund", {
         method: "POST",
@@ -359,7 +374,7 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
     }
 }
 
-export type ChargedGenerationOptions = { resolution?: string; seconds?: number; onCharged?: (jobId: string) => void; refundOnError?: (error: unknown) => boolean };
+export type ChargedGenerationOptions = { resolution?: string; seconds?: number; onCharged?: (jobId: string) => void | Promise<void>; refundOnError?: (error: unknown) => boolean };
 
 export async function finishChargedGeneration(jobId: string) {
     if (!jobId || isAdminAccount()) return;
@@ -376,7 +391,7 @@ export async function withChargedGeneration<T>(model: string, kind: "image" | "v
     const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });
     const previousJobId = getActiveBillingJob(target.model);
     setActiveBillingJob(charged.jobId, target.model);
-    charge?.onCharged?.(charged.jobId);
+    await charge?.onCharged?.(charged.jobId);
     window.dispatchEvent(new Event("nww-billing-refresh"));
     try {
         const result = await run();

@@ -232,6 +232,7 @@ function aiHeaders(config: AiConfig, contentType?: string) {
     return {
         Authorization: `Bearer ${config.apiKey}`,
         ...(channel ? { "X-Nww-Channel": channel.id } : {}),
+        ...(config.billingJobId ? { "X-Nww-Job": config.billingJobId } : {}),
         ...(contentType ? { "Content-Type": contentType } : {}),
     };
 }
