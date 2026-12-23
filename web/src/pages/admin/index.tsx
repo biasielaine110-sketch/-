@@ -244,6 +244,19 @@ export default function AdminPage() {
     useEffect(() => {
         if (user?.role !== "admin") return;
         let disposed = false;
+        void reload()
+            .catch((error) => {
+                if (!disposed) message.error(error instanceof Error ? error.message : t("admin.loadFailed"));
+            });
+        return () => {
+            disposed = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [user?.role]);
+
+    useEffect(() => {
+        if (user?.role !== "admin") return;
+        let disposed = false;
         const refresh = () => {
             if (disposed || document.visibilityState === "hidden") return;
             void reloadCredits().catch((error) => {
