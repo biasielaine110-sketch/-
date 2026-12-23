@@ -234,7 +234,7 @@ export function saveAdminModelColor(change: { scope: keyof BillingModelColors; k
 }
 
 export function saveAdminPublishedModels(publishedModels: string[], prices?: BillingPriceMap, channels?: unknown[]) {
-    return billingRequest<{ publishedModels: string[]; prices: BillingPriceMap }>("/api/billing/admin/published", {
+    return billingRequest<{ publishedModels: string[]; prices: BillingPriceMap; channels?: unknown[]; catalogUpdatedAt?: number }>("/api/billing/admin/published", {
         method: "PUT",
         body: JSON.stringify({ publishedModels, prices, channels }),
     });

@@ -1634,17 +1634,17 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
         if (path === "/api/billing/admin/published" && method === "PUT") {
             const body = await readJson(request);
             if (!Array.isArray(body.publishedModels)) return errorResponse("同步模型列表无效", 400);
-            // 同一次发布只读写一次 KV，不能依赖上一次 PUT 的跨节点可见性。
-            if (body.channels !== undefined) {
-                if (!Array.isArray(body.channels)) return errorResponse("渠道数据无效", 400);
-                state.channels = body.channels;
-            }
-            state.publishedModels = body.publishedModels.map((item) => String(item || "").trim()).filter(Boolean);
-            const requestedCount = state.publishedModels.length;
-            prunePublishedModels(state);
-            if (body.channels !== undefined && requestedCount !== state.publishedModels.length) {
+            // 先在副本上校验完整请求，避免导入失败时覆盖当前有效的渠道和发布状态。
+            const nextChannels = body.channels === undefined ? state.channels : body.channels;
+            if (!Array.isArray(nextChannels)) return errorResponse("渠道数据无效", 400);
+            const nextPublishedModels = body.publishedModels.map((item) => String(item || "").trim()).filter(Boolean);
+            const candidate = { ...state, channels: nextChannels, publishedModels: nextPublishedModels };
+            prunePublishedModels(candidate);
+            if (body.channels !== undefined && nextPublishedModels.length !== candidate.publishedModels.length) {
                 return errorResponse("发布列表中存在未找到的模型，请刷新管理页后重新选择。", 409);
             }
+            state.channels = nextChannels;
+            state.publishedModels = candidate.publishedModels;
             if (body.prices && typeof body.prices === "object") {
                 const next = { ...state.prices };
                 for (const [model, value] of Object.entries(body.prices)) {
@@ -1658,7 +1658,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
             }
             state.catalogUpdatedAt = now;
             await store.write(state);
-            return jsonResponse({ ok: true, publishedModels: state.publishedModels, prices: state.prices, catalogUpdatedAt: state.catalogUpdatedAt });
+            return jsonResponse({ ok: true, channels: state.channels, publishedModels: state.publishedModels, prices: state.prices, catalogUpdatedAt: state.catalogUpdatedAt });
         }
 
         if (path === "/api/billing/admin/channels" && method === "PUT") {

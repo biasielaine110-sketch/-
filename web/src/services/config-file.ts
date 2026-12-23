@@ -13,13 +13,51 @@ import type { LocalSkillPack } from "@/lib/chat-skill-pack";
 import { useAccountStore } from "@/stores/use-account-store";
 import { useCanvasAgentsStore } from "@/stores/use-canvas-agents-store";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
-import { useConfigStore, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { modelOptionsFromChannels, useConfigStore, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 
 type ExportedBillingConfig = {
     channels: ModelChannel[];
     prices: BillingPriceMap;
     publishedModels: string[];
 };
+
+function normalizeImportedPublishedModels(publishedModels: unknown[], channels: ModelChannel[]) {
+    const byLegacyName = new Map<string, string[]>();
+    const validIds = new Set<string>();
+    for (const channel of channels) {
+        const channelId = String(channel?.id || "").trim();
+        if (!channelId || !Array.isArray(channel.models)) continue;
+        for (const model of channel.models) {
+            const name = String(model?.name || "").trim();
+            if (!name) continue;
+            const id = `${channelId}::${name}`;
+            validIds.add(id);
+            const matches = byLegacyName.get(name) || [];
+            matches.push(id);
+            byLegacyName.set(name, matches);
+        }
+    }
+    const result: string[] = [];
+    const unresolved: string[] = [];
+    for (const item of publishedModels) {
+        const raw = String(item || "").trim();
+        if (!raw) continue;
+        if (validIds.has(raw)) {
+            if (!result.includes(raw)) result.push(raw);
+            continue;
+        }
+        const matches = byLegacyName.get(raw) || [];
+        if (matches.length === 1) {
+            if (!result.includes(matches[0])) result.push(matches[0]);
+        } else {
+            unresolved.push(raw);
+        }
+    }
+    if (unresolved.length) {
+        throw new Error(`导入配置中的发布模型无法匹配渠道：${unresolved.join(", ")}`);
+    }
+    return result;
+}
 
 type AppConfigFile = {
     app: "infinite-canvas";
@@ -186,7 +224,13 @@ export async function importAppConfig(file: File): Promise<ImportAppConfigResult
         if (!Array.isArray(data.billing.channels) || !Array.isArray(data.billing.publishedModels) || !data.billing.prices || typeof data.billing.prices !== "object") {
             throw new Error(i18n.t("config.invalidFile"));
         }
-        const payload = await saveAdminPublishedModels(data.billing.publishedModels, data.billing.prices, data.billing.channels);
+        const billingChannels = data.billing.channels as ModelChannel[];
+        const publishedModels = normalizeImportedPublishedModels(data.billing.publishedModels, billingChannels);
+        const payload = await saveAdminPublishedModels(publishedModels, data.billing.prices, billingChannels);
+        const nextChannels = (payload.channels || billingChannels) as ModelChannel[];
+        const store = useConfigStore.getState();
+        store.updateConfig("channels", nextChannels);
+        store.updateConfig("models", modelOptionsFromChannels(nextChannels));
         setBillingCatalogPrices(payload.prices || data.billing.prices);
         importedBilling = true;
     }
