@@ -1379,19 +1379,27 @@ function repairDialogueFragment(fragment: string, sourceLines: readonly string[]
     if (normalized.length < 4 || normalized.length > 120) return fragment;
     const exact = sourceLines.find((line) => normalizeDialogueForMatch(line) === normalized);
     if (exact) return exact;
+    // 分镜表经常只放原句的前半段。长度差超过两个字时不能整句替换，
+    // 但可以在唯一的原句内部寻找同长度窗口，把“字条”这种一两个错字拉回原文。
+    const windows: string[] = [];
+    for (const line of sourceLines) {
+        const candidate = normalizeDialogueForMatch(line);
+        if (candidate.length < normalized.length || candidate.length > normalized.length + 80) continue;
+        for (let index = 0; index <= candidate.length - normalized.length; index += 1) {
+            windows.push(candidate.slice(index, index + normalized.length));
+        }
+    }
     let best = "";
     let bestDistance = Number.POSITIVE_INFINITY;
     let ties = 0;
-    for (const line of sourceLines) {
-        const candidate = normalizeDialogueForMatch(line);
-        if (Math.abs(candidate.length - normalized.length) > 2) continue;
+    for (const candidate of windows) {
         const distance = dialogueEditDistance(normalized, candidate);
         if (distance === 0 || distance > 2) continue;
         if (distance < bestDistance) {
-            best = line;
+            best = candidate;
             bestDistance = distance;
             ties = 1;
-        } else if (distance === bestDistance && normalizeDialogueForMatch(best) !== candidate) {
+        } else if (distance === bestDistance && best !== candidate) {
             ties += 1;
         }
     }
