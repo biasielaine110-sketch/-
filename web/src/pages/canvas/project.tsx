@@ -12687,7 +12687,7 @@ function AtelierCanvasPage() {
                  * 三套互斥：第四套要标签块、第五 / 六套要整段，绝不能同时跑。
                  */
                 const finalRows = directorScheme
-                    ? normalizeStoryScriptDirectorRows(dedupedRows, presetId)
+                    ? normalizeStoryScriptDirectorRows(dedupedRows, presetId, sourceText)
                     : museScheme
                       ? normalizeStoryScriptMuseRows(applyMuseVideoScriptOverlay(dedupedRows, sourceText, presetId), presetId)
                       : ghostScheme
@@ -13106,7 +13106,7 @@ function AtelierCanvasPage() {
                      * 所以要看整张表）。**只替换刚重写的那一行** —— 其它行是用户已经在用的内容，不碰。
                      */
                     if (directorScheme) {
-                        const normalizedRows = normalizeStoryScriptDirectorRows(workingRows, presetId);
+                        const normalizedRows = normalizeStoryScriptDirectorRows(workingRows, presetId, sourceText);
                         workingRows = workingRows.map((item, index) => (index === rowIndex ? normalizedRows[index] : item));
                     }
                     /**

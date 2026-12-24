@@ -1357,6 +1357,24 @@ function extractSourceHanSegments(sourceText: string): string[] {
     return Array.from(new Set(segments));
 }
 
+type SourceDialogueLine = { speaker: string; text: string };
+
+/** 源稿里的一句人物台词：保留说话人和原文顺序，供分镜表补漏、纠序。 */
+function extractOrderedSourceDialogue(sourceText: string): SourceDialogueLine[] {
+    const lines: SourceDialogueLine[] = [];
+    const seen = new Set<string>();
+    const spoken = /(?:^|\n)\s*(?:\*\*)?\s*([\p{Script=Han}A-Za-z0-9][\p{Script=Han}A-Za-z0-9·]{0,23})\s*(?:\*\*)?\s*[：:]\s*([^\n]{2,160})/gu;
+    for (const match of String(sourceText || "").matchAll(spoken)) {
+        const speaker = match[1]?.trim() || "";
+        const text = match[2]?.trim().replace(/^[“"「]|[”"」]$/gu, "").trim() || "";
+        const key = normalizeDialogueForMatch(`${speaker}:${text}`);
+        if (!speaker || !text || normalizeDialogueForMatch(text).length < 2 || seen.has(key)) continue;
+        seen.add(key);
+        lines.push({ speaker, text });
+    }
+    return lines;
+}
+
 function extractSourceDialogueLines(sourceText: string): string[] {
     const lines: string[] = [];
     const quoted = /(?:^|\n)\s*(?:\*\*)?[^\n：:]{1,24}(?:\*\*)?\s*[：:]\s*[“"「]([^”"」]{2,120})[”"」]/gu;
@@ -1450,6 +1468,60 @@ function repairDialogueFragment(fragment: string, sourceLines: readonly string[]
     });
 }
 
+/** 模型对白里的一句：拆开说话人，只拿台词本体做匹配。 */
+function splitDialogueCandidate(value: string): { speaker: string; text: string } {
+    const line = value.trim();
+    const match = line.match(/^([^：:\n]{1,24})\s*[：:]\s*([\s\S]+)$/);
+    if (!match) return { speaker: "", text: line };
+    return { speaker: match[1].trim(), text: match[2].trim() };
+}
+
+/** 一句模型台词命中源稿哪一句；命中后用源稿原文替换，避免错字和缩写残留。 */
+function matchSourceDialogue(value: string, sourceLines: readonly SourceDialogueLine[]): SourceDialogueLine | null {
+    const candidate = splitDialogueCandidate(value);
+    const normalized = dialogueHanText(candidate.text);
+    if (normalized.length < 4) return null;
+    let best: SourceDialogueLine | null = null;
+    let bestScore = 0;
+    let ties = 0;
+    for (const line of sourceLines) {
+        const source = dialogueHanText(line.text);
+        if (!source) continue;
+        if (source === normalized || source.includes(normalized) || normalized.includes(source)) return line;
+        const shared = [...normalized].filter((char) => source.includes(char)).length;
+        const score = shared / Math.max(source.length, normalized.length);
+        if (score > bestScore) {
+            best = line;
+            bestScore = score;
+            ties = 1;
+        } else if (score === bestScore) {
+            ties += 1;
+        }
+    }
+    // 多字、少字、字序错乱都靠汉字重合度拉回。重合不够或有两句同样像时不动。
+    return best && ties === 1 && bestScore >= 0.6 ? best : null;
+}
+
+/**
+ * 对白列按源稿顺序重建。
+ * 模型漏句时补回，顺序颠倒时重排；完全对不上源稿时保留原值，不凭空改写。
+ */
+function restoreOrderedDialogue(value: unknown, sourceLines: readonly SourceDialogueLine[]): string {
+    const text = storyScriptCellText(value);
+    if (!sourceLines.length || !text || text === "无" || text === "无。") return text;
+    const parts = text.split(/\n+/).map((part) => part.trim()).filter(Boolean);
+    const used = new Set<number>();
+    const restored = parts.map((part) => {
+        const index = sourceLines.findIndex((line, lineIndex) => !used.has(lineIndex) && matchSourceDialogue(part, [line]));
+        if (index < 0) return part;
+        used.add(index);
+        const line = sourceLines[index];
+        // 只替换这一句，不把源稿前后句塞进同一格。多字、少字都回到原文。
+        return `${line.speaker}：“${line.text}”`;
+    });
+    return restored.join("\n");
+}
+
 /** 长文本里的台词按句修复，保留句读、引号和人名等非汉字结构。 */
 function repairDialogueText(value: unknown, sourceLines: readonly string[]): string {
     const text = storyScriptCellText(value);
@@ -1467,10 +1539,12 @@ function repairDialogueText(value: unknown, sourceLines: readonly string[]): str
 export function repairStoryScriptDialogue(rows: readonly StoryScriptRow[], sourceText: string): StoryScriptRow[] {
     // 人物说话行优先，普通叙述里的原句补在后面。窗口匹配要求唯一，
     // 所以多出来的叙述片段不会把另一句不相关的台词改掉。
+    const orderedDialogue = extractOrderedSourceDialogue(sourceText);
     const sourceLines = Array.from(new Set([...extractSourceDialogueLines(sourceText), ...extractSourceHanSegments(sourceText)]));
-    if (!sourceLines.length) return [...rows];
+    if (!sourceLines.length && !orderedDialogue.length) return [...rows];
     return rows.map((row) => {
-        const dialogue = repairDialogueText(row.dialogue, sourceLines);
+        const repairedDialogue = repairDialogueText(row.dialogue, sourceLines);
+        const dialogue = orderedDialogue.length ? restoreOrderedDialogue(repairedDialogue, orderedDialogue) : repairedDialogue;
         const video = repairDialogueText(row.video_motion_prompt, sourceLines);
         if (dialogue === storyScriptCellText(row.dialogue) && video === storyScriptCellText(row.video_motion_prompt)) return row;
         return {
@@ -9957,7 +10031,7 @@ function ensureDirectorDialogueQuotes(value: unknown): string {
  * 它在八行之后、不带标签），否则会被当成台词补上人名。
  * ⚠️ 幂等：合规的台词（已带说话人）收完与原文逐字相同 → 原样吐回。
  */
-function rewriteDirectorDialogueBlock(blockText: string, names: readonly string[]): string {
+function rewriteDirectorDialogueBlock(blockText: string, names: readonly string[], sourceText = ""): string {
     const lines = String(blockText || "").split("\n");
     const out: string[] = [];
     for (let index = 0; index < lines.length; index += 1) {
@@ -9983,7 +10057,8 @@ function rewriteDirectorDialogueBlock(blockText: string, names: readonly string[
         const tail: string[] = [];
         while (collected.length > 1 && !collected[collected.length - 1].trim()) tail.unshift(collected.pop() as string);
         const raw = collected.join("\n");
-        const ensured = ensureDirectorDialogueQuotes(ensureDirectorDialogueSpeakers(raw, names));
+        const ordered = restoreOrderedDialogue(raw, extractOrderedSourceDialogue(sourceText));
+        const ensured = ensureDirectorDialogueQuotes(ensureDirectorDialogueSpeakers(ordered || raw, names));
         if (ensured === raw.trim()) {
             // 合规 → 原样吐回**原始行**（不能把 match[2] 当成新行再拼一遍，那会凭空多一个空行）。
             out.push(...lines.slice(index, cursor));
@@ -10025,7 +10100,7 @@ function stripDirectorSoundNoteLines(text: string): string {
  */
 export function assembleScheme04ShotBodyFromRow(
     row: StoryScriptRow,
-    options?: { startSeconds?: number; durationSeconds?: number; videoPromptHint?: unknown; omitBlockingComposition?: boolean },
+    options?: { startSeconds?: number; durationSeconds?: number; videoPromptHint?: unknown; omitBlockingComposition?: boolean; sourceText?: string },
 ): string {
     const start = Math.max(0, Math.round(Number(options?.startSeconds) || 0));
     const duration = Math.max(1, Math.round(Number(options?.durationSeconds ?? row.duration) || 0) || 1);
@@ -10037,7 +10112,11 @@ export function assembleScheme04ShotBodyFromRow(
         if (!raw.trim()) continue;
         const videoPrompt = reflowLongVideoScript(raw, "director");
         if (!isDirectorVideoBlockText(videoPrompt)) continue;
-        const rewritten = rewriteDirectorDialogueBlock(rewriteDirectorSubjectLine(reformatStoryScriptDirectorLabels(videoPrompt), names), names);
+        const rewritten = rewriteDirectorDialogueBlock(
+            rewriteDirectorSubjectLine(reformatStoryScriptDirectorLabels(videoPrompt), names),
+            names,
+            options?.sourceText || "",
+        );
         const cleaned = stripDirectorSoundNoteLines(rewritten);
         return omitBlockingComposition ? stripDirectorBlockingCompositionLines(cleaned) : cleaned;
     }
@@ -10050,7 +10129,12 @@ export function assembleScheme04ShotBodyFromRow(
     const transition = transitionFromColumn || ((blob.match(DIRECTOR_TRANSITION_PATTERN) || [])[1] || "").trim();
     const shotSize = cleanDirectorFieldValue(row.shot);
     const lighting = cleanDirectorFieldValue(row.lighting_mood) || cleanDirectorFieldValue(row.emotion) || "";
-    const dialogue = ensureDirectorDialogueQuotes(ensureDirectorDialogueSpeakers(row.dialogue, names));
+    const dialogue = ensureDirectorDialogueQuotes(
+        ensureDirectorDialogueSpeakers(
+            restoreOrderedDialogue(row.dialogue, extractOrderedSourceDialogue(options?.sourceText || "")) || row.dialogue,
+            names,
+        ),
+    );
     const lines = [
         `- **时长：**${duration}秒，${formatStoryScriptTimecode(start)}—${formatStoryScriptTimecode(start + duration)}。`,
         `- **景别／机位：**${[shotSize, angle].filter(Boolean).join("，") || "无"}。`,
@@ -10081,7 +10165,11 @@ export function assembleScheme04ShotBodyFromRow(
  * ⚠️ 只给 `director` 方案调用（`storyboard` 预设没有 `video_motion_prompt` 列，直接原样返回）。
  * ⚠️ 幂等：已经合规（且主体行没有外貌词）的行原样返回，反复调用不会累积变形。
  */
-export function normalizeStoryScriptDirectorRows(rows: readonly StoryScriptRow[], preset?: StoryScriptPresetId | string | null): StoryScriptRow[] {
+export function normalizeStoryScriptDirectorRows(
+    rows: readonly StoryScriptRow[],
+    preset?: StoryScriptPresetId | string | null,
+    sourceText = "",
+): StoryScriptRow[] {
     if (!rows?.length) return rows as StoryScriptRow[];
     const columns = getStoryScriptColumns(preset);
     if (!columns.some((column) => column.key === "video_motion_prompt")) return rows as StoryScriptRow[];
@@ -10106,6 +10194,7 @@ export function normalizeStoryScriptDirectorRows(rows: readonly StoryScriptRow[]
             startSeconds: start,
             durationSeconds: duration,
             videoPromptHint: rawVideoPrompt,
+            sourceText,
         });
         const finalText = withDirectorSoundNote(assembled);
         if (finalText === rawVideoPrompt && !shotPatch) return row;

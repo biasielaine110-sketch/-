@@ -73,24 +73,31 @@ export function createGenerationLog(kv) {
             // 记录本体独占一个键。批量请求即使分到不同进程，也不能互相覆盖内容。
             await kv.put(`${ENTRY_PREFIX}${entry.id}`, JSON.stringify(entry), { expirationTtl: ENTRY_TTL_SECONDS });
             await enqueue(async () => {
-                const index = await readIndex(entry.userId);
+                const writeIndex = async (items) => {
+                    const unique = [];
+                    for (const item of items) {
+                        if (!item?.id || unique.some((saved) => saved.id === item.id)) continue;
+                        unique.push({ id: item.id, createdAt: Number(item.createdAt) || 0 });
+                    }
+                    unique.sort((left, right) => left.createdAt - right.createdAt);
+                    const next = unique.slice(-USER_LIMIT);
+                    await kv.put(`${USER_PREFIX}${entry.userId}`, JSON.stringify(next));
+                    return next;
+                };
+                let index = await readIndex(entry.userId);
                 const legacy = index.length ? [] : await readLegacyEntries(entry.userId);
                 for (const item of legacy) {
                     await kv.put(`${ENTRY_PREFIX}${item.id}`, JSON.stringify(item), { expirationTtl: ENTRY_TTL_SECONDS });
-                    if (!index.some((saved) => saved.id === item.id)) index.push({ id: item.id, createdAt: item.createdAt });
+                    index.push({ id: item.id, createdAt: item.createdAt });
                 }
-                if (!index.some((item) => item.id === entry.id)) index.push({ id: entry.id, createdAt: entry.createdAt });
-                index.sort((left, right) => left.createdAt - right.createdAt);
-                const next = index.slice(-USER_LIMIT);
-                await kv.put(`${USER_PREFIX}${entry.userId}`, JSON.stringify(next));
-                const saved = await readIndex(entry.userId);
-                if (saved.some((item) => item.id === entry.id)) return;
-                const merged = [...saved];
-                for (const item of next) {
-                    if (!merged.some((existing) => existing.id === item.id)) merged.push(item);
+                index.push({ id: entry.id, createdAt: entry.createdAt });
+                let next = await writeIndex(index);
+                // 不同进程会同时读到旧索引。写回后必须再读一次，把期间新增的编号并回来。
+                for (let attempt = 0; attempt < 4; attempt += 1) {
+                    const saved = await readIndex(entry.userId);
+                    if (saved.some((item) => item.id === entry.id) && next.every((item) => saved.some((existing) => existing.id === item.id))) return;
+                    next = await writeIndex([...saved, ...next, { id: entry.id, createdAt: entry.createdAt }]);
                 }
-                merged.sort((left, right) => left.createdAt - right.createdAt);
-                await kv.put(`${USER_PREFIX}${entry.userId}`, JSON.stringify(merged.slice(-USER_LIMIT)));
             });
         },
         async list(userId) {
