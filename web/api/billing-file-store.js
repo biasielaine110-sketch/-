@@ -99,5 +99,16 @@ export function createFileGenerationEventKv() {
             current[key] = JSON.parse(value);
             writeFileSync(generationEventFile, JSON.stringify(current), "utf8");
         },
+        async list({ prefix = "", cursor } = {}) {
+            const current = existsSync(generationEventFile) ? JSON.parse(readFileSync(generationEventFile, "utf8")) : {};
+            const names = Object.keys(current || {}).filter((name) => name.startsWith(prefix)).sort();
+            const start = cursor ? Number(cursor) : 0;
+            const slice = names.slice(start, start + 1000);
+            return {
+                keys: slice.map((name) => ({ name })),
+                list_complete: start + slice.length >= names.length,
+                cursor: start + slice.length >= names.length ? undefined : String(start + slice.length),
+            };
+        },
     };
 }

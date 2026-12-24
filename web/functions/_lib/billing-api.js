@@ -18,6 +18,8 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const JOB_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 100000;
 const LEDGER_LIMIT = 5000;
+const LEDGER_ENTRY_PREFIX = "billing:ledger:v1:";
+const LEDGER_ENTRY_TTL_SECONDS = 180 * 24 * 60 * 60;
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const EMAIL_CODE_TTL_MS = 10 * 60 * 1000;
@@ -622,6 +624,58 @@ async function sessionUser(state, request, store, now = Date.now()) {
 function appendLedger(state, entry) {
     state.ledger.push(entry);
     if (state.ledger.length > LEDGER_LIMIT) state.ledger = state.ledger.slice(-LEDGER_LIMIT);
+}
+
+function ledgerEntryKey(entry) {
+    const userId = String(entry?.userId || "").trim();
+    const createdAt = String(Math.max(0, Number(entry?.createdAt) || 0)).padStart(16, "0");
+    const id = String(entry?.id || "").trim();
+    return `${LEDGER_ENTRY_PREFIX}${userId}:${createdAt}:${id}`;
+}
+
+function rememberLedger(entries, entry) {
+    if (!entry?.id) return;
+    const index = entries.findIndex((item) => item.id === entry.id);
+    if (index >= 0) entries[index] = entry;
+    else entries.push(entry);
+}
+
+async function listKvKeys(kv, prefix) {
+    if (!kv || typeof kv.list !== "function") return [];
+    const names = [];
+    let cursor;
+    do {
+        const page = await kv.list({ prefix, cursor, limit: 1000 });
+        for (const item of page?.keys || []) {
+            if (item?.name) names.push(item.name);
+        }
+        cursor = page?.list_complete ? undefined : page?.cursor;
+    } while (cursor);
+    return names;
+}
+
+async function readIndependentLedger(store, userId = "") {
+    const kv = store?.kv;
+    if (!kv) return [];
+    const prefix = `${LEDGER_ENTRY_PREFIX}${userId ? `${String(userId).trim()}:` : ""}`;
+    const names = await listKvKeys(kv, prefix);
+    const entries = await Promise.all(names.map(async (name) => {
+        const entry = await kv.get(name, "json");
+        return entry && typeof entry === "object" && entry.id ? entry : null;
+    }));
+    return entries.filter(Boolean);
+}
+
+async function visibleLedger(store, state, userId = "", limit = 200) {
+    const merged = [];
+    for (const entry of state.ledger || []) {
+        if (!userId || entry?.userId === userId) rememberLedger(merged, entry);
+    }
+    for (const entry of await readIndependentLedger(store, userId)) {
+        if (!userId || entry?.userId === userId) rememberLedger(merged, entry);
+    }
+    merged.sort((left, right) => (Number(left.createdAt) || 0) - (Number(right.createdAt) || 0));
+    return merged.slice(-limit).reverse();
 }
 
 function accountSnapshot(state) {
@@ -1366,7 +1420,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             const targetId = String(new URL(request.url).searchParams.get("userId") || "").trim();
             const target = findUser(state, targetId);
             if (!target || target.role === "admin") return errorResponse("普通用户不存在", 404);
-            const items = state.ledger.filter((item) => item.userId === target.id).slice(-200).reverse();
+            const items = await visibleLedger(store, state, target.id, 200);
             return jsonResponse({ ok: true, user: publicUser(target), items });
         }
 
@@ -2103,11 +2157,14 @@ export function createMemoryBillingStore(initial) {
                 user.credits = credits;
             }
             const seen = new Set(current.ledger.map((item) => item.id));
+            const freshEntries = [];
             for (const entry of next?.ledger || []) {
                 if (!entry?.id || seen.has(entry.id)) continue;
                 current.ledger.push(entry);
                 seen.add(entry.id);
+                freshEntries.push(entry);
             }
+            await Promise.all(freshEntries.map((entry) => putKvValue(kv, ledgerEntryKey(entry), entry)));
             if (current.ledger.length > LEDGER_LIMIT) current.ledger = current.ledger.slice(-LEDGER_LIMIT);
             state = { ...current, jobs: [] };
             return normalizeState({ ...state, jobs: [...jobs.values()] });
@@ -2220,6 +2277,7 @@ export function createKvBillingStore(kv, key = "billing:v1") {
         if (job?.id) jobCache.set(job.id, job);
     };
     return {
+        kv,
         async readActiveSession(userId) {
             if (!userId || !kv) return "";
             const active = await kv.get(`billing:active-session:v1:${userId}`, "json");
@@ -2303,13 +2361,18 @@ export function createKvBillingStore(kv, key = "billing:v1") {
                     expected.set(change.id, nextCredits);
                 }
                 const seen = new Set(current.ledger.map((item) => item.id));
+                const freshEntries = [];
                 for (const entry of newEntries) {
                     if (!entry?.id || seen.has(entry.id)) continue;
                     const balance = expected.get(entry.userId);
-                    current.ledger.push(balance == null ? entry : { ...entry, balanceAfter: balance });
+                    const savedEntry = balance == null ? entry : { ...entry, balanceAfter: balance };
+                    current.ledger.push(savedEntry);
                     seen.add(entry.id);
+                    freshEntries.push(savedEntry);
                 }
                 if (current.ledger.length > LEDGER_LIMIT) current.ledger = current.ledger.slice(-LEDGER_LIMIT);
+                // 每条流水独占一个键。整包快照被并发覆盖时，查看流水仍能按前缀找回。
+                await Promise.all(freshEntries.map((entry) => kv.put(ledgerEntryKey(entry), JSON.stringify(entry), { expirationTtl: LEDGER_ENTRY_TTL_SECONDS })));
                 await putKvValue(kv, key, { ...current, jobs: [] });
                 const saved = normalizeState(await kv.get(key, "json"));
                 const applied = [...expected.entries()].every(([id, credits]) => {

@@ -1,11 +1,12 @@
 /**
  * 普通会员生成记录。只记谁、什么时间、用了哪个模型，不碰积分账本。
- * 每条记录单独保存；用户索引只保存最近 200 个编号。
+ * 每条记录独占一个键。列表按用户前缀直接列举，不再维护会被并发覆盖的共享索引。
  */
 
-const USER_PREFIX = "generation-log:user:v2:";
 const ENTRY_PREFIX = "generation-log:entry:v1:";
+const USER_ENTRY_PREFIX = "generation-log:user-entry:v1:";
 const LEGACY_USER_PREFIX = "generation-log:user:v1:";
+const SHARED_INDEX_PREFIX = "generation-log:user:v2:";
 const USER_LIMIT = 200;
 const ENTRY_TTL_SECONDS = 180 * 24 * 60 * 60;
 
@@ -31,96 +32,95 @@ function normalizeEntry(raw) {
     };
 }
 
-function rememberIndex(indexes, entry) {
-    const current = indexes.get(entry.userId) || [];
-    const next = current.filter((item) => item.id !== entry.id);
-    next.push({ id: entry.id, createdAt: entry.createdAt });
-    next.sort((left, right) => left.createdAt - right.createdAt);
-    indexes.set(entry.userId, next.slice(-USER_LIMIT));
+function userEntryKey(userId, createdAt, id) {
+    const stamp = String(Math.max(0, Number(createdAt) || 0)).padStart(16, "0");
+    return `${USER_ENTRY_PREFIX}${userId}:${stamp}:${id}`;
+}
+
+function remember(entries, entry) {
+    const index = entries.findIndex((item) => item.id === entry.id);
+    if (index >= 0) entries[index] = entry;
+    else entries.push(entry);
+}
+
+async function listByPrefix(kv, prefix) {
+    if (!kv || typeof kv.list !== "function") return [];
+    const keys = [];
+    let cursor;
+    do {
+        const page = await kv.list({ prefix, cursor, limit: 1000 });
+        for (const item of page?.keys || []) {
+            if (item?.name) keys.push(item.name);
+        }
+        cursor = page?.list_complete ? undefined : page?.cursor;
+    } while (cursor);
+    return keys;
 }
 
 export function createGenerationLog(kv) {
     const memory = [];
-    const indexes = new Map();
-    let chain = Promise.resolve();
-    const enqueue = (task) => {
-        const run = chain.then(task, task);
-        chain = run.then(() => undefined, () => undefined);
-        return run;
-    };
-    const readIndex = async (userId) => {
-        const saved = await kv.get(`${USER_PREFIX}${userId}`, "json");
-        const items = Array.isArray(saved) ? saved : [];
-        return items
-            .map((item) => ({ id: clean(item?.id, 80), createdAt: Number(item?.createdAt) || 0 }))
-            .filter((item) => item.id && item.createdAt)
-            .sort((left, right) => left.createdAt - right.createdAt)
-            .slice(-USER_LIMIT);
-    };
     const readLegacyEntries = async (userId) => {
-        const saved = await kv.get(`${LEGACY_USER_PREFIX}${userId}`, "json");
-        return (Array.isArray(saved) ? saved : []).map(normalizeEntry).filter(Boolean);
+        if (!kv) return [];
+        const [legacy, indexed] = await Promise.all([
+            kv.get(`${LEGACY_USER_PREFIX}${userId}`, "json"),
+            kv.get(`${SHARED_INDEX_PREFIX}${userId}`, "json"),
+        ]);
+        const entries = (Array.isArray(legacy) ? legacy : []).map(normalizeEntry).filter(Boolean);
+        const indexIds = (Array.isArray(indexed) ? indexed : [])
+            .map((item) => clean(item?.id, 80))
+            .filter(Boolean);
+        const indexedEntries = await Promise.all(indexIds.map(async (id) => normalizeEntry(await kv.get(`${ENTRY_PREFIX}${id}`, "json"))));
+        for (const entry of indexedEntries) {
+            if (entry?.userId === userId) remember(entries, entry);
+        }
+        return entries;
+    };
+    const readListedEntries = async (userId) => {
+        const names = await listByPrefix(kv, `${USER_ENTRY_PREFIX}${userId}:`);
+        const selected = names.slice(-USER_LIMIT);
+        const entries = await Promise.all(selected.map(async (name) => normalizeEntry(await kv.get(name, "json"))));
+        return entries.filter((entry) => entry?.userId === userId);
     };
     return {
         async append(raw) {
             const entry = normalizeEntry(raw);
             if (!entry) return;
             if (!kv) {
-                if (!memory.some((item) => item.id === entry.id)) memory.push(entry);
-                rememberIndex(indexes, entry);
+                remember(memory, entry);
                 return;
             }
-            // 记录本体独占一个键。批量请求即使分到不同进程，也不能互相覆盖内容。
-            await kv.put(`${ENTRY_PREFIX}${entry.id}`, JSON.stringify(entry), { expirationTtl: ENTRY_TTL_SECONDS });
-            await enqueue(async () => {
-                const writeIndex = async (items) => {
-                    const unique = [];
-                    for (const item of items) {
-                        if (!item?.id || unique.some((saved) => saved.id === item.id)) continue;
-                        unique.push({ id: item.id, createdAt: Number(item.createdAt) || 0 });
-                    }
-                    unique.sort((left, right) => left.createdAt - right.createdAt);
-                    const next = unique.slice(-USER_LIMIT);
-                    await kv.put(`${USER_PREFIX}${entry.userId}`, JSON.stringify(next));
-                    return next;
-                };
-                let index = await readIndex(entry.userId);
-                const legacy = index.length ? [] : await readLegacyEntries(entry.userId);
-                for (const item of legacy) {
-                    await kv.put(`${ENTRY_PREFIX}${item.id}`, JSON.stringify(item), { expirationTtl: ENTRY_TTL_SECONDS });
-                    index.push({ id: item.id, createdAt: item.createdAt });
-                }
-                index.push({ id: entry.id, createdAt: entry.createdAt });
-                let next = await writeIndex(index);
-                // 不同进程会同时读到旧索引。写回后必须再读一次，把期间新增的编号并回来。
-                for (let attempt = 0; attempt < 4; attempt += 1) {
-                    const saved = await readIndex(entry.userId);
-                    if (saved.some((item) => item.id === entry.id) && next.every((item) => saved.some((existing) => existing.id === item.id))) return;
-                    next = await writeIndex([...saved, ...next, { id: entry.id, createdAt: entry.createdAt }]);
-                }
-            });
+            // 同一条记录写到两个独立键。任意一个成功，列表都能找到；没有共享索引可被覆盖。
+            const payload = JSON.stringify(entry);
+            const options = { expirationTtl: ENTRY_TTL_SECONDS };
+            await Promise.all([
+                kv.put(`${ENTRY_PREFIX}${entry.id}`, payload, options),
+                kv.put(userEntryKey(entry.userId, entry.createdAt, entry.id), payload, options),
+            ]);
         },
         async list(userId) {
             const target = clean(userId, 80);
             if (!target) return [];
             if (!kv) {
-                const index = indexes.get(target) || [];
-                return index
+                return memory
+                    .filter((entry) => entry.userId === target)
+                    .sort((left, right) => left.createdAt - right.createdAt)
                     .slice(-USER_LIMIT)
-                    .reverse()
-                    .map((item) => memory.find((entry) => entry.id === item.id))
-                    .filter(Boolean);
+                    .reverse();
             }
-            let index = await readIndex(target);
-            if (!index.length) {
-                const legacy = await readLegacyEntries(target);
-                await Promise.all(legacy.map((item) => kv.put(`${ENTRY_PREFIX}${item.id}`, JSON.stringify(item), { expirationTtl: ENTRY_TTL_SECONDS })));
-                index = legacy.map((item) => ({ id: item.id, createdAt: item.createdAt }));
-                if (index.length) await kv.put(`${USER_PREFIX}${target}`, JSON.stringify(index.slice(-USER_LIMIT)));
-            }
-            const selected = index.slice(-USER_LIMIT).reverse();
-            const entries = await Promise.all(selected.map(async (item) => normalizeEntry(await kv.get(`${ENTRY_PREFIX}${item.id}`, "json"))));
-            return entries.filter(Boolean);
+            const [listed, legacy] = await Promise.all([
+                readListedEntries(target),
+                readLegacyEntries(target),
+            ]);
+            const merged = [];
+            for (const entry of [...listed, ...legacy]) remember(merged, entry);
+            merged.sort((left, right) => left.createdAt - right.createdAt);
+            const selected = merged.slice(-USER_LIMIT);
+            await Promise.all(selected.map((entry) => kv.put(
+                userEntryKey(entry.userId, entry.createdAt, entry.id),
+                JSON.stringify(entry),
+                { expirationTtl: ENTRY_TTL_SECONDS },
+            )));
+            return selected.slice().reverse();
         },
     };
 }
