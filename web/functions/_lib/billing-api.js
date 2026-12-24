@@ -128,6 +128,8 @@ export function emptyBillingState() {
         // 管理员的模型标色（同步给普通用户，2026-12-20 用户第 02 条）。
         // family: `capability::familyKey` -> #rrggbb；route: `capability::channelId::modelName` -> #rrggbb。
         modelColors: { family: {}, route: {} },
+        // 管理员的默认模型偏好（同步给普通用户）。null = 还没播种。
+        modelPreferences: null,
         catalogUpdatedAt: 0,
         emailCodes: [],
         redeemCodes: [],
@@ -248,6 +250,7 @@ function normalizeState(raw) {
         channels: Array.isArray(raw.channels) ? raw.channels : [],
         publishedModels: Array.isArray(raw.publishedModels) ? raw.publishedModels.map((item) => String(item || "").trim()).filter(Boolean) : [],
         modelColors: normalizeModelColors(raw.modelColors),
+        modelPreferences: normalizeModelPreferences(raw.modelPreferences),
         catalogUpdatedAt: Number(raw.catalogUpdatedAt) || 0,
         emailCodes: Array.isArray(raw.emailCodes) ? raw.emailCodes : [],
         redeemCodes: Array.isArray(raw.redeemCodes) ? raw.redeemCodes.map(normalizeRedeemCode).filter(Boolean) : [],
@@ -261,6 +264,21 @@ function normalizeState(raw) {
  * 只保留「键非空 + 值是 #rrggbb」，颜色统一小写——与前端 `normalizeFamilyColors` 同口径，
  * 否则手改 API 会把任意字符串塞进 style（注入风险 + 低对比看不见）。
  */
+/**
+ * 管理员默认模型偏好。`null` 表示还没播种，普通账户先沿用当前值；
+ * 一旦管理员保存过，四个键都下发（空串 = 管理员没指定）。
+ */
+function normalizeModelPreferences(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const value = (input) => (typeof input === "string" ? input.trim().slice(0, 240) : "");
+    return {
+        imageModel: value(raw.imageModel),
+        videoModel: value(raw.videoModel),
+        textModel: value(raw.textModel),
+        audioModel: value(raw.audioModel),
+    };
+}
+
 function normalizeModelColors(raw) {
     const clean = (input) => {
         const result = {};
@@ -429,7 +447,9 @@ function catalogFingerprint(state) {
     // 标色也算目录内容：管理员改色后普通账户要能自动刷出来（2026-12-20 用户第 02 条）。
     const modelColors = normalizeModelColors(state.modelColors);
     const colorsKey = (table) => Object.keys(table).sort().map((key) => `${key}=${table[key]}`).join(",");
-    return hashCatalogText(JSON.stringify({ published, prices, channels, colors: [colorsKey(modelColors.family), colorsKey(modelColors.route)].join("|") }));
+    const prefs = normalizeModelPreferences(state.modelPreferences);
+    const prefsKey = prefs ? [prefs.imageModel, prefs.videoModel, prefs.textModel, prefs.audioModel].join("|") : "";
+    return hashCatalogText(JSON.stringify({ published, prices, channels, colors: [colorsKey(modelColors.family), colorsKey(modelColors.route)].join("|"), prefs: prefsKey }));
 }
 
 /** 目录版本令牌：时间戳 + 内容指纹。前端只做字符串比对，任何变化（含未推进时间戳的写入）都能发现。 */
@@ -1568,6 +1588,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
                 channels,
                 prices: state.prices,
                 modelColors,
+                modelPreferences: normalizeModelPreferences(state.modelPreferences),
                 publishedModels: state.publishedModels,
                 catalogUpdatedAt: state.catalogUpdatedAt,
                 catalogToken: catalogToken(state),
@@ -2083,7 +2104,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
 
         if (path === "/api/billing/admin/channels" && method === "GET") {
             await persistMaintenance();
-            return jsonResponse({ ok: true, channels: state.channels, prices: state.prices, publishedModels: state.publishedModels, modelColors: state.modelColors });
+            return jsonResponse({ ok: true, channels: state.channels, prices: state.prices, publishedModels: state.publishedModels, modelColors: state.modelColors, modelPreferences: normalizeModelPreferences(state.modelPreferences) });
         }
 
         if (path === "/api/billing/admin/published" && method === "PUT") {
@@ -2169,6 +2190,17 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             state.catalogUpdatedAt = Math.max(now, state.catalogUpdatedAt + 1);
             await store.write(state);
             return jsonResponse({ ok: true, modelColors: state.modelColors, catalogUpdatedAt: state.catalogUpdatedAt });
+        }
+
+        // 管理员默认模型偏好：改完即上传，普通账户随目录同步（与标色同一口径）。
+        if (path === "/api/billing/admin/model-preferences" && method === "PUT") {
+            const body = await readJson(request);
+            const next = normalizeModelPreferences(body.modelPreferences);
+            if (!next) return errorResponse("模型偏好数据无效", 400);
+            state.modelPreferences = next;
+            state.catalogUpdatedAt = Math.max(now, state.catalogUpdatedAt + 1);
+            await store.write(state);
+            return jsonResponse({ ok: true, modelPreferences: state.modelPreferences, catalogUpdatedAt: state.catalogUpdatedAt });
         }
 
         await persistMaintenance();

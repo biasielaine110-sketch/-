@@ -12,6 +12,7 @@ import {
     scenoraCatalogVideoSpec,
     xingqiaoCatalogVideoSpec,
 } from "@/services/api/video";
+import { haojiCatalogVideoSpec, shouldUseHaojiVideoAdapter } from "@/services/api/haoji-media";
 import { durationForVideoResolution, normalizeVideoDurationResolutionKey, parseVideoDurationSpec, type VideoDurationSpec } from "@/lib/canvas/video-duration-spec";
 import { normalizeChannelModelVideoInfo, type ChannelModel, type ChannelModelVideoInfo } from "@/stores/use-config-store";
 
@@ -120,9 +121,15 @@ function resolutionFromModelName(name: string): string {
  * 按模型名查已适配目录，给出默认规格（不含 eta / note）。
  * 顺序：精确目录（返回 null 表示非本族）→ aimasker / 灰苗 id 前缀 → 名字后缀猜分辨率。
  */
-export function inferVideoModelInfo(modelName: string): ChannelModelVideoInfo {
+export function inferVideoModelInfo(modelName: string, baseUrl = ""): ChannelModelVideoInfo {
     const name = String(modelName || "").trim();
     if (!name) return {};
+
+    // Haoji 的 seedance-2.5 与映流同名但规格不同：按主机认；没主机时只认不会撞名的型号。
+    if (shouldUseHaojiVideoAdapter(baseUrl, name)) {
+        const haoji = haojiCatalogVideoSpec(name);
+        if (haoji) return fromCatalogSpec(haoji);
+    }
 
     const aicost = aicostSeedance25VideoSpec(name);
     if (aicost) return fromCatalogSpec(aicost);
@@ -144,9 +151,10 @@ export function inferVideoModelInfo(modelName: string): ChannelModelVideoInfo {
 }
 
 /** 手填优先，空字段吃目录默认。 */
-export function resolveVideoModelInfo(model: Pick<ChannelModel, "name" | "capability" | "videoInfo"> | string): ResolvedVideoModelInfo {
-    const entry = typeof model === "string" ? { name: model, capability: "video" as const, videoInfo: undefined } : model;
-    const inferred = entry.capability === "video" || entry.capability == null ? inferVideoModelInfo(entry.name) : {};
+export function resolveVideoModelInfo(model: Pick<ChannelModel, "name" | "capability" | "videoInfo" | "baseUrl"> | string, baseUrl = ""): ResolvedVideoModelInfo {
+    const entry = typeof model === "string" ? { name: model, capability: "video" as const, videoInfo: undefined, baseUrl: "" } : model;
+    const host = String(baseUrl || entry.baseUrl || "").trim();
+    const inferred = entry.capability === "video" || entry.capability == null ? inferVideoModelInfo(entry.name, host) : {};
     const manual = normalizeChannelModelVideoInfo(entry.videoInfo) || {};
     const resolution = manual.resolution || inferred.resolution || "";
     const duration = manual.duration || inferred.duration || "";

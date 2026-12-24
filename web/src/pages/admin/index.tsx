@@ -32,9 +32,9 @@ type AdminModelRow = {
     modelEnabled: boolean;
 };
 
-function videoSpecDraftFromModel(model: ChannelModel): AdminVideoSpecDraft {
+function videoSpecDraftFromModel(model: ChannelModel, baseUrl = ""): AdminVideoSpecDraft {
     const info = model.billingVideoInfo || {};
-    const display = resolveVideoModelInfo(model);
+    const display = resolveVideoModelInfo(model, model.baseUrl || baseUrl);
     const resolution = info.resolution || display.resolution;
     const duration = info.duration || "";
     return {
@@ -49,7 +49,7 @@ function buildVideoSpecDrafts(channels: ModelChannel[]) {
     for (const channel of channels) {
         for (const model of channel.models) {
             if (model.capability !== "video" || !model.name.trim()) continue;
-            next[`${channel.id}::${model.name.trim()}`] = videoSpecDraftFromModel(model);
+            next[`${channel.id}::${model.name.trim()}`] = videoSpecDraftFromModel(model, channel.baseUrl);
         }
     }
     return next;
@@ -1087,11 +1087,12 @@ export default function AdminPage() {
                                         {collapsed ? null : (
                                             <div className="space-y-3 p-2">
                                                 {group.items.map((row) => {
-                                const model = configChannels.find((channel) => channel.id === row.channelId)?.models.find((item) => item.name === row.name) as ChannelModel | undefined;
+                                const channel = configChannels.find((item) => item.id === row.channelId);
+                                const model = channel?.models.find((item) => item.name === row.name) as ChannelModel | undefined;
 const parsed = readPriceEntry(readRowPrice(row));
                                                 const tokenPrice = readTokenPrice(readRowPrice(row));
-                                                const spec = videoSpecs[row.id] || (model ? videoSpecDraftFromModel(model) : undefined);
-                                                const resolutions = spec ? splitVideoResolutions(spec.resolution) : model ? adminPriceResolutions(model) : [];
+                                                const spec = videoSpecs[row.id] || (model ? videoSpecDraftFromModel(model, channel?.baseUrl || "") : undefined);
+                                                const resolutions = spec ? splitVideoResolutions(spec.resolution) : model ? adminPriceResolutions(model, channel?.baseUrl || "") : [];
                                                 const split = Boolean(splitPriceIds[row.id]);
                                 const unitLabel = parsed.unit === "per_second" ? t("admin.creditsPerSecond") : t("admin.creditsPerCall");
                                 const dragging = priceDrag.draggingId === row.id;

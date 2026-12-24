@@ -10,6 +10,7 @@ import { defineConfig, type Plugin } from "vite";
 import { outboundFetch } from "./api/outbound-fetch.js";
 import { handleCanvasBridge } from "./api/canvas-bridge.js";
 import { handleCursorAgent } from "./api/cursor-agent.js";
+import { handleLocalCache } from "./api/local-cache.js";
 import { handleMioraQueue } from "./api/miora-queue.js";
 import { handleTempMediaRequest } from "./functions/_lib/temp-media.js";
 import { authorizeProxyRequest } from "./functions/_lib/billing-api.js";
@@ -317,6 +318,31 @@ function billingPlugin(): Plugin {
     };
 }
 
+/** 本机磁盘缓存：默认 `D:\HuaBu_huancun`，浏览器自己建不了这个目录。 */
+function localCachePlugin(): Plugin {
+    const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
+        const pathname = (req.url || "").split("?")[0] || "";
+        if (!pathname.startsWith("/api/local-cache")) {
+            next();
+            return;
+        }
+        void handleLocalCache(req, res).catch((error: unknown) => {
+            if (res.headersSent) return;
+            res.statusCode = 500;
+            res.end(error instanceof Error ? error.message : String(error));
+        });
+    };
+    return {
+        name: "local-cache",
+        configureServer(server) {
+            server.middlewares.stack.unshift({ route: "", handle: handler });
+        },
+        configurePreviewServer(server) {
+            server.middlewares.stack.unshift({ route: "", handle: handler });
+        },
+    };
+}
+
 /** Local `/api/temp-media` — same handler as Pages/Vercel, for apipath reference rehosting. */
 function tempMediaPlugin(): Plugin {
     const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
@@ -409,6 +435,7 @@ export default defineConfig({
         canvasBridgePlugin(),
         mioraQueuePlugin(),
         cursorAgentPlugin(),
+        localCachePlugin(),
         tempMediaPlugin(),
         {
             name: "write-site-version",

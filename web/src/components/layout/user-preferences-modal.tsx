@@ -6,9 +6,9 @@ import { useAccountStore } from "@/stores/use-account-store";
 import { useConfigStore } from "@/stores/use-config-store";
 
 /**
- * 个人偏好提供当前账户的默认模型，词库验证通过后可只读查看。
+ * 个人偏好展示管理员同步过来的默认模型，词库验证通过后可只读查看。
  *
- * 渠道 / Key / 价格这些系统级配置仍只在管理员配置面板里；这里只读写本机 localStorage 里的个人项。
+ * 渠道 / Key / 价格这些系统级配置仍只在管理员配置面板里；默认模型跟随管理员，个人词库仍是本机项。
  */
 export function UserPreferencesModal() {
     const { t } = useTranslation();

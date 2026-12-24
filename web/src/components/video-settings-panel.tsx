@@ -16,7 +16,7 @@ import {
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { isZhenzhenMuseVideoModel } from "@/services/api/video";
 import { channelModelEntry, modelOptionName, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
-import { durationPillsFromRange, reconcileVideoSeconds, typedVideoSecondsAllowed, videoDurationSpecHasBounds, videoSecondsInSpec } from "@/lib/canvas/video-duration-spec";
+import { adaptVideoSecondsToSpec, durationPillsFromRange, reconcileVideoSeconds, typedVideoSecondsAllowed, videoDurationSpecHasBounds, videoSecondsInSpec } from "@/lib/canvas/video-duration-spec";
 import { durationForVideoResolution, parseVideoDurationSpec, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import {
     FISHER_LORA_STRENGTH_OPTIONS,
@@ -86,6 +86,15 @@ import {
     scenoraCatalogSecondsMax,
     scenoraVideoSpec,
 } from "@/services/api/video";
+import {
+    haojiCatalogDurationValue,
+    haojiCatalogRatioValue,
+    haojiCatalogResolutionValue,
+    haojiCatalogSecondOptions,
+    haojiCatalogSecondsMax,
+    haojiCatalogVideoSpec,
+    shouldUseHaojiVideoAdapter,
+} from "@/services/api/haoji-media";
 import { WORK_FISHER_H3_COMFYUI_RESOLUTIONS, isSeedanceVideoHost, isWorkFisherH3ComfyuiModel, isWorkFisherVideoHost, normalizeWorkFisherH3ComfyuiRatio, normalizeWorkFisherResolution } from "@/services/api/video";
 import { JUSUANHUB_VIDEO_RESOLUTION_OPTIONS, isJusuanhubMediaBaseUrl, normalizeJusuanhubVideoQuality } from "@/services/api/jusuanhub-media";
 import {
@@ -332,6 +341,8 @@ export type VideoSettingFlags = {
     xingqiaoCatalog: boolean;
     /** 满血 manxueapi.com 目录（1ren-dance-2.5-2）：duration/ratio/mode + HTTPS 参考。 */
     manxueCatalog: boolean;
+    /** Haoji haoji.io 目录（happywan / happywan-seconds / seedance-2.5 / pixverse-v7）。 */
+    haojiCatalog: boolean;
     singularityRh: boolean;
     singularityLightRh: boolean;
     hdDynamicRh: boolean;
@@ -451,6 +462,20 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !xingqiaoCatalog &&
         isManxueVideoHost(requestConfig.baseUrl || "") &&
         isManxueCatalogVideoModel(model);
+    /** Haoji：时长 / 画幅 / 清晰度按四款目录白名单，别落到通用 4–15 或映流 seedance-2.5。 */
+    const haojiCatalog =
+        !h3Comfy &&
+        !jusuanhubH3 &&
+        !apipathH3 &&
+        !apipathCatalog &&
+        !scenoraCatalog &&
+        !huimiaoCatalog &&
+        !hfsyCatalog &&
+        !aicostSeedance25 &&
+        !xingqiaoCatalog &&
+        !manxueCatalog &&
+        shouldUseHaojiVideoAdapter(requestConfig.baseUrl || "", model) &&
+        !resolveModelScript(config, model);
     const relayH3 =
         !h3Comfy &&
         !jusuanhubH3 &&
@@ -463,6 +488,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !aicostSeedance25 &&
         !xingqiaoCatalog &&
         !manxueCatalog &&
+        !haojiCatalog &&
         isRelayMiniMaxH3Video(requestConfig, model);
     const singularityRh = !h3Comfy && isMinimaxH3SingularityWorkflowId(model);
     /** Singularity 形轻量 AI App（211575… MiniMax H3生成视频）。 */
@@ -484,7 +510,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
     const wenxiLoraRh = !h3Comfy && isMinimaxH3WenxiLowWorkflowId(model);
     const nativeComfy = shouldUseNativeComfyUi(requestConfig.baseUrl, model, resolveModelScript(config, model));
     const nativeFamily: NativeVideoFamily = nativeComfy && !h3Comfy ? detectNativeVideoFamily(config) : "other";
-    return { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, huimiaoCatalog, aimaskerCatalog, hfsyCatalog, aicostSeedance25, xingqiaoCatalog, manxueCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily };
+    return { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, huimiaoCatalog, aimaskerCatalog, hfsyCatalog, aicostSeedance25, xingqiaoCatalog, manxueCatalog, haojiCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily };
 }
 
 /** 某一族的可选清晰度档位（AutoDL H3 单列，它的值是 workflow 自己的枚举）。 */
@@ -570,6 +596,14 @@ export function resolutionChoicesForFlags(flags: VideoSettingFlags, model = ""):
         return resolutions.map((value) => ({
             value,
             label: /^4k$/i.test(value) ? "4K" : /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value,
+        }));
+    }
+    // Haoji：480p / 720p / 1080p（pixverse-v7 本次不开放文档里的 2K）。
+    if (flags.haojiCatalog) {
+        const resolutions = haojiCatalogVideoSpec(model)?.resolutions || ["720p"];
+        return resolutions.map((value) => ({
+            value,
+            label: /^1080p$/i.test(value) ? "1080p" : /^720p$/i.test(value) ? "720p" : /^480p$/i.test(value) ? "480p" : value,
         }));
     }
     // H3 ComfyUI 系：值就是提交字符串（带 p），面板 / 提交 / 摘要共用这一套。
@@ -673,6 +707,13 @@ export function sizeChoicesForFlags(flags: VideoSettingFlags, model = "", resolu
             return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
         });
     }
+    if (flags.haojiCatalog) {
+        const ratios = haojiCatalogVideoSpec(model)?.ratios || [];
+        return ratios.map((value) => {
+            const meta = APIPATH_CATALOG_SIZE_META[value] || { labelKey: "landscape", width: 1280, height: 720 };
+            return { value, labelKey: meta.labelKey, width: meta.width, height: meta.height };
+        });
+    }
     if (flags.manxueCatalog) {
         const ratios = manxueCatalogVideoSpec(model)?.ratios || [];
         return ratios.map((value) => {
@@ -687,7 +728,7 @@ export function sizeChoicesForFlags(flags: VideoSettingFlags, model = "", resolu
 function videoInfoForConfig(config: AiConfig) {
     const value = config.model || config.videoModel || "";
     const entry = channelModelEntry(config, value);
-    const displayInfo = resolveVideoModelInfo(entry || modelOptionName(value));
+    const displayInfo = resolveVideoModelInfo(entry || modelOptionName(value), resolveModelRequestConfig(config, value).baseUrl || "");
     const billingInfo = entry?.billingVideoInfo;
     const duration = String(billingInfo?.duration || "").trim();
     const durationByResolution = billingInfo?.durationByResolution || {};
@@ -735,6 +776,16 @@ function durationSpecForConfig(config: AiConfig) {
     // 以前没读到 billingVideoInfo 就直接返回空规格，连续区间（4–45s）的固定秒数按钮会被整组藏掉。
     const source = info.billingDurationConfigured ? info : { duration: info.duration, durationByResolution: info.durationByResolution };
     return parseVideoDurationSpec(durationForVideoResolution(source, config.vquality));
+}
+
+/** 铺链路写秒数时认模型真实区间：积分价有时长用积分价，否则用目录 / 手填展示规格。 */
+function durationSpecForModelRange(config: AiConfig) {
+    const billed = durationSpecForConfig(config);
+    if (videoDurationSpecHasBounds(billed)) return billed;
+    const value = config.model || config.videoModel || "";
+    const entry = channelModelEntry(config, value);
+    const displayInfo = resolveVideoModelInfo(entry || modelOptionName(value), resolveModelRequestConfig(config, value).baseUrl || "");
+    return parseVideoDurationSpec(durationForVideoResolution(displayInfo, config.vquality));
 }
 
 function constrainSecondChoices(config: AiConfig, fallbackChoices: number[]) {
@@ -852,6 +903,7 @@ export function secondsChoicesForFlags(flags: VideoSettingFlags, model = "", res
     if (flags.aicostSeedance25) return aicostSeedance25SecondOptions(model);
     if (flags.xingqiaoCatalog) return xingqiaoCatalogSecondOptions(model);
     if (flags.manxueCatalog) return manxueCatalogSecondOptions(model);
+    if (flags.haojiCatalog) return haojiCatalogSecondOptions(model);
     if (flags.fisherRh || flags.fisherLightRh) return fisherSecondOptions;
     if (flags.singularityLightRh) return singularitySecondOptions;
     if (flags.wenxiRh) return wenxiSecondOptions;
@@ -873,6 +925,7 @@ export function secondsMaxForFlags(flags: VideoSettingFlags, model = "", resolut
     if (flags.aicostSeedance25) return aicostSeedance25SecondsMax(model);
     if (flags.xingqiaoCatalog) return xingqiaoCatalogSecondsMax(model);
     if (flags.manxueCatalog) return manxueCatalogSecondsMax(model);
+    if (flags.haojiCatalog) return haojiCatalogSecondsMax(model);
     // 默认档位现在顶到 30s（2026-11-14），自定义输入的上限必须跟着放开，否则点得了 30s 却填不了 30。
     return 30;
 }
@@ -906,11 +959,11 @@ export function videoSecondsMaxFor(config: AiConfig): number {
 }
 
 /**
- * 把「想要的成片秒数」钳到所选模型允许范围；无效时回落到模型 / 偏好默认时长。
+ * 把「想要的成片秒数」适配到所选模型的时长区间。
  *
- * 与面板 `videoSecondsMaxFor` / `videoSecondsChoicesFor` 同源，供脚本铺视频节点写入
- * `metadata.seconds` —— 不再用脚本域写死的 20s 天花板。
- * Muse 系时长固定 10s（`max === 0`）。
+ * 区间内按原秒数保留（33 秒就写 33）；超过上限收到模型最长时长；低于下限抬到最短时长。
+ * 只有离散档位的模型才收到最近的合法档。无效输入回落到模型 / 偏好默认时长。
+ * Muse 系时长固定 10s。
  */
 export function clampVideoSecondsForModel(desired: unknown, config: AiConfig, fallbackSeconds?: unknown): number {
     const model = config.model || config.videoModel || "";
@@ -921,18 +974,20 @@ export function clampVideoSecondsForModel(desired: unknown, config: AiConfig, fa
         return Number.isFinite(n) && n > 0 ? n : 0;
     };
 
-    const max = videoSecondsMaxFor(config);
-    const choices = videoSecondsChoicesFor(config);
-    const ceiling = max > 0 ? max : choices.length ? Math.max(...choices) : 30;
-
-    const minimum = videoSecondsMinForConfig(config);
     let seconds = parsePositive(desired);
     if (!seconds) seconds = parsePositive(fallbackSeconds);
     if (!seconds) seconds = parsePositive(config.videoSeconds);
-    if (!seconds) seconds = ceiling;
-    if (seconds < minimum || seconds > ceiling) return ceiling;
 
-    return seconds;
+    const spec = durationSpecForModelRange(config);
+    if (videoDurationSpecHasBounds(spec)) return adaptVideoSecondsToSpec(seconds, spec, videoSecondsDefaultForConfig(config) || 30);
+
+    const flags = resolveVideoSettingFlags(config);
+    const resolution = apipathCatalogResolutionValue(model, config.vquality || "");
+    const choices = secondsChoicesForFlags(flags, model, resolution);
+    const max = secondsMaxForFlags(flags, model, resolution) || (choices.length ? Math.max(...choices) : 0) || 30;
+    const min = choices.length ? Math.min(...choices) : 1;
+    if (!seconds) seconds = max;
+    return Math.max(min, Math.min(max, seconds));
 }
 
 export const videoSecondOptions = secondOptions.map((value) => String(value));
@@ -971,8 +1026,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const model = config.model || config.videoModel || "";
     // 族判定统一走 `resolveVideoSettingFlags`（与右键批量设置共用，见文件上半部分）。
     const flags = useMemo(() => resolveVideoSettingFlags(config), [config]);
-    const { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, huimiaoCatalog, aimaskerCatalog, hfsyCatalog, aicostSeedance25, xingqiaoCatalog, manxueCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily } = flags;
-    const catalogStylePanel = apipathCatalog || scenoraCatalog || huimiaoCatalog || aimaskerCatalog || hfsyCatalog || aicostSeedance25 || xingqiaoCatalog || manxueCatalog;
+    const { h3Comfy, jusuanhubH3, relayH3, apipathH3, apipathCatalog, scenoraCatalog, huimiaoCatalog, aimaskerCatalog, hfsyCatalog, aicostSeedance25, xingqiaoCatalog, manxueCatalog, haojiCatalog, singularityRh, singularityLightRh, hdDynamicRh, fisherRh, fisherLightRh, fisherComfyH3, yzjinyuRh, wenxiRh, wenxiLoraRh, nativeComfy, nativeFamily } = flags;
+    const catalogStylePanel = apipathCatalog || scenoraCatalog || huimiaoCatalog || aimaskerCatalog || hfsyCatalog || aicostSeedance25 || xingqiaoCatalog || manxueCatalog || haojiCatalog;
     const fisherMode = normalizeFisherPipelineMode(config.videoFisherMode);
     const fisherLoraStrength = normalizeFisherLoraStrength(config.videoFisherLoraStrength);
     /** 「提交视觉风格字段」：只有显式 `on` 才算打开（默认 off = 整行不发，见 `H3_SCAFFOLD_STYLE_LABELS`）。 */
@@ -1167,6 +1222,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     ? xingqiaoCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
                     : manxueCatalog
                       ? manxueCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
+                      : haojiCatalog
+                        ? haojiCatalogRatioValue(model, config.size) || normalizeVideoSizeValue(config.size)
                       : fisherComfyH3
                         ? normalizeWorkFisherH3ComfyuiRatio(config.size)
                         : normalizeVideoSizeValue(config.size);
@@ -1192,6 +1249,8 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                   ? xingqiaoCatalogResolutionValue(model, config.vquality) || normalizeVideoResolutionValue(config.vquality)
                   : manxueCatalog
                     ? manxueCatalogResolutionValue(model, config.vquality)
+                    : haojiCatalog
+                      ? haojiCatalogResolutionValue(model, config.vquality)
                     : jusuanhubH3
                       ? normalizeJusuanhubVideoQuality(config.vquality)
                       : fisherComfyH3
@@ -1677,6 +1736,13 @@ export function videoSettingsSummary(config: AiConfig) {
         const resolution = choices.length === 1 ? choices[0].value : manxueCatalogResolutionValue(model, config.vquality);
         const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : manxueCatalogDurationValue(model, config.videoSeconds);
         return `${resolution} · ${videoSizeLabel(manxueCatalogRatioValue(model, config.size))} · ${duration}s`;
+    }
+    // Haoji：按目录白名单写摘要（快乐万 4–45、seedance-2.5 4–30、pixverse-v7 4–60）。
+    if (shouldUseHaojiVideoAdapter(resolveModelRequestConfig(config, model).baseUrl || "", model)) {
+        const choices = videoResolutionChoicesFor(config);
+        const resolution = choices.length === 1 ? choices[0].value : haojiCatalogResolutionValue(model, config.vquality);
+        const duration = videoInfoForConfig(config).billingDurationConfigured ? Number(config.videoSeconds) : haojiCatalogDurationValue(model, config.videoSeconds);
+        return `${resolution} · ${videoSizeLabel(haojiCatalogRatioValue(model, config.size))} · ${duration}s`;
     }
     // 聚算 Hub 只有 544p / 768p 两档，摘要必须按「实际会被提交的档位」写。
     if (isJusuanhubMediaBaseUrl(resolveModelRequestConfig(config, model).baseUrl)) {

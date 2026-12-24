@@ -111,6 +111,8 @@ type ModelChannelPickerProps = {
      * 避免 13px / 10px 的选择器贴在 20px 界面里显得过小。
      */
     size?: ModelChannelPickerSize;
+    /** 只读展示（普通账户跟随管理员默认模型时用）。 */
+    disabled?: boolean;
     /** 未手动标色时，对话窗口表面模型名用的默认强调色。 */
     fallbackColor?: string;
     /**
@@ -218,7 +220,8 @@ function lookupChannelModel(config: AiConfig, route: Pick<ModelFamilyRoute, "cha
 function routeVideoInfoLine(config: AiConfig, capability: ModelCapability, route: ModelFamilyRoute) {
     if (capability !== "video") return { line: "", detail: "" };
     const model = lookupChannelModel(config, route);
-    const info = resolveVideoModelInfo(model || { name: route.modelName, capability: "video" });
+    const channel = (config.channels || []).find((item) => item.id === route.channelId);
+    const info = resolveVideoModelInfo(model || { name: route.modelName, capability: "video" }, model?.baseUrl || channel?.baseUrl || "");
     if (!info.hasDisplay) return { line: "", detail: "" };
     return { line: formatVideoModelInfoLine(info), detail: formatVideoModelInfoDetail(info) };
 }
@@ -232,7 +235,7 @@ function familyVideoInfoLine(config: AiConfig, capability: ModelCapability, fami
     return "";
 }
 
-export function ModelChannelPicker({ config, value, onChange, capability, className, buttonClassName, buttonStyle, placeholder, onMissingConfig, placement = "topLeft", extraOptions, size = "compact", fallbackColor, resolution }: ModelChannelPickerProps) {
+export function ModelChannelPicker({ config, value, onChange, capability, className, buttonClassName, buttonStyle, placeholder, onMissingConfig, placement = "topLeft", extraOptions, size = "compact", disabled = false, fallbackColor, resolution }: ModelChannelPickerProps) {
     const ui = PICKER_UI[size];
     const { t } = useTranslation();
     const colorTheme = useThemeStore((state) => state.theme);
@@ -315,6 +318,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
     );
 
     const updateOpen = (nextOpen: boolean) => {
+        if (disabled) return;
         if (nextOpen) {
             setQuery("");
             // 每次打开都回到「当前值所在族」：上次浏览到别的族就关掉，再开还停在那儿会让人以为选错了。
@@ -408,6 +412,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                     className={cn("canvas-model-channel-trigger", ui.triggerButton, "min-w-0 max-w-full !justify-start !rounded-full !border !px-2.5", buttonClassName)}
                     style={{ background: triggerFill, color: theme.node.text, borderColor: theme.node.stroke, ...buttonStyle }}
                     title={`${t("canvas.modelPicker.triggerHint")}${triggerChannel ? `：${triggerChannel}` : ""}`}
+                    disabled={disabled}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={() => updateOpen(!open)}

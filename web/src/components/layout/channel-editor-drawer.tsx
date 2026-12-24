@@ -247,7 +247,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                     // 例如旧值 4–45 让每档继续显示 4/5/6…；清掉映射后各分辨率统一继承新范围。
                     delete next.durationByResolution;
                 } else if (field === "resolution") {
-                    const resolved = resolveVideoModelInfo({ ...model, videoInfo: next });
+                    const resolved = resolveVideoModelInfo({ ...model, videoInfo: next }, model.baseUrl || draft.baseUrl);
                     next.durationByResolution = defaultDurationByResolution(resolved.resolution, resolved.duration, next.durationByResolution);
                 }
                 const normalized = normalizeChannelModelVideoInfo(next);
@@ -261,7 +261,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
         setModels(
             draft.models.map((model) => {
                 if (model.name !== name) return model;
-                const resolved = resolveVideoModelInfo(model);
+                const resolved = resolveVideoModelInfo(model, model.baseUrl || draft.baseUrl);
                 const next = {
                     ...(model.videoInfo || {}),
                     durationByResolution: {
@@ -281,7 +281,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
         setModels(
             draft.models.map((model) => {
                 if (model.name !== name) return model;
-                const inferred = inferVideoModelInfo(model.name);
+                const inferred = inferVideoModelInfo(model.name, model.baseUrl || draft.baseUrl);
                 const merged = normalizeChannelModelVideoInfo({
                     ...inferred,
                     ...(model.videoInfo || {}),
@@ -451,8 +451,8 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
                                                 {group.items.map((model) => {
                                 const enabled = isChannelModelEnabled(model);
                                 const hasOwnApi = channelModelHasApiOverride(model);
-                                const videoResolved = model.capability === "video" ? resolveVideoModelInfo(model) : null;
-                                const videoInferred = model.capability === "video" ? inferVideoModelInfo(model.name) : null;
+                                const videoResolved = model.capability === "video" ? resolveVideoModelInfo(model, model.baseUrl || draft.baseUrl) : null;
+                                const videoInferred = model.capability === "video" ? inferVideoModelInfo(model.name, model.baseUrl || draft.baseUrl) : null;
                                 const videoInfoOverride = Boolean(videoResolved?.hasOverride);
                                 const dragging = modelDrag.draggingId === model.name;
                                 const isDropTarget = modelDrag.dragOverId === model.name && Boolean(modelDrag.draggingId);
@@ -705,6 +705,7 @@ export function ChannelEditorDrawer({ open, channel, onSave, onClose }: { open: 
             <ChannelModelVideoInfoEditor
                 open={Boolean(videoInfoTargetName)}
                 model={draft.models.find((model) => model.name === videoInfoTargetName) || null}
+                baseUrl={draft.models.find((model) => model.name === videoInfoTargetName)?.baseUrl || draft.baseUrl}
                 onSave={(info) => videoInfoTargetName && setVideoInfo(videoInfoTargetName, info)}
                 onClose={() => setVideoInfoTargetName("")}
             />

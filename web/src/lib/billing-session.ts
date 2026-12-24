@@ -1,7 +1,7 @@
-import { fetchAdminChannels, fetchBillingCatalog, fetchBillingMe, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
+import { fetchAdminChannels, fetchBillingCatalog, fetchBillingMe, saveAdminModelPreferences, syncAdminChannels, type BillingUser } from "@/lib/billing-client";
 import { setBillingCatalogPrices, setBillingModelColors, setBillingRuntime } from "@/lib/billing-runtime";
 import { catalogPriceFromEntry, findBillingPriceEntry, type BillingPriceMap } from "@/lib/billing-price";
-import { switchModelPreferences, modelOptionsFromChannels, restoreChannelsFromBillingSnapshot, snapshotChannelsForBilling, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
+import { applySyncedModelPreferences, readModelPreferences, switchModelPreferences, modelOptionsFromChannels, restoreChannelsFromBillingSnapshot, snapshotChannelsForBilling, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
 import { useAccountStore } from "@/stores/use-account-store";
 
 function asChannels(value: unknown): ModelChannel[] {
@@ -45,6 +45,22 @@ export function isBillingCatalogApplied(): boolean {
 }
 
 let sessionGeneration = 0;
+let stopAdminPreferenceSync: (() => void) | undefined;
+let adminPreferenceSaveQueue = Promise.resolve();
+
+function watchAdminModelPreferences(enabled: boolean) {
+    stopAdminPreferenceSync?.();
+    stopAdminPreferenceSync = undefined;
+    if (!enabled) return;
+    stopAdminPreferenceSync = useConfigStore.subscribe((state, previous) => {
+        if (useAccountStore.getState().user?.role !== "admin") return;
+        const next = readModelPreferences(state.config);
+        const before = readModelPreferences(previous.config);
+        if (JSON.stringify(next) === JSON.stringify(before)) return;
+        adminPreferenceSaveQueue = adminPreferenceSaveQueue.then(() => saveAdminModelPreferences(next)).then(() => undefined).catch(() => undefined);
+    });
+}
+
 export async function applyBillingSession(user: BillingUser | null) {
     const session = ++sessionGeneration;
     appliedCatalogToken = null;
@@ -58,6 +74,7 @@ export async function applyBillingSession(user: BillingUser | null) {
     }
     switchModelPreferences(user?.role === "user" ? user.id : null);
     useAccountStore.getState().setUser(user);
+    watchAdminModelPreferences(user?.role === "admin");
     if (!user) {
         restoreChannelsFromBillingSnapshot();
         setBillingCatalogPrices({});
@@ -74,6 +91,10 @@ export async function applyBillingSession(user: BillingUser | null) {
         if (session !== sessionGeneration) return;
         setBillingCatalogPrices(remote?.prices);
         if (remote?.modelColors) setBillingModelColors(remote.modelColors);
+        if (remote) {
+            if (remote.modelPreferences) applySyncedModelPreferences(remote.modelPreferences);
+            else void saveAdminModelPreferences(readModelPreferences()).catch(() => {});
+        }
         const remoteChannels = asChannels(remote?.channels);
 
         if (remoteChannels.length) {
@@ -138,6 +159,7 @@ export async function refreshBillingCatalog(): Promise<string | undefined> {
             // 管理员标色随目录下发（普通用户只读展示；2026-12-20 用户第 02 条）。
             setBillingModelColors(catalog.modelColors);
             applyCatalogChannels(applyCreditPrices(asChannels(catalog.channels), catalog.prices as BillingPriceMap));
+            applySyncedModelPreferences(catalog.modelPreferences);
             setBillingRuntime({ catalogReady: Boolean(catalog.channels?.length) });
             // 基线：优先用服务端令牌；旧版服务端只回 catalogUpdatedAt 时用它兜底，
             // 否则 appliedCatalogToken 恒为 null，轮询会每轮都全量重拉。

@@ -608,7 +608,7 @@ let localDefaults: ReturnType<typeof modelDefaults> | null = null;
 let preferenceOwner: string | null = null;
 let stopSavingDefaults: (() => void) | undefined;
 
-/** 旧版共享选择归本机配置，不猜测属于哪个普通账户。 */
+/** 旧版共享选择归本机配置。普通账户的默认模型改由管理员目录同步，不再各存一份。 */
 export function switchModelPreferences(userId: string | null) {
     if (preferenceOwner === userId) return;
     stopSavingDefaults?.();
@@ -616,20 +616,20 @@ export function switchModelPreferences(userId: string | null) {
     preferenceOwner = userId;
     const original = localDefaults ?? modelDefaults(useConfigStore.getState().config);
     localDefaults = userId === null ? null : original;
-    const key = `${CONFIG_STORE_KEY}:models:${userId}`;
-    let defaults = original;
-    if (userId !== null) {
-        defaults = modelDefaults({});
-        try { defaults = modelDefaults(JSON.parse(localStorage.getItem(key) || "{}") ?? {}); } catch { /* 仅本次会话 */ }
+    if (userId === null) {
+        useConfigStore.setState(({ config }) => ({ config: { ...config, ...original } }));
     }
-    useConfigStore.setState(({ config }) => ({ config: { ...config, ...defaults } }));
-    if (userId === null) return;
-    stopSavingDefaults = useConfigStore.subscribe(({ config }, previous) => {
-        if (config === previous.config) return;
-        const next = modelDefaults(config);
-        if (JSON.stringify(next) === JSON.stringify(modelDefaults(previous.config))) return;
-        try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* 仅本次会话 */ }
-    });
+}
+
+/** 普通账户应用管理员下发的默认模型；未播种（null）时保持现状。 */
+export function applySyncedModelPreferences(prefs: Partial<AiConfig> | null | undefined) {
+    if (!prefs || typeof prefs !== "object") return;
+    const next = modelDefaults(prefs);
+    useConfigStore.setState(({ config }) => ({ config: { ...config, ...next } }));
+}
+
+export function readModelPreferences(config: Partial<AiConfig> = useConfigStore.getState().config) {
+    return modelDefaults(config);
 }
 
 export function snapshotChannelsForBilling() {

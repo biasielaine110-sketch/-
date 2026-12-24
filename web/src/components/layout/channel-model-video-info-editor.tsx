@@ -12,18 +12,20 @@ import { normalizeChannelModelVideoInfo, type ChannelModel, type ChannelModelVid
 export function ChannelModelVideoInfoEditor({
     open,
     model,
+    baseUrl = "",
     onSave,
     onClose,
 }: {
     open: boolean;
     model: ChannelModel | null;
+    baseUrl?: string;
     onSave: (info: ChannelModelVideoInfo | undefined) => void;
     onClose: () => void;
 }) {
     const { t } = useTranslation();
     const [draft, setDraft] = useState<ChannelModelVideoInfo>({});
 
-    const inferred = useMemo(() => (model ? inferVideoModelInfo(model.name) : {}), [model]);
+    const inferred = useMemo(() => (model ? inferVideoModelInfo(model.name, model.baseUrl || baseUrl) : {}), [model, baseUrl]);
 
     useEffect(() => {
         if (!open || !model) return;
@@ -45,11 +47,14 @@ export function ChannelModelVideoInfoEditor({
     const preview = useMemo(() => {
         if (!model) return "";
         return formatVideoModelInfoDetail(
-            resolveVideoModelInfo({
-                name: model.name,
-                capability: "video",
-                videoInfo: normalizeChannelModelVideoInfo(draft),
-            }),
+            resolveVideoModelInfo(
+                {
+                    name: model.name,
+                    capability: "video",
+                    videoInfo: normalizeChannelModelVideoInfo(draft),
+                },
+                model.baseUrl || baseUrl,
+            ),
         );
     }, [draft, model]);
 

@@ -37,6 +37,7 @@ import { autodlH3DurationSeconds, isAutodlH3ComfyVideoModel, normalizeAutodlH3Re
 import { resolveHuimiaoVideoSettingDefaults } from "@/services/api/huimiaovip-media";
 import { cancelNativeVideoQueueJobsForNodes, enqueueNativeComfyVideoJob, getNativeVideoQueueSnapshot, isSerializedNativeVideoBaseUrl, pickNativeVideoQueueEntryForNode, subscribeNativeVideoQueue } from "@/lib/canvas/native-video-job-queue";
 import { uploadImage, imageToDataUrl, refreshImageUrl, warmLocalMediaLibraryAccess } from "@/services/image-storage";
+import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
 import { isDeadBlobUrl, isUsableMediaUrl } from "@/lib/object-url";
 import { getMediaBlob, resolveMediaUrl, resolvePlayableVideoUrl, setMediaBlob, uploadMediaFile } from "@/services/file-storage";
 import { materializeLocalFile } from "@/services/durable-blob-store";
@@ -126,7 +127,6 @@ import {
     resolveStoryScriptPresetId,
     resolveStoryScriptImageSize,
     resolveStoryScriptVideoRatio,
-    resolveStoryScriptShotSeconds,
     resolveStoryScriptShotCount,
     scriptAssetColumnRole,
     scriptNodeLockName,
@@ -3346,6 +3346,7 @@ function AtelierCanvasPage() {
     }, [applyHistory]);
 
     const createAndOpenProject = useCallback(() => {
+        void ensureDefaultLocalMediaCache();
         const id = createProject(t("canvas.defaultTitle", { count: useCanvasStore.getState().projects.length + 1 }));
         navigate(`/canvas/${id}`);
     }, [createProject, navigate, t]);
@@ -15276,9 +15277,9 @@ function AtelierCanvasPage() {
                 ...(scriptVideoQuality ? { vquality: scriptVideoQuality } : {}),
             };
             /**
-             * 成片秒数口径（与节点面板同源）：
-             *  - 上限 = `videoSecondsMaxFor(所选模型)`，不再写死 20；
-             *  - 想要的秒数 = 单镜档位 / 合并段各镜 duration 之和；
+             * 成片秒数口径：
+             *  - 想要的秒数 = 这一段各镜 duration 之和（单镜就是该镜自己的时长）；
+             *  - 再按所选模型的真实时长区间适配：区间内原样填写，超出上限收到模型最长时长；
              *  - 无效时回落模型默认时长（辉妙 / AutoDL / 全局偏好）。
              */
             const scriptVideoResolvedModel = scriptVideoModel || effectiveConfig.videoModel || effectiveConfig.model || "";
@@ -15289,7 +15290,6 @@ function AtelierCanvasPage() {
                 ...(scriptVideoSize ? { size: scriptVideoSize } : {}),
                 ...(scriptVideoQuality ? { vquality: scriptVideoQuality } : {}),
             };
-            const scriptVideoSecondsMax = videoSecondsMaxFor(scriptVideoConfig) || 30;
             const scriptVideoDefaultSeconds =
                 resolveHuimiaoVideoSettingDefaults(scriptVideoResolvedModel).videoSeconds ||
                 resolveAutodlH3VideoSettingDefaults(scriptVideoResolvedModel).videoSeconds ||
@@ -15663,15 +15663,10 @@ function AtelierCanvasPage() {
                     : withVideoComplianceSuffix(withVideoAssetLockBinding(lockedVideoBody, videoBinding));
                 // 「移除人物站位与构图」：末道过滤，自由正文 / 合并模板里残留的标签行也一并去掉。
                 const videoPrompt = omitBlockingComposition ? stripDirectorBlockingCompositionLines(boundVideoPrompt) : boundVideoPrompt;
-                // 单镜模式：10/15 秒 = 锁定成片秒数（不抄表里旧值，否则「选了 10 秒铺出来还是 3 秒」）；
-                // 5 秒 = 上限（表里更短就按表里）。合并模式仍按本段各镜 duration 累加。
-                // ⚠️ 判据是 `merged`（本段真的有多镜）而**不是**档位：手动合并组在「单镜」档位下也是多镜，
-                // 只看档位会把 3 镜合一的视频切成「第一镜的 5 秒」，画面却是三段连续动作。
-                // 秒数写入前用所选模型最长时长钳制（`clampVideoSecondsForModel`），不再硬顶 20。
-                const desiredSeconds =
-                    !merged && mergeMode === "shot"
-                        ? resolveStoryScriptShotSeconds(first.row.duration, segmentSeconds, scriptVideoSecondsMax)
-                        : storyScriptGroupDuration({ rows: members.map((member) => member.row) });
+                // 优先用这一段铺出来的时长：单镜取该镜 duration，合并段取各镜 duration 之和。
+                // 例如这一段是 33 秒，节点时长就先填 33；再按所选模型区间适配，
+                // 模型最长只有 20 秒时收到 20，33 落在区间内则保持 33。
+                const desiredSeconds = storyScriptGroupDuration({ rows: members.map((member) => member.row) });
                 const rawSeconds = clampVideoSecondsForModel(desiredSeconds, scriptVideoConfig, scriptVideoDefaultSeconds);
                 // AutoDL：再按 workflow 白名单档位归一（上限已由 videoSecondsMaxFor 覆盖）。
                 const seconds = scriptVideoIsAutodl ? autodlH3DurationSeconds(String(rawSeconds), scriptVideoModel) : rawSeconds;
@@ -17849,8 +17844,7 @@ function AtelierCanvasPage() {
             const shotExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const prompts = preset.buildShotPrompts(row, shotExtras, { directorScheme, dropVideoStyle: Boolean(source.metadata?.styleTemplateId) });
             const shotNo = row.shot_no || rowIndex + 1;
-            // 与「一键铺链」同口径：单镜时长档位（10/15 锁定、5 是上限、none 按表里），
-            // 再按所选模型最长时长钳制（不再硬顶 20）。
+            // 与「一键铺链」同口径：先用这一镜自己的时长，再按所选模型时长区间适配。
             const shotVideoModel = String(source.metadata?.scriptVideoModel || "").trim();
             const shotVideoResolvedModel = shotVideoModel || effectiveConfig.videoModel || effectiveConfig.model || "";
             const shotVideoSize = resolveStoryScriptVideoRatio(source.metadata?.scriptVideoSize);
@@ -17862,13 +17856,12 @@ function AtelierCanvasPage() {
                 ...(shotVideoSize ? { size: shotVideoSize } : {}),
                 ...(shotVideoQuality ? { vquality: shotVideoQuality } : {}),
             };
-            const shotVideoSecondsMax = videoSecondsMaxFor(shotVideoConfig) || 30;
             const shotVideoDefaultSeconds =
                 resolveHuimiaoVideoSettingDefaults(shotVideoResolvedModel).videoSeconds ||
                 resolveAutodlH3VideoSettingDefaults(shotVideoResolvedModel).videoSeconds ||
                 effectiveConfig.videoSeconds ||
                 "6";
-            const desiredShotSeconds = resolveStoryScriptShotSeconds(row.duration, source.metadata?.scriptSegmentSeconds, shotVideoSecondsMax);
+            const desiredShotSeconds = storyScriptGroupDuration({ rows: [row] });
             const rawShotSeconds = clampVideoSecondsForModel(desiredShotSeconds, shotVideoConfig, shotVideoDefaultSeconds);
             const shotIsAutodl = Boolean(shotVideoModel) && isAutodlH3ComfyVideoModel(shotVideoModel, "https://autodl.art");
             const seconds = shotIsAutodl ? autodlH3DurationSeconds(String(rawShotSeconds), shotVideoModel) : rawShotSeconds;

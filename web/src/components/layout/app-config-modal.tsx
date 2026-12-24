@@ -21,6 +21,7 @@ import { listIndexedDbImageEntries, removeIndexedDbImages } from "@/services/ima
 import { listIndexedDbMediaEntries, removeIndexedDbMedia } from "@/services/file-storage";
 import {
     bindLocalMediaLibraryDirectory,
+    bindLocalMediaLibraryPath,
     clearLocalMediaLibraryBinding,
     getLocalMediaLibraryMeta,
     hasLocalMediaBlob,
@@ -974,16 +975,27 @@ function LocalMediaLibrarySection() {
     const { t } = useTranslation();
     const supported = supportsLocalMediaLibrary();
     const [meta, setMeta] = useState<LocalMediaLibraryMeta | null>(null);
+    const [pathDraft, setPathDraft] = useState("");
     const [loading, setLoading] = useState(false);
+    const [savingPath, setSavingPath] = useState(false);
     const [migrating, setMigrating] = useState(false);
     const [cleaning, setCleaning] = useState(false);
     const [progress, setProgress] = useState<LocalMediaMigrateProgress | null>(null);
+    const manualOverride = meta?.source === "picker" || meta?.source === "manual";
 
     useEffect(() => {
-        void getLocalMediaLibraryMeta().then(setMeta);
+        void getLocalMediaLibraryMeta().then((next) => {
+            setMeta(next);
+            setPathDraft(next?.path || "");
+        });
     }, []);
 
-    const refreshMeta = async () => setMeta(await getLocalMediaLibraryMeta());
+    const refreshMeta = async () => {
+        const next = await getLocalMediaLibraryMeta();
+        setMeta(next);
+        setPathDraft(next?.path || "");
+        return next;
+    };
 
     const handleBind = async () => {
         if (!supported) {
@@ -994,6 +1006,7 @@ function LocalMediaLibrarySection() {
         try {
             const next = await bindLocalMediaLibraryDirectory();
             setMeta(next);
+            setPathDraft("");
             message.success(t("config.mediaLibrary.bound", { name: next.folderName }));
         } catch (error) {
             const code = error instanceof Error ? error.message : "";
@@ -1005,16 +1018,35 @@ function LocalMediaLibrarySection() {
         }
     };
 
+    const handleSavePath = async () => {
+        const nextPath = pathDraft.trim();
+        if (!nextPath) {
+            message.warning(t("config.mediaLibrary.pathRequired"));
+            return;
+        }
+        setSavingPath(true);
+        try {
+            const next = await bindLocalMediaLibraryPath(nextPath);
+            setMeta(next);
+            setPathDraft(next.path || next.folderName);
+            message.success(t("config.mediaLibrary.pathSaved", { name: next.path || next.folderName }));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : t("config.mediaLibrary.pathSaveFailed"));
+        } finally {
+            setSavingPath(false);
+        }
+    };
+
     const handleUnbind = () => {
         modal.confirm({
             title: t("config.mediaLibrary.unbindTitle"),
             content: t("config.mediaLibrary.unbindDescription"),
-            okText: t("config.mediaLibrary.unbind"),
+            okText: t("config.mediaLibrary.useDefault"),
             cancelText: t("common.cancel"),
             onOk: async () => {
                 await clearLocalMediaLibraryBinding();
-                setMeta(null);
-                message.success(t("config.mediaLibrary.unbound"));
+                const next = await refreshMeta();
+                message.success(next?.path ? t("config.mediaLibrary.restoredDefault", { name: next.path }) : t("config.mediaLibrary.unbound"));
             },
         });
     };
@@ -1106,13 +1138,30 @@ function LocalMediaLibrarySection() {
             <div className="mb-3 text-xs text-stone-500">{t("config.mediaLibrary.description")}</div>
             {!supported ? <div className="mb-3 text-xs text-amber-600 dark:text-amber-400">{t("config.mediaLibrary.unsupported")}</div> : null}
             <div className="mb-3 rounded-md border border-dashed border-stone-300 px-3 py-2 text-xs dark:border-stone-700">
-                {meta?.hasDirectory ? t("config.mediaLibrary.boundPath", { name: meta.folderName }) : t("config.mediaLibrary.pathUnset")}
+                {meta?.hasDirectory
+                    ? t(meta.source === "default" ? "config.mediaLibrary.defaultPath" : "config.mediaLibrary.boundPath", { name: meta.path || meta.folderName })
+                    : t("config.mediaLibrary.pathUnset")}
             </div>
+            {supported ? (
+                <div className="mb-3 flex flex-wrap items-center gap-2">
+                    <Input
+                        className="min-w-[220px] flex-1"
+                        value={pathDraft}
+                        spellCheck={false}
+                        placeholder={t("config.mediaLibrary.pathPlaceholder")}
+                        onChange={(event) => setPathDraft(event.target.value)}
+                        onPressEnter={() => void handleSavePath()}
+                    />
+                    <Button loading={savingPath} disabled={migrating || cleaning} onClick={() => void handleSavePath()}>
+                        {t("config.mediaLibrary.savePath")}
+                    </Button>
+                </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-2">
                 <Button type="primary" icon={<FolderOpen className="size-4" />} loading={loading} disabled={!supported || migrating || cleaning} onClick={() => void handleBind()}>
-                    {meta?.hasDirectory ? t("config.mediaLibrary.rebind") : t("config.mediaLibrary.bind")}
+                    {meta?.source === "picker" ? t("config.mediaLibrary.rebind") : t("config.mediaLibrary.bind")}
                 </Button>
-                {meta?.hasDirectory ? (
+                {meta?.source === "picker" ? (
                     <Button
                         disabled={!supported || migrating || cleaning}
                         onClick={() => {
@@ -1131,9 +1180,9 @@ function LocalMediaLibrarySection() {
                 <Button danger loading={cleaning} disabled={!supported || !meta?.hasDirectory || migrating} onClick={handleCleanup}>
                     {t("config.mediaLibrary.cleanup")}
                 </Button>
-                {meta?.hasDirectory ? (
+                {manualOverride ? (
                     <Button type="text" disabled={migrating || cleaning} onClick={handleUnbind}>
-                        {t("config.mediaLibrary.unbind")}
+                        {t("config.mediaLibrary.useDefault")}
                     </Button>
                 ) : null}
             </div>

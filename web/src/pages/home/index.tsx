@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { PromptLibrarySection } from "@/components/home/prompt-library-section";
 import { cn } from "@/lib/utils";
+import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 
 const HOME_PALETTE_KEY = "infinite-canvas:home_palette";
@@ -39,6 +40,7 @@ export default function IndexPage() {
     } as CSSProperties;
     const projectAccents = [palette.accent, palette.secondary, `color-mix(in srgb, ${palette.accent} 45%, ${palette.secondary})`];
     const createAndEnter = () => {
+        void ensureDefaultLocalMediaCache();
         const id = createProject(t("canvas.defaultTitle", { count: projects.length + 1 }));
         navigate(`/canvas/${id}`);
     };

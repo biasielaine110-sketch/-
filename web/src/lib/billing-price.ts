@@ -240,10 +240,10 @@ export function priceForResolution(price: ChannelModelPrice | undefined, resolut
     return next;
 }
 
-export function adminPriceResolutions(model: Pick<ChannelModel, "name" | "capability" | "videoInfo">) {
+export function adminPriceResolutions(model: Pick<ChannelModel, "name" | "capability" | "videoInfo" | "baseUrl">, baseUrl = "") {
     if (model.capability === "image") return ["1k", "2k", "4k"];
     if (model.capability !== "video") return [];
-    const list = splitVideoResolutions(resolveVideoModelInfo(model).resolution);
+    const list = splitVideoResolutions(resolveVideoModelInfo(model, baseUrl).resolution);
     return list.length ? list : ["480p", "720p", "1080p", "2k", "4k"];
 }
 

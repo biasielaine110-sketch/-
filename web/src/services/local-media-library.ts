@@ -1,11 +1,23 @@
 import localforage from "localforage";
 
 import { supportsDirectoryPicker } from "@/lib/canvas/canvas-draft";
+import {
+    clearLocalDiskCacheManualPath,
+    deleteLocalDiskCacheBlob,
+    ensureLocalDiskCache,
+    probeLocalDiskCache,
+    readLocalDiskCacheBlob,
+    setLocalDiskCachePath,
+    writeLocalDiskCacheBlob,
+} from "@/services/local-disk-cache";
 
 export type LocalMediaLibraryMeta = {
     folderName: string;
     boundAt: string;
     hasDirectory: boolean;
+    /** 本机磁盘绝对路径；浏览器文件夹授权拿不到这一项。 */
+    path?: string;
+    source?: "picker" | "manual" | "default";
 };
 
 type StoredLibrary = LocalMediaLibraryMeta & {
@@ -37,7 +49,19 @@ let accessEpoch = 0;
 const accessListeners = new Set<() => void>();
 
 export function supportsLocalMediaLibrary() {
-    return supportsDirectoryPicker();
+    return supportsDirectoryPicker() || (typeof window !== "undefined" && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname));
+}
+
+async function diskMeta(): Promise<LocalMediaLibraryMeta | null> {
+    const status = await ensureLocalDiskCache();
+    if (!status.available) return null;
+    return {
+        folderName: status.path,
+        path: status.path,
+        source: status.source === "manual" ? "manual" : "default",
+        boundAt: "",
+        hasDirectory: true,
+    };
 }
 
 /**
@@ -75,14 +99,18 @@ function notifyLocalMediaLibraryAccess() {
 export async function getLocalMediaLibraryPermissionState(): Promise<LocalMediaLibraryPermissionState> {
     if (!supportsLocalMediaLibrary()) return "unsupported";
     const directory = await getLocalMediaLibraryDirectory();
-    if (!directory) return "unbound";
-    try {
-        const state = await directory.queryPermission({ mode: "readwrite" });
-        if (state === "granted") return "granted";
-        return state === "denied" ? "denied" : "prompt";
-    } catch {
-        return "denied";
+    if (directory) {
+        try {
+            const state = await directory.queryPermission({ mode: "readwrite" });
+            if (state === "granted") return "granted";
+            return state === "denied" ? "denied" : "prompt";
+        } catch {
+            return "denied";
+        }
     }
+    const disk = await probeLocalDiskCache();
+    if (disk.available) return "granted";
+    return "unbound";
 }
 
 /** True when a folder is bound but its `readwrite` permission has lapsed (typical after a restart). */
@@ -93,12 +121,15 @@ export async function isLocalMediaLibraryPermissionLost() {
 
 export async function getLocalMediaLibraryMeta(): Promise<LocalMediaLibraryMeta | null> {
     const stored = await libraryStore.getItem<StoredLibrary>(META_KEY);
-    if (!stored?.directoryHandle && !stored?.folderName) return null;
-    return {
-        folderName: stored.folderName || stored.directoryHandle?.name || "",
-        boundAt: stored.boundAt || "",
-        hasDirectory: Boolean(stored.directoryHandle),
-    };
+    if (stored?.directoryHandle || stored?.folderName) {
+        return {
+            folderName: stored.folderName || stored.directoryHandle?.name || "",
+            boundAt: stored.boundAt || "",
+            hasDirectory: Boolean(stored.directoryHandle),
+            source: "picker",
+        };
+    }
+    return diskMeta();
 }
 
 export async function getLocalMediaLibraryDirectory() {
@@ -108,6 +139,29 @@ export async function getLocalMediaLibraryDirectory() {
 
 export async function clearLocalMediaLibraryBinding() {
     await libraryStore.removeItem(META_KEY);
+    await clearLocalDiskCacheManualPath().catch(() => undefined);
+    notifyLocalMediaLibraryAccess();
+}
+
+/** 手动指定本机绝对路径。之后不再走默认的 D:\HuaBu_huancun。 */
+export async function bindLocalMediaLibraryPath(path: string) {
+    await libraryStore.removeItem(META_KEY);
+    const status = await setLocalDiskCachePath(path);
+    notifyLocalMediaLibraryAccess();
+    return {
+        folderName: status.path,
+        path: status.path,
+        source: "manual" as const,
+        boundAt: new Date().toISOString(),
+        hasDirectory: true,
+    } satisfies LocalMediaLibraryMeta;
+}
+
+/** 新电脑 / 新建画布：没有手动路径时创建并启用默认缓存目录。 */
+export async function ensureDefaultLocalMediaCache() {
+    const stored = await libraryStore.getItem<StoredLibrary>(META_KEY);
+    if (stored?.directoryHandle) return getLocalMediaLibraryMeta();
+    return diskMeta();
 }
 
 export async function bindLocalMediaLibraryDirectory(directory?: FileSystemDirectoryHandle) {
@@ -124,6 +178,7 @@ export async function bindLocalMediaLibraryDirectory(directory?: FileSystemDirec
         folderName: handle.name,
         boundAt: new Date().toISOString(),
         hasDirectory: true,
+        source: "picker",
         directoryHandle: handle,
     };
     await libraryStore.setItem(META_KEY, meta);
@@ -132,20 +187,25 @@ export async function bindLocalMediaLibraryDirectory(directory?: FileSystemDirec
         folderName: meta.folderName,
         boundAt: meta.boundAt,
         hasDirectory: true,
+        source: "picker",
     } satisfies LocalMediaLibraryMeta;
 }
 
 /** Silent readiness check — never prompts. Safe for background read/write paths. */
 export async function isLocalMediaLibraryReady() {
     const directory = await getLocalMediaLibraryDirectory();
-    if (!directory) return false;
-    return hasLibraryPermission(directory);
+    if (directory) return hasLibraryPermission(directory);
+    const disk = await ensureLocalDiskCache();
+    return disk.available;
 }
 
-/** Must be called from a user gesture (button click). */
+/** 文件夹授权必须在用户手势里调用；本机磁盘缓存不需要授权。 */
 export async function requestLocalMediaLibraryAccess() {
     const directory = await getLocalMediaLibraryDirectory();
-    if (!directory) return false;
+    if (!directory) {
+        const disk = await ensureLocalDiskCache();
+        return disk.available;
+    }
     const allowed = await requestLibraryPermission(directory);
     if (allowed) notifyLocalMediaLibraryAccess();
     return allowed;
@@ -153,33 +213,37 @@ export async function requestLocalMediaLibraryAccess() {
 
 export async function writeLocalMediaBlob(storageKey: string, blob: Blob) {
     const directory = await getLocalMediaLibraryDirectory();
-    if (!directory) return false;
-    // Background writes must not call requestPermission (requires user activation).
-    if (!(await hasLibraryPermission(directory))) return false;
-    const { folder, fileName } = resolveLibraryPath(storageKey);
-    const folderHandle = await directory.getDirectoryHandle(folder, { create: true });
-    const fileHandle = await folderHandle.getFileHandle(fileName, { create: true });
-    const writable = await fileHandle.createWritable({ keepExistingData: false });
-    try {
-        await writable.write(blob);
-    } finally {
-        await writable.close();
+    if (directory) {
+        // Background writes must not call requestPermission (requires user activation).
+        if (!(await hasLibraryPermission(directory))) return false;
+        const { folder, fileName } = resolveLibraryPath(storageKey);
+        const folderHandle = await directory.getDirectoryHandle(folder, { create: true });
+        const fileHandle = await folderHandle.getFileHandle(fileName, { create: true });
+        const writable = await fileHandle.createWritable({ keepExistingData: false });
+        try {
+            await writable.write(blob);
+        } finally {
+            await writable.close();
+        }
+        return true;
     }
-    return true;
+    return writeLocalDiskCacheBlob(storageKey, blob);
 }
 
 export async function readLocalMediaBlob(storageKey: string): Promise<Blob | null> {
     const directory = await getLocalMediaLibraryDirectory();
-    if (!directory) return null;
-    if (!(await hasLibraryPermission(directory))) return null;
-    try {
-        const { folder, fileName } = resolveLibraryPath(storageKey);
-        const folderHandle = await directory.getDirectoryHandle(folder, { create: false });
-        const fileHandle = await folderHandle.getFileHandle(fileName, { create: false });
-        return await fileHandle.getFile();
-    } catch {
-        return null;
+    if (directory) {
+        if (!(await hasLibraryPermission(directory))) return null;
+        try {
+            const { folder, fileName } = resolveLibraryPath(storageKey);
+            const folderHandle = await directory.getDirectoryHandle(folder, { create: false });
+            const fileHandle = await folderHandle.getFileHandle(fileName, { create: false });
+            return await fileHandle.getFile();
+        } catch {
+            return null;
+        }
     }
+    return readLocalDiskCacheBlob(storageKey);
 }
 
 export async function hasLocalMediaBlob(storageKey: string) {
@@ -189,16 +253,18 @@ export async function hasLocalMediaBlob(storageKey: string) {
 
 export async function deleteLocalMediaBlob(storageKey: string) {
     const directory = await getLocalMediaLibraryDirectory();
-    if (!directory) return false;
-    if (!(await hasLibraryPermission(directory))) return false;
-    try {
-        const { folder, fileName } = resolveLibraryPath(storageKey);
-        const folderHandle = await directory.getDirectoryHandle(folder, { create: false });
-        await folderHandle.removeEntry(fileName);
-        return true;
-    } catch {
-        return false;
+    if (directory) {
+        if (!(await hasLibraryPermission(directory))) return false;
+        try {
+            const { folder, fileName } = resolveLibraryPath(storageKey);
+            const folderHandle = await directory.getDirectoryHandle(folder, { create: false });
+            await folderHandle.removeEntry(fileName);
+            return true;
+        } catch {
+            return false;
+        }
     }
+    return deleteLocalDiskCacheBlob(storageKey);
 }
 
 export async function migrateIndexedDbBlobsToLocalLibrary(

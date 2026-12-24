@@ -13,6 +13,7 @@ import type { CanvasExportFile } from "@/types/canvas-export";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
+import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
 
 function scrubImportedProject(project: CanvasProject): CanvasProject {
     return JSON.parse(JSON.stringify(project, (_key, value) => (typeof value === "string" && value.startsWith("blob:") ? "" : value))) as CanvasProject;
@@ -33,7 +34,10 @@ export default function CanvasPage() {
     const enterProject = (id: string) => {
         navigate(`/canvas/${id}`);
     };
-    const createAndEnter = () => enterProject(createProject(t("canvas.defaultTitle", { count: projects.length + 1 })));
+    const createAndEnter = () => {
+        void ensureDefaultLocalMediaCache();
+        enterProject(createProject(t("canvas.defaultTitle", { count: projects.length + 1 })));
+    };
     const importCanvas = async (file?: File) => {
         if (!file) return;
         const warnLarge = file.size > 200 * 1024 * 1024;

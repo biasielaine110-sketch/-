@@ -6,7 +6,8 @@ import {
     type ExportedChatSkill,
 } from "@/lib/chat-skills";
 import { resolveCanvasProjectIdFromLocation, saveBlobAs, type SaveBlobResult } from "@/lib/fs/save-blob";
-import { fetchAdminChannels, saveAdminPublishedModels } from "@/lib/billing-client";
+import { fetchAdminChannels, saveAdminModelPreferences, saveAdminPublishedModels } from "@/lib/billing-client";
+import { readModelPreferences } from "@/stores/use-config-store";
 import { setBillingCatalogPrices } from "@/lib/billing-runtime";
 import type { BillingPriceMap } from "@/lib/billing-price";
 import type { LocalSkillPack } from "@/lib/chat-skill-pack";
@@ -233,6 +234,9 @@ export async function importAppConfig(file: File): Promise<ImportAppConfigResult
         store.updateConfig("models", modelOptionsFromChannels(nextChannels));
         setBillingCatalogPrices(payload.prices || data.billing.prices);
         importedBilling = true;
+    }
+    if (useAccountStore.getState().user?.role === "admin") {
+        await saveAdminModelPreferences(readModelPreferences()).catch(() => undefined);
     }
     return {
         importedBilling,

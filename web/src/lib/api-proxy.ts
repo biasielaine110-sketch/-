@@ -49,6 +49,8 @@ const DIRECT_CORS_HOSTS = [
     // (the local Function relays 6MB fine, so it is that hop, not our code). Browser→aicost direct
     // sidesteps Cloudflare entirely.
     "aicost.me",
+    // Haoji（haoji.io）。2026-12-25 实测 OPTIONS /v1/videos → 204，ACAO *，Allow-Headers 含 Authorization。
+    "haoji.io",
     // Do NOT list seetacloud / cpolar / ngrok here: those ComfyUI gateways omit CORS for the
     // canvas origin, so browser-direct fails. They must stay on /api/proxy (+ allow_custom_ports).
 ];

@@ -100,11 +100,19 @@ export function logoutBilling() {
 
 export type BillingModelColors = { family: Record<string, string>; route: Record<string, string> };
 
+export type BillingModelPreferences = {
+    imageModel: string;
+    videoModel: string;
+    textModel: string;
+    audioModel: string;
+};
+
 export function fetchBillingCatalog() {
     return billingRequest<{
         channels: unknown[];
         prices: BillingPriceMap;
         modelColors?: BillingModelColors;
+        modelPreferences?: BillingModelPreferences | null;
         publishedModels: string[];
         hasServerKeys: boolean;
         catalogUpdatedAt?: number;
@@ -277,7 +285,7 @@ export function saveAdminPrices(prices: BillingPriceMap) {
 }
 
 export function fetchAdminChannels() {
-    return billingRequest<{ channels: unknown[]; prices: BillingPriceMap; publishedModels: string[]; modelColors?: BillingModelColors }>("/api/billing/admin/channels");
+    return billingRequest<{ channels: unknown[]; prices: BillingPriceMap; publishedModels: string[]; modelColors?: BillingModelColors; modelPreferences?: BillingModelPreferences | null }>("/api/billing/admin/channels");
 }
 
 export function syncAdminChannels(channels: unknown[], prices?: BillingPriceMap, modelColors?: BillingModelColors) {
@@ -292,6 +300,14 @@ export function saveAdminModelColor(change: { scope: keyof BillingModelColors; k
     return billingRequest<{ modelColors: BillingModelColors }>("/api/billing/admin/model-colors", {
         method: "PUT",
         body: JSON.stringify({ change }),
+    });
+}
+
+/** 管理员：保存默认模型偏好，普通账户随目录同步。 */
+export function saveAdminModelPreferences(modelPreferences: BillingModelPreferences) {
+    return billingRequest<{ modelPreferences: BillingModelPreferences }>("/api/billing/admin/model-preferences", {
+        method: "PUT",
+        body: JSON.stringify({ modelPreferences }),
     });
 }
 

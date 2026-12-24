@@ -15,6 +15,7 @@ import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
 import { installProduceWorkflowSkillsWhenReady } from "@/lib/canvas/produce-workflow-skills";
 import { ensurePersistentStorage } from "@/services/storage-persistence";
+import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
 
 // Chrome LNA：给所有打向 127.0.0.1 的 fetch/axios 自动带上 targetAddressSpace。
 // 必须在任何业务请求之前安装，否则授权成功后生图仍会静默挂起。
@@ -30,6 +31,8 @@ void primeLocalNetworkAccess();
 // **整站清掉**（用户看到的就是「一批视频变黑、图片全坏、找回 0 个」）。启动即申请持久化，
 // 并打一条 usage/quota 日志，下次再丢能直接判断是配额被清还是写盘失败。
 void ensurePersistentStorage();
+// 本机默认缓存目录：没手动指定时建好 D:\HuaBu_huancun，新建画布之前就能落盘。
+void ensureDefaultLocalMediaCache();
 installProduceWorkflowSkillsWhenReady();
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';

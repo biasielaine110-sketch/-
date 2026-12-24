@@ -36,27 +36,34 @@ function normalizeImageCount(value: string) {
     return String(Math.max(1, Math.min(15, Math.floor(Math.abs(Number(value)) || 3))));
 }
 
-/** 普通账户只挂载四个默认模型选择器。 */
+/** 默认模型：管理员可改并同步；普通账户只读跟随管理员。 */
 export function ModelPreferencesFields() {
     const { t } = useTranslation();
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
+    const role = useAccountStore((state) => state.user?.role);
+    const readOnly = role === "user";
 
     return (
         <Form layout="vertical" requiredMark={false}>
             <div className="mb-2 text-sm font-semibold">{t("config.preferences.defaultModels")}</div>
+            {readOnly ? <div className="mb-3 text-xs text-stone-500">{t("config.preferences.defaultModelsSynced")}</div> : null}
             <div className="mb-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                 {modelGroups.map((group) => (
                     <Form.Item key={group.modelKey} label={t(group.labelKey)} className="mb-0">
                         <ModelChannelPicker
                             config={config}
                             value={config[group.modelKey]}
-                            onChange={(model) => updateConfig(group.modelKey, model)}
+                            onChange={(model) => {
+                                if (readOnly) return;
+                                updateConfig(group.modelKey, model);
+                            }}
                             capability={group.capability}
                             className="w-full min-w-0"
                             buttonClassName="w-full"
                             size="comfortable"
                             placement="bottomLeft"
+                            disabled={readOnly}
                         />
                     </Form.Item>
                 ))}

@@ -96,6 +96,29 @@ export function typedVideoSecondsAllowed(raw: unknown, spec: VideoDurationSpec, 
     return false;
 }
 
+/**
+ * 把想要的成片秒数适配到模型时长规格。
+ * 连续区间内原样保留；超出上限收到最长秒数；低于下限抬到最短秒数。
+ * 离散档位不在名单里时，收到最近的合法档（超出上限则用最长档）。
+ */
+export function adaptVideoSecondsToSpec(desired: unknown, spec: VideoDurationSpec, fallbackMax = 30) {
+    const parsed = Math.round(Number(desired));
+    const seconds = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    const fallback = defaultVideoSecondsForSpec(spec, fallbackMax);
+    if (!videoDurationSpecHasBounds(spec)) return seconds || fallback;
+    if (spec.choices.length) {
+        const value = seconds || fallback;
+        if (spec.choices.includes(value)) return value;
+        if (value >= spec.max) return spec.max;
+        if (value <= spec.min) return spec.min;
+        return spec.choices.reduce((best, choice) => (Math.abs(choice - value) < Math.abs(best - value) ? choice : best), spec.choices[0]);
+    }
+    const min = spec.min > 0 ? spec.min : 1;
+    const max = spec.max > 0 ? spec.max : fallbackMax;
+    const value = seconds || fallback;
+    return Math.max(min, Math.min(max, value));
+}
+
 export function reconcileVideoSeconds(raw: unknown, spec: VideoDurationSpec, fallbackMax = 30) {
     const text = String(raw ?? "").trim();
     const fallback = String(defaultVideoSecondsForSpec(spec, fallbackMax));
