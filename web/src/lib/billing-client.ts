@@ -366,7 +366,7 @@ function isAdminAccount() {
 /** 普通会员执行一次生成就记一条。统计失败不能挡住生成，管理员不记。 */
 function reportGenerationEvent(kind: "image" | "video" | "audio" | "text", model: string, units: number, channelId?: string) {
     if (typeof window === "undefined" || isAdminAccount() || !model) return;
-    void fetch("/api/billing/generation-event", {
+    void fetch("/api/generation-log", {
         method: "POST",
         credentials: "include",
         cache: "no-store",

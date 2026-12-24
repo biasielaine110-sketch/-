@@ -3,10 +3,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createGenerationEventStore, handleBillingRequest } from "../functions/_lib/billing-api.js";
+import { createGenerationLog } from "../functions/_lib/generation-log.js";
 import { createFileBillingStore, createFileGenerationEventKv } from "./billing-file-store.js";
 
 const store = createFileBillingStore();
 const generationEvents = createGenerationEventStore(createFileGenerationEventKv());
+const generationLog = createGenerationLog(createFileGenerationEventKv());
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function readEnvFile(file) {
@@ -91,6 +93,49 @@ export async function writeNodeResponse(res, response) {
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  */
+export async function handleLocalGenerationLog(req, res) {
+    const request = await incomingToRequest(req);
+    const token = request.headers.get("cookie")?.match(/(?:^|;\s*)nww_session=([^;]+)/)?.[1] || "";
+    const session = token ? await store.readSession?.(decodeURIComponent(token)) : null;
+    const user = session?.user;
+    if (!user) {
+        res.statusCode = 401;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ ok: false, error: "请先刷新页面后再查看" }));
+        return;
+    }
+    const url = new URL(request.url);
+    if (request.method === "POST") {
+        if (user.role !== "user") {
+            res.statusCode = 200;
+            res.setHeader("content-type", "application/json; charset=utf-8");
+            res.end(JSON.stringify({ ok: true, ignored: true }));
+            return;
+        }
+        const body = await request.json().catch(() => ({}));
+        await generationLog.append({
+            id: crypto.randomUUID(),
+            userId: user.id,
+            username: user.username,
+            model: body.model,
+            kind: body.kind,
+            createdAt: Date.now(),
+        });
+    } else if (request.method === "GET" && user.role === "admin") {
+        const items = await generationLog.list(url.searchParams.get("userId") || "");
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ ok: true, items }));
+        return;
+    } else {
+        res.statusCode = user.role === "admin" ? 404 : 403;
+    }
+    if (!res.headersSent) {
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ ok: res.statusCode < 300, error: res.statusCode < 300 ? undefined : "无法读取生成记录" }));
+    }
+}
+
 export async function handleLocalBilling(req, res) {
     const request = await incomingToRequest(req);
     const response = await handleBillingRequest(request, store, readEnv(), { generationEvents });

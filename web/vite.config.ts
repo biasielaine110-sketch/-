@@ -288,6 +288,14 @@ function billingPlugin(): Plugin {
             res.end(JSON.stringify({ buildId: siteBuildId }));
             return;
         }
+        if (pathname === "/api/generation-log") {
+            void handleLocalGenerationLog(req, res).catch((error: unknown) => {
+                if (res.headersSent) return;
+                res.statusCode = 500;
+                res.end(error instanceof Error ? error.message : String(error));
+            });
+            return;
+        }
         if (!pathname.startsWith("/api/billing")) {
             next();
             return;
