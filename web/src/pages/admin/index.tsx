@@ -6,7 +6,7 @@ import { Navigate } from "react-router-dom";
 
 import { CapabilityGroupHeader } from "@/components/layout/capability-group-header";
 import { useOrderDrag } from "@/hooks/use-order-drag";
-import { deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, requestAdminGrantCode, publishedModelId, saveAdminPublishedModels, sendAdminPush, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type AdminPushKind, type BillingLedgerItem, type BillingUser } from "@/lib/billing-client";
+import { deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, requestAdminGrantCode, publishedModelId, saveAdminPublishedModels, sendAdminPush, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type AdminPushKind, type BillingLedgerItem, type BillingUser, type GenerationEventItem } from "@/lib/billing-client";
 import { copyTextToClipboard } from "@/components/canvas/canvas-text-clipboard-menu";
 import { adminPriceResolutions, capabilitySupportsResolutionPrice, priceHasResolutionSplit, readPriceEntry, readTokenPrice, roundCreditAmount, type BillingPriceEntry, type BillingPriceMap, type BillingPriceUnit } from "@/lib/billing-price";
 import { setBillingCatalogPrices } from "@/lib/billing-runtime";
@@ -585,10 +585,19 @@ export default function AdminPage() {
         setGenerationUser(target);
         setGenerationItems([]);
         setGenerationLoading(true);
-        void fetchAdminGenerationEvents(target.id)
-            .then((payload) => setGenerationItems(payload.items || []))
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 8000);
+        void fetch(`/api/generation-log?userId=${encodeURIComponent(target.id)}`, { credentials: "include", cache: "no-store", signal: controller.signal })
+            .then(async (response) => {
+                const payload = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; items?: GenerationEventItem[] };
+                if (!response.ok || payload.ok === false) throw new Error(payload.error || t("admin.generationLoadFailed"));
+                setGenerationItems(Array.isArray(payload.items) ? payload.items : []);
+            })
             .catch((error) => message.error(error instanceof Error && error.name !== "AbortError" ? error.message : t("admin.generationLoadFailed")))
-            .finally(() => setGenerationLoading(false));
+            .finally(() => {
+                window.clearTimeout(timer);
+                setGenerationLoading(false);
+            });
     };
 
     const openPush = (target: BillingUser) => {
