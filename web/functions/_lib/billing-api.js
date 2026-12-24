@@ -581,6 +581,12 @@ async function rememberSession(store, token, user, expiresAt) {
     await store.writeSession(token, { user: publicUser(user), expiresAt });
 }
 
+async function activeSessionToken(store, userId) {
+    if (!userId || typeof store.readActiveSession !== "function") return "";
+    const active = await store.readActiveSession(userId);
+    return typeof active === "string" ? active : "";
+}
+
 async function forgetSession(store, token) {
     if (!token || typeof store.deleteSession !== "function") return;
     await store.deleteSession(token);
@@ -599,11 +605,15 @@ async function replaceUserSession(store, state, user, token, expiresAt) {
     await rememberSession(store, token, user, expiresAt);
 }
 
-function sessionUser(state, request, now = Date.now()) {
+async function sessionUser(state, request, store, now = Date.now()) {
     const token = readCookie(request, SESSION_COOKIE);
     if (!token) return null;
     const session = state.sessions.find((item) => item.token === token && item.expiresAt > now);
     if (!session) return null;
+    // 账本是整份快照，KV 可能短暂读回旧会话。当前 token 存在独立小记录里，
+    // 必须以它为准，账号在别处登录后这里立即失效。
+    const active = await activeSessionToken(store, session.userId);
+    if (active && active !== token) return null;
     const user = findUser(state, session.userId);
     if (!user || user.disabled) return null;
     return user;
@@ -1011,7 +1021,7 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
     // 代理只校验会话与任务，不能把旧目录写回 KV；实际退款由计费接口持久化。
     pruneState(state, now);
 
-    const user = sessionUser(state, request);
+    const user = await sessionUser(state, request, store);
     if (!user) return { ok: false, status: 401, message: "请先登录" };
 
     const method = (request.method || "GET").toUpperCase();
@@ -1190,6 +1200,8 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
         if (bootstrapped || refundDue) await store.write(state);
     };
 
+    const user = await sessionUser(state, request, store);
+
     try {
         if (path === "/api/billing/health" && method === "GET") {
             await persistMaintenance();
@@ -1297,7 +1309,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             return jsonResponse({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(request) });
         }
 
-        const user = sessionUser(state, request);
+        const user = await sessionUser(state, request, store);
 
         if (path === "/api/billing/me" && method === "GET") {
             await persistMaintenance();
@@ -2208,6 +2220,11 @@ export function createKvBillingStore(kv, key = "billing:v1") {
         if (job?.id) jobCache.set(job.id, job);
     };
     return {
+        async readActiveSession(userId) {
+            if (!userId || !kv) return "";
+            const active = await kv.get(`billing:active-session:v1:${userId}`, "json");
+            return typeof active === "string" ? active : "";
+        },
         async readSession(token) {
             if (!token || !kv) return null;
             const saved = await kv.get(`billing:session:v1:${token}`, "json");

@@ -41,12 +41,25 @@ export function createFileBillingStore() {
             queue = run.catch(() => {});
             return run;
         },
+        async readActiveSession(userId) {
+            try {
+                if (!userId || !existsSync(sessionFile)) return "";
+                const saved = JSON.parse(readFileSync(sessionFile, "utf8"));
+                const active = saved?.[`__active:${userId}`];
+                return typeof active === "string" ? active : "";
+            } catch {
+                return "";
+            }
+        },
         async readSession(token) {
             try {
                 if (!existsSync(sessionFile)) return null;
-                const saved = JSON.parse(readFileSync(sessionFile, "utf8"))?.[token];
-                if (!saved?.user || Number(saved.expiresAt) <= Date.now()) return null;
-                return { user: saved.user, expiresAt: Number(saved.expiresAt) };
+                const saved = JSON.parse(readFileSync(sessionFile, "utf8"));
+                const session = saved?.[token];
+                if (!session?.user || Number(session.expiresAt) <= Date.now()) return null;
+                const active = saved?.[`__active:${session.user.id}`];
+                if (typeof active === "string" && active !== token) return null;
+                return { user: session.user, expiresAt: Number(session.expiresAt) };
             } catch {
                 return null;
             }
