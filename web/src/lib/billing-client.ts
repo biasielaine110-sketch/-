@@ -362,6 +362,16 @@ async function settleGeneration(jobId: string, usage: { inputTokens: number; out
     });
 }
 
+/**
+ * 内容审核拦下的图片/视频失败必须退预扣。
+ * 上游原文、聚算 `moderation_blocked`、灰苗 `prompt_content_rejected` 都会落到这里；
+ * 超时、网络中断和其它上游失败仍然保留预扣，不能靠这一个条件扩大退分范围。
+ */
+export function isContentReviewRejection(error: unknown) {
+    const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    return /提示词未通过内容审核|内容审核未通过|内容拦截|prompt[_\s-]*content[_\s-]*rejected|moderation[_\s-]*blocked|content[_\s-]*policy/i.test(message);
+}
+
 function isBillingCancellation(error: unknown) {
     if (typeof DOMException !== "undefined" && error instanceof DOMException && error.name === "AbortError") return true;
     if (!error || typeof error !== "object") return false;
@@ -555,7 +565,7 @@ export async function withChargedGeneration<T>(model: string, kind: "image" | "v
         await finishChargedGeneration(charged.jobId);
         return result;
     } catch (error) {
-        if (charge?.refundOnError?.(error)) {
+        if (charge?.refundOnError?.(error) || isContentReviewRejection(error)) {
             try {
                 await refundGeneration(charged.jobId, error instanceof Error ? error.message : "upstream_rejected");
             } catch (refundError) {
