@@ -127,7 +127,10 @@ export function fetchAdminBillingLedger(userId: string) {
 }
 
 export function fetchAdminGenerationEvents(userId: string) {
-    return billingRequest<{ user: BillingUser; items: GenerationEventItem[] }>(`/api/billing/admin/generation-events?userId=${encodeURIComponent(userId)}`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    return billingRequest<{ user: BillingUser; items: GenerationEventItem[] }>(`/api/billing/admin/generation-events?userId=${encodeURIComponent(userId)}`, { signal: controller.signal })
+        .finally(() => clearTimeout(timer));
 }
 
 export type AdminPushKind = "refresh" | "notice";

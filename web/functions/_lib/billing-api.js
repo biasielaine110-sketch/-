@@ -1096,6 +1096,10 @@ export async function handleBillingRequest(request, store, env = {}, extras = {}
     if (request.method === "GET" && billingPath(request) === "/api/billing/catalog-version") {
         return handleBillingRequestInner(request, store, env, { skipMaintenance: true }, extras);
     }
+    // 生成记录单独存放，只读不能排进账本写入队列，否则账本一大就会一直转圈。
+    if (request.method === "GET" && billingPath(request) === "/api/billing/admin/generation-events") {
+        return handleBillingRequestInner(request, store, env, { skipMaintenance: true }, extras);
+    }
     return enqueueBilling(() => handleBillingRequestInner(request, store, env, {}, extras));
 }
 
