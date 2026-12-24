@@ -1424,6 +1424,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
         }
 
         if (path === "/api/billing/charge" && method === "POST") {
+            await rememberSession(store, readCookie(request, SESSION_COOKIE), user, now + SESSION_TTL_MS);
             if (user.role === "admin") {
                 await store.write(state);
                 return jsonResponse({ ok: true, jobId: "", amount: 0, credits: roundCredits(user.credits) });
