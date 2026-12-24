@@ -838,6 +838,17 @@ function channelHost(url) {
     }
 }
 
+function shuffleKeys(keys) {
+    const next = [...keys];
+    for (let index = next.length - 1; index > 0; index -= 1) {
+        const swap = Math.floor(Math.random() * (index + 1));
+        const current = next[index];
+        next[index] = next[swap];
+        next[swap] = current;
+    }
+    return next;
+}
+
 function collectChannelKeys(channel) {
     const keys = [];
     const push = (value) => {
@@ -888,7 +899,9 @@ export function matchChannelApiKey(channels, targetUrl, options = {}) {
     if (requestedChannelId && Array.isArray(channels)) {
         const exact = channels.find((item) => String(item?.id || "").trim() === requestedChannelId);
         if (exact && channelMatchesHost(exact, host)) {
-            return collectModelKeys(exact, requestedModel)[0] || collectChannelKeys(exact)[0] || "";
+            const exactKeys = collectModelKeys(exact, requestedModel);
+            const keys = exactKeys.length ? exactKeys : collectChannelKeys(exact);
+            return (options.randomizeKeys ? shuffleKeys(keys)[0] : keys[0]) || "";
         }
     }
     if (!host || !Array.isArray(channels)) return "";
@@ -904,7 +917,8 @@ export function matchChannelApiKey(channels, targetUrl, options = {}) {
         if (/^\/muse(?:\/|$)/.test(target.pathname)) {
             if (!isMuse(target)) return "";
             const channel = channels.find((item) => isMuse(item?.baseUrl));
-            return collectChannelKeys(channel)[0] || "";
+            const keys = collectChannelKeys(channel);
+            return (options.randomizeKeys ? shuffleKeys(keys)[0] : keys[0]) || "";
         }
         channels = channels.filter((item) => !isMuse(item?.baseUrl));
     }
@@ -915,7 +929,8 @@ export function matchChannelApiKey(channels, targetUrl, options = {}) {
         }
         if (!hosts.includes(host)) continue;
         const keys = collectChannelKeys(channel);
-        if (keys[0]) return keys[0];
+        const selected = options.randomizeKeys ? shuffleKeys(keys)[0] : keys[0];
+        if (selected) return selected;
     }
     // 仅允许官方 HTTPS 音频接口回查同站控制台渠道，精确匹配的 API 渠道优先。
     if (/^api\.toapis\.(com|cn)$/.test(host)) {
@@ -1039,6 +1054,8 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
     const apiKey = matchChannelApiKey(state.channels, targetUrl.toString(), {
         channelId: requestedChannelId,
         model: requestedModel,
+        // 只有新建生成才随机。轮询、下载和健康探测继续取稳定 Key，避免同一个上游任务换 Key 后查丢。
+        randomizeKeys: billed,
     });
     if (apiKey) {
         if (emptyAuthHeader(headers.get("authorization"))) headers.set("authorization", `Bearer ${apiKey}`);
