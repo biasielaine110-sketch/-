@@ -285,7 +285,7 @@ import {
     resolveScriptGroupVoiceAudioIds,
     shouldApplyScriptVoiceAlignment,
 } from "@/lib/canvas/script-voice-align";
-import { listStuckImageTaskNodes, listStuckVideoTaskNodes, settleStuckGenerationNodes } from "@/lib/canvas/settle-stuck-generation";
+import { listStuckImageTaskNodes, listStuckVideoTaskNodes, nodeFailedContentReview, settleStuckGenerationNodes } from "@/lib/canvas/settle-stuck-generation";
 import { stripScriptAssetReferences } from "@/lib/canvas/script-asset-detach";
 import { planScriptPipelineGenerateOrder, readScriptPipelineVideoOutcome, SCRIPT_PIPELINE_GENERATE_INTERVAL_MS, waitScriptPipelineGenerateSlot } from "@/lib/canvas/script-pipeline-run";
 import {
@@ -11080,7 +11080,7 @@ function AtelierCanvasPage() {
             const stuck = [
                 ...listStuckVideoTaskNodes(nodes),
                 ...listStuckImageTaskNodes(nodes),
-            ].filter((node) => !isActive(node.id));
+            ].filter((node) => !isActive(node.id) && (node.metadata?.status === "loading" || !nodeFailedContentReview(node)));
             if (!stuck.length) return;
             refetchBusy = true;
             void (async () => {

@@ -1,4 +1,11 @@
+import { isContentReviewRejection } from "@/lib/billing-client";
 import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage } from "@/types/canvas";
+
+/** 节点或槽位已经因内容审核失败。这类任务上游不会再出片，自动取回没有意义。 */
+export function nodeFailedContentReview(node: CanvasNodeData) {
+    if (isContentReviewRejection(node.metadata?.errorDetails)) return true;
+    return (node.metadata?.images || []).some((image) => isContentReviewRejection(image.errorDetails));
+}
 
 /**
  * Chrome 把标签页丢到后台时：上游可能早就出片了，但轮询 / 写盘的 await 被挂住，
@@ -76,6 +83,8 @@ export function listStuckVideoTaskNodes(nodes: readonly CanvasNodeData[]): Canva
         if (node.type !== CanvasNodeType.Video) return false;
         if (!node.metadata?.videoTask?.id) return false;
         if (node.metadata.videoTask.provider === "plugin") return false;
+        // 审核失败已经是终局：自动续查也取不回成片。生成中的节点仍可续查。
+        if (node.metadata?.status !== "loading" && nodeFailedContentReview(node)) return false;
         const status = node.metadata?.status;
         const statusPending = status === "loading" || status === "error";
         const slotPending = (node.metadata?.images || []).some(
@@ -94,6 +103,7 @@ export function listStuckImageTaskNodes(nodes: readonly CanvasNodeData[]): Canva
     return nodes.filter((node) => {
         if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Annotate) return false;
         if (!node.metadata?.imageTask?.id) return false;
+        if (node.metadata?.status !== "loading" && nodeFailedContentReview(node)) return false;
         const status = node.metadata?.status;
         const statusPending = status === "loading" || status === "error";
         const slotPending = (node.metadata?.images || []).some(

@@ -385,7 +385,7 @@ async function settleGeneration(jobId: string, usage: { inputTokens: number; out
  */
 export function isContentReviewRejection(error: unknown) {
     const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-    return /提示词未通过内容审核|内容审核未通过|内容拦截|prompt[_\s-]*content[_\s-]*rejected|moderation[_\s-]*blocked|content[_\s-]*policy/i.test(message);
+    return /提示词未通过内容审核|内容审核未通过|内容审核失败|未通过内容审核|内容审核|内容拦截|审核未通过|prompt[_\s-]*content[_\s-]*rejected|moderation[_\s-]*blocked|content[_\s-]*policy/i.test(message);
 }
 
 function isBillingCancellation(error: unknown) {
