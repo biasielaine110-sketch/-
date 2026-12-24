@@ -17,7 +17,7 @@ function normalizeEntry(raw) {
     const createdAt = Number(raw.createdAt) || 0;
     const model = clean(raw.model, 180);
     if (!id || !userId || !createdAt || !model) return null;
-    const kind = ["image", "video", "audio", "text"].includes(raw.kind) ? raw.kind : "image";
+    const kind = ["image", "video", "audio", "text", "update"].includes(raw.kind) ? raw.kind : "image";
     return {
         id,
         userId,

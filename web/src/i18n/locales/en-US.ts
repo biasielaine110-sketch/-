@@ -2631,6 +2631,7 @@ export default {
         generationKind_video: "Video",
         generationKind_audio: "Audio",
         generationKind_text: "Text",
+        generationKind_update: "Update confirmed",
         generationChannel: "Channel",
         generationUnits: "Units",
         ledgerTitle: "{{name}} credit history",

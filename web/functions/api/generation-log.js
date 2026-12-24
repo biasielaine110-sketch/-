@@ -44,7 +44,7 @@ export async function onRequest(context) {
                 userId: user.id,
                 username: user.username,
                 model,
-                kind: ["image", "video", "audio", "text"].includes(rawKind) ? rawKind : "image",
+                kind: ["image", "video", "audio", "text", "update"].includes(rawKind) ? rawKind : "image",
                 createdAt: Date.now(),
             });
         } catch (error) {

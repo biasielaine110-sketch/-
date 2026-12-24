@@ -2638,6 +2638,7 @@ export default {
         generationKind_video: "生视频",
         generationKind_audio: "生音频",
         generationKind_text: "文本",
+        generationKind_update: "确认更新",
         generationChannel: "渠道",
         generationUnits: "数量",
         ledgerTitle: "{{name}} 的积分流水",

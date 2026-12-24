@@ -23,7 +23,7 @@ export type GenerationEventItem = {
     id: string;
     userId: string;
     username?: string;
-    kind: "image" | "video" | "audio" | "text";
+    kind: "image" | "video" | "audio" | "text" | "update";
     model: string;
     channelId?: string;
     units: number;
@@ -374,7 +374,7 @@ function isAdminAccount() {
 }
 
 /** 普通会员执行一次生成就记一条。统计失败不能挡住生成，管理员不记。 */
-function reportGenerationEvent(kind: "image" | "video" | "audio" | "text", model: string, units: number, channelId?: string) {
+function reportGenerationEvent(kind: "image" | "video" | "audio" | "text" | "update", model: string, units: number, channelId?: string) {
     if (typeof window === "undefined" || isAdminAccount() || !model) return;
     void fetch("/api/generation-log", {
         method: "POST",
@@ -386,6 +386,20 @@ function reportGenerationEvent(kind: "image" | "video" | "audio" | "text", model
     }).catch((error) => {
         console.error("[billing] generation event report failed", error);
     });
+}
+
+/** 普通会员点击「确认并刷新」时记一条。必须等请求落地再刷新，管理员不记。 */
+export async function reportUpdateConfirmation() {
+    if (typeof window === "undefined" || isAdminAccount()) return;
+    const response = await fetch("/api/generation-log", {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "update", model: "确认更新", units: 1 }),
+    });
+    if (!response.ok) throw new Error(`确认更新记录失败 (${response.status})`);
 }
 
 function modelFromRequestBody(body: unknown) {

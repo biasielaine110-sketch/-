@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Modal } from "antd";
 import { useTranslation } from "react-i18next";
 
-import { acknowledgeBillingPush, fetchPendingBillingPushes, type BillingPushMessage } from "@/lib/billing-client";
+import { acknowledgeBillingPush, fetchPendingBillingPushes, reportUpdateConfirmation, type BillingPushMessage } from "@/lib/billing-client";
 import { useAccountStore } from "@/stores/use-account-store";
 
 const POLL_INTERVAL_MS = 3000;
@@ -91,7 +91,9 @@ export function AdminPushGate() {
     if (user?.role !== "user") return null;
 
     const acknowledgeSiteUpdate = () => {
-        window.location.reload();
+        void reportUpdateConfirmation()
+            .catch((error) => console.error("[generation-log] update confirmation was not recorded", error))
+            .finally(() => window.location.reload());
     };
 
     return (
