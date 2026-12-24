@@ -576,6 +576,11 @@ function randomEmailCode() {
     return String(buf[0] % 1000000).padStart(6, "0");
 }
 
+async function rememberSession(store, token, user, expiresAt) {
+    if (!token || !user || typeof store.writeSession !== "function") return;
+    await store.writeSession(token, { user: publicUser(user), expiresAt });
+}
+
 function sessionUser(state, request) {
     const token = readCookie(request, SESSION_COOKIE);
     if (!token) return null;
@@ -1090,15 +1095,36 @@ function enqueueBilling(task) {
  * @param {BillingStore} store
  * @param {Record<string, string | undefined>} [env]
  */
+async function readSessionForLightRequest(request, store) {
+    const token = readCookie(request, SESSION_COOKIE);
+    if (!token || typeof store.readSession !== "function") return null;
+    return store.readSession(token);
+}
+
+async function handleGenerationEventsRequest(request, store, extras) {
+    const url = new URL(request.url);
+    const targetId = String(url.searchParams.get("userId") || "").trim();
+    const session = await readSessionForLightRequest(request, store);
+    if (!session?.user) return errorResponse("请先登录", 401);
+    if (session.user.role !== "admin") return errorResponse("只有管理员可以查看生成统计", 403);
+    if (!targetId) return errorResponse("普通用户不存在", 404);
+    const items = extras.generationEvents ? await extras.generationEvents.list(targetId) : [];
+    return jsonResponse({
+        ok: true,
+        user: { id: targetId, username: items[0]?.username || targetId, role: "user", credits: 0, disabled: false, createdAt: 0 },
+        items,
+    });
+}
+
 export async function handleBillingRequest(request, store, env = {}, extras = {}) {
     // 目录版本探测只读且很轻量，不应被积分扣费、代理鉴权或管理员写入排队阻塞。
     // 完整目录读取与所有写请求仍走队列，保持状态写入的原子顺序。
     if (request.method === "GET" && billingPath(request) === "/api/billing/catalog-version") {
         return handleBillingRequestInner(request, store, env, { skipMaintenance: true }, extras);
     }
-    // 生成记录单独存放，只读不能排进账本写入队列，否则账本一大就会一直转圈。
+    // 生成记录不能碰整本账本。账本里带着渠道和全部流水，读一次就会把这个弹窗卡住。
     if (request.method === "GET" && billingPath(request) === "/api/billing/admin/generation-events") {
-        return handleBillingRequestInner(request, store, env, { skipMaintenance: true }, extras);
+        return handleGenerationEventsRequest(request, store, extras);
     }
     return enqueueBilling(() => handleBillingRequestInner(request, store, env, {}, extras));
 }
@@ -1209,8 +1235,10 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             state.users.push(user);
             state.emailCodes = (state.emailCodes || []).filter((item) => item.email !== email);
             const token = randomId(24);
-            state.sessions.push({ token, userId: user.id, expiresAt: now + SESSION_TTL_MS });
+            const expiresAt = now + SESSION_TTL_MS;
+            state.sessions.push({ token, userId: user.id, expiresAt });
             await store.write(state);
+            await rememberSession(store, token, user, expiresAt);
             return jsonResponse({ ok: true, user: publicUser(user) }, 200, { "Set-Cookie": sessionCookie(token, request, Math.floor(SESSION_TTL_MS / 1000)) });
         }
 
@@ -1223,8 +1251,10 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             const hashed = await hashPassword(password, user.salt);
             if (!timingSafeEqual(hashed, user.passwordHash)) return errorResponse("用户名或密码不对", 401);
             const token = randomId(24);
-            state.sessions.push({ token, userId: user.id, expiresAt: now + SESSION_TTL_MS });
+            const expiresAt = now + SESSION_TTL_MS;
+            state.sessions.push({ token, userId: user.id, expiresAt });
             await store.write(state);
+            await rememberSession(store, token, user, expiresAt);
             return jsonResponse({ ok: true, user: publicUser(user) }, 200, { "Set-Cookie": sessionCookie(token, request, Math.floor(SESSION_TTL_MS / 1000)) });
         }
 
@@ -1240,6 +1270,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
         if (path === "/api/billing/me" && method === "GET") {
             await persistMaintenance();
             if (!user) return errorResponse("未登录", 401);
+            await rememberSession(store, readCookie(request, SESSION_COOKIE), user, now + SESSION_TTL_MS);
             return jsonResponse({ ok: true, user: publicUser(user) });
         }
 
@@ -1995,6 +2026,11 @@ export function createMemoryBillingStore(initial) {
         async read() {
             return normalizeState({ ...state, jobs: [...jobs.values()] });
         },
+        async readSession(token) {
+            const session = state.sessions.find((item) => item.token === token && item.expiresAt > Date.now());
+            const user = session ? state.users.find((item) => item.id === session.userId && !item.disabled) : null;
+            return user ? { user: publicUser(user) } : null;
+        },
         async write(next) {
             const normalized = normalizeState(next);
             state = { ...normalized, jobs: [] };
@@ -2138,6 +2174,17 @@ export function createKvBillingStore(kv, key = "billing:v1") {
         if (job?.id) jobCache.set(job.id, job);
     };
     return {
+        async readSession(token) {
+            if (!token || !kv) return null;
+            const saved = await kv.get(`billing:session:v1:${token}`, "json");
+            if (!saved?.user || Number(saved.expiresAt) <= Date.now()) return null;
+            return { user: saved.user };
+        },
+        async writeSession(token, session) {
+            if (!token || !kv) return;
+            const ttl = Math.max(60, Math.round((Number(session?.expiresAt) - Date.now()) / 1000));
+            await kv.put(`billing:session:v1:${token}`, JSON.stringify(session), { expirationTtl: ttl });
+        },
         async read() {
             if (!kv) return emptyBillingState();
             const raw = await kv.get(key, "json");

@@ -8,6 +8,7 @@ const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = resolve(webDir, ".data");
 const dataFile = resolve(dataDir, "billing.json");
 const generationEventFile = resolve(dataDir, "generation-events.json");
+const sessionFile = resolve(dataDir, "billing-sessions.json");
 
 let queue = Promise.resolve();
 
@@ -39,6 +40,22 @@ export function createFileBillingStore() {
             });
             queue = run.catch(() => {});
             return run;
+        },
+        async readSession(token) {
+            try {
+                if (!existsSync(sessionFile)) return null;
+                const saved = JSON.parse(readFileSync(sessionFile, "utf8"))?.[token];
+                if (!saved?.user || Number(saved.expiresAt) <= Date.now()) return null;
+                return { user: saved.user };
+            } catch {
+                return null;
+            }
+        },
+        async writeSession(token, session) {
+            mkdirSync(dataDir, { recursive: true });
+            const current = existsSync(sessionFile) ? JSON.parse(readFileSync(sessionFile, "utf8")) : {};
+            current[token] = session;
+            writeFileSync(sessionFile, JSON.stringify(current), "utf8");
         },
     };
 }
