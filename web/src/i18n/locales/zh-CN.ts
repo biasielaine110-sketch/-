@@ -742,6 +742,7 @@ export default {
             generating: "正在生成分镜表…（下面是模型流式原文，完成后会自动转成表格）",
             editSource: "剧本原文",
             viewTable: "分镜表",
+            tableTopScroll: "左右拖动分镜表",
             columnActions: "操作",
             rowImageColumn: "镜头图",
             rowImageColumnHint: "每一镜自己的成片画面：可直接导入 / 链接 / 生成图片。铺链路时会把它连到本镜的图片节点和视频节点",

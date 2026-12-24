@@ -742,6 +742,7 @@ export default {
             generating: "Writing the shot list... (raw stream below; it turns into a table when finished)",
             editSource: "Script",
             viewTable: "Shot list",
+            tableTopScroll: "Scroll the shot list sideways",
             columnActions: "Actions",
             rowImageColumn: "Shot image",
             rowImageColumnHint: "The frame for each shot: import / link / generate an image right here. The pipeline build wires it to this shot's image node and video node",

@@ -735,6 +735,10 @@ export function CanvasScriptNodeContent({
     const [sourceDraft, setSourceDraft] = useState(source);
     const [promptDraft, setPromptDraft] = useState(extraPrompt);
     const bodyRef = useRef<HTMLDivElement>(null);
+    /** 分镜表上沿的横向滑条：和表体 `scrollLeft` 双向同步，内容多时不用滚到最底下再左右拖。 */
+    const topScrollRef = useRef<HTMLDivElement>(null);
+    const topScrollInnerRef = useRef<HTMLDivElement>(null);
+    const [topScrollVisible, setTopScrollVisible] = useState(false);
     /** 生成分镜表时的流式原文区：必须自己拦 wheel，否则画布会当成缩放。 */
     const streamScrollRef = useRef<HTMLPreElement>(null);
     // 自动适配窗口尺寸时用来实测内容高度：表体是滚动容器，scrollHeight 会被窗口高度顶住，
@@ -1372,6 +1376,55 @@ export function CanvasScriptNodeContent({
             writeScriptTableScroll(node.id, latest);
         };
     }, [fullscreen, isRunning, node.id, rows.length, tableWidth, view]);
+
+    /**
+     * 分镜表上沿横向滑条：宽度跟表体 `scrollWidth` 对齐，拖它等于拖表体。
+     * 表体自己底部那根还在；内容一多，不用先竖着滚到最底下才能左右拖。
+     */
+    useEffect(() => {
+        if (view !== "table" || !rows.length || isRunning || tableCollapsed) {
+            setTopScrollVisible(false);
+            return;
+        }
+        const body = bodyRef.current;
+        const top = topScrollRef.current;
+        const inner = topScrollInnerRef.current;
+        if (!body || !top || !inner) return;
+
+        let syncing = false;
+        const syncFrom = (source: HTMLDivElement, target: HTMLDivElement) => {
+            if (syncing) return;
+            syncing = true;
+            target.scrollLeft = source.scrollLeft;
+            syncing = false;
+        };
+        const measure = () => {
+            const overflow = body.scrollWidth - body.clientWidth > 1;
+            inner.style.width = `${body.scrollWidth}px`;
+            // 跟表体可视宽度对齐，避开右侧竖向滑条，上下两根横向滑条的滑块才对得上。
+            top.style.width = `${body.clientWidth}px`;
+            setTopScrollVisible(overflow);
+            if (overflow) syncFrom(body, top);
+        };
+        const onBodyScroll = () => syncFrom(body, top);
+        const onTopScroll = () => syncFrom(top, body);
+        const stopWheel = (event: WheelEvent) => event.stopPropagation();
+
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(body);
+        if (tableRef.current) observer.observe(tableRef.current);
+        body.addEventListener("scroll", onBodyScroll, { passive: true });
+        top.addEventListener("scroll", onTopScroll, { passive: true });
+        top.addEventListener("wheel", stopWheel, { passive: true });
+
+        return () => {
+            observer.disconnect();
+            body.removeEventListener("scroll", onBodyScroll);
+            top.removeEventListener("scroll", onTopScroll);
+            top.removeEventListener("wheel", stopWheel);
+        };
+    }, [fullscreen, isRunning, rows.length, showFullText, tableCollapsed, tableWidth, topScrollVisible, view]);
 
     // 全屏时 Esc 退出；单元格编辑弹窗开着时让 Esc 先归它（否则会连带把全屏也关掉）。
     useEffect(() => {
@@ -3650,6 +3703,21 @@ export function CanvasScriptNodeContent({
     const tablePanel = (
         <div className="flex min-h-0 flex-1 flex-col px-2 pb-2">
             {assetToolbar}
+            {/* 表体上沿再放一根横向滑条：分镜表又宽又长时，不用先滚到最底下才能左右拖。 */}
+            <div
+                ref={topScrollRef}
+                data-canvas-no-zoom
+                role="scrollbar"
+                aria-label={t("canvas.scriptNode.tableTopScroll")}
+                aria-orientation="horizontal"
+                aria-hidden={!topScrollVisible}
+                className={`script-scrollbar mb-1 shrink-0 overflow-x-auto overflow-y-hidden ${topScrollVisible ? "" : "hidden"}`}
+                style={{ minHeight: 16 }}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
+                <div ref={topScrollInnerRef} className="h-px" />
+            </div>
             {/* `data-canvas-scroll-managed="self"`：滚动位置由本组件自己记（见上面的 effect），
                 让 canvas-node 的通用机制跳过它 —— 那套按 DOM 索引当 key，表体会漂。 */}
             <div
