@@ -271,8 +271,7 @@ import {
     resolveMissingScriptAssetViewTemplates,
     resolveScriptImageQuality,
     scriptAssetLaneRight,
-    SCRIPT_ASSET_LAUNCH_BATCH,
-    waitScriptAssetLaunchSlot,
+    launchScriptAssetJobs,
     type ScriptAssetBatchItem,
     type ScriptAssetReference,
 } from "@/lib/canvas/script-asset-batch";
@@ -481,9 +480,8 @@ const MAX_IMAGE_NODE_HISTORY = 24;
 /**
  * 04 剧集批量：集与集之间「启动资产图生成」的最小间隔。
  *
- * 每集第一波固定打 `SCRIPT_ASSET_LAUNCH_BATCH`（10）张，八集挤在同一 tick 里打出去就是 80 并发，
- * 用户那几条渠道很容易被限流成一片失败（失败还要各自两轮重试，反而更慢）。
- * 错开半秒仍然**整体并行**（只是不同时撞在同一瞬间），单集内部还是按该常量一波。
+ * 每集资产图按 4 秒间隔逐张启动，八集若挤在同一 tick 里仍会叠在一起。
+ * 集与集之间再错开半秒，单集内部继续按 4 秒启动下一张，不等上一张出图。
  */
 const EPISODE_ASSET_LAUNCH_GAP_MS = 600;
 
@@ -14202,7 +14200,7 @@ function AtelierCanvasPage() {
      *     每张图的 `metadata.model`（没改就不写 = 继续跟随偏好，以后改偏好这批也跟得上）；
      *  ③ **挂载**：每张图直接写回它那条资产出现过的**每一格**（`scriptCellAssets`）并按资产名上锁
      *     （`scriptNameLocks`）—— 用户原话「批量生成的图也需要直接挂载到具体的资产上」；
-     *  ④ **提交**：一批可能十几张，按 `SCRIPT_ASSET_LAUNCH_BATCH` 分批，不一次打满上游。
+     *  ④ **提交**：一批可能十几张，按 4 秒间隔逐张启动，不等上一张出图。
      *
      * 🔴 2026-11-08 第 16 条：**版式与画幅跟「一键直接生图」完全同一条公式**
      * （`applyScriptAssetDirectDecorations` + `resolveScriptAssetSizeForRole`）。以前这一条路既不加
@@ -14301,31 +14299,27 @@ function AtelierCanvasPage() {
                           },
                       }
                     : item;
-            setNodes((prev) => [...prev.map(withRoles), ...created]);
             setConnections((prev) => [...prev, ...created.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: nodeId }))]);
             // 必须立刻同步 nodesRef：紧接着的触发生成会读它判断「这是不是一个图片节点」（结果写回自身）。
-            nodesRef.current = [...nodesRef.current.map(withRoles), ...created];
-            setSelectedNodeIds(new Set(created.map((node) => node.id)));
+            // 先标 loading：4 秒错开期间后面的图还没真正发出去，一键视频不能把它们当成已经落定。
+            const queued = created.map((node) => ({ ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING } }));
+            nodesRef.current = [...nodesRef.current.map(withRoles), ...queued];
+            setNodes((prev) => [...prev.map(withRoles), ...queued]);
+            setSelectedNodeIds(new Set(queued.map((node) => node.id)));
             setSelectedConnectionId(null);
-            revealNodes(created, "center");
-            message.success(t("canvas.scriptNode.batchAssetStarted", { count: created.length }));
-            if (created.length < wanted.length) message.info(t("canvas.scriptNode.batchAssetSkipped", { count: wanted.length - created.length }));
+            revealNodes(queued, "center");
+            message.success(t("canvas.scriptNode.batchAssetStarted", { count: queued.length }));
+            if (queued.length < wanted.length) message.info(t("canvas.scriptNode.batchAssetSkipped", { count: wanted.length - queued.length }));
 
-            void (async () => {
-                for (let index = 0; index < created.length; index += SCRIPT_ASSET_LAUNCH_BATCH) {
-                    const chunk = created.slice(index, index + SCRIPT_ASSET_LAUNCH_BATCH);
-                    if (index > 0) await waitScriptAssetLaunchSlot();
-                    await Promise.all(
-                        chunk.map((node, offset) => {
-                            const prompt = wanted[index + offset].prompt;
-                            // 生图会把标题改写成「提示词前 32 字」，资产节点要留住资产名，生成结束后改回来。
-                            return Promise.resolve(generateNodeRef.current?.(node.id, "image", prompt)).finally(() => {
-                                setNodes((prev) => prev.map((item) => (item.id === node.id && item.title !== node.title ? { ...item, title: node.title } : item)));
-                            });
-                        }),
-                    );
-                }
-            })();
+            void launchScriptAssetJobs(queued, (node, index) => {
+                const current = nodesRef.current.find((item) => item.id === node.id);
+                if (!current || current.metadata?.status === NODE_STATUS_IDLE) return;
+                const prompt = wanted[index].prompt;
+                // 生图会把标题改写成「提示词前 32 字」，资产节点要留住资产名，生成结束后改回来。
+                return Promise.resolve(generateNodeRef.current?.(node.id, "image", prompt)).finally(() => {
+                    setNodes((prev) => prev.map((item) => (item.id === node.id && item.title !== node.title ? { ...item, title: node.title } : item)));
+                });
+            });
         },
         [message, revealNodes, t],
     );
@@ -14531,15 +14525,17 @@ function AtelierCanvasPage() {
                           },
                       }
                     : item;
-            setNodes((prev) => [...prev.map(withRoles), ...created]);
             setConnections((prev) => [...prev, ...created.map((node) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: nodeId }))]);
             // 紧接着的触发生成要读 nodesRef 判断「这是不是一个图片节点」（结果写回自身），必须先同步。
-            nodesRef.current = [...nodesRef.current.map(withRoles), ...created];
-            setSelectedNodeIds(new Set(created.map((node) => node.id)));
+            // 先标 loading：4 秒错开期间后面的图还没真正发出去，一键视频不能把它们当成已经落定。
+            const queued = created.map((node) => ({ ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING } }));
+            nodesRef.current = [...nodesRef.current.map(withRoles), ...queued];
+            setNodes((prev) => [...prev.map(withRoles), ...queued]);
+            setSelectedNodeIds(new Set(queued.map((node) => node.id)));
             setSelectedConnectionId(null);
-            revealNodes(created, "center");
-            message.success(t("canvas.scriptNode.directAssetStarted", { count: created.length }));
-            if (created.length < wanted.length) message.info(t("canvas.scriptNode.batchAssetSkipped", { count: wanted.length - created.length }));
+            revealNodes(queued, "center");
+            message.success(t("canvas.scriptNode.directAssetStarted", { count: queued.length }));
+            if (queued.length < wanted.length) message.info(t("canvas.scriptNode.batchAssetSkipped", { count: wanted.length - queued.length }));
 
             void (async () => {
                 /**
@@ -14547,26 +14543,33 @@ function AtelierCanvasPage() {
                  * （钱已经付了，强行取消只会在画布上留一堆「已取消」的空图），让它们自己落定。
                  */
                 let paused = false;
+                const started = new Set<string>();
                 try {
-                    for (let index = 0; index < created.length; index += SCRIPT_ASSET_LAUNCH_BATCH) {
-                        if (shouldStop()) {
-                            paused = true;
-                            break;
-                        }
-                        const chunk = created.slice(index, index + SCRIPT_ASSET_LAUNCH_BATCH);
-                        if (index > 0) await waitScriptAssetLaunchSlot();
-                        await Promise.all(
-                            chunk.map((node, offset) => {
-                                const prompt = planned[index + offset].item.prompt;
-                                // 生图会把标题改写成「提示词前 32 字」，资产节点要留住资产名，生成结束后改回来。
-                                return Promise.resolve(generateNodeRef.current?.(node.id, "image", prompt)).finally(() => {
-                                    setNodes((prev) => prev.map((item) => (item.id === node.id && item.title !== node.title ? { ...item, title: node.title } : item)));
-                                });
-                            }),
-                        );
-                    }
+                    const launchOutcome = await launchScriptAssetJobs(
+                        queued,
+                        (node, index) => {
+                            const current = nodesRef.current.find((item) => item.id === node.id);
+                            if (!current || current.metadata?.status === NODE_STATUS_IDLE) return;
+                            started.add(node.id);
+                            const prompt = planned[index].item.prompt;
+                            // 生图会把标题改写成「提示词前 32 字」，资产节点要留住资产名，生成结束后改回来。
+                            return Promise.resolve(generateNodeRef.current?.(node.id, "image", prompt)).finally(() => {
+                                setNodes((prev) => prev.map((item) => (item.id === node.id && item.title !== node.title ? { ...item, title: node.title } : item)));
+                            });
+                        },
+                        { shouldStop },
+                    );
+                    if (launchOutcome === "paused") paused = true;
                     // 最后一批跑完时用户才点的暂停：也算暂停（剩下的没发了）。
                     if (!paused && shouldStop()) paused = true;
+                    if (paused) {
+                        const reset = (item: CanvasNodeData): CanvasNodeData =>
+                            queued.some((node) => node.id === item.id) && !started.has(item.id) && item.metadata?.status === NODE_STATUS_LOADING
+                                ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_IDLE } }
+                                : item;
+                        nodesRef.current = nodesRef.current.map(reset);
+                        setNodes((prev) => prev.map(reset));
+                    }
                 } finally {
                     /**
                      * ⚠️ 必须放 `finally`：运行态一旦卡在 running，那颗按钮就永远显示「暂停」，
@@ -14575,7 +14578,7 @@ function AtelierCanvasPage() {
                     if (tracked) finishScriptTask(nodeId, "image", paused, paused ? t("canvas.scriptNode.taskPaused") : undefined);
                 }
             })();
-            return { created };
+            return { created: queued };
         },
         [alignScriptAssetsByConnections, alignScriptVoicesByConnections, beginScriptTask, effectiveConfig.quality, effectiveConfig.textPrompts, finishScriptTask, inheritSharedScriptAssets, message, revealNodes, t],
     );
@@ -16341,17 +16344,28 @@ function AtelierCanvasPage() {
              */
             const retryBatch = async (ids: string[], model: string, deadlineAt: number) => {
                 if (userStopped()) return "paused" as const;
-                const patch = (item: CanvasNodeData): CanvasNodeData => (ids.includes(item.id) ? { ...item, metadata: { ...item.metadata, ...(model ? { model } : {}), status: NODE_STATUS_IDLE, errorDetails: undefined } } : item);
+                const patch = (item: CanvasNodeData): CanvasNodeData => (ids.includes(item.id) ? { ...item, metadata: { ...item.metadata, ...(model ? { model } : {}), status: NODE_STATUS_LOADING, errorDetails: undefined } } : item);
                 nodesRef.current = nodesRef.current.map(patch);
                 setNodes((prev) => prev.map(patch));
-                for (let index = 0; index < ids.length; index += SCRIPT_ASSET_LAUNCH_BATCH) {
-                    if (userStopped()) return "paused" as const;
-                    if (index > 0) await waitScriptAssetLaunchSlot();
-                    for (const id of ids.slice(index, index + SCRIPT_ASSET_LAUNCH_BATCH)) {
-                        const prompt = nodesRef.current.find((item) => item.id === id)?.metadata?.prompt || "";
-                        if (!prompt.trim()) continue;
-                        void Promise.resolve(generateNodeRef.current?.(id, "image", prompt)).catch(() => undefined);
-                    }
+                const launchOutcome = await launchScriptAssetJobs(
+                    ids,
+                    (id) => {
+                        const current = nodesRef.current.find((item) => item.id === id);
+                        if (!current || current.metadata?.status === NODE_STATUS_IDLE) return;
+                        const prompt = current.metadata?.prompt || "";
+                        if (!prompt.trim()) return;
+                        return generateNodeRef.current?.(id, "image", prompt);
+                    },
+                    { shouldStop: userStopped, waitForCompletion: false },
+                );
+                if (launchOutcome === "paused") {
+                    const reset = (item: CanvasNodeData): CanvasNodeData =>
+                        ids.includes(item.id) && item.metadata?.status === NODE_STATUS_LOADING && !isNodeGenerating(item.id)
+                            ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_IDLE } }
+                            : item;
+                    nodesRef.current = nodesRef.current.map(reset);
+                    setNodes((prev) => prev.map(reset));
+                    return "paused" as const;
                 }
                 return waitSettled(ids, deadlineAt);
             };

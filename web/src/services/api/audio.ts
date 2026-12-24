@@ -71,6 +71,7 @@ function aiHeaders(config: AiConfig) {
     return {
         Authorization: `Bearer ${config.apiKey}`,
         ...(channel ? { "X-Nww-Channel": channel.id } : {}),
+        ...(config.billingJobId ? { "X-Nww-Job": config.billingJobId } : {}),
         "Content-Type": "application/json",
     };
 }
@@ -89,7 +90,10 @@ export type GeneratedAudioPayload = Blob | { remoteUrl: string; mimeType?: strin
 export async function requestAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedAudioPayload> {
     // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
     const model = config.model || config.audioModel;
-    return withChargedGeneration(model, "audio", 1, () => withModelQuotaGuard(config, config.model || config.audioModel, () => requestAudioGenerationInner(config, prompt, options)));
+    return withChargedGeneration(model, "audio", 1, (jobId) => {
+        const requestConfig = jobId ? { ...config, billingJobId: jobId } : config;
+        return withModelQuotaGuard(requestConfig, requestConfig.model || requestConfig.audioModel, () => requestAudioGenerationInner(requestConfig, prompt, options));
+    });
 }
 
 async function requestAudioGenerationInner(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedAudioPayload> {

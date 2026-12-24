@@ -2057,15 +2057,10 @@ export const SCRIPT_ASSET_COLUMN_SHIFT_GAP = 48;
  */
 export const SCRIPT_ASSET_GRID_MAX_COLUMNS = 3;
 /**
- * 一批最多**同时**提交几张生图（十几张全打上游容易被限流）。
+ * 一键生图不再按「一批 N 张、等这批出完再发下一批」。
+ * 每张图的启动时刻隔 4 秒：第 1 张立刻发，第 2 张 4 秒后发，此时第 1 张仍在生成。
  *
- * 2026-12-24 口径：不再按 10 张并行。每张图片点「生成」之间固定隔 4 秒。
- *
- * 三处共用这一个数（改这里就全改，别在调用点写死）：
- *  - `handleBatchGenerateScriptAssets`（一键批量生图）：按它切片 + `Promise.all` 等这一批回来再下一批；
- *  - `handleDirectGenerateScriptAssets`（一键直接生图）：同上；
- *  - 一键视频里的 `retryBatch`（换模型重跑）。
- * ⚠️ 上游有并发/限流就会 429/503；若频繁踩限流再往回调。
+ * `SCRIPT_ASSET_LAUNCH_BATCH` 留作兼容旧注释；真正的启动节奏看 `launchScriptAssetJobs`。
  */
 export const SCRIPT_ASSET_LAUNCH_BATCH = 1;
 export const SCRIPT_ASSET_LAUNCH_GAP_MS = 4_000;
@@ -2085,6 +2080,28 @@ export async function waitScriptAssetLaunchSlot(intervalMs: number = SCRIPT_ASSE
 /** 探针用：恢复成「还没发过第一张」。 */
 export function resetScriptAssetLaunchSlot() {
     lastScriptAssetLaunchAt = 0;
+}
+
+/**
+ * 按 4 秒间隔逐张启动。间隔只约束「点生成」的时刻，不等上一张出图。
+ * `waitForCompletion` 为 true 时，全部启动后再等它们各自落定。
+ */
+export async function launchScriptAssetJobs<T>(
+    items: readonly T[],
+    launch: (item: T, index: number) => Promise<unknown> | unknown,
+    options?: { shouldStop?: () => boolean; waitForCompletion?: boolean },
+): Promise<"done" | "paused"> {
+    const runs: Promise<unknown>[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+        if (options?.shouldStop?.()) {
+            if (options.waitForCompletion !== false) await Promise.all(runs);
+            return "paused";
+        }
+        await waitScriptAssetLaunchSlot();
+        runs.push(Promise.resolve(launch(items[index], index)).catch(() => undefined));
+    }
+    if (options?.waitForCompletion !== false) await Promise.all(runs);
+    return "done";
 }
 
 export type ScriptAssetRect = { x: number; y: number; width: number; height: number };

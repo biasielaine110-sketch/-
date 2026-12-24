@@ -2825,7 +2825,7 @@ function parseMidjourneyImagineImages(payload: ImageApiResponse, parentTaskId: s
 export async function requestMidjourneyUpscale(config: AiConfig, parentTaskId: string, index: number, options?: RequestOptions) {
     // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名` 而不是裸模型名。
     const model = config.model || config.imageModel;
-    return withChargedGeneration(model, "image", 1, () => requestMidjourneyUpscaleInner(config, parentTaskId, index, options), { resolution: imageChargeResolution(config) });
+    return withChargedGeneration(model, "image", 1, (jobId) => requestMidjourneyUpscaleInner(jobId ? { ...config, billingJobId: jobId } : config, parentTaskId, index, options), { resolution: imageChargeResolution(config) });
 }
 
 async function requestMidjourneyUpscaleInner(config: AiConfig, parentTaskId: string, index: number, options?: RequestOptions) {
@@ -3154,6 +3154,7 @@ function aiHeaders(config: AiConfig, contentType?: string) {
     return {
         Authorization: `Bearer ${config.apiKey}`,
         ...(channel ? { "X-Nww-Channel": channel.id } : {}),
+        ...(config.billingJobId ? { "X-Nww-Job": config.billingJobId } : {}),
         ...(contentType ? { "Content-Type": contentType } : {}),
     };
 }
@@ -4140,7 +4141,10 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
     const model = config.model || config.imageModel;
     const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
-    return withChargedGeneration(model, "image", units, () => withModelQuotaGuard(config, config.model || config.imageModel, () => requestGenerationInner(config, prompt, options)), { resolution: imageChargeResolution(config) });
+    return withChargedGeneration(model, "image", units, (jobId) => {
+        const requestConfig = jobId ? { ...config, billingJobId: jobId } : config;
+        return withModelQuotaGuard(requestConfig, requestConfig.model || requestConfig.imageModel, () => requestGenerationInner(requestConfig, prompt, options));
+    }, { resolution: imageChargeResolution(config) });
 }
 
 async function requestGenerationInner(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
@@ -4318,7 +4322,10 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
     const model = config.model || config.imageModel;
     const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
-    return withChargedGeneration(model, "image", units, () => withModelQuotaGuard(config, config.model || config.imageModel, () => requestEditInner(config, prompt, references, mask, options)), { resolution: imageChargeResolution(config) });
+    return withChargedGeneration(model, "image", units, (jobId) => {
+        const requestConfig = jobId ? { ...config, billingJobId: jobId } : config;
+        return withModelQuotaGuard(requestConfig, requestConfig.model || requestConfig.imageModel, () => requestEditInner(requestConfig, prompt, references, mask, options));
+    }, { resolution: imageChargeResolution(config) });
 }
 
 async function requestEditInner(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage, options?: RequestOptions): Promise<GeneratedImageResult[]> {

@@ -550,8 +550,18 @@ export async function finishChargedGeneration(jobId: string) {
     }
 }
 
-export async function withChargedGeneration<T>(model: string, kind: "image" | "video" | "audio", units: number, run: () => Promise<T>, charge?: ChargedGenerationOptions): Promise<T> {
-    if (isAdminAccount()) return run();
+function newKeyAffinityId() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    return `key-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+export async function withChargedGeneration<T>(model: string, kind: "image" | "video" | "audio", units: number, run: (jobId?: string) => Promise<T>, charge?: ChargedGenerationOptions): Promise<T> {
+    // 管理员不扣积分，但仍要带任务号：同渠道多 Key 并发时，提交和轮询必须锁在同一把 Key 上。
+    if (isAdminAccount()) {
+        const jobId = newKeyAffinityId();
+        await charge?.onCharged?.(jobId);
+        return run(jobId);
+    }
     const target = resolveBillingChargeModel(model);
     reportGenerationEvent(kind, target.model, units, target.channelId);
     await ensureLatestSiteBeforeGeneration();
@@ -561,7 +571,7 @@ export async function withChargedGeneration<T>(model: string, kind: "image" | "v
     await charge?.onCharged?.(charged.jobId);
     window.dispatchEvent(new Event("nww-billing-refresh"));
     try {
-        const result = await run();
+        const result = await run(charged.jobId);
         await finishChargedGeneration(charged.jobId);
         return result;
     } catch (error) {
@@ -593,9 +603,9 @@ export function installBillingRequestPatches() {
         // 计费接口本身不需要也不应携带上游生成 job，避免旧 job 污染下一次 charge。
         if (/\/api\/billing\//i.test(requestUrl)) return nativeFetch(input, init);
         const requestBody = init?.body ?? (input instanceof Request ? input.body : undefined);
-        const jobId = activeJobForRequest(modelFromRequestBody(requestBody));
-        if (!jobId) return nativeFetch(input, init);
         const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+        const jobId = headers.get("X-Nww-Job") || activeJobForRequest(modelFromRequestBody(requestBody));
+        if (!jobId) return nativeFetch(input, init);
         if (!headers.has("X-Nww-Job")) headers.set("X-Nww-Job", jobId);
         if (input instanceof Request) return nativeFetch(new Request(input, { ...init, headers, credentials: init?.credentials ?? input.credentials }));
         return nativeFetch(input, { ...init, headers, credentials: init?.credentials ?? "include" });
@@ -607,11 +617,10 @@ export function installBillingRequestPatches() {
             config.withCredentials = true;
             return config;
         }
-        const jobId = activeJobForRequest(modelFromRequestBody(config.data));
-        if (jobId) {
-            config.headers = config.headers || {};
-            config.headers["X-Nww-Job"] = jobId;
-        }
+        config.headers = config.headers || {};
+        const existingJobId = String(config.headers["X-Nww-Job"] || config.headers["x-nww-job"] || "").trim();
+        const jobId = existingJobId || activeJobForRequest(modelFromRequestBody(config.data));
+        if (jobId && !existingJobId) config.headers["X-Nww-Job"] = jobId;
         config.withCredentials = true;
         return config;
     });

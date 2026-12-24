@@ -9,6 +9,7 @@ const dataDir = resolve(webDir, ".data");
 const dataFile = resolve(dataDir, "billing.json");
 const generationEventFile = resolve(dataDir, "generation-events.json");
 const sessionFile = resolve(dataDir, "billing-sessions.json");
+const jobFile = resolve(dataDir, "billing-jobs.json");
 
 let queue = Promise.resolve();
 
@@ -77,6 +78,24 @@ export function createFileBillingStore() {
             if (!current || typeof current !== "object" || !(token in current)) return;
             delete current[token];
             writeFileSync(sessionFile, JSON.stringify(current), "utf8");
+        },
+        async readJob(jobId) {
+            const id = String(jobId || "").trim();
+            if (!id) return null;
+            try {
+                if (!existsSync(jobFile)) return null;
+                const saved = JSON.parse(readFileSync(jobFile, "utf8"));
+                return saved?.[id] || null;
+            } catch {
+                return null;
+            }
+        },
+        async writeJob(job) {
+            if (!job?.id) return;
+            mkdirSync(dataDir, { recursive: true });
+            const current = existsSync(jobFile) ? JSON.parse(readFileSync(jobFile, "utf8")) : {};
+            current[job.id] = job;
+            writeFileSync(jobFile, JSON.stringify(current), "utf8");
         },
     };
 }

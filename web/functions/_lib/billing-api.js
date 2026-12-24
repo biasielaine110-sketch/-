@@ -902,18 +902,23 @@ function channelHost(url) {
     }
 }
 
-function shuffleKeys(keys) {
-    const next = [...keys];
-    for (let index = next.length - 1; index > 0; index -= 1) {
-        const swap = Math.floor(Math.random() * (index + 1));
-        const current = next[index];
-        next[index] = next[swap];
-        next[swap] = current;
+const keyRoundRobin = new Map();
+
+async function nextRoundRobinIndex(store, scope, size) {
+    if (size <= 1) return 0;
+    const kv = store?.kv;
+    const key = `billing:key-rr:v1:${scope}`;
+    if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+        const current = Math.max(0, Number(await kv.get(key)) || 0);
+        await kv.put(key, String(current + 1));
+        return current % size;
     }
-    return next;
+    const current = keyRoundRobin.get(scope) || 0;
+    keyRoundRobin.set(scope, current + 1);
+    return current % size;
 }
 
-function collectChannelKeys(channel) {
+function collectChannelLevelKeys(channel) {
     const keys = [];
     const push = (value) => {
         const key = String(value || "").trim();
@@ -922,6 +927,16 @@ function collectChannelKeys(channel) {
     if (!channel || typeof channel !== "object") return keys;
     push(channel.apiKey);
     if (Array.isArray(channel.apiKeys)) channel.apiKeys.forEach(push);
+    return keys;
+}
+
+function collectChannelKeys(channel) {
+    const keys = collectChannelLevelKeys(channel);
+    const push = (value) => {
+        const key = String(value || "").trim();
+        if (key && !keys.includes(key)) keys.push(key);
+    };
+    if (!channel || typeof channel !== "object") return keys;
     if (Array.isArray(channel.models)) {
         for (const model of channel.models) {
             if (!model || typeof model !== "object") continue;
@@ -930,6 +945,19 @@ function collectChannelKeys(channel) {
         }
     }
     return keys;
+}
+
+/**
+ * 这次请求能用的 Key：模型自己的 Key 优先；没有才用渠道统一 Key。
+ * 不能把同渠道其它模型的独立 Key 混进来——那些 Key 往往只开通了视频/文本分组，
+ * 拿去跑 gpt-image-2 就会被上游回 model_not_found。
+ */
+function collectKeysForRequest(channel, modelName) {
+    const modelKeys = collectModelKeys(channel, modelName);
+    if (modelKeys.length) return modelKeys;
+    const channelKeys = collectChannelLevelKeys(channel);
+    if (channelKeys.length) return channelKeys;
+    return collectChannelKeys(channel);
 }
 
 function collectModelKeys(channel, modelName) {
@@ -956,19 +984,15 @@ function channelMatchesHost(channel, host) {
     return hosts.includes(host);
 }
 
-export function matchChannelApiKey(channels, targetUrl, options = {}) {
+export function listChannelApiKeys(channels, targetUrl, options = {}) {
     const host = channelHost(targetUrl);
     const requestedChannelId = String(options.channelId || "").trim();
     const requestedModel = String(options.model || "").trim();
     if (requestedChannelId && Array.isArray(channels)) {
         const exact = channels.find((item) => String(item?.id || "").trim() === requestedChannelId);
-        if (exact && channelMatchesHost(exact, host)) {
-            const exactKeys = collectModelKeys(exact, requestedModel);
-            const keys = exactKeys.length ? exactKeys : collectChannelKeys(exact);
-            return (options.randomizeKeys ? shuffleKeys(keys)[0] : keys[0]) || "";
-        }
+        if (exact && channelMatchesHost(exact, host)) return collectKeysForRequest(exact, requestedModel);
     }
-    if (!host || !Array.isArray(channels)) return "";
+    if (!host || !Array.isArray(channels)) return [];
     // 同一 Funnel 下 /、/qf、/muse 属于不同服务，不能按列表顺序混用密钥。
     if (host === "wb2api.tailb5bc86.ts.net") {
         const target = new URL(targetUrl);
@@ -979,10 +1003,9 @@ export function matchChannelApiKey(channels, targetUrl, options = {}) {
             } catch { return false; }
         };
         if (/^\/muse(?:\/|$)/.test(target.pathname)) {
-            if (!isMuse(target)) return "";
+            if (!isMuse(target)) return [];
             const channel = channels.find((item) => isMuse(item?.baseUrl));
-            const keys = collectChannelKeys(channel);
-            return (options.randomizeKeys ? shuffleKeys(keys)[0] : keys[0]) || "";
+            return collectKeysForRequest(channel, requestedModel);
         }
         channels = channels.filter((item) => !isMuse(item?.baseUrl));
     }
@@ -992,19 +1015,23 @@ export function matchChannelApiKey(channels, targetUrl, options = {}) {
             for (const model of channel.models) hosts.push(channelHost(model?.baseUrl));
         }
         if (!hosts.includes(host)) continue;
-        const keys = collectChannelKeys(channel);
-        const selected = options.randomizeKeys ? shuffleKeys(keys)[0] : keys[0];
-        if (selected) return selected;
+        const keys = collectKeysForRequest(channel, requestedModel);
+        if (keys.length) return keys;
     }
     // 仅允许官方 HTTPS 音频接口回查同站控制台渠道，精确匹配的 API 渠道优先。
     if (/^api\.toapis\.(com|cn)$/.test(host)) {
         const target = new URL(targetUrl);
         if (target.protocol === "https:" && /^\/v1\/audios\/generations(?:\/[^/]+)?$/.test(target.pathname)) {
             const site = host.slice(4);
-            return matchChannelApiKey(channels, `https://${site}`) || matchChannelApiKey(channels, `https://www.${site}`);
+            const siteKeys = listChannelApiKeys(channels, `https://${site}`);
+            return siteKeys.length ? siteKeys : listChannelApiKeys(channels, `https://www.${site}`);
         }
     }
-    return "";
+    return [];
+}
+
+export function matchChannelApiKey(channels, targetUrl, options = {}) {
+    return listChannelApiKeys(channels, targetUrl, options)[0] || "";
 }
 
 export function isBilledUpstreamPath(pathname) {
@@ -1096,7 +1123,30 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
     const billed = !healthProbe && ["POST", "PUT", "PATCH"].includes(method) && isBilledUpstreamPath(targetUrl.pathname) && !isPollUpstreamPath(targetUrl.pathname);
     // 代理转发前会从出站头里去掉 x-nww-job，校验必须读原始请求，否则普通账户的生图/对话/视频都会被判成没做积分校验。
     const requestedJobId = String(request.headers.get("x-nww-job") || headers.get("x-nww-job") || "").trim();
-    const loadedJob = requestedJobId ? await loadBillingJob(store, state, requestedJobId, user.id) : null;
+    const requestedChannelId = String(request.headers.get("x-nww-channel") || headers.get("x-nww-channel") || "").trim();
+    let loadedJob = requestedJobId ? await loadBillingJob(store, state, requestedJobId, user.id) : null;
+    // 管理员不走积分预扣，但仍用任务号记住这次生成分到的 Key，避免轮询换到另一把。
+    if (user.role === "admin" && billed && requestedJobId && !loadedJob && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedJobId)) {
+        const foreign = await loadBillingJob(store, state, requestedJobId, "");
+        if (foreign && foreign.userId !== user.id) {
+            return { ok: false, status: 402, message: "积分任务无效或已过期，请重新发起生成" };
+        }
+        if (!foreign) {
+            loadedJob = {
+                id: requestedJobId,
+                userId: user.id,
+                model: requestedModel,
+                channelId: requestedChannelId,
+                kind: "image",
+                amount: 0,
+                status: "open",
+                createdAt: now,
+                expiresAt: now + JOB_TTL_MS,
+                affinity: true,
+            };
+            await persistBillingJob(store, loadedJob);
+        }
+    }
     const requestedJob = loadedJob && loadedJob.status === "open" && loadedJob.expiresAt > now ? loadedJob : null;
     if (requestedJobId && !requestedJob && billed) {
         return { ok: false, status: 402, message: "积分任务无效或已过期，请重新发起生成" };
@@ -1110,17 +1160,28 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
     if (billed && user.role !== "admin" && requestedJob && requestedModel && requestedJob.model !== requestedModel) {
         return { ok: false, status: 402, message: "积分任务与请求模型不匹配，请重新发起生成" };
     }
-    const requestedChannelId = String(request.headers.get("x-nww-channel") || headers.get("x-nww-channel") || "").trim();
     if (billed && user.role !== "admin" && requestedJob?.channelId && requestedJob.channelId !== requestedChannelId) {
         return { ok: false, status: 402, message: "积分任务与请求渠道不匹配，请重新发起生成" };
     }
 
-    const apiKey = matchChannelApiKey(state.channels, targetUrl.toString(), {
+    const channelKeys = listChannelApiKeys(state.channels, targetUrl.toString(), {
         channelId: requestedChannelId,
         model: requestedModel,
-        // 只有新建生成才随机。轮询、下载和健康探测继续取稳定 Key，避免同一个上游任务换 Key 后查丢。
-        randomizeKeys: billed,
     });
+    // 同一任务全程固定一把 Key。新任务在同渠道可用 Key 里轮询分配，这样 4 秒错开的并发出图能摊到不同账号。
+    let apiKey = String(requestedJob?.apiKey || "").trim();
+    if (!apiKey) {
+        if (billed && channelKeys.length > 1) {
+            const scope = `${requestedChannelId || channelHost(targetUrl.toString())}:${requestedModel || "-"}`;
+            apiKey = channelKeys[await nextRoundRobinIndex(store, scope, channelKeys.length)] || "";
+        } else {
+            apiKey = channelKeys[0] || "";
+        }
+        if (apiKey && requestedJob) {
+            requestedJob.apiKey = apiKey;
+            await persistBillingJob(store, requestedJob);
+        }
+    }
     if (apiKey) {
         if (emptyAuthHeader(headers.get("authorization"))) headers.set("authorization", `Bearer ${apiKey}`);
         if (!String(headers.get("x-api-key") || "").trim()) headers.set("x-api-key", apiKey);
