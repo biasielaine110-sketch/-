@@ -585,17 +585,10 @@ export default function AdminPage() {
         setGenerationUser(target);
         setGenerationItems([]);
         setGenerationLoading(true);
-        const timer = window.setTimeout(() => {
-            setGenerationLoading(false);
-            message.error(t("admin.generationLoadFailed"));
-        }, 8000);
         void fetchAdminGenerationEvents(target.id)
             .then((payload) => setGenerationItems(payload.items || []))
             .catch((error) => message.error(error instanceof Error && error.name !== "AbortError" ? error.message : t("admin.generationLoadFailed")))
-            .finally(() => {
-                window.clearTimeout(timer);
-                setGenerationLoading(false);
-            });
+            .finally(() => setGenerationLoading(false));
     };
 
     const openPush = (target: BillingUser) => {

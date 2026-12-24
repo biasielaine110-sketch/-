@@ -126,11 +126,21 @@ export function fetchAdminBillingLedger(userId: string) {
     return billingRequest<{ user: BillingUser; items: BillingLedgerItem[] }>(`/api/billing/admin/ledger?userId=${encodeURIComponent(userId)}`);
 }
 
-export function fetchAdminGenerationEvents(userId: string) {
+export async function fetchAdminGenerationEvents(userId: string) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
-    return billingRequest<{ user: BillingUser; items: GenerationEventItem[] }>(`/api/generation-log?userId=${encodeURIComponent(userId)}`, { signal: controller.signal })
-        .finally(() => clearTimeout(timer));
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+        const response = await fetch(`/api/generation-log?userId=${encodeURIComponent(userId)}`, {
+            credentials: "include",
+            cache: "no-store",
+            signal: controller.signal,
+        });
+        const payload = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; items?: GenerationEventItem[] };
+        if (!response.ok || payload.ok === false) throw new Error(payload.error || `请求失败 (${response.status})`);
+        return { items: Array.isArray(payload.items) ? payload.items : [] };
+    } finally {
+        window.clearTimeout(timer);
+    }
 }
 
 export type AdminPushKind = "refresh" | "notice";
