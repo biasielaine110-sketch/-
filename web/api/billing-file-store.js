@@ -63,18 +63,20 @@ export function createFileBillingStore() {
 /** 本地开发用的生成统计存储。和积分账本分开，避免一次积分快照覆盖把点击记录冲掉。 */
 export function createFileGenerationEventKv() {
     return {
-        async get() {
+        async get(key) {
             try {
-                if (!existsSync(generationEventFile)) return [];
+                if (!existsSync(generationEventFile)) return null;
                 const parsed = JSON.parse(readFileSync(generationEventFile, "utf8"));
-                return Array.isArray(parsed) ? parsed : [];
+                return parsed && typeof parsed === "object" ? parsed[key] ?? null : null;
             } catch {
-                return [];
+                return null;
             }
         },
-        async put(_key, value) {
+        async put(key, value) {
             mkdirSync(dataDir, { recursive: true });
-            writeFileSync(generationEventFile, value, "utf8");
+            const current = existsSync(generationEventFile) ? JSON.parse(readFileSync(generationEventFile, "utf8")) : {};
+            current[key] = JSON.parse(value);
+            writeFileSync(generationEventFile, JSON.stringify(current), "utf8");
         },
     };
 }

@@ -95,8 +95,17 @@ export async function writeNodeResponse(res, response) {
  */
 export async function handleLocalGenerationLog(req, res) {
     const request = await incomingToRequest(req);
-    const token = request.headers.get("cookie")?.match(/(?:^|;\s*)nww_session=([^;]+)/)?.[1] || "";
-    const session = token ? await store.readSession?.(decodeURIComponent(token)) : null;
+    const token = decodeURIComponent(request.headers.get("cookie")?.match(/(?:^|;\s*)nww_session=([^;]+)/)?.[1] || "");
+    let session = token ? await store.readSession?.(token) : null;
+    if (token && !session?.user) {
+        const state = await store.read();
+        const saved = (state.sessions || []).find((item) => item.token === token && Number(item.expiresAt) > Date.now());
+        const account = saved ? (state.users || []).find((item) => item.id === saved.userId && !item.disabled) : null;
+        if (account) {
+            session = { user: { id: account.id, username: account.username, role: account.role, credits: account.credits, disabled: false, createdAt: account.createdAt }, expiresAt: saved.expiresAt };
+            await store.writeSession?.(token, session);
+        }
+    }
     const user = session?.user;
     if (!user) {
         res.statusCode = 401;

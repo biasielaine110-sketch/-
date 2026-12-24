@@ -1,3 +1,4 @@
+import { createKvBillingStore } from "../_lib/billing-api.js";
 import { createGenerationLog } from "../_lib/generation-log.js";
 
 function json(body, status = 200) {
@@ -23,7 +24,17 @@ export async function onRequest(context) {
     const env = context.env || {};
     const token = readCookie(request, "nww_session");
     if (!token) return json({ ok: false, error: "请先登录" }, 401);
-    const session = await env.TEMP_MEDIA_KV?.get(`billing:session:v1:${token}`, "json");
+    const store = createKvBillingStore(env.TEMP_MEDIA_KV);
+    let session = await store.readSession(token);
+    if (!session?.user) {
+        const state = await store.read();
+        const saved = (state.sessions || []).find((item) => item.token === token && Number(item.expiresAt) > Date.now());
+        const account = saved ? (state.users || []).find((item) => item.id === saved.userId && !item.disabled) : null;
+        if (account) {
+            session = { user: { id: account.id, username: account.username, role: account.role, credits: account.credits, disabled: false, createdAt: account.createdAt }, expiresAt: saved.expiresAt };
+            await store.writeSession(token, session);
+        }
+    }
     const user = session?.user;
     if (!user || Number(session.expiresAt) <= Date.now()) return json({ ok: false, error: "请先刷新页面后再查看" }, 401);
     const log = createGenerationLog(env.TEMP_MEDIA_KV);
