@@ -46,7 +46,7 @@ export function createFileBillingStore() {
                 if (!existsSync(sessionFile)) return null;
                 const saved = JSON.parse(readFileSync(sessionFile, "utf8"))?.[token];
                 if (!saved?.user || Number(saved.expiresAt) <= Date.now()) return null;
-                return { user: saved.user };
+                return { user: saved.user, expiresAt: Number(saved.expiresAt) };
             } catch {
                 return null;
             }
@@ -55,6 +55,14 @@ export function createFileBillingStore() {
             mkdirSync(dataDir, { recursive: true });
             const current = existsSync(sessionFile) ? JSON.parse(readFileSync(sessionFile, "utf8")) : {};
             current[token] = session;
+            if (session?.user?.id) current[`__active:${session.user.id}`] = token;
+            writeFileSync(sessionFile, JSON.stringify(current), "utf8");
+        },
+        async deleteSession(token) {
+            if (!token || !existsSync(sessionFile)) return;
+            const current = JSON.parse(readFileSync(sessionFile, "utf8"));
+            if (!current || typeof current !== "object" || !(token in current)) return;
+            delete current[token];
             writeFileSync(sessionFile, JSON.stringify(current), "utf8");
         },
     };

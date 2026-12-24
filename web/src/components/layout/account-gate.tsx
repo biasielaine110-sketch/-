@@ -8,7 +8,7 @@ import { useBillingCatalogSync } from "@/hooks/use-billing-catalog-sync";
 import { AuthLoading, AuthShell } from "@/components/layout/auth-shell";
 import { AdminPushGate } from "@/components/layout/admin-push-gate";
 import { loginBilling, registerBilling, sendRegisterCode } from "@/lib/billing-client";
-import { applyBillingSession, bootstrapBillingSession } from "@/lib/billing-session";
+import { applyBillingSession, bootstrapBillingSession, refreshBillingUser } from "@/lib/billing-session";
 import { cn } from "@/lib/utils";
 import { useAccountStore } from "@/stores/use-account-store";
 
@@ -47,16 +47,19 @@ export function AccountGate({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         void bootstrapBillingSession();
-        const onRefresh = () => {
-            void fetch("/api/billing/me", { credentials: "include" })
-                .then((response) => response.json())
-                .then((payload) => {
-                    if (payload?.user) useAccountStore.getState().setUser(payload.user);
-                })
-                .catch(() => {});
+        // 另一处登录会删除这里的会话。页面重新可见或积分刷新时复核一次，确认被踢就回到登录页。
+        const onRefresh = () => void refreshBillingUser();
+        const onVisible = () => {
+            if (document.visibilityState === "visible") onRefresh();
         };
+        const timer = window.setInterval(onRefresh, 15000);
         window.addEventListener("nww-billing-refresh", onRefresh);
-        return () => window.removeEventListener("nww-billing-refresh", onRefresh);
+        document.addEventListener("visibilitychange", onVisible);
+        return () => {
+            window.clearInterval(timer);
+            window.removeEventListener("nww-billing-refresh", onRefresh);
+            document.removeEventListener("visibilitychange", onVisible);
+        };
     }, []);
 
     useEffect(() => {

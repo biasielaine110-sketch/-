@@ -13,7 +13,7 @@ import { handleCursorAgent } from "./api/cursor-agent.js";
 import { handleMioraQueue } from "./api/miora-queue.js";
 import { handleTempMediaRequest } from "./functions/_lib/temp-media.js";
 import { authorizeProxyRequest } from "./functions/_lib/billing-api.js";
-import { getLocalBillingStore, handleLocalBilling } from "./api/billing-node.js";
+import { getLocalBillingStore, handleLocalBilling, handleLocalGenerationLog } from "./api/billing-node.js";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const siteBuildId = process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA || process.env.BUILD_ID || `build-${Date.now()}`;

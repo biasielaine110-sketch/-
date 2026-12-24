@@ -581,10 +581,28 @@ async function rememberSession(store, token, user, expiresAt) {
     await store.writeSession(token, { user: publicUser(user), expiresAt });
 }
 
-function sessionUser(state, request) {
+async function forgetSession(store, token) {
+    if (!token || typeof store.deleteSession !== "function") return;
+    await store.deleteSession(token);
+}
+
+/**
+ * 一个账户只保留当前这次登录。先删掉账本和轻量会话里的旧 token，
+ * 再写入新 token；旧浏览器或旧机器的下一次请求就会变成未登录。
+ */
+async function replaceUserSession(store, state, user, token, expiresAt) {
+    const retired = state.sessions.filter((item) => item.userId === user.id).map((item) => item.token);
+    state.sessions = state.sessions.filter((item) => item.userId !== user.id);
+    state.sessions.push({ token, userId: user.id, expiresAt });
+    await store.write(state);
+    await Promise.all(retired.filter((item) => item !== token).map((item) => forgetSession(store, item)));
+    await rememberSession(store, token, user, expiresAt);
+}
+
+function sessionUser(state, request, now = Date.now()) {
     const token = readCookie(request, SESSION_COOKIE);
     if (!token) return null;
-    const session = state.sessions.find((item) => item.token === token);
+    const session = state.sessions.find((item) => item.token === token && item.expiresAt > now);
     if (!session) return null;
     const user = findUser(state, session.userId);
     if (!user || user.disabled) return null;
@@ -1236,9 +1254,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             state.emailCodes = (state.emailCodes || []).filter((item) => item.email !== email);
             const token = randomId(24);
             const expiresAt = now + SESSION_TTL_MS;
-            state.sessions.push({ token, userId: user.id, expiresAt });
-            await store.write(state);
-            await rememberSession(store, token, user, expiresAt);
+            await replaceUserSession(store, state, user, token, expiresAt);
             return jsonResponse({ ok: true, user: publicUser(user) }, 200, { "Set-Cookie": sessionCookie(token, request, Math.floor(SESSION_TTL_MS / 1000)) });
         }
 
@@ -1252,9 +1268,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             if (!timingSafeEqual(hashed, user.passwordHash)) return errorResponse("用户名或密码不对", 401);
             const token = randomId(24);
             const expiresAt = now + SESSION_TTL_MS;
-            state.sessions.push({ token, userId: user.id, expiresAt });
-            await store.write(state);
-            await rememberSession(store, token, user, expiresAt);
+            await replaceUserSession(store, state, user, token, expiresAt);
             return jsonResponse({ ok: true, user: publicUser(user) }, 200, { "Set-Cookie": sessionCookie(token, request, Math.floor(SESSION_TTL_MS / 1000)) });
         }
 
@@ -1262,6 +1276,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             const token = readCookie(request, SESSION_COOKIE);
             state.sessions = state.sessions.filter((item) => item.token !== token);
             await store.write(state);
+            await forgetSession(store, token);
             return jsonResponse({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(request) });
         }
 
@@ -2030,8 +2045,9 @@ export function createMemoryBillingStore(initial) {
         async readSession(token) {
             const session = state.sessions.find((item) => item.token === token && item.expiresAt > Date.now());
             const user = session ? state.users.find((item) => item.id === session.userId && !item.disabled) : null;
-            return user ? { user: publicUser(user) } : null;
+            return user ? { user: publicUser(user), expiresAt: session.expiresAt } : null;
         },
+        async deleteSession() {},
         async write(next) {
             const normalized = normalizeState(next);
             state = { ...normalized, jobs: [] };
@@ -2179,12 +2195,19 @@ export function createKvBillingStore(kv, key = "billing:v1") {
             if (!token || !kv) return null;
             const saved = await kv.get(`billing:session:v1:${token}`, "json");
             if (!saved?.user || Number(saved.expiresAt) <= Date.now()) return null;
-            return { user: saved.user };
+            const active = await kv.get(`billing:active-session:v1:${saved.user.id}`, "json");
+            if (typeof active === "string" && active !== token) return null;
+            return { user: saved.user, expiresAt: Number(saved.expiresAt) };
         },
         async writeSession(token, session) {
             if (!token || !kv) return;
             const ttl = Math.max(60, Math.round((Number(session?.expiresAt) - Date.now()) / 1000));
             await kv.put(`billing:session:v1:${token}`, JSON.stringify(session), { expirationTtl: ttl });
+            if (session?.user?.id) await kv.put(`billing:active-session:v1:${session.user.id}`, JSON.stringify(token), { expirationTtl: ttl });
+        },
+        async deleteSession(token) {
+            if (!token || !kv || typeof kv.delete !== "function") return;
+            await kv.delete(`billing:session:v1:${token}`);
         },
         async read() {
             if (!kv) return emptyBillingState();

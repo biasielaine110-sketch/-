@@ -158,7 +158,11 @@ export async function refreshBillingUser() {
         if (current?.id !== user.id || current.role !== user.role) await applyBillingSession(user);
         else useAccountStore.getState().setUser(user);
         return user;
-    } catch {
+    } catch (error) {
+        // 账户在另一台机器或浏览器重新登录后，这里的旧会话会被服务端删除。
+        // 只有明确的未登录响应才清本地状态，网络失败不能把正在使用的页面踢出去。
+        const message = error instanceof Error ? error.message : "";
+        if (/未登录|请先登录/.test(message)) await applyBillingSession(null);
         return null;
     }
 }
