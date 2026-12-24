@@ -272,6 +272,7 @@ import {
     resolveScriptImageQuality,
     scriptAssetLaneRight,
     SCRIPT_ASSET_LAUNCH_BATCH,
+    waitScriptAssetLaunchSlot,
     type ScriptAssetBatchItem,
     type ScriptAssetReference,
 } from "@/lib/canvas/script-asset-batch";
@@ -345,7 +346,7 @@ import {
 import { createZip } from "@/lib/zip";
 import { captureMergeCover, isVideoMergeSourceNode, mediaExtension, mergeClipFileBase, normalizeMergeClip, probeImageSize, probeVideoMeta, resolveMergeCanvasSize, videoMergeClipFromNode, type ResolvedVideoMergeClip } from "@/lib/canvas/video-merge";
 import { canRenderMergedVideo, MERGE_RENDER_EMPTY, MERGE_RENDER_UNSUPPORTED, renderMergedVideo, type MergeRenderClip } from "@/lib/canvas/video-merge-render";
-import { BATCH_VIDEO_GENERATE_GAP_MS, buildBatchGeneratePlan, isBatchGeneratableNode, planBatchGenerateSchedule } from "@/lib/canvas/batch-generate";
+import { BATCH_IMAGE_GENERATE_GAP_MS, BATCH_VIDEO_GENERATE_GAP_MS, buildBatchGeneratePlan, isBatchGeneratableNode, planBatchGenerateSchedule } from "@/lib/canvas/batch-generate";
 import { buildVideoBatchPatch, collectVideoBatchTargets, hasVideoBatchChange, planVideoBatchPatches, unionChoices, type VideoBatchPatchInput } from "@/lib/canvas/video-batch-settings";
 import { buildImageBatchPatch, collectImageBatchTargets, hasImageBatchChange, imageBatchMetadataPatch, type ImageBatchPatchInput } from "@/lib/canvas/image-batch-settings";
 import { clampVideoSecondsForModel, typedVideoSecondsAllowedForConfig, videoResolutionChoicesFor, videoSecondsChoicesFor, videoSecondsInRangeForConfig, videoSecondsMaxFor, videoSizeChoicesFor } from "@/components/video-settings-panel";
@@ -11742,9 +11743,11 @@ function AtelierCanvasPage() {
                 batchGenerateTimersRef.current.add(timer);
             }
             const videoCount = plan.items.filter((item) => item.mode === "video").length;
-            if (videoCount > 1) {
+            const imageCount = plan.items.length - videoCount;
+            const queuedGapMs = videoCount > 1 ? BATCH_VIDEO_GENERATE_GAP_MS : imageCount > 1 ? BATCH_IMAGE_GENERATE_GAP_MS : 0;
+            if (queuedGapMs > 0) {
                 message.success(
-                    t("canvas.contextMenu.batchGenerateQueued", { count: plan.items.length, seconds: Math.round(BATCH_VIDEO_GENERATE_GAP_MS / 1000) }),
+                    t("canvas.contextMenu.batchGenerateQueued", { count: plan.items.length, seconds: Math.round(queuedGapMs / 1000) }),
                 );
             } else {
                 message.success(t("canvas.contextMenu.batchGenerateStarted", { count: plan.items.length }));
@@ -14311,6 +14314,7 @@ function AtelierCanvasPage() {
             void (async () => {
                 for (let index = 0; index < created.length; index += SCRIPT_ASSET_LAUNCH_BATCH) {
                     const chunk = created.slice(index, index + SCRIPT_ASSET_LAUNCH_BATCH);
+                    if (index > 0) await waitScriptAssetLaunchSlot();
                     await Promise.all(
                         chunk.map((node, offset) => {
                             const prompt = wanted[index + offset].prompt;
@@ -14550,6 +14554,7 @@ function AtelierCanvasPage() {
                             break;
                         }
                         const chunk = created.slice(index, index + SCRIPT_ASSET_LAUNCH_BATCH);
+                        if (index > 0) await waitScriptAssetLaunchSlot();
                         await Promise.all(
                             chunk.map((node, offset) => {
                                 const prompt = planned[index + offset].item.prompt;
@@ -16341,6 +16346,7 @@ function AtelierCanvasPage() {
                 setNodes((prev) => prev.map(patch));
                 for (let index = 0; index < ids.length; index += SCRIPT_ASSET_LAUNCH_BATCH) {
                     if (userStopped()) return "paused" as const;
+                    if (index > 0) await waitScriptAssetLaunchSlot();
                     for (const id of ids.slice(index, index + SCRIPT_ASSET_LAUNCH_BATCH)) {
                         const prompt = nodesRef.current.find((item) => item.id === id)?.metadata?.prompt || "";
                         if (!prompt.trim()) continue;

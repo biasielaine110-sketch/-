@@ -101,27 +101,36 @@ export function buildBatchGeneratePlan({
  */
 export const BATCH_VIDEO_GENERATE_GAP_MS = 15_000;
 
+/**
+ * 批量一键生成里，两个**图片**节点之间的启动间隔。
+ *
+ * 10 张图就是 0、4、8……秒逐张点「生成」。间隔只管点击时机，不等上一张出图。
+ */
+export const BATCH_IMAGE_GENERATE_GAP_MS = 4_000;
+
 export type BatchGenerateScheduleEntry = BatchGeneratePlanItem & { delayMs: number };
 
 /**
  * 给每个节点算「相对点击那一刻」的启动延迟。
  *
- * 只有**视频**会推进这口时钟：图片走的接口不同、体积小得多，本身不加延迟（批量出图不该被拖成串行），
- * 但它排在视频后面时仍然要等前一个视频让出的 15 秒（不能抢在视频前面挤同一个瞬间）。
+ * 图片和视频各自推进自己的时钟：图片每张隔 4 秒，视频每个隔 15 秒。
+ * 两种节点排在一起时，后一个要等前一种已经让出的时间，不能抢同一个瞬间。
  *  - `[video, video, video]` → 0 / 15000 / 30000
- *  - `[image, image]` → 0 / 0
- *  - `[video, image, video]` → 0 / 15000 / 15000（图片不额外加时，所以第二个视频仍是 15 秒后）
+ *  - `[image, image, image]` → 0 / 4000 / 8000
+ *  - `[video, image, video]` → 0 / 15000 / 19000
  */
 export function planBatchGenerateSchedule(
     items: readonly BatchGeneratePlanItem[],
-    gapMs: number = BATCH_VIDEO_GENERATE_GAP_MS,
+    videoGapMs: number = BATCH_VIDEO_GENERATE_GAP_MS,
+    imageGapMs: number = BATCH_IMAGE_GENERATE_GAP_MS,
 ): BatchGenerateScheduleEntry[] {
-    const gap = Number.isFinite(gapMs) && gapMs > 0 ? gapMs : 0;
+    const videoGap = Number.isFinite(videoGapMs) && videoGapMs > 0 ? videoGapMs : 0;
+    const imageGap = Number.isFinite(imageGapMs) && imageGapMs > 0 ? imageGapMs : 0;
     const entries: BatchGenerateScheduleEntry[] = [];
     let elapsed = 0;
     for (const item of items) {
         entries.push({ ...item, delayMs: elapsed });
-        if (item.mode === "video") elapsed += gap;
+        elapsed += item.mode === "video" ? videoGap : imageGap;
     }
     return entries;
 }

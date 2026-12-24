@@ -2059,7 +2059,7 @@ export const SCRIPT_ASSET_GRID_MAX_COLUMNS = 3;
 /**
  * 一批最多**同时**提交几张生图（十几张全打上游容易被限流）。
  *
- * 2026-12-02 口径：**并行 10 张**。原先 3 → 2026-11-08 调到 5 → 现按用户要求再提到 10。
+ * 2026-12-24 口径：不再按 10 张并行。每张图片点「生成」之间固定隔 4 秒。
  *
  * 三处共用这一个数（改这里就全改，别在调用点写死）：
  *  - `handleBatchGenerateScriptAssets`（一键批量生图）：按它切片 + `Promise.all` 等这一批回来再下一批；
@@ -2067,7 +2067,25 @@ export const SCRIPT_ASSET_GRID_MAX_COLUMNS = 3;
  *  - 一键视频里的 `retryBatch`（换模型重跑）。
  * ⚠️ 上游有并发/限流就会 429/503；若频繁踩限流再往回调。
  */
-export const SCRIPT_ASSET_LAUNCH_BATCH = 10;
+export const SCRIPT_ASSET_LAUNCH_BATCH = 1;
+export const SCRIPT_ASSET_LAUNCH_GAP_MS = 4_000;
+
+let lastScriptAssetLaunchAt = 0;
+
+/** 一键生图的全局槽位：多集同时跑时也共用，保证任意两张图的启动至少隔 4 秒。 */
+export async function waitScriptAssetLaunchSlot(intervalMs: number = SCRIPT_ASSET_LAUNCH_GAP_MS): Promise<void> {
+    const gap = Math.max(0, Math.round(Number(intervalMs) || 0));
+    if (lastScriptAssetLaunchAt > 0 && gap > 0) {
+        const wait = lastScriptAssetLaunchAt + gap - Date.now();
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+    lastScriptAssetLaunchAt = Date.now();
+}
+
+/** 探针用：恢复成「还没发过第一张」。 */
+export function resetScriptAssetLaunchSlot() {
+    lastScriptAssetLaunchAt = 0;
+}
 
 export type ScriptAssetRect = { x: number; y: number; width: number; height: number };
 
