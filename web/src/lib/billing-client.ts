@@ -438,9 +438,9 @@ export function resolveBillingChargeModel(value: string): BillingChargeModel {
 
 export async function withChargedChat<T>(model: string, messages: unknown, run: () => Promise<T>, outputText?: () => string): Promise<T> {
     if (isAdminAccount()) return run();
-    await ensureLatestSiteBeforeGeneration();
     const target = resolveBillingChargeModel(model);
     reportGenerationEvent("text", target.model, 1, target.channelId);
+    await ensureLatestSiteBeforeGeneration();
     if (getActiveBillingJob(target.model)) return run();
     const inputTokens = estimateMessagesTokens(messages);
     const charged = await chargeGeneration(target.model, "text", 1, { channelId: target.channelId, inputTokens, maxOutputTokens: CHAT_HOLD_OUTPUT_TOKENS });
@@ -528,9 +528,9 @@ export async function finishChargedGeneration(jobId: string) {
 
 export async function withChargedGeneration<T>(model: string, kind: "image" | "video" | "audio", units: number, run: () => Promise<T>, charge?: ChargedGenerationOptions): Promise<T> {
     if (isAdminAccount()) return run();
-    await ensureLatestSiteBeforeGeneration();
     const target = resolveBillingChargeModel(model);
     reportGenerationEvent(kind, target.model, units, target.channelId);
+    await ensureLatestSiteBeforeGeneration();
     const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });
     const previousJobId = getActiveBillingJob(target.model);
     setActiveBillingJob(charged.jobId, target.model);

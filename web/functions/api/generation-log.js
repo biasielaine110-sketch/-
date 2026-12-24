@@ -47,14 +47,19 @@ export async function onRequest(context) {
         const model = String(body.model || "").trim();
         const rawKind = String(body.kind || "").trim();
         if (!model) return json({ ok: false, error: "缺少模型" }, 400);
-        await log.append({
-            id: crypto.randomUUID(),
-            userId: user.id,
-            username: user.username,
-            model,
-            kind: ["image", "video", "audio", "text"].includes(rawKind) ? rawKind : "image",
-            createdAt: Date.now(),
-        });
+        try {
+            await log.append({
+                id: crypto.randomUUID(),
+                userId: user.id,
+                username: user.username,
+                model,
+                kind: ["image", "video", "audio", "text"].includes(rawKind) ? rawKind : "image",
+                createdAt: Date.now(),
+            });
+        } catch (error) {
+            console.error("[generation-log] append failed", error);
+            return json({ ok: false, error: "生成记录没有保存" }, 500);
+        }
         return json({ ok: true });
     }
 
