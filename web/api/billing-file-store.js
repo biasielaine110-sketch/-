@@ -7,6 +7,7 @@ import { emptyBillingState } from "../functions/_lib/billing-api.js";
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = resolve(webDir, ".data");
 const dataFile = resolve(dataDir, "billing.json");
+const generationEventFile = resolve(dataDir, "generation-events.json");
 
 let queue = Promise.resolve();
 
@@ -38,6 +39,25 @@ export function createFileBillingStore() {
             });
             queue = run.catch(() => {});
             return run;
+        },
+    };
+}
+
+/** 本地开发用的生成统计存储。和积分账本分开，避免一次积分快照覆盖把点击记录冲掉。 */
+export function createFileGenerationEventKv() {
+    return {
+        async get() {
+            try {
+                if (!existsSync(generationEventFile)) return [];
+                const parsed = JSON.parse(readFileSync(generationEventFile, "utf8"));
+                return Array.isArray(parsed) ? parsed : [];
+            } catch {
+                return [];
+            }
+        },
+        async put(_key, value) {
+            mkdirSync(dataDir, { recursive: true });
+            writeFileSync(generationEventFile, value, "utf8");
         },
     };
 }

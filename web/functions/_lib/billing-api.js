@@ -591,6 +591,48 @@ function appendLedger(state, entry) {
     if (state.ledger.length > LEDGER_LIMIT) state.ledger = state.ledger.slice(-LEDGER_LIMIT);
 }
 
+function accountSnapshot(state) {
+    return {
+        users: state.users.map((user) => ({ id: user.id, credits: roundCredits(user.credits) })),
+        ledger: state.ledger.map((entry) => ({ ...entry })),
+    };
+}
+
+/**
+ * 只提交本次余额和流水。目录、会话、价格仍走整份保存；
+ * 扣分、结账、退款不再把读到的旧账本整份写回去。
+ */
+async function commitAccountChanges(store, before, state) {
+    if (typeof store.commitAccount !== "function") {
+        await store.write(state);
+        return state;
+    }
+    const saved = await store.commitAccount(before, state);
+    if (saved && Array.isArray(saved.users)) {
+        const credits = new Map(saved.users.map((user) => [user.id, roundCredits(user.credits)]));
+        for (const user of state.users) {
+            if (credits.has(user.id)) user.credits = credits.get(user.id);
+        }
+    }
+    return state;
+}
+
+async function persistBillingJob(store, job) {
+    if (!job?.id) return;
+    if (typeof store.writeJob === "function") await store.writeJob(job);
+}
+
+async function loadBillingJob(store, state, jobId, userId) {
+    const id = String(jobId || "").trim();
+    if (!id) return null;
+    let job = null;
+    if (typeof store.readJob === "function") job = await store.readJob(id);
+    if (!job) job = (state.jobs || []).find((item) => item.id === id) || null;
+    if (!job) return null;
+    if (userId && job.userId !== userId) return null;
+    return job;
+}
+
 function refundJobInPlace(state, job, note) {
     if (!job || job.status !== "open") return;
     const user = findUser(state, job.userId);
@@ -952,7 +994,8 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
     const billed = !healthProbe && ["POST", "PUT", "PATCH"].includes(method) && isBilledUpstreamPath(targetUrl.pathname) && !isPollUpstreamPath(targetUrl.pathname);
     // 代理转发前会从出站头里去掉 x-nww-job，校验必须读原始请求，否则普通账户的生图/对话/视频都会被判成没做积分校验。
     const requestedJobId = String(request.headers.get("x-nww-job") || headers.get("x-nww-job") || "").trim();
-    const requestedJob = requestedJobId ? state.jobs.find((job) => job.id === requestedJobId && job.userId === user.id && job.status === "open" && job.expiresAt > now) : null;
+    const loadedJob = requestedJobId ? await loadBillingJob(store, state, requestedJobId, user.id) : null;
+    const requestedJob = loadedJob && loadedJob.status === "open" && loadedJob.expiresAt > now ? loadedJob : null;
     if (requestedJobId && !requestedJob && billed) {
         return { ok: false, status: 402, message: "积分任务无效或已过期，请重新发起生成" };
     }
@@ -1047,13 +1090,13 @@ function enqueueBilling(task) {
  * @param {BillingStore} store
  * @param {Record<string, string | undefined>} [env]
  */
-export async function handleBillingRequest(request, store, env = {}) {
+export async function handleBillingRequest(request, store, env = {}, extras = {}) {
     // 目录版本探测只读且很轻量，不应被积分扣费、代理鉴权或管理员写入排队阻塞。
     // 完整目录读取与所有写请求仍走队列，保持状态写入的原子顺序。
     if (request.method === "GET" && billingPath(request) === "/api/billing/catalog-version") {
-        return handleBillingRequestInner(request, store, env, { skipMaintenance: true });
+        return handleBillingRequestInner(request, store, env, { skipMaintenance: true }, extras);
     }
-    return enqueueBilling(() => handleBillingRequestInner(request, store, env));
+    return enqueueBilling(() => handleBillingRequestInner(request, store, env, {}, extras));
 }
 
 /**
@@ -1061,7 +1104,7 @@ export async function handleBillingRequest(request, store, env = {}) {
  * @param {BillingStore} store
  * @param {Record<string, string | undefined>} [env]
  */
-async function handleBillingRequestInner(request, store, env = {}, options = {}) {
+async function handleBillingRequestInner(request, store, env = {}, options = {}, extras = {}) {
     if (request.method === "OPTIONS") {
         return new Response(null, { status: 204, headers: { "Access-Control-Allow-Headers": "content-type", "Access-Control-Allow-Methods": "GET,POST,PUT,OPTIONS" } });
     }
@@ -1206,6 +1249,36 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
             await persistMaintenance();
             const items = state.ledger.slice(-100).reverse();
             return jsonResponse({ ok: true, items });
+        }
+
+        if (path === "/api/billing/generation-event" && method === "POST") {
+            if (user.role !== "user") return jsonResponse({ ok: true, ignored: true });
+            const body = await readJson(request);
+            const rawKind = String(body.kind || "").trim();
+            const kind = ["image", "video", "audio", "text"].includes(rawKind) ? rawKind : "";
+            const model = String(body.model || "").trim();
+            if (!kind || !model) return errorResponse("生成统计缺少类型或模型", 400);
+            if (!extras.generationEvents) return errorResponse("生成统计暂不可用", 503);
+            await extras.generationEvents.append({
+                id: randomId(8),
+                userId: user.id,
+                username: user.username,
+                kind,
+                model,
+                channelId: String(body.channelId || "").trim(),
+                units: body.units,
+                createdAt: now,
+            });
+            return jsonResponse({ ok: true });
+        }
+
+        if (path === "/api/billing/admin/generation-events" && method === "GET") {
+            if (user.role !== "admin") return errorResponse("只有管理员可以查看生成统计", 403);
+            const targetId = String(new URL(request.url).searchParams.get("userId") || "").trim();
+            const target = findUser(state, targetId);
+            if (!target || target.role === "admin") return errorResponse("普通用户不存在", 404);
+            const items = extras.generationEvents ? await extras.generationEvents.list(target.id) : [];
+            return jsonResponse({ ok: true, user: publicUser(target), items });
         }
 
         if (path === "/api/billing/admin/ledger" && method === "GET") {
@@ -1368,6 +1441,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 await store.write(state);
                 return errorResponse("积分不足", 402);
             }
+            const balanceBefore = roundCredits(user.credits);
             user.credits = roundCredits(user.credits - amount);
             const job = {
                 id: randomId(8),
@@ -1384,7 +1458,11 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 createdAt: now,
                 expiresAt: now + JOB_TTL_MS,
             };
-            state.jobs.push(job);
+            // 任务先单独落库。后面的余额提交即使撞上并发，也不会把这条任务写没。
+            await persistBillingJob(store, job);
+            const before = accountSnapshot(state);
+            const payer = before.users.find((item) => item.id === user.id);
+            if (payer) payer.credits = balanceBefore;
             appendLedger(state, {
                 id: randomId(8),
                 userId: user.id,
@@ -1397,17 +1475,23 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 note: [`生成${kind}`, note].filter(Boolean).join(" · "),
                 createdAt: now,
             });
-            await store.write(state);
+            try {
+                await commitAccountChanges(store, before, state);
+            } catch (error) {
+                job.status = "void";
+                await persistBillingJob(store, job);
+                throw error;
+            }
             return jsonResponse({ ok: true, jobId: job.id, amount, credits: user.credits });
         }
 
         if (path === "/api/billing/settle" && method === "POST") {
             const body = await readJson(request);
-            const job = state.jobs.find((item) => item.id === String(body.jobId || "") && item.userId === user.id);
+            const job = await loadBillingJob(store, state, body.jobId, user.id);
             if (!job || job.status !== "open") {
-                await store.write(state);
                 return jsonResponse({ ok: true, credits: user.credits, amount: job?.amount || 0 });
             }
+            const before = accountSnapshot(state);
             if (job.kind === "text" && (job.unit === "per_1m_tokens" || job.unit === "per_1k_tokens")) {
                 const inputTokens = Math.max(0, Math.min(2_000_000, Math.round(Number(body.inputTokens) || 0)));
                 const outputTokens = Math.max(0, Math.min(2_000_000, Math.round(Number(body.outputTokens) || 0)));
@@ -1455,7 +1539,8 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 job.outputTokens = outputTokens;
             }
             job.status = "done";
-            await store.write(state);
+            await persistBillingJob(store, job);
+            await commitAccountChanges(store, before, state);
             return jsonResponse({ ok: true, credits: user.credits, amount: job.amount });
         }
 
@@ -1471,7 +1556,6 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
             if (!recoveryKey || !model) return errorResponse("历史视频任务缺少恢复标识", 400);
             const existing = [...state.jobs].reverse().find((item) => item.userId === user.id && item.recoveryKey === recoveryKey && item.status !== "refunded");
             if (existing) {
-                await store.write(state);
                 return jsonResponse({ ok: true, jobId: existing.id, amount: existing.amount, credits: roundCredits(user.credits), reused: true });
             }
             if (!isPublishedModel(state, model, channelId)) {
@@ -1492,6 +1576,7 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 await store.write(state);
                 return errorResponse("积分不足，无法补扣历史视频任务", 402);
             }
+            const balanceBefore = roundCredits(user.credits);
             user.credits = roundCredits(user.credits - amount);
             const job = {
                 id: randomId(8),
@@ -1508,7 +1593,10 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 createdAt: now,
                 expiresAt: now + JOB_TTL_MS,
             };
-            state.jobs.push(job);
+            await persistBillingJob(store, job);
+            const before = accountSnapshot(state);
+            const payer = before.users.find((item) => item.id === user.id);
+            if (payer) payer.credits = balanceBefore;
             appendLedger(state, {
                 id: randomId(8),
                 userId: user.id,
@@ -1521,23 +1609,33 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
                 note: `历史视频补扣 · ${recoveryKey}`,
                 createdAt: now,
             });
-            await store.write(state);
+            try {
+                await commitAccountChanges(store, before, state);
+            } catch (error) {
+                job.status = "void";
+                await persistBillingJob(store, job);
+                throw error;
+            }
             return jsonResponse({ ok: true, jobId: job.id, amount, credits: user.credits, reused: false });
         }
 
         if (path === "/api/billing/finish" && method === "POST") {
             const body = await readJson(request);
-            const job = state.jobs.find((item) => item.id === String(body.jobId || "") && item.userId === user.id);
-            if (job && job.status === "open") job.status = "done";
-            await store.write(state);
+            const job = await loadBillingJob(store, state, body.jobId, user.id);
+            if (job && job.status === "open") {
+                job.status = "done";
+                await persistBillingJob(store, job);
+            }
             return jsonResponse({ ok: true, credits: user.credits });
         }
 
         if (path === "/api/billing/refund" && method === "POST") {
             const body = await readJson(request);
-            const job = state.jobs.find((item) => item.id === String(body.jobId || "") && item.userId === user.id);
+            const job = await loadBillingJob(store, state, body.jobId, user.id);
+            const before = accountSnapshot(state);
             refundJobInPlace(state, job, String(body.reason || "failed"));
-            await store.write(state);
+            if (job) await persistBillingJob(store, job);
+            await commitAccountChanges(store, before, state);
             return jsonResponse({ ok: true, credits: user.credits });
         }
 
@@ -1888,41 +1986,235 @@ async function handleBillingRequestInner(request, store, env = {}, options = {})
 
 export function createMemoryBillingStore(initial) {
     let state = normalizeState(initial || emptyBillingState());
+    const jobs = new Map();
     return {
         async read() {
-            return normalizeState(state);
+            return normalizeState({ ...state, jobs: [...jobs.values()] });
         },
         async write(next) {
-            state = normalizeState(next);
+            const normalized = normalizeState(next);
+            state = { ...normalized, jobs: [] };
+            jobs.clear();
+            for (const job of normalized.jobs) jobs.set(job.id, job);
+        },
+        async readJob(jobId) {
+            return jobs.get(String(jobId || "")) || null;
+        },
+        async writeJob(job) {
+            if (!job?.id) return;
+            jobs.set(job.id, job);
+        },
+        async commitAccount(previous, next) {
+            const current = normalizeState(state);
+            const before = new Map((previous?.users || []).map((user) => [user.id, roundCredits(user.credits)]));
+            for (const incoming of next?.users || []) {
+                const delta = roundCredits(roundCredits(incoming.credits) - (before.get(incoming.id) || 0));
+                if (!delta) continue;
+                const user = current.users.find((item) => item.id === incoming.id);
+                if (!user) continue;
+                const credits = roundCredits(roundCredits(user.credits) + delta);
+                if (credits < 0) throw new Error("积分不足");
+                user.credits = credits;
+            }
+            const seen = new Set(current.ledger.map((item) => item.id));
+            for (const entry of next?.ledger || []) {
+                if (!entry?.id || seen.has(entry.id)) continue;
+                current.ledger.push(entry);
+                seen.add(entry.id);
+            }
+            if (current.ledger.length > LEDGER_LIMIT) current.ledger = current.ledger.slice(-LEDGER_LIMIT);
+            state = { ...current, jobs: [] };
+            return normalizeState({ ...state, jobs: [...jobs.values()] });
         },
     };
 }
 
+const GENERATION_EVENT_LIMIT = 1000;
+
+function normalizeGenerationEvent(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const id = String(raw.id || "").trim();
+    const userId = String(raw.userId || "").trim();
+    const createdAt = Number(raw.createdAt) || 0;
+    if (!id || !userId || !createdAt) return null;
+    const kind = ["image", "video", "audio", "text"].includes(raw.kind) ? raw.kind : "image";
+    return {
+        id,
+        userId,
+        username: String(raw.username || "").trim(),
+        kind,
+        model: String(raw.model || "").trim(),
+        channelId: String(raw.channelId || "").trim(),
+        units: Math.max(1, Math.min(15, Math.round(Number(raw.units) || 1))),
+        createdAt,
+    };
+}
+
+/**
+ * 普通会员的生成点击统计单独存放。
+ * 不写进积分账本：账本是整份快照，并发保存会互相覆盖，统计不能跟着丢。
+ */
+export function createGenerationEventStore(kv) {
+    const memory = [];
+    let chain = Promise.resolve();
+    const enqueue = (task) => {
+        const run = chain.then(task, task);
+        chain = run.then(() => undefined, () => undefined);
+        return run;
+    };
+    const readEvents = async () => {
+        if (!kv) return memory.map((item) => normalizeGenerationEvent(item)).filter(Boolean);
+        const raw = await kv.get("billing:generation-events:v1", "json");
+        return (Array.isArray(raw) ? raw : []).map(normalizeGenerationEvent).filter(Boolean);
+    };
+    const writeEvents = async (events) => {
+        const trimmed = events.slice(-GENERATION_EVENT_LIMIT);
+        if (!kv) {
+            memory.splice(0, memory.length, ...trimmed);
+            return;
+        }
+        await kv.put("billing:generation-events:v1", JSON.stringify(trimmed));
+    };
+    return {
+        async append(event) {
+            const next = normalizeGenerationEvent(event);
+            if (!next) return;
+            // 同一进程内先排队。KV 仍是整份快照，两个页面同时写入时按事件 id 合并，
+            // 不能让后写入的旧快照把刚记下的另一次生成盖掉。
+            await enqueue(async () => {
+                const events = await readEvents();
+                if (events.some((item) => item.id === next.id)) return;
+                events.push(next);
+                await writeEvents(events);
+                if (!kv) return;
+                const saved = await readEvents();
+                if (saved.some((item) => item.id === next.id)) return;
+                const merged = [...saved];
+                for (const item of events) {
+                    if (!merged.some((existing) => existing.id === item.id)) merged.push(item);
+                }
+                merged.sort((a, b) => a.createdAt - b.createdAt);
+                await writeEvents(merged);
+            });
+        },
+        async list(userId) {
+            const target = String(userId || "").trim();
+            const events = await readEvents();
+            return events.filter((item) => item.userId === target).slice(-200).reverse();
+        },
+    };
+}
+
+const BILLING_JOB_PREFIX = "billing:job:v1:";
+
+function billingJobKey(jobId) {
+    return `${BILLING_JOB_PREFIX}${String(jobId || "").trim()}`;
+}
+
+async function putKvValue(kv, key, value) {
+    const serialized = typeof value === "string" ? value : JSON.stringify(value);
+    // Cloudflare KV 同一个 key 大约一秒只能写一次。限流就退避重试，不把一次有效扣费判失败。
+    const retryDelays = [1200, 2400, 4800];
+    for (let attempt = 0; ; attempt += 1) {
+        try {
+            await kv.put(key, serialized);
+            return;
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            const rateLimited = /(?:\b429\b|too many requests)/i.test(message);
+            if (!rateLimited || attempt >= retryDelays.length) throw error;
+            await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+        }
+    }
+}
+
 export function createKvBillingStore(kv, key = "billing:v1") {
+    const jobCache = new Map();
+    const rememberJob = (job) => {
+        if (job?.id) jobCache.set(job.id, job);
+    };
     return {
         async read() {
             if (!kv) return emptyBillingState();
             const raw = await kv.get(key, "json");
-            return normalizeState(raw);
+            const state = normalizeState(raw);
+            // 账本快照里的旧任务只作迁移来源。代理校验以单独保存的任务为准。
+            for (const job of state.jobs) rememberJob(job);
+            return state;
         },
         async write(state) {
             if (!kv) throw new Error("billing KV is not bound");
-            const serialized = JSON.stringify(normalizeState(state));
-            // Cloudflare KV limits writes to the same key to roughly one per second.
-            // Generation precharge and completion/refund can arrive close together, so retry
-            // only rate-limit failures with backoff instead of failing a valid generation.
-            const retryDelays = [1200, 2400, 4800];
-            for (let attempt = 0; ; attempt += 1) {
-                try {
-                    await kv.put(key, serialized);
-                    return;
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    const rateLimited = /(?:\\b429\\b|too many requests)/i.test(message);
-                    if (!rateLimited || attempt >= retryDelays.length) throw error;
-                    await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+            const normalized = normalizeState(state);
+            const jobs = normalized.jobs || [];
+            await Promise.all(jobs.filter((job) => job?.id).map(async (job) => {
+                rememberJob(job);
+                await putKvValue(kv, billingJobKey(job.id), job);
+            }));
+            // 账户快照不再携带任务。任务已经按 id 单独存放，不能再被下一次整份保存冲掉。
+            await putKvValue(kv, key, { ...normalized, jobs: [] });
+        },
+        async readJob(jobId) {
+            const id = String(jobId || "").trim();
+            if (!id) return null;
+            if (!kv) return jobCache.get(id) || null;
+            const saved = await kv.get(billingJobKey(id), "json");
+            if (saved && typeof saved === "object") {
+                rememberJob(saved);
+                return saved;
+            }
+            return jobCache.get(id) || null;
+        },
+        async writeJob(job) {
+            if (!job?.id) return;
+            rememberJob(job);
+            if (!kv) return;
+            await putKvValue(kv, billingJobKey(job.id), job);
+        },
+        async commitAccount(previous, next) {
+            if (!kv) return normalizeState(next);
+            const before = new Map((previous?.users || []).map((user) => [user.id, roundCredits(user.credits)]));
+            const deltas = (next?.users || [])
+                .map((user) => ({ id: user.id, delta: roundCredits(roundCredits(user.credits) - (before.get(user.id) || 0)) }))
+                .filter((item) => item.delta !== 0);
+            const newEntries = (next?.ledger || []).filter((entry) => {
+                const prior = roundCredits((previous?.users || []).find((user) => user.id === entry.userId)?.credits);
+                const delta = deltas.find((item) => item.id === entry.userId);
+                return delta && !((previous?.ledger || []).some((item) => item.id === entry.id)) && prior !== undefined;
+            });
+            let appliedCredits = new Map();
+            for (let attempt = 0; attempt < 6; attempt += 1) {
+                const current = normalizeState(await kv.get(key, "json"));
+                const expected = new Map();
+                for (const change of deltas) {
+                    const live = current.users.find((item) => item.id === change.id);
+                    if (!live) continue;
+                    const nextCredits = roundCredits(roundCredits(live.credits) + change.delta);
+                    if (nextCredits < 0) throw new Error("积分不足");
+                    live.credits = nextCredits;
+                    expected.set(change.id, nextCredits);
+                }
+                const seen = new Set(current.ledger.map((item) => item.id));
+                for (const entry of newEntries) {
+                    if (!entry?.id || seen.has(entry.id)) continue;
+                    const balance = expected.get(entry.userId);
+                    current.ledger.push(balance == null ? entry : { ...entry, balanceAfter: balance });
+                    seen.add(entry.id);
+                }
+                if (current.ledger.length > LEDGER_LIMIT) current.ledger = current.ledger.slice(-LEDGER_LIMIT);
+                await putKvValue(kv, key, { ...current, jobs: [] });
+                const saved = normalizeState(await kv.get(key, "json"));
+                const applied = [...expected.entries()].every(([id, credits]) => {
+                    const live = saved.users.find((item) => item.id === id);
+                    return live && roundCredits(live.credits) === credits;
+                });
+                if (applied) {
+                    appliedCredits = expected;
+                    const merged = { ...saved, jobs: [...jobCache.values()] };
+                    return merged;
                 }
             }
+            if (appliedCredits.size) return normalizeState(await kv.get(key, "json"));
+            throw new Error("积分账户正在同时变更，请重试");
         },
     };
 }

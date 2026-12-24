@@ -85,6 +85,9 @@ export default function AdminPage() {
     const [ledgerUser, setLedgerUser] = useState<BillingUser | null>(null);
     const [ledgerItems, setLedgerItems] = useState<BillingLedgerItem[]>([]);
     const [ledgerLoading, setLedgerLoading] = useState(false);
+    const [generationUser, setGenerationUser] = useState<BillingUser | null>(null);
+    const [generationItems, setGenerationItems] = useState<GenerationEventItem[]>([]);
+    const [generationLoading, setGenerationLoading] = useState(false);
     const [pushOpen, setPushOpen] = useState(false);
     const [pushUser, setPushUser] = useState<BillingUser | null>(null);
     const [pushTarget, setPushTarget] = useState<"single" | "all">("single");
@@ -578,6 +581,16 @@ export default function AdminPage() {
             .finally(() => setLedgerLoading(false));
     };
 
+    const openGenerationEvents = (target: BillingUser) => {
+        setGenerationUser(target);
+        setGenerationItems([]);
+        setGenerationLoading(true);
+        void fetchAdminGenerationEvents(target.id)
+            .then((payload) => setGenerationItems(payload.items || []))
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.generationLoadFailed")))
+            .finally(() => setGenerationLoading(false));
+    };
+
     const openPush = (target: BillingUser) => {
         setPushOpen(true);
         setPushTarget("single");
@@ -784,6 +797,9 @@ export default function AdminPage() {
                                         <div className="flex flex-wrap gap-2">
                                             <Button size="small" onClick={() => openUserLedger(record)}>
                                                 {t("admin.viewLedger")}
+                                            </Button>
+                                            <Button size="small" onClick={() => openGenerationEvents(record)}>
+                                                {t("admin.viewGenerations")}
                                             </Button>
                                             <Button size="small" type="primary" onClick={() => openPush(record)}>
                                                 {t("adminPush.open")}
@@ -1221,6 +1237,32 @@ const parsed = readPriceEntry(readRowPrice(row));
                         { title: t("admin.ledgerChange"), dataIndex: "amount", width: 110, render: (value: number) => <span className={value < 0 ? "text-red-500" : "text-emerald-500"}>{value > 0 ? "+" : ""}{Number(value).toLocaleString(undefined, { maximumFractionDigits: 4 })}</span> },
                         { title: t("admin.ledgerBalance"), dataIndex: "balanceAfter", width: 110, render: (value: number) => Number(value).toLocaleString(undefined, { maximumFractionDigits: 4 }) },
                         { title: t("admin.ledgerNote"), dataIndex: "note", render: (value: string, record: BillingLedgerItem) => [value, record.jobId ? `job ${record.jobId}` : ""].filter(Boolean).join(" · ") || "—" },
+                    ]}
+                />
+            </Modal>
+            <Modal
+                title={generationUser ? t("admin.generationTitle", { name: generationUser.username }) : t("admin.generationTitle", { name: "" })}
+                open={Boolean(generationUser)}
+                onCancel={() => setGenerationUser(null)}
+                footer={<Button onClick={() => setGenerationUser(null)}>{t("common.close")}</Button>}
+                width={820}
+                destroyOnHidden
+            >
+                <Table
+                    className="mt-3"
+                    rowKey="id"
+                    size="small"
+                    loading={generationLoading}
+                    pagination={{ pageSize: 10, showSizeChanger: false }}
+                    dataSource={generationItems}
+                    locale={{ emptyText: t("admin.generationEmpty") }}
+                    scroll={{ x: 680 }}
+                    columns={[
+                        { title: t("admin.ledgerTime"), dataIndex: "createdAt", width: 170, render: (value: number) => value ? new Date(value).toLocaleString() : "—" },
+                        { title: t("admin.generationKind"), dataIndex: "kind", width: 90, render: (value: GenerationEventItem["kind"]) => t(`admin.generationKind_${value}`) },
+                        { title: t("admin.ledgerModel"), dataIndex: "model", render: (value: string) => value || "—" },
+                        { title: t("admin.generationChannel"), dataIndex: "channelId", width: 160, render: (value: string) => value || "—" },
+                        { title: t("admin.generationUnits"), dataIndex: "units", width: 80 },
                     ]}
                 />
             </Modal>

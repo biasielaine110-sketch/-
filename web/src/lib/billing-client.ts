@@ -19,6 +19,17 @@ export type BillingUser = {
     createdAt: number;
 };
 
+export type GenerationEventItem = {
+    id: string;
+    userId: string;
+    username?: string;
+    kind: "image" | "video" | "audio" | "text";
+    model: string;
+    channelId?: string;
+    units: number;
+    createdAt: number;
+};
+
 export type BillingLedgerItem = {
     id: string;
     userId?: string;
@@ -113,6 +124,10 @@ export function fetchBillingLedger() {
 
 export function fetchAdminBillingLedger(userId: string) {
     return billingRequest<{ user: BillingUser; items: BillingLedgerItem[] }>(`/api/billing/admin/ledger?userId=${encodeURIComponent(userId)}`);
+}
+
+export function fetchAdminGenerationEvents(userId: string) {
+    return billingRequest<{ user: BillingUser; items: GenerationEventItem[] }>(`/api/billing/admin/generation-events?userId=${encodeURIComponent(userId)}`);
 }
 
 export type AdminPushKind = "refresh" | "notice";
@@ -345,6 +360,21 @@ function isAdminAccount() {
     return useAccountStore.getState().user?.role === "admin";
 }
 
+/** 普通会员执行一次生成就记一条。统计失败不能挡住生成，管理员不记。 */
+function reportGenerationEvent(kind: "image" | "video" | "audio" | "text", model: string, units: number, channelId?: string) {
+    if (typeof window === "undefined" || isAdminAccount() || !model) return;
+    void fetch("/api/billing/generation-event", {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind, model, units, channelId: channelId || "" }),
+    }).catch((error) => {
+        console.error("[billing] generation event report failed", error);
+    });
+}
+
 function modelFromRequestBody(body: unknown) {
     if (typeof body === "string") {
         try {
@@ -397,6 +427,7 @@ export async function withChargedChat<T>(model: string, messages: unknown, run: 
     if (isAdminAccount()) return run();
     await ensureLatestSiteBeforeGeneration();
     const target = resolveBillingChargeModel(model);
+    reportGenerationEvent("text", target.model, 1, target.channelId);
     if (getActiveBillingJob(target.model)) return run();
     const inputTokens = estimateMessagesTokens(messages);
     const charged = await chargeGeneration(target.model, "text", 1, { channelId: target.channelId, inputTokens, maxOutputTokens: CHAT_HOLD_OUTPUT_TOKENS });
@@ -486,6 +517,7 @@ export async function withChargedGeneration<T>(model: string, kind: "image" | "v
     if (isAdminAccount()) return run();
     await ensureLatestSiteBeforeGeneration();
     const target = resolveBillingChargeModel(model);
+    reportGenerationEvent(kind, target.model, units, target.channelId);
     const charged = await chargeGeneration(target.model, kind, units, { ...charge, channelId: target.channelId });
     const previousJobId = getActiveBillingJob(target.model);
     setActiveBillingJob(charged.jobId, target.model);

@@ -2,10 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { handleBillingRequest } from "../functions/_lib/billing-api.js";
-import { createFileBillingStore } from "./billing-file-store.js";
+import { createGenerationEventStore, handleBillingRequest } from "../functions/_lib/billing-api.js";
+import { createFileBillingStore, createFileGenerationEventKv } from "./billing-file-store.js";
 
 const store = createFileBillingStore();
+const generationEvents = createGenerationEventStore(createFileGenerationEventKv());
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function readEnvFile(file) {
@@ -92,6 +93,6 @@ export async function writeNodeResponse(res, response) {
  */
 export async function handleLocalBilling(req, res) {
     const request = await incomingToRequest(req);
-    const response = await handleBillingRequest(request, store, readEnv());
+    const response = await handleBillingRequest(request, store, readEnv(), { generationEvents });
     await writeNodeResponse(res, response);
 }
