@@ -237,6 +237,30 @@ function mediaReady(node: CanvasNodeData | undefined) {
     return Boolean(node && (node.metadata?.status === "success" || node.metadata?.content || node.metadata?.storageKey) && (node.metadata?.content || node.metadata?.storageKey));
 }
 
+/** 资产图节点上已经有图。手动重生成或替换后也算，不要求必须是这次自动生成写进去的。 */
+export function produceAssetMediaReady(node: CanvasNodeData | undefined) {
+    return mediaReady(node);
+}
+
+const PRODUCE_ASSET_STALL_MS = 120_000;
+
+async function settleProduceAssetGeneration(deps: ProduceWorkflowRunDeps, imageId: string, prompt: string) {
+    let timedOut = false;
+    const task = deps.generateNode(imageId, "image", prompt).then(
+        () => "done" as const,
+        () => "error" as const,
+    );
+    const result = await Promise.race([
+        task,
+        new Promise<"timeout">((resolve) => {
+            setTimeout(() => resolve("timeout"), PRODUCE_ASSET_STALL_MS);
+        }),
+    ]);
+    if (result === "timeout") timedOut = true;
+    const settled = await waitSettled(deps.getNodes, imageId, timedOut ? 400 : 30_000);
+    return { ready: mediaReady(settled) || mediaReady(nodeById(deps.getNodes(), imageId)), timedOut };
+}
+
 function produceAssetNodeSize(asset: ProduceWorkflowAsset) {
     const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
     return nodeSizeFromRatio(asset.size, spec.width, spec.height) || { width: spec.width, height: spec.height };
@@ -465,7 +489,6 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 deps.commitGraph(plan.nodes, plan.connections);
             }
             deps.patchWorkflow(nodeId, { stage: "generating_assets", error: "", statusText: "正在用默认生图模型出资产图…", assetsConfirmed: false });
-            const resumeAssets = state.stage === "generating_assets" && !assetsChanged;
             const previousIds = state.assetNodeIds || [];
             const previousNodes = previousIds.map((id) => nodeById(deps.getNodes(), id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Image));
             const used = new Set<string>();
@@ -486,6 +509,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     used.add(reusable.id);
                     nodes = nodes.map((node) => {
                         if (node.id !== reusable.id) return node;
+                        const keepMedia = Boolean(node.metadata?.content || node.metadata?.storageKey);
                         const sized = applyNodeConfigPatch(
                             {
                                 ...node,
@@ -494,11 +518,11 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                 height: NODE_DEFAULT_SIZE[CanvasNodeType.Image].height,
                                 metadata: {
                                     ...node.metadata,
-                                    content: assetsChanged ? "" : node.metadata?.content,
-                                    storageKey: assetsChanged ? undefined : node.metadata?.storageKey,
-                                    thumbnailContent: assetsChanged ? "" : node.metadata?.thumbnailContent,
-                                    thumbnailStorageKey: assetsChanged ? undefined : node.metadata?.thumbnailStorageKey,
-                                    status: assetsChanged ? "idle" : node.metadata?.status,
+                                    content: keepMedia ? node.metadata?.content : "",
+                                    storageKey: keepMedia ? node.metadata?.storageKey : undefined,
+                                    thumbnailContent: keepMedia ? node.metadata?.thumbnailContent : "",
+                                    thumbnailStorageKey: keepMedia ? node.metadata?.thumbnailStorageKey : undefined,
+                                    status: keepMedia ? node.metadata?.status : "idle",
                                     ...(deps.imageModel ? { model: deps.imageModel } : {}),
                                 },
                             },
@@ -553,6 +577,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             deps.commitGraph(nodes, connections);
             deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], assets });
             const assetDoneCount = () => assetNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length;
+            const keepExisting = true;
+            const deferred: Array<{ asset: ProduceWorkflowAsset; imageId: string }> = [];
             for (let index = 0; index < assets.length; index += PRODUCE_ASSET_GENERATE_BATCH) {
                 if (paused(deps)) {
                     markPaused(deps, nodeId, "generating_assets", `已暂停出资产图。已完成 ${assetDoneCount()}/${assets.length}，可再次点击「确认并生成资产图」继续。`);
@@ -561,34 +587,57 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 const batch = assets
                     .map((asset, assetIndex) => ({ asset, imageId: assetNodeIds[assetIndex], order: assetIndex }))
                     .slice(index, index + PRODUCE_ASSET_GENERATE_BATCH)
-                    .filter((item) => item.imageId && !(resumeAssets && mediaReady(nodeById(deps.getNodes(), item.imageId))));
+                    .filter((item) => item.imageId && !(keepExisting && mediaReady(nodeById(deps.getNodes(), item.imageId))));
                 if (!batch.length) continue;
                 const rangeFrom = index + 1;
                 const rangeTo = Math.min(assets.length, index + PRODUCE_ASSET_GENERATE_BATCH);
                 deps.patchWorkflow(nodeId, {
                     statusText: `正在批量生成资产图 第 ${rangeFrom}–${rangeTo} 张 / 共 ${assets.length} 张：${batch.map((item) => item.asset.title).join("、")}`,
                 });
-                const failures: string[] = [];
                 await Promise.all(
                     batch.map(async (item) => {
                         deps.setActiveNode?.(item.imageId);
-                        try {
-                            await deps.generateNode(item.imageId, "image", item.asset.prompt);
-                            const settled = await waitSettled(deps.getNodes, item.imageId, 30_000);
-                            if (!mediaReady(settled)) failures.push(item.asset.title);
-                        } catch {
-                            failures.push(item.asset.title);
-                        }
+                        if (keepExisting && mediaReady(nodeById(deps.getNodes(), item.imageId))) return;
+                        const settled = await settleProduceAssetGeneration(deps, item.imageId, item.asset.prompt);
+                        if (!settled.ready) deferred.push({ asset: item.asset, imageId: item.imageId });
                     }),
                 );
                 if (paused(deps)) {
                     markPaused(deps, nodeId, "generating_assets", `已暂停出资产图。已完成 ${assetDoneCount()}/${assets.length}，可再次点击「确认并生成资产图」继续。`);
                     return;
                 }
-                if (failures.length) {
-                    fail(`资产「${failures.join("、")}」生成失败。`);
+            }
+            if (deferred.length) {
+                deps.patchWorkflow(nodeId, {
+                    statusText: `有 ${deferred.length} 张资产图未出，正在重试：${deferred.map((item) => item.asset.title).join("、")}`,
+                });
+            }
+            for (const item of deferred) {
+                if (paused(deps)) {
+                    markPaused(deps, nodeId, "generating_assets", `已暂停出资产图。已完成 ${assetDoneCount()}/${assets.length}，可再次点击「确认并生成资产图」继续。`);
                     return;
                 }
+                if (mediaReady(nodeById(deps.getNodes(), item.imageId))) continue;
+                const current = nodeById(deps.getNodes(), item.imageId);
+                if (current?.metadata?.status === "loading") {
+                    await waitSettled(deps.getNodes, item.imageId, PRODUCE_ASSET_STALL_MS);
+                    if (mediaReady(nodeById(deps.getNodes(), item.imageId))) continue;
+                }
+                if (mediaReady(nodeById(deps.getNodes(), item.imageId))) continue;
+                deps.setActiveNode?.(item.imageId);
+                await settleProduceAssetGeneration(deps, item.imageId, item.asset.prompt);
+            }
+            const missing = assets.filter((_, assetIndex) => !mediaReady(nodeById(deps.getNodes(), assetNodeIds[assetIndex])));
+            if (missing.length) {
+                deps.patchWorkflow(nodeId, {
+                    stage: "error",
+                    assetNodeIds,
+                    assets,
+                    assetsConfirmed: false,
+                    error: `还有资产图未齐：${missing.map((asset) => asset.title).join("、")}。可手动重新生成或替换图片，齐了会进入确认。`,
+                    statusText: "",
+                });
+                return;
             }
             deps.patchWorkflow(nodeId, {
                 stage: "assets_ready",

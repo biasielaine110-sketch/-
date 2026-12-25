@@ -1363,7 +1363,7 @@ type SourceDialogueLine = { speaker: string; text: string };
 function extractOrderedSourceDialogue(sourceText: string): SourceDialogueLine[] {
     const lines: SourceDialogueLine[] = [];
     const seen = new Set<string>();
-    const spoken = /(?:^|\n)\s*(?:\*\*)?\s*([\p{Script=Han}A-Za-z0-9][\p{Script=Han}A-Za-z0-9·]{0,23})\s*(?:\*\*)?\s*[：:]\s*([^\n]{2,160})/gu;
+    const spoken = /(?:^|\n)\s*(?:\*\*)?\s*([\p{Script=Han}A-Za-z0-9][\p{Script=Han}A-Za-z0-9·]{0,23})\s*(?:\*\*)?\s*(?:说|道|讲)?\s*[：:]\s*([^\n]{2,240})/gu
     for (const match of String(sourceText || "").matchAll(spoken)) {
         const speaker = match[1]?.trim() || "";
         const text = match[2]?.trim().replace(/^[“"「]|[”"」]$/gu, "").trim() || "";
@@ -1413,6 +1413,8 @@ function dialogueEditDistance(left: string, right: string): number {
 
 function repairDialogueWindow(han: string, sourceLines: readonly string[]): string {
     if (han.length < 4 || han.length > 24) return han;
+    // 原文里已经有这段字，就不要再滑到旁边同长度的窗口，否则半句会被改成下一截。
+    if (sourceLines.some((line) => dialogueHanText(line).includes(han))) return han;
     const windows: string[] = [];
     for (const line of sourceLines) {
         const candidate = dialogueHanText(line);
@@ -1458,14 +1460,87 @@ function repairDialogueFragment(fragment: string, sourceLines: readonly string[]
     if (han.length < 4 || han.length > 24) return fragment;
     // 分镜表经常只放原句的前半段。长度差超过两个字时不能整句替换，
     // 但可以在唯一的原句内部寻找同长度窗口，把“字条”这种一两个错字拉回原文。
+    // 只替换这一段汉字，不能把修正窗口按顺序铺回人名，否则「姜稚雅：别再找我」会被切成「过别再：找」。
     const best = repairDialogueWindow(han, sourceLines);
     if (!best || best === han) return fragment;
-    let cursor = 0;
-    return fragment.replace(/[\p{Script=Han}]+/gu, (run) => {
-        const replacement = best.slice(cursor, cursor + run.length);
-        cursor += run.length;
-        return replacement || run;
+    return fragment.replace(han, best);
+}
+
+function dialogueSpeechHan(value: string): string {
+    const candidate = splitDialogueCandidate(value);
+    return dialogueHanText(candidate.text || value);
+}
+
+function isHanSubsequence(shortText: string, longText: string): boolean {
+    let index = 0;
+    for (const char of longText) {
+        if (char === shortText[index]) index += 1;
+        if (index >= shortText.length) return true;
+    }
+    return index >= shortText.length;
+}
+
+/** 按汉字位置切回剧本原句，标点和原句里的字都留着。 */
+function sliceSourceDialogueByHan(sourceText: string, speechHan: string): string {
+    if (!speechHan) return "";
+    const chars = Array.from(sourceText);
+    const hanAt: number[] = [];
+    chars.forEach((char, index) => {
+        if (/\p{Script=Han}/u.test(char)) hanAt.push(index);
     });
+    const sourceHan = hanAt.map((index) => chars[index]).join("");
+    const startHan = sourceHan.indexOf(speechHan);
+    if (startHan < 0) return "";
+    const from = hanAt[startHan];
+    let to = hanAt[startHan + speechHan.length - 1] + 1;
+    while (to < chars.length && !/\p{Script=Han}/u.test(chars[to])) to += 1;
+    return chars.slice(from, to).join("").trim();
+}
+
+function findSourceDialogueIndex(part: string, sourceLines: readonly SourceDialogueLine[], used: ReadonlySet<number>): number {
+    const speechHan = dialogueSpeechHan(part);
+    if (speechHan.length < 2) return -1;
+    const speaker = splitDialogueCandidate(part).speaker;
+    let best = -1;
+    let bestScore = 0;
+    let ties = 0;
+    sourceLines.forEach((line, index) => {
+        if (used.has(index)) return;
+        const sourceHan = dialogueHanText(line.text);
+        if (!sourceHan) return;
+        const speakerPenalty = speaker && line.speaker && speaker !== line.speaker && !speaker.includes(line.speaker) && !line.speaker.includes(speaker) ? 8 : 0;
+        let score = 0;
+        if (sourceHan === speechHan) score = 100;
+        else if (sourceHan.includes(speechHan)) score = 80 + Math.min(speechHan.length, 20);
+        else if (speechHan.includes(sourceHan) && sourceHan.length >= 4) score = 70;
+        else if (speechHan.length >= 4 && sourceHan.length >= 4) {
+            const distance = dialogueEditDistance(speechHan, sourceHan);
+            if (distance > 0 && distance <= 2) score = 64 - distance;
+            else if (sourceHan.length - speechHan.length > 0 && sourceHan.length - speechHan.length <= 2 && isHanSubsequence(speechHan, sourceHan)) score = 62;
+        }
+        score -= speakerPenalty;
+        if (score <= 0) return;
+        if (score > bestScore) {
+            best = index;
+            bestScore = score;
+            ties = 1;
+        } else if (score === bestScore) {
+            ties += 1;
+        }
+    });
+    return best >= 0 && ties === 1 ? best : -1;
+}
+
+function copyMatchedDialogue(part: string, line: SourceDialogueLine): string {
+    const speechHan = dialogueSpeechHan(part);
+    const sourceHan = dialogueHanText(line.text);
+    const missing = sourceHan.length - speechHan.length;
+    const closeToWholeLine = speechHan !== sourceHan && missing >= 0 && missing <= 2 && speechHan.length >= 4 && (isHanSubsequence(speechHan, sourceHan) || dialogueEditDistance(speechHan, sourceHan) <= 2);
+    const copied = !closeToWholeLine && speechHan && sourceHan.includes(speechHan) && speechHan !== sourceHan
+        ? sliceSourceDialogueByHan(line.text, speechHan) || line.text
+        : line.text;
+    const speaker = splitDialogueCandidate(part).speaker || line.speaker;
+    return speaker ? `${speaker}：${copied}` : copied;
 }
 
 /** 模型对白里的一句：拆开说话人，只拿台词本体做匹配。 */
@@ -1474,32 +1549,6 @@ function splitDialogueCandidate(value: string): { speaker: string; text: string 
     const match = line.match(/^([^：:\n]{1,24})\s*[：:]\s*([\s\S]+)$/);
     if (!match) return { speaker: "", text: line };
     return { speaker: match[1].trim(), text: match[2].trim() };
-}
-
-/** 一句模型台词命中源稿哪一句；命中后用源稿原文替换，避免错字和缩写残留。 */
-function matchSourceDialogue(value: string, sourceLines: readonly SourceDialogueLine[]): SourceDialogueLine | null {
-    const candidate = splitDialogueCandidate(value);
-    const normalized = dialogueHanText(candidate.text);
-    if (normalized.length < 4) return null;
-    let best: SourceDialogueLine | null = null;
-    let bestScore = 0;
-    let ties = 0;
-    for (const line of sourceLines) {
-        const source = dialogueHanText(line.text);
-        if (!source) continue;
-        if (source === normalized || source.includes(normalized) || normalized.includes(source)) return line;
-        const shared = [...normalized].filter((char) => source.includes(char)).length;
-        const score = shared / Math.max(source.length, normalized.length);
-        if (score > bestScore) {
-            best = line;
-            bestScore = score;
-            ties = 1;
-        } else if (score === bestScore) {
-            ties += 1;
-        }
-    }
-    // 多字、少字、字序错乱都靠汉字重合度拉回。重合不够或有两句同样像时不动。
-    return best && ties === 1 && bestScore >= 0.6 ? best : null;
 }
 
 /**
@@ -1512,12 +1561,14 @@ function restoreOrderedDialogue(value: unknown, sourceLines: readonly SourceDial
     const parts = text.split(/\n+/).map((part) => part.trim()).filter(Boolean);
     const used = new Set<number>();
     const restored = parts.map((part) => {
-        const index = sourceLines.findIndex((line, lineIndex) => !used.has(lineIndex) && matchSourceDialogue(part, [line]));
+        const index = findSourceDialogueIndex(part, sourceLines, used);
         if (index < 0) return part;
-        used.add(index);
         const line = sourceLines[index];
-        // 只替换这一句，不把源稿前后句塞进同一格。多字、少字都回到原文。
-        return `${line.speaker}：“${line.text}”`;
+        const speechHan = dialogueSpeechHan(part);
+        const sourceHan = dialogueHanText(line.text);
+        // 整句对上才占用这一句。半句只抄剧本里对应的那一段，避免同一句被后一行再抄一遍时对不上。
+        if (speechHan === sourceHan || sourceHan.length - speechHan.length <= 2) used.add(index);
+        return copyMatchedDialogue(part, line);
     });
     return restored.join("\n");
 }
@@ -1543,8 +1594,8 @@ export function repairStoryScriptDialogue(rows: readonly StoryScriptRow[], sourc
     const sourceLines = Array.from(new Set([...extractSourceDialogueLines(sourceText), ...extractSourceHanSegments(sourceText)]));
     if (!sourceLines.length && !orderedDialogue.length) return [...rows];
     return rows.map((row) => {
-        const repairedDialogue = repairDialogueText(row.dialogue, sourceLines);
-        const dialogue = orderedDialogue.length ? restoreOrderedDialogue(repairedDialogue, orderedDialogue) : repairedDialogue;
+        // 对白列只按剧本原句回填。错字窗口不能再改对白，否则半句会被切掉人名和汉字。
+        const dialogue = orderedDialogue.length ? restoreOrderedDialogue(row.dialogue, orderedDialogue) : storyScriptCellText(row.dialogue) || String(row.dialogue ?? "");
         const video = repairDialogueText(row.video_motion_prompt, sourceLines);
         if (dialogue === storyScriptCellText(row.dialogue) && video === storyScriptCellText(row.video_motion_prompt)) return row;
         return {

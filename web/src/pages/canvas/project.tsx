@@ -228,7 +228,7 @@ import { CanvasMochianiNodeContent, prewarmMochianiBridge } from "@/components/c
 import { CanvasReverseVideoNodeContent, type ReverseVideoLinkedText } from "@/components/canvas/canvas-reverse-video-node-content";
 import { CanvasProduceWorkflowNodeContent } from "@/components/canvas/canvas-produce-workflow-node-content";
 import { collectProduceWorkflowInputs, readProduceWorkflow, type CanvasProduceWorkflowState } from "@/lib/canvas/produce-workflow";
-import { runProduceWorkflowAction, type ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
+import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
@@ -18136,6 +18136,39 @@ function AtelierCanvasPage() {
             stopGenerationForNode,
         ],
     );
+
+    useEffect(() => {
+        if (produceWorkflowBusyIds.size) return;
+        const readyWorkflows = nodes.filter((node) => {
+            if (node.type !== CanvasNodeType.ProduceWorkflow) return false;
+            const state = readProduceWorkflow(node.metadata);
+            if (state.assetsConfirmed || !state.assetNodeIds?.length) return false;
+            if (state.stage !== "error" && state.stage !== "generating_assets") return false;
+            return state.assetNodeIds.every((id) => produceAssetMediaReady(nodes.find((item) => item.id === id)));
+        });
+        if (!readyWorkflows.length) return;
+        const readyIds = new Set(readyWorkflows.map((node) => node.id));
+        setNodes((prev) =>
+            prev.map((node) => {
+                if (!readyIds.has(node.id)) return node;
+                const state = readProduceWorkflow(node.metadata);
+                if (state.assetsConfirmed || state.stage === "assets_ready") return node;
+                return {
+                    ...node,
+                    metadata: {
+                        ...node.metadata,
+                        produceWorkflow: {
+                            ...state,
+                            stage: "assets_ready",
+                            assetsConfirmed: false,
+                            error: "",
+                            statusText: "资产图已出。请检查后点「资产已确认」。",
+                        },
+                    },
+                };
+            }),
+        );
+    }, [nodes, produceWorkflowBusyIds, setNodes]);
 
     const handleProduceWorkflowPause = useCallback(
         (nodeId: string) => {
