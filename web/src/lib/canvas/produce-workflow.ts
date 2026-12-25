@@ -323,7 +323,7 @@ function matchProduceSpeakerAt(text: string, index: number, names: readonly stri
     const generic = body.match(/^([^\s：:，,。！？；;“”"「」『』*]{1,16}(?:（[^）]*）|\([^)]*\))?)\s*\**\s*[：:]/);
     if (!generic) return null;
     const bare = generic[1].replace(/（.*$/, "").replace(/\(.*$/, "");
-    if (/^(?:现场环境声|现场声|环境声|切点|音效|镜头|主体|光线风格|光线|动作|对白|旁白)$/.test(bare)) return null;
+    if (/^(?:现场环境声|现场声|现场音效|现场音|环境提示音|环境声|环境音|时长|切点|音效|镜头|主体|光线风格|光线|动作|对白|旁白)$/.test(bare)) return null;
     return { label: generic[1], length: star + generic[0].length };
 }
 
@@ -385,8 +385,9 @@ function formatProduceDialogueBlock(body: string, names: readonly string[]) {
     return quoteProduceDialogueBody(core, names).trim();
 }
 
-const PRODUCE_SPOKEN_MARK = /(对白|旁白|现场环境声|现场声|环境声|音效|切点)\s*[：:]/g;
-const PRODUCE_SECTION_MARK = /(对白|旁白|现场环境声|现场声|环境声|音效|切点|镜头|主体|光线风格|光线|动作)\s*[：:]/g;
+const PRODUCE_AMBIENCE_LABEL = "现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效";
+const PRODUCE_SPOKEN_MARK = new RegExp(`(对白|旁白|${PRODUCE_AMBIENCE_LABEL}|切点)\\s*[：:]`, "g");
+const PRODUCE_SECTION_MARK = new RegExp(`(对白|旁白|${PRODUCE_AMBIENCE_LABEL}|切点|镜头|主体|光线风格|光线|动作|时长)\\s*[：:]|时长\\s*\\d+(?:\\.\\d+)?\\s*秒`, "g");
 
 function nextProduceSectionIndex(source: string, from: number) {
     PRODUCE_SECTION_MARK.lastIndex = from;
@@ -396,8 +397,8 @@ function nextProduceSectionIndex(source: string, from: number) {
 
 /** 铺视频时，对白、旁白和环境声各自单独起行，说话内容用 “” 隔开。 */
 export function quoteProduceSpokenLines(text: string, speakerNames: readonly string[] = []) {
-    const source = String(text || "");
-    if (!source) return source;
+    const source = String(text || "").replace(/时长\s*[：:]?\s*\d+(?:\.\d+)?\s*秒[。.]?/g, "");
+    if (!source.trim()) return source;
     const names = [...new Set(speakerNames.map((name) => String(name || "").trim()).filter(Boolean))];
     const matches = [...source.matchAll(PRODUCE_SPOKEN_MARK)];
     if (!matches.length) return source;
