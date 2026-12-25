@@ -367,7 +367,8 @@ export function parseProduceAssets(raw: string): ProduceWorkflowAsset[] {
             const role = row.role === "scene" || row.role === "prop" ? row.role : "character";
             const title = String(row.title || "").trim();
             const prompt = String(row.prompt || "").trim();
-            const size = String(row.size || (role === "character" ? "9:16" : "16:9")).trim() || (role === "character" ? "9:16" : "16:9");
+            const fallbackSize = role === "scene" ? "16:9" : "9:16";
+            const size = String(row.size || fallbackSize).trim() || fallbackSize;
             return { role, title, prompt, size } satisfies ProduceWorkflowAsset;
         })
         .filter((item) => item.title && item.prompt);
@@ -436,7 +437,8 @@ export function buildProduceAssetMessages(input: { brief: string; script: string
                 '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
                 "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
                 "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是左右并排的两个半身视图，左边是正面半身定妆（胸部以上，脸大且清楚），右边是同一人的半身剧照（带电影感构图、光影和情绪氛围）；下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，均从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
-                "场景、道具各出一条，size 用 16:9。场景图和道具图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一场景或同一件道具，不要拆成多条资产。",
+                "场景各出一条，size 用 16:9。场景图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一个场景，不要拆成多条资产。",
+                "道具各出一条，size 用 9:16。道具图只画一张纯透视图，看清这一件道具的外形、材质和体积。不要四拼、不要四宫格、不要正面侧面俯视反打分格，不要三视图。画面中不要出现人物、人手或人脸。",
                 "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
                 "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
             ].join("\n"),
@@ -541,7 +543,7 @@ export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWo
             continue;
         }
         if (asset.role === "prop") {
-            props.push(withProduceAssetGridPrompt({ ...asset, size: "16:9" }));
+            props.push(withProducePropPerspectivePrompt(asset));
             continue;
         }
         const key = produceAssetOwnerKey(asset.title) || asset.title.trim();
@@ -572,23 +574,18 @@ export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWo
 }
 
 /**
- * 场景 / 道具资产图固定成一张 2x2 四拼。
- * 用户点名要正面、俯视图、反打角度；第四格补侧面，四格仍是同一空间或同一件道具。
+ * 场景资产图固定成一张 2x2 四拼。
+ * 用户点名要正面、俯视图、反打角度；第四格补侧面，四格仍是同一空间。
  */
 export function buildProduceAssetGridPrompt(asset: Pick<ProduceWorkflowAsset, "role" | "title" | "prompt">) {
-    const kind = asset.role === "prop" ? "道具" : "场景";
-    const subject = asset.role === "prop" ? "同一件道具" : "同一个场景";
-    const empty = asset.role === "prop"
-        ? "画面中不要出现人物、人手或人脸，只表现这件道具本身。"
-        : "画面中不要出现任何人物、人脸、背影或剪影，只表现建筑、陈设、环境与光线。";
     return [
-        `${kind}「${asset.title}」四拼参考图，2x2 四宫格，横版16:9。四格必须是${subject}，陈设、材质、光线保持一致。`,
+        `场景「${asset.title}」四拼参考图，2x2 四宫格，横版16:9。四格必须是同一个场景，陈设、材质、光线保持一致。`,
         "左上：正面视角，平视看清主体正面和空间结构。",
         "右上：反打角度，从正面的对面往回看，左右关系与正面相反。",
         "左下：俯视图，从上方垂直向下看清平面布局、位置关系和通道。",
         "右下：侧面视角，看清纵深和两侧轮廓。",
         "四格之间可以有细分隔，不要文字、标签、水印、边框标题。",
-        empty,
+        "画面中不要出现任何人物、人脸、背影或剪影，只表现建筑、陈设、环境与光线。",
         `画面内容：${String(asset.prompt || "").trim()}`,
     ].join("");
 }
@@ -599,6 +596,33 @@ function withProduceAssetGridPrompt(asset: ProduceWorkflowAsset): ProduceWorkflo
         return { ...asset, size: "16:9", prompt };
     }
     return { ...asset, size: "16:9", prompt: buildProduceAssetGridPrompt(asset) };
+}
+
+function producePropAppearance(prompt: string) {
+    const text = String(prompt || "").trim();
+    const perspective = /道具外形与材质：([\s\S]*)$/.exec(text);
+    if (perspective) return perspective[1].trim();
+    const marker = /画面内容：([\s\S]*)$/.exec(text);
+    if (marker) return marker[1].replace(/画面中不要出现人物、人手或人脸，只表现这件道具本身。?/g, "").trim();
+    if (/四拼参考图|四宫格|2x2|纯透视图/.test(text)) return "";
+    return text;
+}
+
+/** 道具资产图只要一张 9:16 纯透视图，不要四视角拼图。 */
+export function buildProducePropPerspectivePrompt(asset: Pick<ProduceWorkflowAsset, "title" | "prompt">) {
+    const detail = producePropAppearance(asset.prompt).replace(/[。.\s]+$/u, "");
+    return [
+        `道具「${asset.title}」纯透视图，竖版9:16构图。`,
+        "只画这一件道具本身的一个透视角度，看清外形、材质和体积。",
+        "不要四拼、不要四宫格、不要正面侧面俯视反打分格，不要三视图。",
+        "画面中不要出现人物、人手或人脸，只表现这件道具本身。",
+        "干净背景，无文字，无边框，无水印。",
+        detail ? `道具外形与材质：${detail}。` : "",
+    ].join("");
+}
+
+function withProducePropPerspectivePrompt(asset: ProduceWorkflowAsset): ProduceWorkflowAsset {
+    return { ...asset, role: "prop", size: "9:16", prompt: buildProducePropPerspectivePrompt(asset) };
 }
 
 /** 出片工作流铺视频时，提示词末尾固定追加的禁止项与强制声明。逐字使用用户原文。 */
