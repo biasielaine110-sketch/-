@@ -217,12 +217,11 @@ function readProduceShotBlocking(row: Record<string, unknown> | ProduceWorkflowS
     return String(record.blocking || record.blocking_detail || record.blockingDetail || record["人物站位描述"] || record["人物站位"] || "").trim();
 }
 
-/** 视频提示词不写当前视频模型。模型自己会选，这一行只会占提示词。 */
+/** 视频提示词只去掉镜头前面的视频模型说明，镜头段落留着。 */
 export function stripProduceVideoModelLine(prompt: string) {
     return String(prompt || "")
-        .split(/\r?\n/)
-        .filter((line) => !/^\s*(?:现行|当前|默认)?\s*(?:画布)?\s*视频模型\s*[：:]/.test(line))
-        .join("\n")
+        .replace(/(^|\n)\s*(?:现行|当前|默认)?\s*(?:画布)?\s*视频模型\s*[：:][^\n]*?(?=\s*镜头\s*[：:]|\n|$)/g, "$1")
+        .replace(/[ \t]+\n/g, "\n")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
 }
