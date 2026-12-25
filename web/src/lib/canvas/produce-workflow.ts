@@ -385,49 +385,56 @@ function formatProduceDialogueBlock(body: string, names: readonly string[]) {
     return quoteProduceDialogueBody(core, names).trim();
 }
 
+const PRODUCE_SPOKEN_MARK = /(对白|旁白|现场环境声|现场声|环境声|音效|切点)\s*[：:]/g;
+const PRODUCE_SECTION_MARK = /(对白|旁白|现场环境声|现场声|环境声|音效|切点|镜头|主体|光线风格|光线|动作)\s*[：:]/g;
+
+function nextProduceSectionIndex(source: string, from: number) {
+    PRODUCE_SECTION_MARK.lastIndex = from;
+    const match = PRODUCE_SECTION_MARK.exec(source);
+    return match ? match.index : source.length;
+}
+
 /** 铺视频时，对白、旁白和环境声各自单独起行，说话内容用 “” 隔开。 */
 export function quoteProduceSpokenLines(text: string, speakerNames: readonly string[] = []) {
     const source = String(text || "");
     if (!source) return source;
     const names = [...new Set(speakerNames.map((name) => String(name || "").trim()).filter(Boolean))];
-    const marker = /(对白|旁白|现场环境声|现场声|环境声|音效|切点)\s*[：:]/g;
-    const matches = [...source.matchAll(marker)];
+    const matches = [...source.matchAll(PRODUCE_SPOKEN_MARK)];
     if (!matches.length) return source;
-    const first = matches[0].index ?? 0;
-    const prefix = source.slice(0, first).trimEnd();
-    const lines: string[] = [];
-    for (let index = 0; index < matches.length; index += 1) {
-        const match = matches[index];
+    const chunks: string[] = [];
+    let cursor = 0;
+    for (const match of matches) {
+        const start = match.index ?? 0;
+        if (start < cursor) continue;
+        const kept = source.slice(cursor, start).trim();
+        if (kept) chunks.push(kept);
         const kind = match[1];
-        const bodyStart = (match.index ?? 0) + match[0].length;
-        const bodyEnd = index + 1 < matches.length ? (matches[index + 1].index ?? source.length) : source.length;
+        const bodyStart = start + match[0].length;
+        const bodyEnd = nextProduceSectionIndex(source, bodyStart);
         const body = source.slice(bodyStart, bodyEnd);
         if (kind === "对白") {
             const core = body.trim();
             if (!core || /^(?:无|无对白|无台词)[。.]?$/.test(core)) {
-                lines.push("对白：无。");
-                continue;
+                chunks.push("对白：无。");
+            } else {
+                const dialogue = formatProduceDialogueBlock(body, names);
+                chunks.push(dialogue ? `对白：\n${dialogue}` : "对白：");
             }
-            lines.push("对白：");
-            const dialogue = formatProduceDialogueBlock(body, names);
-            if (dialogue) lines.push(dialogue);
-            continue;
-        }
-        if (kind === "旁白") {
-            lines.push("旁白：");
+        } else if (kind === "旁白") {
             const narration = quoteProduceNarrationBody(body);
-            if (narration) lines.push(narration);
-            continue;
-        }
-        if (kind === "切点") {
+            chunks.push(narration ? `旁白：\n${narration}` : "旁白：");
+        } else if (kind === "切点") {
             const cut = body.trim();
-            lines.push(cut ? `切点：${cut}` : "切点：");
-            continue;
+            chunks.push(cut ? `切点：${cut}` : "切点：");
+        } else {
+            const sound = body.trim();
+            chunks.push(sound ? `现场环境声：${sound}` : "现场环境声：");
         }
-        const sound = body.trim();
-        lines.push(sound ? `现场环境声：${sound}` : "现场环境声：");
+        cursor = bodyEnd;
     }
-    return [prefix, ...lines].filter((line, index) => index === 0 ? Boolean(line) : true).join("\n");
+    const tail = source.slice(cursor).trim();
+    if (tail) chunks.push(tail);
+    return chunks.join("\n");
 }
 
 export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): ProduceWorkflowInputs {
