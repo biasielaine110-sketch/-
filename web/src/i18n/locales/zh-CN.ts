@@ -2432,6 +2432,7 @@ export default {
         videoTaskRecover: {
             action: "重新取回成片",
             actionHint: "用已提交的任务去上游再查一次：不重新生成、不重复扣费；适合后台已出片 / 查询被限流但前台报错",
+            paused: "已暂停取回。上游任务还在，可随时重新取回成片。",
             fetching: "正在取回成片…",
             success: "已从上游取回成片",
             missing: "没有可续查的上游任务号。请取消后重新生成，或等当前轮询结束。",

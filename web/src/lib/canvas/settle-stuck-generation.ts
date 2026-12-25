@@ -83,10 +83,13 @@ export function listStuckVideoTaskNodes(nodes: readonly CanvasNodeData[]): Canva
         if (node.type !== CanvasNodeType.Video) return false;
         if (!node.metadata?.videoTask?.id) return false;
         if (node.metadata.videoTask.provider === "plugin") return false;
+        // 用户只是暂停取回：保留任务和按钮，但不要在打开项目 / 回到前台时立刻再查。
+        if (node.metadata.mediaTaskRetrievePaused) return false;
         // 审核失败已经是终局：自动续查也取不回成片。生成中的节点仍可续查。
         if (node.metadata?.status !== "loading" && nodeFailedContentReview(node)) return false;
         const status = node.metadata?.status;
-        const statusPending = status === "loading" || status === "error";
+        // 取消取回若被旧逻辑打成 idle，任务号还在、成片还没有，打开项目时仍应能续查。
+        const statusPending = status === "loading" || status === "error" || status === "idle" || !status;
         const slotPending = (node.metadata?.images || []).some(
             (image) => (image.status === "loading" || image.status === "error") && !image.mediaRestoring && !image.content && !image.storageKey,
         );
@@ -103,9 +106,10 @@ export function listStuckImageTaskNodes(nodes: readonly CanvasNodeData[]): Canva
     return nodes.filter((node) => {
         if (node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Annotate) return false;
         if (!node.metadata?.imageTask?.id) return false;
+        if (node.metadata.mediaTaskRetrievePaused) return false;
         if (node.metadata?.status !== "loading" && nodeFailedContentReview(node)) return false;
         const status = node.metadata?.status;
-        const statusPending = status === "loading" || status === "error";
+        const statusPending = status === "loading" || status === "error" || status === "idle" || !status;
         const slotPending = (node.metadata?.images || []).some(
             (image) => (image.status === "loading" || image.status === "error") && !image.mediaRestoring && !image.content && !image.storageKey,
         );

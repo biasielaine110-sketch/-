@@ -1138,22 +1138,36 @@ function AtelierCanvasPage() {
             setRunningNodeId((current) => (current && (current === nodeId || runningIdsToClear.has(current) || affectedNodeIds.has(current)) ? null : current));
             setGenerationEpoch((value) => value + 1);
             setNodes((prev) =>
-                prev.map((node) =>
-                    affectedNodeIds.has(node.id) && (node.metadata?.status === NODE_STATUS_LOADING || node.metadata?.images?.some((image) => image.status === NODE_STATUS_LOADING) || node.metadata?.nativeVideoQueuePosition != null)
-                        ? {
-                              ...node,
-                              metadata: {
-                                  ...node.metadata,
-                                  status: node.metadata?.status === NODE_STATUS_LOADING ? NODE_STATUS_IDLE : node.metadata?.status,
-                                  errorDetails: undefined,
-                                  nativeVideoQueuePosition: undefined,
-                                  nativeVideoQueueTotal: undefined,
-                                  nativeVideoQueuePhase: undefined,
-                                  images: node.metadata.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: t("common.requestCanceled") } : image)),
-                              },
-                          }
-                        : node,
-                ),
+                prev.map((node) => {
+                    if (!affectedNodeIds.has(node.id)) return node;
+                    const loading = node.metadata?.status === NODE_STATUS_LOADING || node.metadata?.images?.some((image) => image.status === NODE_STATUS_LOADING) || node.metadata?.nativeVideoQueuePosition != null;
+                    if (!loading) return node;
+                    const hasFinishedMedia = Boolean(
+                        node.metadata?.content ||
+                            node.metadata?.storageKey ||
+                            node.metadata?.images?.some((image) => image.status === NODE_STATUS_SUCCESS && (image.content || image.storageKey)),
+                    );
+                    const hasRecoverableTask = Boolean(
+                        (node.type === CanvasNodeType.Video && node.metadata?.videoTask?.id) ||
+                            ((node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Annotate) && node.metadata?.imageTask?.id),
+                    );
+                    // 取消只是暂停前台等待。上游任务还在时，节点必须停在可取回状态，不能掉成空节点。
+                    const pauseRetrieve = hasRecoverableTask && !hasFinishedMedia;
+                    const pausedMessage = pauseRetrieve ? t("canvas.videoTaskRecover.paused") : t("common.requestCanceled");
+                    return {
+                        ...node,
+                        metadata: {
+                            ...node.metadata,
+                            status: pauseRetrieve ? NODE_STATUS_ERROR : node.metadata?.status === NODE_STATUS_LOADING ? NODE_STATUS_IDLE : node.metadata?.status,
+                            errorDetails: pauseRetrieve ? pausedMessage : undefined,
+                            mediaTaskRetrievePaused: pauseRetrieve ? true : node.metadata?.mediaTaskRetrievePaused,
+                            nativeVideoQueuePosition: undefined,
+                            nativeVideoQueueTotal: undefined,
+                            nativeVideoQueuePhase: undefined,
+                            images: node.metadata?.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: pausedMessage } : image)),
+                        },
+                    };
+                }),
             );
         },
         [t],
@@ -8147,6 +8161,7 @@ function AtelierCanvasPage() {
                             content: undefined,
                             storageKey: undefined,
                             primaryImageId: versionId,
+                            mediaTaskRetrievePaused: undefined,
                         },
                     };
                     pendingChildIds = [videoId];
@@ -8174,6 +8189,7 @@ function AtelierCanvasPage() {
                                                 primaryImageId: versionId,
                                                 images: nextImages,
                                                 mediaRestoring: undefined,
+                                                mediaTaskRetrievePaused: undefined,
                                                 errorDetails: undefined,
                                             },
                                         }
@@ -10805,6 +10821,7 @@ function AtelierCanvasPage() {
                                 status: NODE_STATUS_LOADING,
                                 errorDetails: undefined,
                                 mediaRestoring: undefined,
+                                mediaTaskRetrievePaused: undefined,
                                 images,
                                 primaryImageId: pendingId || item.metadata?.primaryImageId,
                                 imageTask: item.metadata?.imageTask || imageTaskMeta,
@@ -10873,7 +10890,25 @@ function AtelierCanvasPage() {
                     message.success(t("canvas.videoTaskRecover.success"));
                 } catch (error) {
                     if (isGenerationCanceled(error)) {
-                        if (controller.signal.aborted) message.warning(t("common.requestCanceled"));
+                        if (controller.signal.aborted) {
+                            message.warning(t("canvas.videoTaskRecover.paused"));
+                            setNodes((prev) =>
+                                prev.map((item) => {
+                                    if (item.id !== latest.id) return item;
+                                    if (item.metadata?.content || item.metadata?.storageKey) return item;
+                                    return {
+                                        ...item,
+                                        metadata: {
+                                            ...item.metadata,
+                                            status: NODE_STATUS_ERROR,
+                                            errorDetails: t("canvas.videoTaskRecover.paused"),
+                                            mediaTaskRetrievePaused: true,
+                                            imageTask: item.metadata?.imageTask || imageTaskMeta,
+                                        },
+                                    };
+                                }),
+                            );
+                        }
                         return;
                     }
                     const detail = error instanceof Error ? error.message : String(error);
@@ -10949,6 +10984,7 @@ function AtelierCanvasPage() {
                             status: NODE_STATUS_LOADING,
                             errorDetails: undefined,
                             mediaRestoring: undefined,
+                            mediaTaskRetrievePaused: undefined,
                             images,
                             primaryImageId: pendingId || item.metadata?.primaryImageId,
                             // 保留 videoTask，续查还要用
@@ -11060,7 +11096,26 @@ function AtelierCanvasPage() {
             } catch (error) {
                 if (isGenerationCanceled(error)) {
                     // 只有续查自己的 controller 被取消才提示；掐旧轮询的 Abort 不应误伤这里。
-                    if (controller.signal.aborted) message.warning(t("common.requestCanceled"));
+                    // 暂停取回后必须留在可续查状态，不能被取消收成空节点。
+                    if (controller.signal.aborted) {
+                        message.warning(t("canvas.videoTaskRecover.paused"));
+                        setNodes((prev) =>
+                            prev.map((item) => {
+                                if (item.id !== latest.id) return item;
+                                if (item.metadata?.content || item.metadata?.storageKey) return item;
+                                return {
+                                    ...item,
+                                    metadata: {
+                                        ...item.metadata,
+                                        status: NODE_STATUS_ERROR,
+                                        errorDetails: t("canvas.videoTaskRecover.paused"),
+                                        mediaTaskRetrievePaused: true,
+                                        videoTask: item.metadata?.videoTask || taskMeta,
+                                    },
+                                };
+                            }),
+                        );
+                    }
                     return;
                 }
                 const detail = error instanceof Error ? error.message : String(error);

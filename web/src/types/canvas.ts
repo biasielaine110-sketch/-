@@ -329,6 +329,11 @@ export type CanvasNodeMetadata = {
     status?: CanvasNodeStatus;
     errorDetails?: string;
     /**
+     * 用户点了取消，只是暂停取回，不是放弃上游任务。
+     * 打开项目 / 回到前台时不要自动续查；节点上仍要留「重新取回成片」。
+     */
+    mediaTaskRetrievePaused?: boolean;
+    /**
      * 「这条视频浏览器解不开，但字节已经存进库里了」—— HEVC / ProRes / MPEG-4 Part2 这类。
      *
      * 🔴 为什么不是直接拒绝入库：以前 `uploadMediaFile()` 一遇到不可播编码就抛错，节点根本建不出来，

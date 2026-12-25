@@ -2424,6 +2424,7 @@ export default {
         videoTaskRecover: {
             action: "Fetch clip again",
             actionHint: "Re-query the upstream task that was already submitted — no re-generate, no double charge. Use when the backend finished or query was rate-limited but the UI errored.",
+            paused: "Fetch paused. The upstream task is still there — you can fetch the clip again anytime.",
             fetching: "Fetching clip…",
             success: "Clip recovered from upstream",
             missing: "No upstream task id to resume. Cancel and regenerate, or wait for the current poll to finish.",

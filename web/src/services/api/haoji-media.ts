@@ -292,3 +292,72 @@ export function buildHaojiVideoPayload(
     if (requestId) payload.metadata = { client_request_id: requestId };
     return payload;
 }
+
+const HAOJI_COMPLETED_STATUS = new Set(["completed", "complete", "succeeded", "succeed", "success", "successful", "done", "finished"]);
+const HAOJI_FAILED_STATUS = new Set(["failed", "fail", "failure", "error", "cancelled", "canceled", "cancel"]);
+
+function haojiRecord(value: unknown): Record<string, unknown> | null {
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function haojiLooksLikeTask(value: Record<string, unknown>) {
+    return Boolean(value.id || value.task_id || value.taskId || value.status);
+}
+
+/**
+ * Haoji 查询 / 提交可能是任务本体，也可能包在 New API 的 `{ code, data }` 里。
+ * 只认带任务号或状态的那一层，避免把外壳当成「还在排队」。
+ */
+export function readHaojiVideoRecord(payload: unknown): Record<string, unknown> {
+    const root = haojiRecord(payload);
+    if (!root) return {};
+    const data = haojiRecord(root.data);
+    if (data && haojiLooksLikeTask(data)) return data;
+    const nested = data ? haojiRecord(data.data) : null;
+    if (nested && haojiLooksLikeTask(nested)) return nested;
+    return root;
+}
+
+export function haojiVideoTaskId(payload: unknown) {
+    const record = readHaojiVideoRecord(payload);
+    return String(record.id || record.task_id || record.taskId || "").trim();
+}
+
+export function haojiVideoStatusKind(status: unknown): "pending" | "completed" | "failed" {
+    const value = String(status || "")
+        .trim()
+        .toLowerCase();
+    if (HAOJI_FAILED_STATUS.has(value)) return "failed";
+    if (HAOJI_COMPLETED_STATUS.has(value)) return "completed";
+    return "pending";
+}
+
+/** `/v1/videos/{id}/content` 必须带 Bearer，不能当公开成片地址写进节点。 */
+export function isHaojiAuthContentUrl(url: string) {
+    return /\/videos\/[^/?#]+\/content(?:\?|#|$)/i.test(String(url || "").trim());
+}
+
+export function haojiPublicVideoUrls(payload: unknown) {
+    const record = readHaojiVideoRecord(payload);
+    const content = haojiRecord(record.content);
+    const candidates = [record.video_url, record.download_url, record.url, record.result_url, content?.video_url, content?.url];
+    const urls: string[] = [];
+    for (const item of candidates) {
+        const url = String(item || "").trim();
+        if (!/^https?:\/\//i.test(url) || isHaojiAuthContentUrl(url) || urls.includes(url)) continue;
+        urls.push(url);
+    }
+    return urls;
+}
+
+export function haojiDeliveryPending(payload: unknown) {
+    const delivery = haojiRecord(readHaojiVideoRecord(payload).delivery);
+    return delivery?.available === false;
+}
+
+export function haojiVideoErrorMessage(payload: unknown) {
+    const error = readHaojiVideoRecord(payload).error;
+    if (typeof error === "string") return error.trim();
+    const record = haojiRecord(error);
+    return String(record?.message || "").trim();
+}

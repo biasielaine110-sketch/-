@@ -2608,6 +2608,31 @@ function VideoNodeContent({ node, theme, onDeleteBatchImage, onTranscodeVideoNod
                 />
             );
         }
+        // 取消取回或旧逻辑把节点打成 idle 后，只要上游任务号还在，就不能只剩「空视频节点」。
+        if (node.metadata?.videoTask?.id && onRefetchVideoTask) {
+            return (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-4 text-center">
+                    <span className="max-w-full text-xs leading-5" style={{ color: theme.node.text }}>
+                        {node.metadata?.errorDetails || t("canvas.videoTaskRecover.paused")}
+                    </span>
+                    <button
+                        type="button"
+                        className="pointer-events-auto inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            void onRefetchVideoTask(node);
+                        }}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        title={t("canvas.videoTaskRecover.actionHint")}
+                    >
+                        <Download className="size-3.5" />
+                        {t("canvas.videoTaskRecover.action")}
+                    </button>
+                </div>
+            );
+        }
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
                 <Video className="size-7 opacity-35" />

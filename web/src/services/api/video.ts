@@ -113,7 +113,14 @@ import {
     buildHaojiVideoPayload,
     haojiCatalogDurationValue,
     haojiCatalogVideoSpec,
+    haojiDeliveryPending,
     haojiMaxImagesForPrompt,
+    haojiPublicVideoUrls,
+    haojiVideoErrorMessage,
+    haojiVideoStatusKind,
+    haojiVideoTaskId,
+    isHaojiAuthContentUrl,
+    readHaojiVideoRecord,
     shouldUseHaojiVideoAdapter,
 } from "./haoji-media";
 import type { ReferenceImage } from "@/types/image";
@@ -4355,21 +4362,66 @@ async function createHaojiVideoTask(
     });
     const { url: postUrl, bypass } = aiUrlForBody(config, "/videos", payload);
     try {
-        const created = unwrapVideoResponse(
-            (
-                await retryAlternateTransport(config, "/videos", postUrl, payload, (url) =>
-                    axios.post<ApiVideoResponse>(url, payload, {
-                        headers: { ...aiHeaders(config, "application/json"), "Idempotency-Key": payload.metadata?.client_request_id || "" },
-                        signal: options?.signal,
-                    }),
-                )
-            ).data,
-        );
-        if (!created.id) throw new Error(apiText("noVideoTaskId"));
-        return { id: created.id, provider: "openai", model };
+        const createdPayload = (
+            await retryAlternateTransport(config, "/videos", postUrl, payload, (url) =>
+                axios.post<ApiVideoResponse>(url, payload, {
+                    headers: { ...aiHeaders(config, "application/json"), "Idempotency-Key": payload.metadata?.client_request_id || "" },
+                    signal: options?.signal,
+                }),
+            )
+        ).data;
+        let createdId = "";
+        try {
+            createdId = String(unwrapVideoResponse(createdPayload).id || "").trim();
+        } catch (error) {
+            createdId = haojiVideoTaskId(createdPayload);
+            if (!createdId) throw error;
+        }
+        const taskId = createdId || haojiVideoTaskId(createdPayload);
+        if (!taskId) throw new Error(apiText("noVideoTaskId"));
+        return { id: taskId, provider: "openai", model };
     } catch (error) {
         throw new Error(readAxiosError(mapOversizeUploadError(error, bypass), apiText("videoTaskCreateFailed")));
     }
+}
+
+async function haojiBlobLooksLikeVideo(blob: Blob) {
+    await assertVideoBlob(blob);
+    if (!blob?.size) return false;
+    const head = new Uint8Array(await blob.slice(0, 24).arrayBuffer());
+    const text = new TextDecoder().decode(head).trimStart();
+    return !(text.startsWith("{") || text.startsWith("[") || text.startsWith("<"));
+}
+
+/**
+ * 完成态取片：文档要求先走鉴权 `/content?proxy=1` 拿到字节。
+ * 查询里的签名直链只作兜底；`/content` 本身不能当公开地址写进节点。
+ * 下载失败时返回 null，让轮询继续，避免后台已出片却被前台判死。
+ */
+async function downloadHaojiCompletedVideo(config: AiConfig, task: VideoGenerationTask, rawResponse: unknown, options?: RequestOptions): Promise<VideoGenerationResult | null> {
+    const contentSeeds = [
+        buildApiUrl(config.baseUrl, `/videos/${task.id}/content?proxy=1`),
+        buildApiUrl(config.baseUrl, `/videos/${task.id}/content`),
+    ];
+    try {
+        const blob = await downloadAuthVideoContent(config, contentSeeds, options);
+        if (await haojiBlobLooksLikeVideo(blob)) return { blob, mimeType: blob.type.startsWith("video/") ? blob.type : "video/mp4" };
+    } catch (error) {
+        if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        console.warn("[haoji] 鉴权取片暂未成功，改试签名直链", error);
+    }
+    let publicFallback = "";
+    for (const url of haojiPublicVideoUrls(rawResponse)) {
+        try {
+            const result = await videoResultFromUrl(url, options, config);
+            if (result.blob && (await haojiBlobLooksLikeVideo(result.blob))) return result;
+            if (result.url && !isHaojiAuthContentUrl(result.url)) publicFallback = result.url;
+        } catch (error) {
+            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+        }
+    }
+    if (publicFallback) return { url: publicFallback, mimeType: "video/mp4" };
+    return null;
 }
 
 async function pollHaojiVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationTaskState> {
@@ -4389,31 +4441,21 @@ async function pollHaojiVideoTask(config: AiConfig, task: VideoGenerationTask, o
         if (pending) return pending;
         throw new Error(readAxiosError(error, apiText("videoTaskQueryFailed")));
     }
-    const video = unwrapVideoResponse(rawResponse);
-    const status = String(video.status || "").toLowerCase();
-    if (status === "failed" || status === "cancelled") {
-        return { status: "failed", error: readApiErrorMessage(video.error?.message) || apiText("videoGenerationFailed") };
+    if (rawResponse && typeof rawResponse === "object" && "code" in rawResponse && (rawResponse as { code?: unknown }).code !== undefined) {
+        unwrapVideoResponse(rawResponse);
     }
-    if (status !== "completed") return { status: "pending" };
-    if (video.delivery && video.delivery.available === false) return { status: "pending" };
-    const directUrl = videoResultUrl(video);
-    if (directUrl) return { status: "completed", result: await videoResultFromUrl(directUrl, options, config) };
-    const contentPath = buildApiUrl(config.baseUrl, `/videos/${task.id}/content?proxy=1`);
-    const targets = [...new Set([aiApiUrl(config, `/videos/${task.id}/content?proxy=1`), forceProxyApiUrl(contentPath)].filter(Boolean))];
-    let lastError: unknown;
-    for (const target of targets) {
-        try {
-            const response = await axios.get<Blob>(target, { headers: aiHeaders(config), responseType: "blob", signal: options?.signal, timeout: VIDEO_POLL_TIMEOUT_REMOTE_MS });
-            await assertVideoBlob(response.data);
-            return { status: "completed", result: { blob: response.data } };
-        } catch (error) {
-            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
-            lastError = error;
-        }
+    const video = readHaojiVideoRecord(rawResponse);
+    const statusKind = haojiVideoStatusKind(video.status);
+    if (statusKind === "failed") {
+        return { status: "failed", error: haojiVideoErrorMessage(rawResponse) || apiText("videoGenerationFailed") };
     }
-    const detail = describeVideoPayload(rawResponse);
-    console.warn("[haoji] 任务已完成但没有解析出视频直链，原始响应如下", lastError, rawResponse);
-    throw new Error(`${apiText("videoResultMissing")}\n响应字段：${detail.keys.join(", ") || "（空）"}\n原始：${detail.raw}`);
+    const publicUrls = haojiPublicVideoUrls(rawResponse);
+    if (statusKind !== "completed" && !(video.status == null && publicUrls.length)) return { status: "pending" };
+    if (haojiDeliveryPending(rawResponse)) return { status: "pending" };
+    const result = await downloadHaojiCompletedVideo(config, task, rawResponse, options);
+    if (result) return { status: "completed", result };
+    console.warn("[haoji] 任务已完成但成片暂未取到，继续查询原任务", describeVideoPayload(rawResponse));
+    return { status: "pending" };
 }
 
 /** 星桥渠道下的 MiniMax H3 系模型（`minimaxh3`、`minimax-h3…`）。 */
