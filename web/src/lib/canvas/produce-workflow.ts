@@ -274,7 +274,7 @@ export function buildProduceAssetMessages(input: { brief: string; script: string
                 '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
                 "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
                 "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是左右并排的两个半身视图，左边是正面半身定妆（胸部以上，脸大且清楚），右边是同一人的半身剧照（带电影感构图、光影和情绪氛围）；下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，均从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
-                "场景、道具各出一条，size 用 16:9。",
+                "场景、道具各出一条，size 用 16:9。场景图和道具图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一场景或同一件道具，不要拆成多条资产。",
                 "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
                 "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
             ].join("\n"),
@@ -363,11 +363,11 @@ export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWo
 
     for (const asset of assets) {
         if (asset.role === "scene") {
-            scenes.push({ ...asset, size: asset.size || "16:9" });
+            scenes.push(withProduceAssetGridPrompt({ ...asset, size: "16:9" }));
             continue;
         }
         if (asset.role === "prop") {
-            props.push({ ...asset, size: asset.size || "16:9" });
+            props.push(withProduceAssetGridPrompt({ ...asset, size: "16:9" }));
             continue;
         }
         const key = produceAssetOwnerKey(asset.title) || asset.title.trim();
@@ -395,6 +395,67 @@ export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWo
     });
 
     return [...collapsedCharacters, ...scenes, ...props].slice(0, 16);
+}
+
+/**
+ * 场景 / 道具资产图固定成一张 2x2 四拼。
+ * 用户点名要正面、俯视图、反打角度；第四格补侧面，四格仍是同一空间或同一件道具。
+ */
+export function buildProduceAssetGridPrompt(asset: Pick<ProduceWorkflowAsset, "role" | "title" | "prompt">) {
+    const kind = asset.role === "prop" ? "道具" : "场景";
+    const subject = asset.role === "prop" ? "同一件道具" : "同一个场景";
+    const empty = asset.role === "prop"
+        ? "画面中不要出现人物、人手或人脸，只表现这件道具本身。"
+        : "画面中不要出现任何人物、人脸、背影或剪影，只表现建筑、陈设、环境与光线。";
+    return [
+        `${kind}「${asset.title}」四拼参考图，2x2 四宫格，横版16:9。四格必须是${subject}，陈设、材质、光线保持一致。`,
+        "左上：正面视角，平视看清主体正面和空间结构。",
+        "右上：反打角度，从正面的对面往回看，左右关系与正面相反。",
+        "左下：俯视图，从上方垂直向下看清平面布局、位置关系和通道。",
+        "右下：侧面视角，看清纵深和两侧轮廓。",
+        "四格之间可以有细分隔，不要文字、标签、水印、边框标题。",
+        empty,
+        `画面内容：${String(asset.prompt || "").trim()}`,
+    ].join("");
+}
+
+function withProduceAssetGridPrompt(asset: ProduceWorkflowAsset): ProduceWorkflowAsset {
+    const prompt = String(asset.prompt || "").trim();
+    if (/四拼|四宫格|2x2/.test(prompt) && /正面/.test(prompt) && /俯视/.test(prompt) && /反打/.test(prompt)) {
+        return { ...asset, size: "16:9", prompt };
+    }
+    return { ...asset, size: "16:9", prompt: buildProduceAssetGridPrompt(asset) };
+}
+
+/** 出片工作流铺视频时，提示词末尾固定追加的禁止项与强制声明。逐字使用用户原文。 */
+export const PRODUCE_VIDEO_COMPLIANCE_SUFFIX = [
+    "【禁止项】",
+    "文字/UI/水印/Logo/角标/可读文字/真实UI/字幕.",
+    "【强制声明】",
+    "无背景音乐，仅保留环境音与人声与音效；画面禁字幕、文字、水印、Logo；",
+].join("\n");
+
+/** 上一版禁止项多写了帽子/僧帽/斗笠/头巾。重铺或再次追加时先去掉，避免两块尾巴叠在一起。 */
+const PRODUCE_VIDEO_COMPLIANCE_SUFFIX_PREVIOUS = [
+    "【禁止项】",
+    "文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/帽子/僧帽/斗笠/头巾",
+    "【强制声明】",
+    "无背景音乐，仅保留环境音与人声与音效；画面禁字幕、文字、水印、Logo；",
+].join("\n");
+
+function stripTrailingProduceCompliance(text: string) {
+    for (const suffix of [PRODUCE_VIDEO_COMPLIANCE_SUFFIX, PRODUCE_VIDEO_COMPLIANCE_SUFFIX_PREVIOUS]) {
+        if (text === suffix) return "";
+        if (text.endsWith(suffix)) return text.slice(0, -suffix.length).trim();
+    }
+    return text;
+}
+
+/** 已经带过同一块就不再叠。空提示词保持为空。上一版尾巴会换成当前这一块。 */
+export function withProduceVideoComplianceSuffix(prompt: string | null | undefined) {
+    const text = stripTrailingProduceCompliance(String(prompt ?? "").trim());
+    if (!text) return "";
+    return `${text}\n\n${PRODUCE_VIDEO_COMPLIANCE_SUFFIX}`;
 }
 
 export function formatProduceAssetPlan(assets: ProduceWorkflowAsset[]) {

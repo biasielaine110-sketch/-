@@ -25,6 +25,7 @@ import {
     produceAssetOwnerKey,
     produceVideoLayoutSignature,
     readProduceWorkflow,
+    withProduceVideoComplianceSuffix,
     textNodeBody,
     type CanvasProduceWorkflowState,
     type ProduceWorkflowAsset,
@@ -953,7 +954,7 @@ function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAss
 
 function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, video: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     const labels = new Map(buildNodeMentionReferences(video, nodes, connections).filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
-    return buildMergedProducePrompt(plan.map(({ shot, refs }) => {
+    return withProduceVideoComplianceSuffix(buildMergedProducePrompt(plan.map(({ shot, refs }) => {
         if (!refs.length) return shot;
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);
@@ -961,5 +962,5 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, video: Canvas
             return `${label}（${title}）`;
         });
         return { ...shot, prompt: `参考资产：${bindings.join("、")}\n${shot.prompt}` };
-    }));
+    })));
 }
