@@ -2798,12 +2798,22 @@ export function CanvasScriptNodeContent({
                     <button
                         key={id}
                         type="button"
-                        className="inline-flex h-6 items-center rounded-full border px-2.5 transition disabled:cursor-not-allowed"
-                        style={active ? lockedSchemeOnStyle : lockedIdleStyle}
-                        disabled
+                        className="inline-flex h-6 items-center rounded-full border px-2.5 transition"
+                        style={{
+                            borderColor: active ? theme.toolbar.activeText : theme.node.stroke,
+                            // 选中态必须实心：`activeBg` 是浅米色，和未选中的半透明底几乎没差别，
+                            // 看起来像「没点上」（这坑在时长 pill 上踩过）。
+                            background: active ? theme.toolbar.activeText : withAlpha(theme.toolbar.panel, 0.67),
+                            color: active ? theme.node.panel : theme.node.text,
+                            opacity: active ? 1 : 0.7,
+                        }}
                         aria-pressed={active}
                         onMouseDown={(event) => event.stopPropagation()}
                         onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            switchScheme(id);
+                        }}
                         title={t(`canvas.scriptNode.scheme_${id}_hint`)}
                     >
                         {t(`canvas.scriptNode.scheme_${id}`)}
