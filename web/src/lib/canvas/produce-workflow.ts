@@ -140,7 +140,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         videoNodeIds: Array.isArray(raw.videoNodeIds) ? raw.videoNodeIds.filter((id): id is string => typeof id === "string") : [],
         mergeNodeId: typeof raw.mergeNodeId === "string" ? raw.mergeNodeId : "",
         assets: Array.isArray(raw.assets) ? raw.assets.filter(isAsset) : [],
-        shots: Array.isArray(raw.shots) ? raw.shots.filter(isShot) : [],
+        shots: Array.isArray(raw.shots) ? raw.shots.filter(isShot).map(normalizeProduceShot) : [],
         assetsConfirmed: raw.assetsConfirmed === true,
         videoMergeMode: raw.videoMergeMode === "seconds" ? "seconds" : "shots",
         shotsPerVideo: normalizeProduceMergeShots(raw.shotsPerVideo),
@@ -163,6 +163,40 @@ function isShot(value: unknown): value is ProduceWorkflowShot {
     if (!value || typeof value !== "object") return false;
     const item = value as ProduceWorkflowShot;
     return Number(item.no) > 0 && Boolean(String(item.prompt || "").trim());
+}
+
+/**
+ * 分镜资产名只保留资产标题。
+ * 写分镜时资产清单曾按「character / 胡景元」列出，模型会把这一整段写进 assetTitles；
+ * 后面按标题比对时，这段前缀对不上已经生成的资产图。
+ */
+export function normalizeProduceAssetTitle(value: string) {
+    let text = String(value || "")
+        .normalize("NFKC")
+        .trim()
+        .replace(/^[-*•]+\s*/, "")
+        .replace(/^[「【“"]+/, "")
+        .replace(/[」】”"]+$/, "")
+        .trim();
+    for (let index = 0; index < 2; index += 1) {
+        const next = text.replace(/^(?:character|scene|prop|角色|人物|场景|道具)\s*(?:[/:：|｜]|[-—])\s*/i, "").trim();
+        if (next === text) break;
+        text = next;
+    }
+    return text.replace(/[（(](?:character|scene|prop|角色|人物|场景|道具)[）)]$/i, "").trim();
+}
+
+/** 资产标题比对键：去掉角色前缀、空白和引号。 */
+export function produceAssetMatchKey(value: string) {
+    return normalizeProduceAssetTitle(value).replace(/[\s「」【】“”]/g, "").toLowerCase();
+}
+
+function normalizeProduceShot(shot: ProduceWorkflowShot): ProduceWorkflowShot {
+    const names = Array.isArray(shot.assetTitles) ? shot.assetTitles : [];
+    return {
+        ...shot,
+        assetTitles: names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean),
+    };
 }
 
 export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): ProduceWorkflowInputs {
@@ -279,7 +313,7 @@ export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
             const prompt = String(row.prompt || "").trim();
             const seconds = String(row.seconds || "5").trim() || "5";
             const names = Array.isArray(row.assetTitles) ? row.assetTitles : typeof row.assetTitles === "string" ? row.assetTitles.split(/[,，、;；\n]/) : [];
-            const assetTitles = names.map((name) => String(name || "").trim()).filter(Boolean);
+            const assetTitles = names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean);
             return { no, title, prompt, seconds, assetTitles } satisfies ProduceWorkflowShot;
         })
         .filter((item) => item.prompt)
@@ -342,7 +376,12 @@ export function buildProduceAssetMessages(input: { brief: string; script: string
 }
 
 export function buildProduceShotMessages(input: { brief: string; script: string; assets: ProduceWorkflowAsset[]; videoModelLabel: string }) {
-    const assetLines = input.assets.map((item) => `- ${item.role} / ${item.title}`).join("\n");
+    const assetLines = input.assets
+        .map((item) => {
+            const role = item.role === "scene" ? "场景" : item.role === "prop" ? "道具" : "角色";
+            return `- ${item.title}（${role}）`;
+        })
+        .join("\n");
     return [
         {
             role: "system" as const,
@@ -352,7 +391,7 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 "每镜写清表演、走位、场景、焦段、光影、运镜、时长和切点。",
                 "对白写成「角色名：台词」。没有人说话时写「对白：无」。",
                 "提示词只保留剧本对白和现场声，禁止配乐、BGM、歌曲、哼唱、旁白和额外台词。",
-                "assetTitles 只能从已确认资产名里选。不要写死 Seedance / Higgsfield / LibTV，按当前默认视频模型来写。",
+                "assetTitles 只能写已确认资产名本身，例如「胡景元」，不要写 character / 角色 / 场景 / 道具前缀。不要写死 Seedance / Higgsfield / LibTV，按当前默认视频模型来写。",
                 "单镜建议 4 到 8 秒，总镜数按剧本需要，最多 24 镜。",
             ].join("\n"),
         },

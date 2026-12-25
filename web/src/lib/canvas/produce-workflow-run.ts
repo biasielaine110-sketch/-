@@ -25,6 +25,7 @@ import {
     groupProduceShotsForVideo,
     parseProduceAssets,
     parseProduceShots,
+    produceAssetMatchKey,
     produceAssetOwnerKey,
     produceVideoLayoutSignature,
     readProduceWorkflow,
@@ -984,7 +985,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
 }
 
 function assetKey(value: string) {
-    return value.normalize("NFKC").replace(/^(角色|人物|场景|道具)\s*[:：]\s*/, "").replace(/[\s「」【】“”]/g, "").toLowerCase();
+    return produceAssetMatchKey(value);
 }
 
 /** 同一份逐镜匹配同时用于连线和正文。没有清单时从本镜文字找，不能跳过整镜。 */
