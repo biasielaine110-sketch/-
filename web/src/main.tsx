@@ -13,6 +13,7 @@ import "@/i18n";
 import { installLoopbackNetworkPatches } from "@/lib/install-loopback-network-patches";
 import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
+import { installHappyWanDirectorSkillsWhenReady } from "@/lib/canvas/happywan-director-skills";
 import { installProduceWorkflowSkillsWhenReady } from "@/lib/canvas/produce-workflow-skills";
 import { ensurePersistentStorage } from "@/services/storage-persistence";
 import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
@@ -34,6 +35,7 @@ void ensurePersistentStorage();
 // 本机默认缓存目录：没手动指定时建好 D:\HuaBu_huancun，新建画布之前就能落盘。
 void ensureDefaultLocalMediaCache();
 installProduceWorkflowSkillsWhenReady();
+installHappyWanDirectorSkillsWhenReady();
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
