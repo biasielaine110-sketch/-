@@ -237,7 +237,7 @@ export function CanvasProduceWorkflowNodeContent({
                 <Input.TextArea
                     value={briefDraft}
                     onChange={(event) => saveBrief(event.target.value)}
-                    placeholder="写下创作需求。可把参考视频、参考图、已有剧本、角色音色连进本节点。音色标题写成「角色名的音色」。"
+                    placeholder="写下创作需求。可把参考视频、参考图、已有剧本、角色音色连进本节点。音色可以是音频文件，标题写角色名、「角色名的音色」，或角色23 这类同一角色的名字。"
                     autoSize={{ minRows: 3, maxRows: 6 }}
                 />
             </div>

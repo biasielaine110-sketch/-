@@ -279,7 +279,7 @@ function produceAssetNodeSize(asset: ProduceWorkflowAsset) {
 function produceAssetNodeMatches(node: CanvasNodeData, asset: ProduceWorkflowAsset) {
     const title = node.title || "";
     if (produceAssetMatchKey(title) && produceAssetMatchKey(title) === produceAssetMatchKey(asset.title)) return true;
-    return asset.role === "character" && produceAssetOwnerKey(title) === produceAssetOwnerKey(asset.title);
+    return asset.role === "character" && produceAssetMatchKey(produceAssetOwnerKey(title)) === produceAssetMatchKey(produceAssetOwnerKey(asset.title));
 }
 
 /** 已有同名资产图就复用，优先用已经出过图的节点。 */
@@ -1050,7 +1050,7 @@ function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAss
             const key = assetKey(name);
             if (!key) continue;
             const exact = pool.filter((item) => item.key === key);
-            const candidates = exact.length ? exact : pool.filter((item) => item.role === "character" && produceAssetOwnerKey(item.key) === produceAssetOwnerKey(key));
+            const candidates = exact.length ? exact : pool.filter((item) => item.role === "character" && produceAssetMatchKey(produceAssetOwnerKey(item.key)) === produceAssetMatchKey(produceAssetOwnerKey(key)));
             if (candidates.length !== 1) throw new Error(`第${shot.no}镜资产「${name}」未唯一匹配，请核对已确认的资产名称。`);
             matches.add(candidates[0]);
         }

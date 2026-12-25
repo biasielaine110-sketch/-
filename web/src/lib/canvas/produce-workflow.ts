@@ -180,6 +180,8 @@ function isShot(value: unknown): value is ProduceWorkflowShot {
  * 写分镜时资产清单曾按「character / 胡景元」列出，模型会把这一整段写进 assetTitles；
  * 后面按标题比对时，这段前缀对不上已经生成的资产图。
  */
+const PRODUCE_ASSET_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif|bmp|svg)$/i;
+
 export function normalizeProduceAssetTitle(value: string) {
     let text = String(value || "")
         .normalize("NFKC")
@@ -187,18 +189,27 @@ export function normalizeProduceAssetTitle(value: string) {
         .replace(/^[-*•]+\s*/, "")
         .replace(/^[「【“"]+/, "")
         .replace(/[」】”"]+$/, "")
+        .trim()
+        .replace(PRODUCE_ASSET_IMAGE_EXT, "")
         .trim();
     for (let index = 0; index < 2; index += 1) {
         const next = text.replace(/^(?:character|scene|prop|角色|人物|场景|道具)\s*(?:[/:：|｜]|[-—])\s*/i, "").trim();
         if (next === text) break;
         text = next;
     }
-    return text.replace(/[（(](?:character|scene|prop|角色|人物|场景|道具)[）)]$/i, "").trim();
+    return text.replace(/[（(](?:character|scene|prop|角色|人物|场景|道具)[）)]$/i, "").replace(PRODUCE_ASSET_IMAGE_EXT, "").trim();
 }
 
-/** 资产标题比对键：去掉角色前缀、空白和引号。 */
+/** 资产标题比对键：去掉角色前缀、图片后缀、空白和引号。 */
 export function produceAssetMatchKey(value: string) {
     return normalizeProduceAssetTitle(value).replace(/[\s「」【】“”]/g, "").toLowerCase();
+}
+
+/** 角色名末尾的序号只表示同一角色的另一张图：角色2、角色3、角色453 都归到「角色」。 */
+function stripProduceCharacterIndex(value: string) {
+    const text = String(value || "").trim();
+    const stripped = text.replace(/(?:[\s_\-—·・]*)\d+$/u, "").trim();
+    return stripped || text;
 }
 
 function readProduceShotBlocking(row: Record<string, unknown> | ProduceWorkflowShot) {
@@ -259,15 +270,28 @@ export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeDa
     return { texts, images, videos, audios };
 }
 
-/** 角色音色：标题写成「角色名的音色」。配乐不按人物音色挂。同一角色只允许一条。 */
+/** 音频标题归一成角色名：认音频后缀、裸名、「角色的音色」，以及角色23 这类同一角色的序号。 */
+export function produceVoiceOwner(title: string) {
+    const base = scriptVoiceBaseName(title);
+    if (!base) return "";
+    return produceAssetOwnerKey(base) || base;
+}
+
+function sameProduceVoiceOwner(voiceOwner: string, speaker: string) {
+    const left = produceAssetMatchKey(voiceOwner);
+    const right = produceAssetMatchKey(produceVoiceOwner(speaker) || produceAssetOwnerKey(speaker) || speaker);
+    return Boolean(left && right && left === right);
+}
+
+/** 角色音色：音频节点按标题认人。配乐不按人物音色挂。同一角色只允许一条。 */
 export function collectProduceVoices(audios: ProduceWorkflowInputs["audios"]): ProduceWorkflowVoice[] {
     const voices: ProduceWorkflowVoice[] = [];
     const seen = new Map<string, string>();
     for (const audio of audios) {
         if (isScriptGlobalAudioTitle(audio.title)) continue;
-        const owner = scriptVoiceBaseName(audio.title);
+        const owner = produceVoiceOwner(audio.title);
         if (!owner) continue;
-        const key = owner.toLowerCase();
+        const key = produceAssetMatchKey(owner) || owner.toLowerCase();
         const previous = seen.get(key);
         if (previous) throw new Error(`角色「${owner}」连了多条音色（${previous}、${audio.title}），请只保留一条。`);
         seen.set(key, audio.title);
@@ -278,7 +302,7 @@ export function collectProduceVoices(audios: ProduceWorkflowInputs["audios"]): P
 
 /**
  * 这一段该挂哪些音色：只认本段分镜里开口的角色。
- * 说话人写成「角色名：」或「角色名说：」才能对上标题「角色名的音色」。
+ * 说话人写成「角色名：」或「角色名说：」即可。音频标题可以是角色名、「角色名的音色」，或角色23 这类同一角色的序号。
  */
 export function planProduceGroupVoices(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], voices: ProduceWorkflowVoice[]): ProduceWorkflowVoice[] {
     if (!voices.length) return [];
@@ -294,7 +318,14 @@ export function planProduceGroupVoices(shots: ProduceWorkflowShot[], assets: Pro
             if (dialogueMentionsSpeakerName(text, voice.owner)) speakers.add(voice.owner);
         }
     }
-    return voices.filter((voice) => [...speakers].some((speaker) => isSameScriptVoiceByName(voice.title, speaker) || isSameScriptVoiceByName(voice.owner, speaker)));
+    return voices.filter((voice) =>
+        [...speakers].some(
+            (speaker) =>
+                sameProduceVoiceOwner(voice.owner, speaker) ||
+                isSameScriptVoiceByName(voice.title, speaker) ||
+                isSameScriptVoiceByName(voice.owner, speaker),
+        ),
+    );
 }
 
 export function formatProduceVoiceBinding(label: string, owner: string) {
@@ -441,9 +472,10 @@ const CHARACTER_VIEW_TAIL =
     /(?:[\s·・\-—|/｜]*)(?:半身剧照|特写定妆|近景三视图|全身三视图|角色设定图?|定妆照?|半身照?|全身照?|三视图|剧照|特写|近景|半身|全身)$/u;
 
 export function produceAssetOwnerKey(title: string) {
-    const raw = String(title || "").trim();
+    const raw = normalizeProduceAssetTitle(title) || String(title || "").trim();
     const head = raw.split(/[·・\-—|/｜]/)[0]?.trim() || raw;
-    return head.replace(CHARACTER_VIEW_TAIL, "").trim() || head || raw;
+    const viewed = head.replace(CHARACTER_VIEW_TAIL, "").trim() || head || raw;
+    return stripProduceCharacterIndex(viewed);
 }
 
 export function buildProduceCharacterSheetPrompt(name: string, appearance: string) {
