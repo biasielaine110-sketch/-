@@ -59,6 +59,7 @@ import { collectReplaceMediaBatchTargets, collectReplacePrimaryCandidates, colle
 import { App, Button, Modal } from "antd";
 import { DEFAULT_CANVAS_FONT_SIZE, NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
+import { buildCameraMovePrompt } from "@/constant/camera-moves";
 import { buildCameraSelectionPrompt } from "@/constant/camera-options";
 import {
     addScriptNameLockForCell,
@@ -85,6 +86,9 @@ import {
     countStoryScriptTemplateShots,
     createStoryScriptVoiceLookup,
     dedupeStoryScriptAssetDescriptions,
+    collapseLaidOutVideoPrompt,
+    dedupeStoryScriptRepeatedContent,
+    resolveStoryScriptBlockingDetail,
     repairStoryScriptDialogue,
     getStoryScriptAssetColumns,
     getStoryScriptColumns,
@@ -1292,9 +1296,31 @@ function AtelierCanvasPage() {
                 console.warn(`[canvas] 已丢弃 ${scheduleCleaned.dropped.length} 个过期排期（不会自动生成、不产生费用）`, scheduleCleaned.dropped.slice(0, 10));
             }
             const restoredBase = widenLegacyScriptNodes(
-                markRestoringMedia(scheduleCleaned.nodes).map((node) =>
-                    node.type === CanvasNodeType.Chat && (node.height === 520 || node.height === 1040 || node.width === 420) ? { ...node, width: 840, height: 1387 } : node.type === CanvasNodeType.Text && node.height === 240 ? { ...node, height: 480 } : node,
-                ),
+                markRestoringMedia(scheduleCleaned.nodes).map((node) => {
+                    const sized =
+                        node.type === CanvasNodeType.Chat && (node.height === 520 || node.height === 1040 || node.width === 420)
+                            ? { ...node, width: 840, height: 1387 }
+                            : node.type === CanvasNodeType.Text && node.height === 240
+                              ? { ...node, height: 480 }
+                              : node;
+                    if (sized.type !== CanvasNodeType.Video && sized.type !== CanvasNodeType.Mochiani) return sized;
+                    const prompt = typeof sized.metadata?.prompt === "string" ? sized.metadata.prompt : "";
+                    const composer = typeof sized.metadata?.composerContent === "string" ? sized.metadata.composerContent : "";
+                    const mochi = typeof sized.metadata?.mochianiPrompt === "string" ? sized.metadata.mochianiPrompt : "";
+                    const nextPrompt = prompt ? collapseLaidOutVideoPrompt(prompt) : prompt;
+                    const nextComposer = composer ? collapseLaidOutVideoPrompt(composer) : composer;
+                    const nextMochi = mochi ? collapseLaidOutVideoPrompt(mochi) : mochi;
+                    if (nextPrompt === prompt && nextComposer === composer && nextMochi === mochi) return sized;
+                    return {
+                        ...sized,
+                        metadata: {
+                            ...sized.metadata,
+                            ...(prompt ? { prompt: nextPrompt } : {}),
+                            ...(composer ? { composerContent: nextComposer } : {}),
+                            ...(mochi ? { mochianiPrompt: nextMochi } : {}),
+                        },
+                    };
+                }),
             );
             setNodes(restoredBase);
             setConnections(project.connections);
@@ -7522,7 +7548,8 @@ function AtelierCanvasPage() {
             const styleTemplate = styleTemplateApplies ? getStyleTemplate(sourceNode?.metadata?.styleTemplateId) : undefined;
             const stylePromptText = styleTemplate ? buildStylePromptText(styleTemplate) : "";
             const cameraPrompt = mode === "image" ? buildCameraSelectionPrompt(sourceNode?.metadata?.cameraSelection) : "";
-            const modelPrompt = composeStyledPrompt(effectivePrompt, stylePromptText, cameraPrompt);
+            const cameraMovePrompt = mode === "video" ? buildCameraMovePrompt(sourceNode?.metadata?.cameraMoveId) : "";
+            const modelPrompt = composeStyledPrompt(effectivePrompt, stylePromptText, [cameraPrompt, cameraMovePrompt].filter(Boolean).join("\n"));
             if (runController.signal.aborted) {
                 finishGenerationRequest(nodeId, runController);
                 setRunningNodeId(null);
@@ -8733,7 +8760,11 @@ function AtelierCanvasPage() {
                     ? composeStyledPrompt(
                           prompt,
                           retryStyleTemplate ? buildStylePromptText(retryStyleTemplate) : "",
-                          node.type === CanvasNodeType.Image ? buildCameraSelectionPrompt(node.metadata?.cameraSelection || sourceNode.metadata?.cameraSelection) : "",
+                          node.type === CanvasNodeType.Image
+                              ? buildCameraSelectionPrompt(node.metadata?.cameraSelection || sourceNode.metadata?.cameraSelection)
+                              : node.type === CanvasNodeType.Video
+                                ? buildCameraMovePrompt(node.metadata?.cameraMoveId || sourceNode.metadata?.cameraMoveId)
+                                : "",
                       )
                     : prompt;
             const generationType = savedImageMetadata?.generationType;
@@ -12702,6 +12733,8 @@ function AtelierCanvasPage() {
                               ? // ????????????????/???????????sourceText ?????
                                 applyNovideoVideoPromptOverlay(dedupedRows, scriptPrompts.shot || scriptPrompts.system || sourceText, presetId)
                               : dedupedRows;
+                // 格内重复句、以及同场景后续镜整段复述的人物站位，出表时收掉。铺视频时再按「承接上一镜」补回完整站位。
+                const compactRows = dedupeStoryScriptRepeatedContent(finalRows, presetId);
                 /**
                  * **自动沿用**（`metadata.scriptAssetInheritAuto`，默认关）：生成 / 重生成分镜表后，
                  * 把来源集里「这一集真的会用到的」资产名锁搬过来 —— 只搬名字锁，**不搬逐镜挂图**。
@@ -12781,7 +12814,7 @@ function AtelierCanvasPage() {
                     const extraKeys = extras.map((item) => item.key);
                     const previousRows = node.metadata?.scriptRows || [];
                     const rowsWithExtras = extraKeys.length
-                        ? finalRows.map((row, index) => {
+                        ? compactRows.map((row, index) => {
                               const previous = previousRows.find((item, position) => (Number(item.shot_no) || position + 1) === (Number(row.shot_no) || index + 1));
                               if (!previous) return row;
                               const next = { ...row };
@@ -12791,7 +12824,7 @@ function AtelierCanvasPage() {
                               }
                               return next;
                           })
-                        : finalRows;
+                        : compactRows;
                     // 出表当下就把对白/音色/音效里的女主男主改成资产名（上一版角色列 + 名字锁 + 挂图）。
                     const aligned = finalizeStoryScriptAssetNameAlignment({
                         rows: rowsWithExtras,
@@ -13164,7 +13197,7 @@ function AtelierCanvasPage() {
                     // 单镜重写常把「后面几镜」的描述又写全了（模型看不到整表已经去重过）——
                     // 这里再跑一遍幂等去重，保证「首现镜写全、其余留空」在单镜改动后依然成立。
                     // 出场角色同口径兜底（单镜重写最容易只留说话的人；段头名单一并喂进去）。
-                    workingRows = repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(backfillStoryScriptCastNames(workingRows, presetId, { sourceText }).rows, presetId), sourceText);
+                    workingRows = dedupeStoryScriptRepeatedContent(repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(backfillStoryScriptCastNames(workingRows, presetId, { sourceText }).rows, presetId), sourceText), presetId);
                     done += 1;
                     setNodes((prev) =>
                         prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptStatus: "loading", scriptRows: workingRows, scriptRaw: storyScriptToMarkdown(workingRows, node.metadata?.scriptTitle, presetId) } } : node)),
@@ -15582,7 +15615,7 @@ function AtelierCanvasPage() {
                     // 顺序：先剥长相穿着（否则 `（便服）` 会被当成穿搭词判掉），再补造型名。
                         blocking: includeBlockingPrompt
                             ? withScriptVariantNamesInVideoPrompt(
-                        stripScriptBlockingAppearance(member.row.blocking_detail),
+                        stripScriptBlockingAppearance(resolveStoryScriptBlockingDetail(source.metadata?.scriptRows, member.index)),
                         memberVariantTitles[memberIndex] || [],
                               )
                             : "",
@@ -15632,7 +15665,7 @@ function AtelierCanvasPage() {
                 const blockingBlock =
                     !includeBlockingPrompt || merged || scheme04FormatPrompt || abShotFormatPrompt
                         ? ""
-                        : withScriptSceneAssetLock(buildScriptBlockingPrompt([first.row.blocking_detail]), sceneLocks, characterNames);
+                        : withScriptSceneAssetLock(buildScriptBlockingPrompt([resolveStoryScriptBlockingDetail(source.metadata?.scriptRows, first.index)]), sceneLocks, characterNames);
                 const baseVideoPrompt = abShotFormatPrompt
                     ? buildAbShotPipelineVideoPrompt(
                           sceneLockedShots,
@@ -15662,7 +15695,7 @@ function AtelierCanvasPage() {
                     ? withVideoComplianceSuffix(lockedVideoBody)
                     : withVideoComplianceSuffix(withVideoAssetLockBinding(lockedVideoBody, videoBinding));
                 // 「移除人物站位与构图」：末道过滤，自由正文 / 合并模板里残留的标签行也一并去掉。
-                const videoPrompt = omitBlockingComposition ? stripDirectorBlockingCompositionLines(boundVideoPrompt) : boundVideoPrompt;
+                const videoPrompt = collapseLaidOutVideoPrompt(omitBlockingComposition ? stripDirectorBlockingCompositionLines(boundVideoPrompt) : boundVideoPrompt);
                 // 优先用这一段铺出来的时长：单镜取该镜 duration，合并段取各镜 duration 之和。
                 // 例如这一段是 33 秒，节点时长就先填 33；再按所选模型区间适配，
                 // 模型最长只有 20 秒时收到 20，33 落在区间内则保持 33。
@@ -18010,7 +18043,7 @@ function AtelierCanvasPage() {
             const omitBlockingComposition = source.metadata?.scriptOmitBlockingCompositionPrompt !== false;
             const blockingBlock = includeBlockingPrompt
                 ? withScriptSceneAssetLock(
-                withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([row.blocking_detail]), shotVariantTitles),
+                withScriptVariantNamesInVideoPrompt(buildScriptBlockingPrompt([resolveStoryScriptBlockingDetail(source.metadata?.scriptRows, rowIndex)]), shotVariantTitles),
                 sceneLocks,
                 characterNames,
                   )
@@ -18120,9 +18153,11 @@ function AtelierCanvasPage() {
             setProduceWorkflowBusyIds(new Set(produceWorkflowBusyRef.current));
             const controller = new AbortController();
             produceWorkflowAbortRef.current.set(nodeId, controller);
-            const textModel = resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
-            const imageModel = resolveModelForCapability(effectiveConfig, effectiveConfig.imageModel, "image");
-            const videoModel = resolveModelForCapability(effectiveConfig, effectiveConfig.videoModel, "video");
+            const workflowState = readProduceWorkflow(nodesRef.current.find((node) => node.id === nodeId)?.metadata);
+            const textModel = resolveModelForCapability(effectiveConfig, workflowState.textModel || effectiveConfig.textModel, "text");
+            const imageModel = resolveModelForCapability(effectiveConfig, workflowState.imageModel || effectiveConfig.imageModel, "image");
+            const videoModel = resolveModelForCapability(effectiveConfig, workflowState.videoModel || effectiveConfig.videoModel, "video");
+            const videoConfig = { ...effectiveConfig, model: videoModel, videoModel };
             void runProduceWorkflowAction(nodeId, action, {
                 getNodes: () => nodesRef.current,
                 getConnections: () => connectionsRef.current,
@@ -18142,7 +18177,8 @@ function AtelierCanvasPage() {
                 sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }),
                 askText: async (id, messages, onDelta, signal) => {
                     const source = nodesRef.current.find((node) => node.id === id);
-                    const textConfig = buildGenerationConfig(effectiveConfig, source, "text");
+                    const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;
+                    const textConfig = buildGenerationConfig(effectiveConfig, textSource, "text");
                     if (!isAiConfigReady(textConfig, textConfig.model)) {
                         openConfigDialog(true);
                         throw new Error("请先配置可用的文本模型");
@@ -18166,9 +18202,11 @@ function AtelierCanvasPage() {
                 },
                 textModel,
                 imageModel,
+                videoModel,
                 textModelLabel: textModel ? modelOptionLabel(effectiveConfig, textModel) : "",
                 imageModelLabel: imageModel ? modelOptionLabel(effectiveConfig, imageModel) : "",
                 videoModelLabel: videoModel ? modelOptionLabel(effectiveConfig, videoModel) : "",
+                clampVideoSeconds: (seconds) => String(clampVideoSecondsForModel(seconds, videoConfig, seconds)),
             }).finally(() => {
                 produceWorkflowBusyRef.current.delete(nodeId);
                 produceWorkflowAbortRef.current.delete(nodeId);
@@ -18328,16 +18366,10 @@ function AtelierCanvasPage() {
                 );
             }
             if (contentNode.type === CanvasNodeType.ProduceWorkflow) {
-                const textModel = resolveModelForCapability(effectiveConfig, effectiveConfig.textModel, "text");
-                const imageModel = resolveModelForCapability(effectiveConfig, effectiveConfig.imageModel, "image");
-                const videoModel = resolveModelForCapability(effectiveConfig, effectiveConfig.videoModel, "video");
                 return (
                     <CanvasProduceWorkflowNodeContent
                         node={contentNode}
                         inputs={collectProduceWorkflowInputs(contentNode.id, nodes, connections)}
-                        textModelLabel={textModel ? modelOptionLabel(effectiveConfig, textModel) : ""}
-                        imageModelLabel={imageModel ? modelOptionLabel(effectiveConfig, imageModel) : ""}
-                        videoModelLabel={videoModel ? modelOptionLabel(effectiveConfig, videoModel) : ""}
                         busy={produceWorkflowBusyIds.has(contentNode.id)}
                         onConfigChange={handleConfigNodeChange}
                         onRun={handleProduceWorkflowRun}

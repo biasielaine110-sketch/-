@@ -2282,6 +2282,11 @@ export default {
             prev: "上一项",
             next: "下一项",
         },
+        cameraMovePicker: {
+            title: "运镜",
+            short: "运镜",
+            close: "关闭",
+        },
         schedule: {
             title: "定时生成",
             delayTab: "延时生成",

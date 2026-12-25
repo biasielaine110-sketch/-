@@ -58,9 +58,12 @@ export type ProduceWorkflowRunDeps = {
     ensureReady: (mode: "text" | "image" | "video") => boolean;
     textModel: string;
     imageModel: string;
+    videoModel: string;
     textModelLabel: string;
     imageModelLabel: string;
     videoModelLabel: string;
+    /** 铺视频时把目标秒数收进当前视频模型的时长区间。 */
+    clampVideoSeconds?: (seconds: string) => string;
 };
 
 const GAP = 96;
@@ -126,8 +129,8 @@ function upsertChatNode(input: {
                       title: input.title,
                       metadata: {
                           ...node.metadata,
-                          model: node.metadata?.model || input.textModel,
-                          imageModel: node.metadata?.imageModel || input.imageModel,
+                          model: input.textModel || node.metadata?.model,
+                          imageModel: input.imageModel || node.metadata?.imageModel,
                           chatTextEnabled: true,
                           chatImageEnabled: false,
                           chatSkillIds: input.skillIds,
@@ -170,6 +173,7 @@ function upsertTextNode(input: {
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
     linkFromIds: string[];
+    textModel?: string;
 }) {
     const existing = nodeById(input.nodes, input.existingId);
     if (existing && existing.type === CanvasNodeType.Text) {
@@ -184,6 +188,7 @@ function upsertTextNode(input: {
                           prompt: input.content,
                           composerContent: input.content,
                           status: "success" as const,
+                          ...(input.textModel ? { model: input.textModel } : {}),
                       },
                   }
                 : node,
@@ -201,6 +206,7 @@ function upsertTextNode(input: {
             composerContent: input.content,
             status: input.content ? "success" : "idle",
             fontSize: DEFAULT_CANVAS_FONT_SIZE,
+            ...(input.textModel ? { model: input.textModel } : {}),
         }),
         title: input.title,
     };
@@ -383,6 +389,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
                 linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                textModel: deps.textModel,
             });
             deps.commitGraph(placed.nodes, placed.connections);
             deps.setActiveNode?.(placed.nodeId);
@@ -410,6 +417,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
                 linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                textModel: deps.textModel,
             });
             deps.commitGraph(written.nodes, written.connections);
             if (!assets.length) {
@@ -447,6 +455,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     nodes: deps.getNodes(),
                     connections: deps.getConnections(),
                     linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                    textModel: deps.textModel,
                 });
                 deps.commitGraph(plan.nodes, plan.connections);
             }
@@ -485,6 +494,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                     thumbnailContent: assetsChanged ? "" : node.metadata?.thumbnailContent,
                                     thumbnailStorageKey: assetsChanged ? undefined : node.metadata?.thumbnailStorageKey,
                                     status: assetsChanged ? "idle" : node.metadata?.status,
+                                    ...(deps.imageModel ? { model: deps.imageModel } : {}),
                                 },
                             },
                             { prompt: asset.prompt, composerContent: asset.prompt, size: asset.size, styleTemplateId: styleTemplateId || undefined },
@@ -507,6 +517,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                 promptSyncAt: Date.now(),
                                 status: "idle",
                                 size: asset.size,
+                                ...(deps.imageModel ? { model: deps.imageModel } : {}),
                                 ...(styleTemplateId ? { styleTemplateId } : {}),
                             }),
                             { size: asset.size },
@@ -621,6 +632,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
                 linkFromIds: [state.scriptNodeId, state.assetPlanNodeId, ...(state.assetNodeIds || [])].filter((id): id is string => Boolean(id)),
+                textModel: deps.textModel,
             });
             deps.commitGraph(placed.nodes, placed.connections);
             deps.setActiveNode?.(placed.nodeId);
@@ -656,6 +668,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
                 linkFromIds: [state.scriptNodeId].filter((id): id is string => Boolean(id)),
+                textModel: deps.textModel,
             });
             deps.commitGraph(written.nodes, written.connections);
             if (!shots.length) {
@@ -718,6 +731,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     return;
                 }
                 const group = groups[index];
+                const seconds = deps.clampVideoSeconds ? deps.clampVideoSeconds(group.seconds) : group.seconds;
                 const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.title === group.title || node.metadata?.prompt === group.prompt));
                 const plan = planShotAssets(group.shots, assets, assetNodeIds);
                 const matchedAssetIds = [...new Set(plan.flatMap(({ refs }) => refs.map((item) => item.id)))];
@@ -730,7 +744,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 const prompt = boundVideoPrompt(plan, target, graph, connections);
                 if (existing) {
                     usedPrevious.add(existing.id);
-                    const layoutChanged = existing.title !== group.title || existing.metadata?.prompt !== prompt || existing.metadata?.seconds !== group.seconds;
+                    const layoutChanged = existing.title !== group.title || existing.metadata?.prompt !== prompt || existing.metadata?.seconds !== seconds || (deps.videoModel && existing.metadata?.model !== deps.videoModel);
                     const reuseWidth = existing.width || videoSpec.width;
                     const reuseHeight = existing.height || videoSpec.height;
                     nodes = nodes.map((node) =>
@@ -744,8 +758,9 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                       prompt,
                                       composerContent: prompt,
                                       promptSyncAt: Date.now(),
-                                      seconds: group.seconds,
+                                      seconds,
                                       styleTemplateId: styleTemplateId || undefined,
+                                      ...(deps.videoModel ? { model: deps.videoModel } : {}),
                                       ...(layoutChanged
                                           ? {
                                                 content: "",
@@ -765,7 +780,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     const created = {
                         ...target,
                         title: group.title,
-                        metadata: { ...target.metadata, prompt, composerContent: prompt, promptSyncAt: Date.now(), seconds: group.seconds, styleTemplateId: styleTemplateId || undefined },
+                        metadata: { ...target.metadata, prompt, composerContent: prompt, promptSyncAt: Date.now(), seconds, styleTemplateId: styleTemplateId || undefined, ...(deps.videoModel ? { model: deps.videoModel } : {}) },
                     };
                     nodes = [...nodes, created];
                     videoNodeIds.push(created.id);
@@ -812,7 +827,10 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             const layoutMatches =
                 state.videoLayoutKey === produceVideoLayoutSignature(groups) &&
                 plannedNodes.length === groups.length &&
-                plannedNodes.every((node, index) => node && node.metadata?.seconds === groups[index].seconds && node.metadata?.composerContent === expectedPrompt(index, node));
+                plannedNodes.every((node, index) => {
+                    const seconds = deps.clampVideoSeconds ? deps.clampVideoSeconds(groups[index].seconds) : groups[index].seconds;
+                    return node && node.metadata?.seconds === seconds && node.metadata?.composerContent === expectedPrompt(index, node);
+                });
             if (!layoutMatches) {
                 fail("视频合镜设置或提示词已变化，请先重新点「铺视频链路」核对后再生成视频。");
                 return;
@@ -833,6 +851,10 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 const videoId = existing.id;
                 const prompt = expectedPrompt(index, existing);
                 if (prompt !== existing.metadata?.composerContent) throw new Error("资产连线或提示词已变化，请重新铺视频链路。");
+                if (deps.videoModel && existing.metadata?.model !== deps.videoModel) {
+                    const stamped = deps.getNodes().map((node) => (node.id === videoId ? { ...node, metadata: { ...node.metadata, model: deps.videoModel } } : node));
+                    deps.commitGraph(stamped, deps.getConnections());
+                }
                 videoNodeIds.push(videoId);
                 if (resumeVideos && mediaReady(nodeById(deps.getNodes(), videoId))) continue;
                 deps.setActiveNode?.(videoId);

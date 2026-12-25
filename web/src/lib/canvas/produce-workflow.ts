@@ -3,8 +3,7 @@
  *
  * 口径：
  *  - 不改反推视频、脚本生成器、AI 对话、普通生图/生视频的任何入口；
- *  - 写剧本 / 资产 / 分镜用偏好默认文本模型；
- *  - 出图出视频用偏好默认图片 / 视频模型，节点上不写死模型名，继续跟随偏好；
+ *  - 写剧本 / 资产 / 分镜、出图、出视频默认跟随偏好，节点上可单独改选模型；
  *  - 人工确认闸门：资产图出来后必须用户点确认，才写分镜、才出视频。
  */
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
@@ -83,6 +82,10 @@ export type CanvasProduceWorkflowState = {
      * 空 = 不指定；生图 / 生视频节点会自动落到各自的 `metadata.styleTemplateId`。
      */
     styleTemplateId?: string;
+    /** 空 = 跟随偏好里的对应模型。 */
+    textModel?: string;
+    imageModel?: string;
+    videoModel?: string;
 };
 
 export type ProduceWorkflowInputs = {
@@ -135,6 +138,9 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         secondsPerVideo: normalizeProduceMergeSeconds(raw.secondsPerVideo),
         videoLayoutKey: typeof raw.videoLayoutKey === "string" ? raw.videoLayoutKey : "",
         styleTemplateId: typeof raw.styleTemplateId === "string" ? raw.styleTemplateId : "",
+        textModel: typeof raw.textModel === "string" ? raw.textModel : "",
+        imageModel: typeof raw.imageModel === "string" ? raw.imageModel : "",
+        videoModel: typeof raw.videoModel === "string" ? raw.videoModel : "",
     };
 }
 

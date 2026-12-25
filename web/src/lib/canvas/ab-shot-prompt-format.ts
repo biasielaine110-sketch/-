@@ -12,6 +12,7 @@
 import {
     formatScriptAssetDisplayName,
     splitScriptAssetVariant,
+    collapseImmediateRepeatedPhrases,
     storyScriptCellText,
     stripDirectorBlockingCompositionLines,
     withScriptVariantNamesInVideoPrompt,
@@ -121,7 +122,7 @@ export function buildAbShotPipelineVideoPrompt(
     const opening = lockProse(buildAbShotOpeningStatic(kept[0], characterCount));
     const summary = lockProse(buildAbShotSummary(kept));
     const retention = lockProse(buildAbShotRetentionAnalysis(kept));
-    const detailed = lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition }));
+    const detailed = collapseImmediateRepeatedPhrases(lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition })));
     const bans = buildAbShotCompliance(characterCount, audios.length);
     const soundscape = lockProse(buildAbShotSoundscape(kept));
 
@@ -515,15 +516,47 @@ function buildAbShotDetailedDescription(
     }>,
     options: { omitBlockingComposition: boolean },
 ): string {
+    const seenClauses = new Set<string>();
     return shots
         .map((shot) => {
             const range = `[${formatAbShotClock(shot.startSeconds)}–${formatAbShotClock(shot.endSeconds)}]`;
             const head = buildAbShotCameraHead(shot.row, shot.videoPrompt);
-            const body = buildAbShotShotBody(shot, options.omitBlockingComposition);
+            const body = dropAbShotTrailingClausesSeenEarlier(
+                collapseImmediateRepeatedPhrases(buildAbShotShotBody(shot, options.omitBlockingComposition)),
+                seenClauses,
+            );
             const dialogue = formatAbShotDialogue(shot.row, shot.startSeconds);
             return [range, head, body, dialogue].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
         })
         .join("\n");
+}
+
+/**
+ * 后一镜如果只是把上一镜已经写过的收尾分句再贴一次，去掉这一分句。
+ * 只动句尾，避免把「手停在……处」这种嵌在句中的位置描写拆坏。
+ */
+function dropAbShotTrailingClausesSeenEarlier(body: string, seen: Set<string>): string {
+    const text = String(body || "").trim();
+    if (!text) return text;
+    const sentences = text.match(/[^。！？]+[。！？]?/g) || [text];
+    const kept: string[] = [];
+    const fresh: string[] = [];
+    for (const sentence of sentences) {
+        const ending = sentence.match(/[。！？]$/)?.[0] || "";
+        const core = ending ? sentence.slice(0, -1) : sentence;
+        const clauses = core.split("，").map((item) => item.trim()).filter(Boolean);
+        if (!clauses.length) continue;
+        const tail = clauses[clauses.length - 1] || "";
+        const tailKey = tail.replace(/\s+/g, "");
+        if (clauses.length > 1 && tailKey.length >= 8 && seen.has(tailKey)) clauses.pop();
+        for (const clause of clauses) {
+            const key = clause.replace(/\s+/g, "");
+            if (key.length >= 8) fresh.push(key);
+        }
+        if (clauses.length) kept.push(`${clauses.join("，")}${ending}`);
+    }
+    for (const key of fresh) seen.add(key);
+    return kept.join("") || text;
 }
 
 function buildAbShotCameraHead(row: StoryScriptRow | undefined, videoPrompt: string): string {
@@ -532,7 +565,16 @@ function buildAbShotCameraHead(row: StoryScriptRow | undefined, videoPrompt: str
     const blob = `${videoPrompt}\n${storyScriptCellText(row?.visual_description)}`;
     const angle = (blob.match(/(微俯|微仰|平视|仰视|俯视|仰拍|俯拍|平拍|过肩|航拍|贴地|顶拍|侧拍)/) || [])[1] || "";
     const moveFallback = move || (blob.match(/(固定镜头|固定机位|缓慢推镜|推镜头|推镜|拉镜头|拉镜|摇镜|摇摄|横移|移镜|跟拍|跟镜|升降|手持|环绕|旋转|变焦|甩镜|静止)/) || [])[1] || "";
-    const parts = [shotSize, angle, moveFallback].filter(Boolean);
+    const parts: string[] = [];
+    const pushUnique = (part: string) => {
+        const value = part.trim();
+        if (!value) return;
+        if (parts.some((item) => item === value || item.includes(value))) return;
+        parts.push(value);
+    };
+    pushUnique(shotSize);
+    pushUnique(angle);
+    pushUnique(moveFallback);
     return parts.length ? `${parts.join("，")}。` : "";
 }
 

@@ -2274,6 +2274,11 @@ export default {
             prev: "Previous",
             next: "Next",
         },
+        cameraMovePicker: {
+            title: "Camera move",
+            short: "Move",
+            close: "Close",
+        },
         schedule: {
             title: "Scheduled generation",
             delayTab: "Delay",

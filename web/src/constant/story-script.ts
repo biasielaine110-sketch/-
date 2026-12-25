@@ -303,23 +303,23 @@ export const STORY_SCRIPT_BLOCKING_REFERENCE_BULLETS = STORY_SCRIPT_BLOCKING_REF
  * **不要**塞进单段视频提示词——每组成片提示词独立，模型看不到其它视频节点的「上一镜」。
  */
 export const STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH = `🔴 **同场景轴线锁定 + 站位差分（强制；输出整段剧情站位时遵守）**：
-1. **轴线锁定**：同一 \`scene\`（场景名）下的连续镜头，第一镜必须写死机位轴线「始终 谁在画面左 / 谁在画面右」；后续镜必须**原样复用**这句左右归属。景别、越肩、反打可以变，**左右归属禁止悄悄对调**。画面左 / 画面右归属必须与「人物站位」描述以及相邻镜保持一致。
-2. **空间底子锁定**：同场景相邻镜，家具朝向、光源方向、门窗所在墙面必须与上一镜一致（可几乎原句复用）；只改人物的位置与动作。
-3. **\`blocking\` 差分写法**：相对上一镜写短句——无人移动则写「仍：…（左右归属与上一镜相同）」；有人移动则写「从…移到… / 起身走向…」，禁止只丢一个全新坐标却不交代怎么过去。人物移动必须写清起点→终点。
-4. **\`blocking_detail\` 差分写法**：承接上一镜时，段首点明「承接上一镜，轴线仍为…」；未移动的人写「仍在画面左/右…」；移动的人写清起点→终点与朝向变化。同场景相邻镜禁止人物左右对调或瞬移。
+1. **轴线锁定**：同一 \`scene\`（场景名）下的连续镜头，第一镜必须写死机位轴线「始终 谁在画面左 / 谁在画面右」；后续镜只用一句短话点明「轴线仍为…」，**不要把第一镜的左右归属整段再抄一遍**。景别、越肩、反打可以变，**左右归属禁止悄悄对调**。
+2. **空间底子只写一次**：家具朝向、光源方向、门窗所在墙面只在本场**第一镜**写全；同场景后续镜不要复述家具、光源、门窗，只写人物相对上一镜的位置与动作变化。
+3. **\`blocking\` 差分写法**：这一列只写一句短的。无人移动则写「仍：…（左右归属与上一镜相同）」；有人移动则写「从…移到… / 起身走向…」，禁止只丢一个全新坐标却不交代怎么过去。人物移动必须写清起点→终点。**禁止把「人物站位描述」整段抄进「人物站位」，同一句不要在一格里出现两次。**
+4. **\`blocking_detail\` 差分写法**：本场第一镜写完整段（约 150～260 字）。后续镜段首只写「承接上一镜」，然后只写这一镜变化了的站位；没有人移动就写「人物站位与上一镜相同」。不要把上一镜的空间底子、人物位置再完整复述一遍。同场景相邻镜禁止人物左右对调或瞬移。
 5. **换边例外**：只有剧情明确要求换边 / 换机位轴线时才改轴线，且必须在站位里写明换边原因；否则一律锁轴。`;
 /** 同场景轴线锁定 + 站位差分（英文，嵌进 classic system prompt）。 */
 export const STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_EN = `🔴 **Same-scene axis lock + differential blocking (mandatory)**:
-1. **Axis lock**: For consecutive shots sharing the same \`scene\` name, shot 1 of that scene must declare the camera axis as "always who is screen-left / who is screen-right"; later shots must **reuse that left/right ownership verbatim**. Shot size, OTS and reverse angles may change; **do not silently flip sides**.
-2. **Spatial base lock**: Furniture orientation, light direction, and which wall holds doors/windows stay identical to the previous shot in the same scene (near-verbatim reuse is fine); only character positions and actions change.
-3. **Differential \`blocking\`**: Write relative to the previous shot — if nobody moves, write "仍：…" keeping the same left/right ownership; if someone moves, write "从…移到… / 起身走向…". Never drop a brand-new coordinate without saying how they got there.
-4. **Differential \`blocking_detail\`**: Open with "承接上一镜，轴线仍为…"; unmoved people stay "仍在画面左/右…"; movers get start→end + facing change. No silent side-swaps or teleports between adjacent same-scene shots.
+1. **Axis lock**: For consecutive shots sharing the same \`scene\` name, shot 1 of that scene must declare the camera axis as "always who is screen-left / who is screen-right"; later shots only add a short "轴线仍为…" and **must not copy the first shot's left/right sentence again**. Shot size, OTS and reverse angles may change; **do not silently flip sides**.
+2. **Spatial base once**: Furniture orientation, light direction, and which wall holds doors/windows are written in full only on the **first shot of that scene**. Later shots in the same scene must not restate furniture, light or doors; only character changes versus the previous shot.
+3. **Differential \`blocking\`**: This column stays one short sentence. If nobody moves, write "仍：…" keeping the same left/right ownership; if someone moves, write "从…移到… / 起身走向…". Never drop a brand-new coordinate without saying how they got there. **Do not paste the full blocking_detail into blocking, and do not write the same sentence twice inside one cell.**
+4. **Differential \`blocking_detail\`**: The first shot of a scene writes the full paragraph (~150-260 Chinese characters). Later shots open with "承接上一镜" and only describe what changed; if nobody moved, write "人物站位与上一镜相同". Do not reprint the previous shot's room and positions. No silent side-swaps or teleports between adjacent same-scene shots.
 5. **Axis-change exception**: Only change the axis when the plot explicitly requires a side switch / new camera axis, and state the reason in the blocking text; otherwise keep the lock.`;
 
 export const STORY_SCRIPT_BLOCKING_REFERENCE_BLOCK = `格式骨架：${STORY_SCRIPT_BLOCKING_FORMAT_SKELETON}
 下面是一条**写法范例**（🔴 只示范颗粒度与信息量，**禁止照抄原句**；场景、家具、人物一律换成本镜自己的）：
 ${STORY_SCRIPT_BLOCKING_REFERENCE_BULLETS}
-🔴 严禁把范例里的「病房 / 病床 / 姜稚雅 / 约翰医生」等具体内容搬进无关镜头；范例只用来看「要写到多细」。同一个场景在相邻几镜里，空间底子（家具朝向、光源、门窗、机位轴线）要重复写、保持一致，变化的只是人物的位置与动作。
+🔴 严禁把范例里的「病房 / 病床 / 姜稚雅 / 约翰医生」等具体内容搬进无关镜头；范例只用来看「要写到多细」。同一个场景里，空间底子（家具朝向、光源、门窗、机位轴线）只在本场第一镜写全；后续镜只写承接和人物变化，不要把上一镜的站位原文再抄一遍。一格里同一句话只写一次。
 ${STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH}`;
 
 /**
@@ -466,10 +466,10 @@ Example style for \`video_motion_prompt\`:
 - Keep the previous row's \`blocking\` (人物站位) unless this shot's action explicitly moves a character.
 - When a character moves, describe the change from the previous position, e.g. \`从右侧沙发起身，走向画面左侧窗边\`.
 - Never silently teleport a character to a new position between two consecutive shots of the same scene.
-- \`blocking_detail\` (人物站位描述) is the long-form version of \`blocking\`, used as the video prompt's staging block: room type + day/night + main furniture and which wall it hugs + where the light falls; then **each character**: frame side / depth (foreground-midground-background) / body facing / face direction / what they hold or are doing; then the **camera axis** (who always stays screen-left vs screen-right), over-the-shoulder and reverse angles, and where the doors and windows are. One flowing paragraph of ~150-260 Chinese characters, **not** a bullet list. 🔴 Never describe face, hair, skin, build or clothing here: the character assets already lock the look and the outfit, and repeating them makes the model fight its own reference images. Skeleton: ${STORY_SCRIPT_BLOCKING_FORMAT_SKELETON}
+- \`blocking_detail\` (人物站位描述) is the long-form version of \`blocking\`, used as the video prompt's staging block. On the **first shot of a scene** write: room type + day/night + main furniture and which wall it hugs + where the light falls; then **each character**: frame side / depth (foreground-midground-background) / body facing / face direction / what they hold or are doing; then the **camera axis** (who always stays screen-left vs screen-right), over-the-shoulder and reverse angles, and where the doors and windows are. One flowing paragraph of ~150-260 Chinese characters, **not** a bullet list. Later shots in the same scene only write the continuation and what changed; do not reprint that full paragraph. 🔴 Never describe face, hair, skin, build or clothing here: the character assets already lock the look and the outfit, and repeating them makes the model fight its own reference images. Skeleton: ${STORY_SCRIPT_BLOCKING_FORMAT_SKELETON}
   The line below is a **style sample**: 🔴 learn only its granularity, **never copy its room, furniture or names** — write this shot's own staging at the same level of detail:
 ${STORY_SCRIPT_BLOCKING_REFERENCE_BULLETS}
-  🔴 Keep the spatial base (furniture orientation, light, doors/windows, camera axis) identical across shots of the same scene; only the characters' positions and actions change.
+  🔴 Write the spatial base (furniture, light, doors/windows, camera axis) in full only on the first shot of a scene. Later shots only note continuity and character changes; do not copy the previous blocking paragraph again. Do not repeat the same sentence inside one cell.
 ${STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_EN}`;
 
 /** JSON 输出契约（本仓无 pydantic 结构化输出，改用显式 JSON 约定 + 客户端解析）。 */
@@ -534,7 +534,7 @@ const STORY_SCRIPT_STYLE_HINT_COMMON = [
     "- 角色描述尽量写成 `[角色ID: ...]` 形式",
     "- 「角色音色描述」写这一镜每个角色**听起来是什么声音**，**必须写全五要素：性别、年龄、音色、语调、语速**（再加口音 / 情绪色彩），写成 `角色名：音色描述`（多个用 `｜` 分隔，格式即 `角色名：<音色描述>｜角色名：<音色描述>`）；同一个角色的音色用词在多镜里保持一致；这一镜没人说话就写 `无`",
     `- 🔴 「角色音色描述」前半段五要素（性别 / 年龄 / 音色 / 语调 / 语速）缺一不可，后半段写到「**情绪变化时声音怎么变**」；不要只写一句「温和中年女声，语速偏慢」。${STORY_SCRIPT_VOICE_REFERENCE_BLOCK}`,
-    `- 🔴 「人物站位描述」是「人物站位」那一格的**完整展开**（「人物站位」仍要写一句短的，它还要拿去匹配站位图资产）：场景类型 + 日/夜 + 主要家具与朝向 + 光源 → 每个角色的画面位置 / 前后景 / 身体朝向 / 脸朝哪 / 手里的东西或正在做的动作 → 机位轴线与越肩、反打方向 → 门窗在哪面墙。写成一整段连贯文字（约 150～260 字），不要拆成清单。🔴 **禁止写长相与穿着**（发型、脸型、五官、肤色、身材、服装、配饰、妆容都不要写）—— 角色长相和这套衣服已经由分镜提示词开头的资产图锁定，站位里再写一遍会和资产图打架。${STORY_SCRIPT_BLOCKING_REFERENCE_BLOCK}`,
+    `- 🔴 「人物站位描述」是「人物站位」那一格的**完整展开**（「人物站位」仍要写一句短的，它还要拿去匹配站位图资产）：本场第一镜写场景类型 + 日/夜 + 主要家具与朝向 + 光源 → 每个角色的画面位置 / 前后景 / 身体朝向 / 脸朝哪 / 手里的东西或正在做的动作 → 机位轴线与越肩、反打方向 → 门窗在哪面墙。写成一整段连贯文字（约 150～260 字），不要拆成清单。同场景后续镜只写承接和变化，不要把上一镜站位再抄一遍。🔴 **禁止写长相与穿着**（发型、脸型、五官、肤色、身材、服装、配饰、妆容都不要写）—— 角色长相和这套衣服已经由分镜提示词开头的资产图锁定，站位里再写一遍会和资产图打架。${STORY_SCRIPT_BLOCKING_REFERENCE_BLOCK}`,
     "- 🔴 **同一个造型必须用完全一致的角色名；同一个人换了衣服 / 造型，就写成 `角色名（造型）`**（`叶辰（便服）` 家里、`叶辰（校服）` 学校、`叶辰（西服）` 正式场合）。角色名就是资产键 —— 同名不同造型不加括号区分，后面所有镜头都会被套成同一套衣服。括号里只写造型词本身（两三个字：`便服` / `校服` / `西服` / `睡衣` / `礼服`），同一套造型在全表用同一个词，不要带描述",
     "- `（造型）` 只用来区分资产：台词的说话人只写本体名（`叶辰`）；**视频运动提示词里提到这个人时写全名 `叶辰（校服）`**，让每一镜的画面明确用哪套服装的资产；分镜提示词里可写本体名，服装交给角色描述列与参考图",
     "- 一镜里出现两个角色时，第二个填进角色2 / 角色描述2",
@@ -584,8 +584,8 @@ export const STORY_SCRIPT_STORYBOARD_SYSTEM_PROMPT = `你是一名资深分镜�
 - 表头必须使用下列中文列名，且顺序一致：镜号、时长、景别、画面描述、关键视觉、风格提示词、场景、场景描述、道具、道具描述、主体动作、人物站位、人物站位描述、角色音色描述、镜头运动、台词/旁白、音效/配乐、转场方式、情绪关键词
 - 输出 Markdown 表格；也可以改输出一个 JSON 对象：{"title":"标题","rows":[{…}]}，键名用上表列名对应的英文（shot_no / duration / shot / visual_description / key_visual / style_prompt / scene / scene_description / prop / prop_description / character_action / blocking / blocking_detail / character_voice / camera_movement / dialogue / sound / transition / emotion）
 - 镜号用 1、2、3 这样的整数（不要写 S01）；时长用整数秒（不要写 3.5秒）
-- 同一场景 / 同一道具在多镜里复用完全一致的名字；人物站位（blocking）写清谁在画面左 / 右 / 前 / 后景、朝向与彼此远近，并保持与上一镜一致（人物确实移动时才改）
-- 🔴 **人物站位描述**（blocking_detail）是「人物站位」的完整展开（那一格仍写一句短的，它还要匹配站位图资产）：场景类型 + 日/夜 + 主要家具与朝向 + 光源 → 每个角色的画面位置 / 前后景 / 身体朝向 / 脸朝哪 / 手里的东西或正在做的动作 → 机位轴线与越肩、反打方向 → 门窗在哪面墙。写成一整段连贯文字（约 150～260 字），不要拆成清单。🔴 **禁止写长相与穿着**（发型、脸型、五官、肤色、身材、服装、配饰、妆容一律不写）：角色长相和这套衣服已由分镜提示词开头的资产图锁定，站位里重复描述会和资产图冲突。${STORY_SCRIPT_BLOCKING_REFERENCE_BLOCK}
+- 同一场景 / 同一道具在多镜里复用完全一致的名字；人物站位（blocking）只写一句短的：谁在画面左 / 右 / 前 / 后景、朝向与彼此远近，并保持与上一镜一致（人物确实移动时才改）。不要把人物站位描述整段抄进这一列，同一句不要写两遍
+- 🔴 **人物站位描述**（blocking_detail）是「人物站位」的完整展开（那一格仍写一句短的，它还要匹配站位图资产）：本场第一镜写场景类型 + 日/夜 + 主要家具与朝向 + 光源 → 每个角色的画面位置 / 前后景 / 身体朝向 / 脸朝哪 / 手里的东西或正在做的动作 → 机位轴线与越肩、反打方向 → 门窗在哪面墙，写成一整段连贯文字（约 150～260 字），不要拆成清单。同场景后续镜不要再写满 150～260 字，只写「承接上一镜」和这一镜的站位变化。🔴 **禁止写长相与穿着**（发型、脸型、五官、肤色、身材、服装、配饰、妆容一律不写）：角色长相和这套衣服已由分镜提示词开头的资产图锁定，站位里重复描述会和资产图冲突。${STORY_SCRIPT_BLOCKING_REFERENCE_BLOCK}
 - 🔴 **角色音色描述**（character_voice）写这一镜每个角色「听起来是什么声音」，**必须写全五要素：性别、年龄、音色、语调、语速**（再加口音 / 情绪色彩），必须写成 \`角色名：音色描述\`（多个用 \`｜\` 分隔，格式即 \`角色名：<音色描述>｜角色名：<音色描述>\`）；同一个角色的音色用词在全表保持一致；这一镜没人说话写 \`无\`
 - 🔴 **角色音色描述**前半段五要素（性别 / 年龄 / 音色 / 语调 / 语速）缺一不可，后半段写到「情绪变化时声音怎么变」；不要只写一句「温和中年女声，语速偏慢」。${STORY_SCRIPT_VOICE_REFERENCE_BLOCK}
 - 🔴 道具列**只写这一镜真正依赖、且需要跨镜保持一致的关键道具**，**一镜最多 3 件**（多件用 \`、\` 分隔），没有就写 \`无\`；**每写一件就会单独生成一张资产图** —— 餐具、摆件、纸巾、包装、背景小物这类次要道具不写进道具列，改用一句话写进「画面描述」（这一列会进分镜提示词，画面才带得出来），「道具描述」只补材质与状态
@@ -600,8 +600,8 @@ const STORY_SCRIPT_STORYBOARD_COMMON_RULES = [
     "镜头运动要静动交替，并写清推/拉/摇/移/跟/升/降/固定/手持以及速度。",
     "画面连贯衔接，无割裂感。",
     "画面描述必须精确具体，包含主体/背景/道具/光线方向/色调氛围，且要精确到可直接作为图片生成 prompt。",
-    "同一场景 / 同一道具在多镜里复用完全一致的名字；人物站位要写清谁在画面左 / 右 / 前 / 后景、朝向与彼此远近，并保持与上一镜一致（人物确实移动时才改）。",
-    `人物站位描述（blocking_detail）写到「整个空间能照着摆出来」这一层：场景类型 + 日/夜 + 主要家具与朝向 + 光源 → 每个角色的画面位置 / 前后景 / 身体朝向 / 脸朝哪 / 手里的东西或正在做的动作 → 机位轴线与越肩、反打方向 → 门窗在哪面墙；写成一整段（约 150～260 字），不要拆成清单。🔴 站位里**不写长相、不写穿着**（发型 / 五官 / 肤色 / 身材 / 服装 / 配饰 / 妆容）：这些已由资产图锁定，重复写会与资产图冲突。${STORY_SCRIPT_BLOCKING_REFERENCE_BLOCK}`,
+    "同一场景 / 同一道具在多镜里复用完全一致的名字；人物站位只写一句短的：谁在画面左 / 右 / 前 / 后景、朝向与彼此远近，并保持与上一镜一致（人物确实移动时才改）。不要把人物站位描述整段抄进这一列，同一句不要写两遍。",
+    `人物站位描述（blocking_detail）本场第一镜写到「整个空间能照着摆出来」这一层：场景类型 + 日/夜 + 主要家具与朝向 + 光源 → 每个角色的画面位置 / 前后景 / 身体朝向 / 脸朝哪 / 手里的东西或正在做的动作 → 机位轴线与越肩、反打方向 → 门窗在哪面墙；写成一整段（约 150～260 字），不要拆成清单。同场景后续镜不要再写满这么长，只写「承接上一镜」和这一镜的站位变化。🔴 站位里**不写长相、不写穿着**（发型 / 五官 / 肤色 / 身材 / 服装 / 配饰 / 妆容）：这些已由资产图锁定，重复写会与资产图冲突。${STORY_SCRIPT_BLOCKING_REFERENCE_BLOCK}`,
     "道具写完整器物：一个物体连同它的零件 / 配件算一件（`手机、手机壳、屏幕` 只写 `手机`），不要把同一个整体的零件拆成多件。",
     "场景列按地点写、不按房间拆：同一栋房子 / 同一间公寓 / 同一家店里的客厅、餐厅、卧室、玄关、门口、走廊都算同一个场景，统一写这处空间的名字；场景列每多一个名字就多生成一张场景图，不大的空间一张空镜就够用，具体拍哪一块写进「画面描述」。只有真的换了地点才另起场景名。",
     "风格提示词写这一镜的影像风格（影调、质感、颗粒、参考片种/导演），同一场戏保持一致；不需要时写 `无`。",
@@ -1114,7 +1114,7 @@ function buildClassicStoryScriptTask({ sourceText, prompt, characterRefs, segmen
     if (templateSource) parts.push(STORY_SCRIPT_TEMPLATE_HINT, buildTemplateShotPlanHint(sourceText));
     parts.push(...buildScriptGenerationPromptSections({ assetPrompt, shotPrompt }));
     // 资产描述去重：紧贴 JSON 契约之前（模型对越靠后的指令越服从），与 system 里那段是同一份文本。
-    if (assetDedupe) parts.push(STORY_SCRIPT_ASSET_DEDUPE_SYSTEM_OVERRIDE);
+    if (assetDedupe) parts.push(STORY_SCRIPT_ASSET_DEDUPE_SYSTEM_OVERRIDE, STORY_SCRIPT_BLOCKING_DEDUPE_SYSTEM_OVERRIDE);
     // 源内容自己标的段头（【场景】【人物】【道具】）逐段列清：这一段拆几镜都得把这些资产写全。
     // 放在「不许漏」硬规则**之前** —— 先给名单，再给硬要求，模型照着抄就行。
     const segmentSection = buildStoryScriptSegmentAssetSection(sourceText);
@@ -1144,7 +1144,7 @@ function buildStoryboardTask({ sourceText, prompt, characterRefs, segmentSeconds
     if (hasStoryScriptShotTemplate(sourceText)) parts.push(STORY_SCRIPT_TEMPLATE_HINT, buildTemplateShotPlanHint(sourceText));
     // storyboard 的规则全在 system prompt 里，没有可整段替换的「参考风格要点」，所以只追加专项要求。
     parts.push(...buildScriptGenerationPromptSections({ assetPrompt, shotPrompt }));
-    if (assetDedupe) parts.push(STORY_SCRIPT_ASSET_DEDUPE_SYSTEM_OVERRIDE);
+    if (assetDedupe) parts.push(STORY_SCRIPT_ASSET_DEDUPE_SYSTEM_OVERRIDE, STORY_SCRIPT_BLOCKING_DEDUPE_SYSTEM_OVERRIDE);
     // 源内容自己标的段头（同 classic）：storyboard 没有角色列，但「画面描述里写全人、场景道具照段头写」
     // 照样需要这份名单，否则群像会被写成「两人」。
     const segmentSection = buildStoryScriptSegmentAssetSection(sourceText);
@@ -1741,7 +1741,7 @@ export function resolveScriptSystemPrompt(
     if (options?.momanScheme) extra.push(STORY_SCRIPT_MOMAN_VIDEO_SYSTEM_OVERRIDE);
     if (options?.mashuScheme) extra.push(STORY_SCRIPT_MASHU_VIDEO_SYSTEM_OVERRIDE);
     // 去重段放最后：它要压过前面（含用户词库 / 技能正文）关于「每镜都写全资产描述」的说明。
-    if (options?.assetDedupe) extra.push(STORY_SCRIPT_ASSET_DEDUPE_SYSTEM_OVERRIDE);
+    if (options?.assetDedupe) extra.push(STORY_SCRIPT_ASSET_DEDUPE_SYSTEM_OVERRIDE, STORY_SCRIPT_BLOCKING_DEDUPE_SYSTEM_OVERRIDE);
     // 都没有时返回字符串与改造前逐字一致（探针守着老调用点）。
     return extra.length ? `${base}\n\n${extra.join("\n\n")}` : base;
 }
@@ -5460,6 +5460,250 @@ export function findStoryScriptAssetDescription(
     }
     return "";
 }
+
+/** 分镜表里最容易整段复述的文字列。对白按原文保留，不参与句级去重。 */
+const STORY_SCRIPT_REPEAT_COLLAPSE_KEYS = [
+    "visual_description",
+    "key_visual",
+    "character_action",
+    "blocking",
+    "blocking_detail",
+    "shot_prompt",
+    "video_motion_prompt",
+    "camera_movement",
+    "scene_description",
+    "style_prompt",
+] as const;
+
+function normalizeStoryScriptRepeatKey(text: string): string {
+    return text.replace(/[\s，,。．.；;：:、！!？?（）()［］[\]“”"'‘’《》〈〉【】\-—－·]/g, "").toLowerCase();
+}
+
+/** 按句号 / 分号 / 换行切开，标点留在句尾，拼回去不会把两句粘成一句。 */
+function splitStoryScriptRepeatSentences(text: string): string[] {
+    const parts = text.match(/[^。！？；;\n]+[。！？；;]?|\n+/g);
+    return parts && parts.length ? parts : [text];
+}
+
+/**
+ * 同一短语紧挨着连写多遍时只留一遍。
+ * 例：`特写落在其右侧` 连写 9 次，或 `与衣摆。` 连写 9 次。
+ * 只收「立刻重复」：`一步一步` 这种两字两遍不动；带句读的短尾巴连写两遍也收。
+ */
+export function collapseImmediateRepeatedPhrases(value: unknown): string {
+    const text = typeof value === "string" ? value : value == null ? "" : String(value);
+    if (text.length < 8) return text;
+    let current = text;
+    for (let guard = 0; guard < 6; guard += 1) {
+        const next = collapseImmediateRepeatedPhrasesOnce(current);
+        if (next === current) return current;
+        current = next;
+    }
+    return current;
+}
+
+function collapseImmediateRepeatedPhrasesOnce(text: string): string {
+    let index = 0;
+    let out = "";
+    let changed = false;
+    while (index < text.length) {
+        const hit = findImmediatePhraseRepeat(text, index);
+        if (!hit) {
+            out += text.charAt(index);
+            index += 1;
+            continue;
+        }
+        out += hit.unit;
+        index += hit.unit.length * hit.count;
+        changed = true;
+    }
+    return changed ? out : text;
+}
+
+/**
+ * 铺出来的视频提示词：收掉句内连写，并去掉机位里紧挨着重复的视角。
+ * `特写／平视，平视，固定镜头` → `特写／平视，固定镜头`。
+ */
+export function collapseLaidOutVideoPrompt(value: unknown): string {
+    const text = collapseImmediateRepeatedPhrases(value);
+    return text.replace(/(微俯|微仰|平视|仰视|俯视|仰拍|俯拍|平拍|过肩|航拍|贴地|顶拍|侧拍)，\1/g, "$1");
+}
+
+function findImmediatePhraseRepeat(text: string, index: number): { unit: string; count: number } | null {
+    const maxUnit = Math.min(36, Math.floor((text.length - index) / 2));
+    for (let unitLength = 4; unitLength <= maxUnit; unitLength += 1) {
+        const unit = text.slice(index, index + unitLength);
+        if (!unit.trim() || /^\s+$/.test(unit)) continue;
+        let count = 1;
+        while (text.startsWith(unit, index + count * unitLength)) count += 1;
+        if (count < 2) continue;
+        const punctuated = /[。！？；;，,]$/.test(unit);
+        // 无标点的短语至少连写 3 遍才收，避免把「看看看」之外的正常叠词误伤；带句读的尾巴连写 2 遍就收。
+        if (count >= 3 || (punctuated && count >= 2 && unitLength >= 4)) return { unit, count };
+    }
+    return null;
+}
+
+/**
+ * 同一格里重复出现的句子只留第一次。
+ * 模型常把人物站位同一段连写两遍，或把上一句原样再贴一次。
+ * 句内短语连写（没有句号隔开）也一并收掉。
+ */
+export function collapseRepeatedStoryScriptCell(value: unknown): string {
+    const text = typeof value === "string" ? value.trim() : value == null ? "" : String(value).trim();
+    if (text.length < 8) return text;
+    const source = collapseImmediateRepeatedPhrases(text);
+    const seen = new Set<string>();
+    const kept: string[] = [];
+    let previousKey = "";
+    for (const part of splitStoryScriptRepeatSentences(source)) {
+        if (/^\n+$/.test(part)) {
+            if (kept.length && !/\n$/.test(kept[kept.length - 1] || "")) kept.push("\n");
+            previousKey = "";
+            continue;
+        }
+        const key = normalizeStoryScriptRepeatKey(part);
+        // 紧挨着的同一句，哪怕很短（`与衣摆。`）也只留一遍。
+        if (key && key === previousKey) continue;
+        if (key.length >= 6 && seen.has(key)) continue;
+        if (key.length >= 6) seen.add(key);
+        previousKey = key;
+        kept.push(part);
+    }
+    const collapsed = kept.join("").replace(/\n{3,}/g, "\n\n").trim();
+    return collapsed || source || text;
+}
+
+function storyScriptSceneKey(row: StoryScriptRow): string {
+    return storyScriptCellText(row.scene).replace(/\s+/g, "");
+}
+
+function dropStoryScriptSentencesSeenIn(text: string, previous: string): string {
+    const previousKeys = new Set(
+        splitStoryScriptRepeatSentences(previous)
+            .map((part) => normalizeStoryScriptRepeatKey(part))
+            .filter((key) => key.length >= 6),
+    );
+    if (!previousKeys.size) return text;
+    const kept = splitStoryScriptRepeatSentences(text).filter((part) => {
+        if (/^\n+$/.test(part)) return true;
+        const key = normalizeStoryScriptRepeatKey(part);
+        return key.length < 6 || !previousKeys.has(key);
+    });
+    return kept.join("").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function shortenBlockingCopiedFromDetail(blocking: string, detail: string): string {
+    if (!blocking || !detail) return blocking;
+    const blockingKey = normalizeStoryScriptRepeatKey(blocking);
+    const detailKey = normalizeStoryScriptRepeatKey(detail);
+    if (blocking.length <= 48) return blocking;
+    if (blockingKey !== detailKey && !detailKey.includes(blockingKey) && !blockingKey.includes(detailKey)) return blocking;
+    const first = splitStoryScriptRepeatSentences(blocking).find((part) => normalizeStoryScriptRepeatKey(part).length >= 4) || blocking;
+    return first.replace(/[。！？；;]+$/, "").trim() || blocking;
+}
+
+/**
+ * 出表后去掉重复内容。
+ * - 每一格内部：同一句写了两遍只留一遍（画面描述、动作、站位、提示词都做）。
+ * - 人物站位 / 人物站位描述：同一场景的后续镜，去掉已经在上一镜写过的句子，只留这一镜的变化。
+ * - 「人物站位」若整段照抄了「人物站位描述」，收成首句，避免两列互相复读。
+ *
+ * 幂等。铺视频时用 `resolveStoryScriptBlockingDetail` 把「承接上一镜」补回完整站位，
+ * 成片提示词仍能看到本场空间底子。
+ */
+export function dedupeStoryScriptRepeatedContent(
+    rows: readonly StoryScriptRow[] | null | undefined,
+    preset?: StoryScriptPresetId | string | null,
+): StoryScriptRow[] {
+    const list = Array.isArray(rows) ? rows : [];
+    if (!list.length) return list as StoryScriptRow[];
+    const columnKeys = new Set(getStoryScriptColumns(preset).map((column) => column.key));
+    let changed = false;
+    let previousScene = "";
+    let previousDetail = "";
+    const next = list.map((row) => {
+        let copy: StoryScriptRow | null = null;
+        const write = (key: string, value: string) => {
+            const before = String((copy || row)[key] ?? "");
+            if (before === value) return;
+            const nextRow: StoryScriptRow = copy || { ...row };
+            nextRow[key] = value;
+            copy = nextRow;
+            changed = true;
+        };
+        for (const key of STORY_SCRIPT_REPEAT_COLLAPSE_KEYS) {
+            if (!columnKeys.has(key)) continue;
+            const raw = row[key];
+            if (typeof raw !== "string" || !raw.trim()) continue;
+            const collapsed = collapseRepeatedStoryScriptCell(raw);
+            if (collapsed !== raw.trim()) write(key, collapsed);
+        }
+        const current = copy || row;
+        const blocking = columnKeys.has("blocking") ? storyScriptCellText(current.blocking) : "";
+        let detail = columnKeys.has("blocking_detail") ? storyScriptCellText(current.blocking_detail) : "";
+        const scene = storyScriptSceneKey(current);
+        const sameScene = Boolean(scene && previousScene && scene === previousScene);
+        // 用上一镜「去重前的完整站位」比对：后续镜被收成差分后，再跑一遍也不能把差分误判成新的全文。
+        if (sameScene && detail && previousDetail && !/^承接上一镜/.test(detail)) {
+            const reduced = dropStoryScriptSentencesSeenIn(detail, previousDetail);
+            if (!reduced) detail = "承接上一镜，人物站位与上一镜相同。";
+            else if (reduced !== detail) detail = `承接上一镜。${reduced}`;
+        }
+        const shortened = shortenBlockingCopiedFromDetail(blocking, detail || previousDetail);
+        if (columnKeys.has("blocking") && shortened && shortened !== blocking) write("blocking", shortened);
+        if (columnKeys.has("blocking_detail") && detail && detail !== storyScriptCellText(current.blocking_detail)) write("blocking_detail", detail);
+        if (scene) {
+            previousScene = scene;
+            const storedDetail = storyScriptCellText((copy || row).blocking_detail);
+            // 差分句要并进「本场已写过的站位」，第三镜才能去掉第二镜新出现、第三镜又复述的句子。
+            if (storedDetail && !/^承接上一镜/.test(storedDetail)) previousDetail = storedDetail;
+            else if (storedDetail && previousDetail) previousDetail = `${previousDetail}${storedDetail}`;
+            else if (storedDetail) previousDetail = storedDetail;
+        } else {
+            previousScene = "";
+            previousDetail = "";
+        }
+        return copy || row;
+    });
+    return changed ? next : (list as StoryScriptRow[]);
+}
+
+/**
+ * 铺视频用的完整站位。表里后续镜只保留差分时，把同一场景上一镜的站位补回来，
+ * 单段视频提示词仍然能独立读懂空间和走位。
+ */
+export function resolveStoryScriptBlockingDetail(rows: readonly StoryScriptRow[] | null | undefined, index: number): string {
+    const list = Array.isArray(rows) ? rows : [];
+    const row = list[index];
+    if (!row) return "";
+    const detail = storyScriptCellText(row.blocking_detail) || storyScriptCellText(row.blocking);
+    if (!detail) return "";
+    if (!/^承接上一镜|^仍：/.test(detail)) return detail;
+    const scene = storyScriptSceneKey(row);
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+        const previous = list[cursor];
+        if (!previous) continue;
+        const previousScene = storyScriptSceneKey(previous);
+        if (scene && previousScene && scene !== previousScene) break;
+        const previousDetail = resolveStoryScriptBlockingDetail(list, cursor);
+        if (!previousDetail) continue;
+        const delta = detail.replace(/^承接上一镜[，,。．]?\s*/, "").replace(/^仍：与上一镜相同。?$/, "").trim();
+        if (!delta || delta === "人物站位与上一镜相同。" || delta === "人物站位与上一镜相同") return previousDetail;
+        if (normalizeStoryScriptRepeatKey(previousDetail).includes(normalizeStoryScriptRepeatKey(delta))) return previousDetail;
+        return `${previousDetail}${/[。！？]$/.test(previousDetail) ? "" : "。"}${delta}`;
+    }
+    return detail;
+}
+
+/** 提示词侧追加：压过「每镜都把站位写全」的旧说明。 */
+export const STORY_SCRIPT_BLOCKING_DEDUPE_SYSTEM_OVERRIDE = [
+    "## 人物站位去重（最高优先级，压过上文所有相反说明）",
+    "- 「人物站位」每一镜只写一句短的，不要把「人物站位描述」整段抄进去，同一句不要在一格里写两遍。",
+    "- 同一场景的空间底子（家具、光源、门窗、机位轴线）只在本场第一镜的「人物站位描述」里写全。",
+    "- 同场景后续镜的「人物站位描述」只写「承接上一镜」和这一镜真正变化的站位；没人移动就写「承接上一镜，人物站位与上一镜相同。」不要复述上一镜已经写过的句子。",
+    "- 画面描述、角色动作、分镜提示词、视频运动提示词里，同一句话也不要连写两遍。",
+].join("\n");
 
 /**
  * 解析后归一化：同一个资产名在前面的镜头已经写过描述 → 这一镜的描述列清空。
@@ -10135,9 +10379,10 @@ export function assembleScheme04ShotBodyFromRow(
             names,
         ),
     );
+    const cameraAngle = angle && shotSize && shotSize.includes(angle) ? "" : angle;
     const lines = [
         `- **时长：**${duration}秒，${formatStoryScriptTimecode(start)}—${formatStoryScriptTimecode(start + duration)}。`,
-        `- **景别／机位：**${[shotSize, angle].filter(Boolean).join("，") || "无"}。`,
+        `- **景别／机位：**${[shotSize, cameraAngle].filter(Boolean).join("，") || "无"}。`,
         `- **运镜：**${move || "无"}。`,
         ...(omitBlockingComposition ? [] : [`- **人物站位与构图：**${cleanDirectorFieldValue(row.blocking) || "无"}。`]),
         `- **主体与动作：**${cleanDirectorSubjectValue(row.character_action, names) || cleanDirectorFieldValue(row.visual_description) || "无"}。`,

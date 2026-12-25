@@ -29,6 +29,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { shrinkImageDataUrl, shrinkImageDataUrls } from "@/lib/canvas/mochiani-payload";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
+import { buildCameraMovePrompt } from "@/constant/camera-moves";
 import { imageToDataUrl } from "@/services/image-storage";
 import { resolvePlayableVideoUrl, uploadMediaFile } from "@/services/file-storage";
 import {
@@ -2204,7 +2205,7 @@ export function CanvasMochianiNodeContent({ node, references, onDetachReference,
             return false;
         }
         const styleTemplate = getStyleTemplate(node.metadata?.styleTemplateId);
-        const text = composeStyledPrompt(base, styleTemplate ? buildStylePromptText(styleTemplate) : "", "");
+        const text = composeStyledPrompt(base, styleTemplate ? buildStylePromptText(styleTemplate) : "", buildCameraMovePrompt(node.metadata?.cameraMoveId));
         const media = await collectMediaPayload();
         // 漫剧编辑器的参考素材来自作品素材库（人物/场景/道具），不走上传，别拿 imageRequired 拦它。
         if (!isCarton && imageRequired && media.images.length < imageRequired) {

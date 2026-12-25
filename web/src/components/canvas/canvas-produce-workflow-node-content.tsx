@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button, Input } from "antd";
 import { Clapperboard, Film, Image as ImageIcon, Link2, Pause, ScrollText } from "lucide-react";
 
+import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
@@ -16,15 +17,13 @@ import {
     type ProduceWorkflowInputs,
 } from "@/lib/canvas/produce-workflow";
 import type { ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
+import { resolveModelForCapability, useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 type CanvasProduceWorkflowNodeContentProps = {
     node: CanvasNodeData;
     inputs: ProduceWorkflowInputs;
-    textModelLabel: string;
-    imageModelLabel: string;
-    videoModelLabel: string;
     busy?: boolean;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onRun: (nodeId: string, action: ProduceWorkflowAction) => void;
@@ -34,16 +33,18 @@ type CanvasProduceWorkflowNodeContentProps = {
 export function CanvasProduceWorkflowNodeContent({
     node,
     inputs,
-    textModelLabel,
-    imageModelLabel,
-    videoModelLabel,
     busy,
     onConfigChange,
     onRun,
     onPause,
 }: CanvasProduceWorkflowNodeContentProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const globalConfig = useConfigStore((store) => store.config);
+    const openConfigDialog = useConfigStore((store) => store.openConfigDialog);
     const state = useMemo(() => readProduceWorkflow(node.metadata), [node.metadata]);
+    const textModel = resolveModelForCapability(globalConfig, state.textModel || globalConfig.textModel, "text");
+    const imageModel = resolveModelForCapability(globalConfig, state.imageModel || globalConfig.imageModel, "image");
+    const videoModel = resolveModelForCapability(globalConfig, state.videoModel || globalConfig.videoModel, "video");
     const [briefDraft, setBriefDraft] = useState(state.brief || "");
     const stage = state.stage || "idle";
     const running = Boolean(busy);
@@ -95,10 +96,30 @@ export function CanvasProduceWorkflowNodeContent({
                 <span className="truncate text-[11px] opacity-55">{produceWorkflowStageLabel(stage)}</span>
             </div>
 
-            <div className="rounded-md px-2.5 py-2 text-[11px] leading-relaxed" style={{ border: softBorder }}>
-                <div>文本：{textModelLabel || "未配置"}</div>
-                <div>生图：{imageModelLabel || "未配置"}</div>
-                <div>视频：{videoModelLabel || "未配置"}</div>
+            <div className="flex flex-col gap-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
+                {(
+                    [
+                        ["文本", "text", textModel, "textModel", "#0284c7"],
+                        ["生图", "image", imageModel, "imageModel", "#7c3aed"],
+                        ["视频", "video", videoModel, "videoModel", "#d97706"],
+                    ] as const
+                ).map(([label, capability, value, field, color]) => (
+                    <div key={field} className="flex items-center gap-2">
+                        <span className="w-8 shrink-0 text-[11px] opacity-60">{label}</span>
+                        <ModelChannelPicker
+                            config={{ ...globalConfig, model: value }}
+                            value={value}
+                            onChange={(model) => patchWorkflowConfig({ [field]: model })}
+                            capability={capability}
+                            onMissingConfig={() => openConfigDialog(true)}
+                            className="min-w-0 flex-1"
+                            buttonClassName="!h-7 !w-full !justify-start !rounded-full !px-2.5 !text-[11px]"
+                            placement="bottomLeft"
+                            placeholder="选择模型"
+                            buttonStyle={{ border: `1px solid ${color}` }}
+                        />
+                    </div>
+                ))}
             </div>
 
             {/**

@@ -25,6 +25,7 @@ import { requestImageQuestion, type AiTextMessage } from "@/services/api/image";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasStylePicker } from "./canvas-style-picker";
 import { CanvasCameraPicker } from "./canvas-camera-picker";
+import { CanvasCameraMovePicker } from "./canvas-camera-move-picker";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasReferenceThumb, canShowReferenceThumb } from "./canvas-reference-thumb";
@@ -618,6 +619,12 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                             <CanvasStylePicker
                                 value={node.metadata?.styleTemplateId}
                                 onChange={(styleTemplateId) => onConfigChange(node.id, { styleTemplateId })}
+                                buttonClassName="!h-10 !max-w-[140px] !shrink-0 !justify-start !rounded-full !px-3"
+                                placement="topLeft"
+                            />
+                            <CanvasCameraMovePicker
+                                value={node.metadata?.cameraMoveId}
+                                onChange={(cameraMoveId) => onConfigChange(node.id, { cameraMoveId })}
                                 buttonClassName="!h-10 !max-w-[140px] !shrink-0 !justify-start !rounded-full !px-3"
                                 placement="topLeft"
                             />

@@ -78,6 +78,7 @@ import {
     STORY_SCRIPT_SEGMENT_TARGET_SECONDS,
     storyScriptRowNote,
     storyScriptToMarkdown,
+    dedupeStoryScriptRepeatedContent,
     storyScriptToTsv,
     STORY_SCRIPT_MERGE_MODES,
     SCRIPT_PIPELINE_MERGE_ALL,
@@ -525,6 +526,7 @@ export function CanvasScriptNodeContent({
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
 
     const rows = useMemo(() => node.metadata?.scriptRows || [], [node.metadata?.scriptRows]);
+    const repeatDedupeSignatureRef = useRef("");
     const scriptTitle = node.metadata?.scriptTitle || "";
     const scriptRaw = node.metadata?.scriptRaw || "";
     const scriptStatus = node.metadata?.scriptStatus || "idle";
@@ -556,6 +558,22 @@ export function CanvasScriptNodeContent({
     // 输出格式预设：列定义、行操作都从这里来。
     const presetId = resolveStoryScriptPresetId(node.metadata?.scriptPreset);
     const preset = useMemo(() => getStoryScriptPreset(presetId), [presetId]);
+    // 已生成的表里若有整句复读，打开节点时收掉，不必等用户再生成一次。
+    useEffect(() => {
+        if (isRunning || !rows.length) return;
+        const compact = dedupeStoryScriptRepeatedContent(rows, presetId);
+        if (compact === rows) {
+            repeatDedupeSignatureRef.current = "";
+            return;
+        }
+        const signature = `${node.id}:${rows.length}:${compact.map((row) => `${row.blocking || ""}|${row.blocking_detail || ""}`).join("\n").length}`;
+        if (repeatDedupeSignatureRef.current === signature) return;
+        repeatDedupeSignatureRef.current = signature;
+        onConfigChange(node.id, {
+            scriptRows: compact,
+            scriptRaw: storyScriptToMarkdown(compact, node.metadata?.scriptTitle, presetId),
+        });
+    }, [isRunning, node.id, node.metadata?.scriptTitle, onConfigChange, presetId, rows]);
     /**
      * 「五套执行方案」：`builtin` = 预设自带的内置提示词；`library` = 词库（分镜表 · 首帧图和视频提示词）；
      * `x20` = 词库（火_X20_主图分镜图_简洁版）；`director` = 词库（影视分镜导演）；`muse` = 词库（muse-长视频）

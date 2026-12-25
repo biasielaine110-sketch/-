@@ -355,6 +355,8 @@ export type CanvasNodeMetadata = {
     styleTemplateId?: string;
     /** 生图摄像机参数（见 constant/camera-options.ts）；设定后会覆盖风格模板里自带的相机描述。 */
     cameraSelection?: import("@/constant/camera-options").CanvasCameraSelection;
+    /** 视频运镜 id（见 constant/camera-moves.ts）；选中后追加进生视频提示词。 */
+    cameraMoveId?: string;
     /** 脚本生成器：源剧本内容。 */
     scriptSource?: string;
     /** 脚本生成器：用户补充要求。 */
@@ -931,6 +933,10 @@ export type CanvasNodeMetadata = {
          * 空 = 不指定；生图 / 生视频节点会自动落各自的 `metadata.styleTemplateId`。
          */
         styleTemplateId?: string;
+        /** 本工作流单独选的文本 / 生图 / 视频模型。空 = 跟随偏好。 */
+        textModel?: string;
+        imageModel?: string;
+        videoModel?: string;
     };
     mochianiConfig?: {
         modelKey?: string;
