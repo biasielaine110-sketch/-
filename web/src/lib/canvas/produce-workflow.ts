@@ -299,6 +299,100 @@ export function lockProduceCharacterMentions(text: string, locks: ReadonlyArray<
     return out;
 }
 
+function wrapProduceSpokenText(value: string) {
+    const trimmed = String(value || "").trim();
+    if (!trimmed || /^(?:无|无对白|无台词|无旁白)[。.]?$/.test(trimmed)) return trimmed;
+    const inner = trimmed.replace(/^[“"「『]+/, "").replace(/[”"」』]+$/, "").trim();
+    if (!inner || /^(?:无|无对白|无台词|无旁白)[。.]?$/.test(inner)) return inner || trimmed;
+    return `“${inner}”`;
+}
+
+function matchProduceSpeakerAt(text: string, index: number, names: readonly string[]) {
+    const slice = text.slice(index);
+    const ordered = [...names].filter(Boolean).sort((a, b) => Array.from(b).length - Array.from(a).length);
+    for (const name of ordered) {
+        if (!slice.startsWith(name)) continue;
+        const tail = slice.slice(name.length).match(/^(?:（[^）]*）|\([^)]*\))?\s*[：:]/);
+        if (!tail) continue;
+        const lock = slice.slice(name.length).match(/^(?:（[^）]*）|\([^)]*\))/)?.[0] || "";
+        return { label: `${name}${lock}`, length: name.length + tail[0].length };
+    }
+    const generic = slice.match(/^([^\s：:，,。！？；;“”"「」『』]{1,16}(?:（[^）]*）|\([^)]*\))?)\s*[：:]/);
+    if (!generic) return null;
+    const bare = generic[1].replace(/（.*$/, "").replace(/\(.*$/, "");
+    if (/^(?:现场声|切点|音效|镜头|主体|光线风格|光线|动作|对白|旁白)$/.test(bare)) return null;
+    return { label: generic[1], length: generic[0].length };
+}
+
+function findNextProduceSpeaker(text: string, from: number, names: readonly string[]) {
+    for (let index = from + 1; index < text.length; index += 1) {
+        const hit = matchProduceSpeakerAt(text, index, names);
+        if (!hit) continue;
+        const prev = text.charAt(index - 1);
+        const known = names.some((name) => name && text.startsWith(name, index));
+        if (known || /[。！？…\s”"」』]/.test(prev)) return index;
+    }
+    return text.length;
+}
+
+function quoteProduceDialogueBody(body: string, names: readonly string[]) {
+    const leading = body.match(/^\s*/)?.[0] || "";
+    const trailing = body.match(/\s*$/)?.[0] || "";
+    const core = body.trim();
+    if (!core || /^(?:无|无对白|无台词)[。.]?$/.test(core)) return body;
+    let index = 0;
+    let out = "";
+    let matched = false;
+    while (index < core.length) {
+        while (core.charAt(index) === " ") index += 1;
+        const speaker = matchProduceSpeakerAt(core, index, names);
+        if (!speaker) break;
+        matched = true;
+        out += `${speaker.label}：`;
+        index += speaker.length;
+        const next = findNextProduceSpeaker(core, index, names);
+        out += wrapProduceSpokenText(core.slice(index, next));
+        index = next;
+    }
+    if (!matched) return `${leading}${wrapProduceSpokenText(core)}${trailing}`;
+    if (index < core.length) out += core.slice(index);
+    return `${leading}${out}${trailing}`;
+}
+
+function quoteProduceNarrationBody(body: string) {
+    const leading = body.match(/^\s*/)?.[0] || "";
+    const trailing = body.match(/\s*$/)?.[0] || "";
+    const core = body.trim();
+    if (!core || /^(?:无|无旁白)[。.]?$/.test(core)) return body;
+    const speaker = matchProduceSpeakerAt(core, 0, []);
+    if (speaker) return `${leading}${speaker.label}：${wrapProduceSpokenText(core.slice(speaker.length))}${trailing}`;
+    return `${leading}${wrapProduceSpokenText(core)}${trailing}`;
+}
+
+/** 铺视频时，对白和旁白的说话内容用 “” 隔开。`对白：无` 保持原样。 */
+export function quoteProduceSpokenLines(text: string, speakerNames: readonly string[] = []) {
+    const source = String(text || "");
+    if (!source) return source;
+    const names = [...new Set(speakerNames.map((name) => String(name || "").trim()).filter(Boolean))];
+    const marker = /(对白|旁白)\s*[：:]/g;
+    let out = "";
+    let cursor = 0;
+    for (const match of source.matchAll(marker)) {
+        const start = match.index ?? 0;
+        if (start < cursor) continue;
+        const kind = match[1];
+        out += source.slice(cursor, start) + match[0];
+        const bodyStart = start + match[0].length;
+        const endMark = kind === "对白" ? /(?:现场声|切点|旁白)\s*[：:]|\n/ : /(?:现场声|切点|对白)\s*[：:]|\n/;
+        const endRel = source.slice(bodyStart).search(endMark);
+        const bodyEnd = endRel < 0 ? source.length : bodyStart + endRel;
+        const body = source.slice(bodyStart, bodyEnd);
+        out += kind === "旁白" ? quoteProduceNarrationBody(body) : quoteProduceDialogueBody(body, names);
+        cursor = bodyEnd;
+    }
+    return out + source.slice(cursor);
+}
+
 export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): ProduceWorkflowInputs {
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const texts: ProduceWorkflowInputs["texts"] = [];
