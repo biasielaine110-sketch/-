@@ -251,6 +251,55 @@ export function produceShotsMissingBlocking(shots: readonly ProduceWorkflowShot[
     return shots.filter((shot) => !String(shot.blocking || "").trim()).map((shot) => shot.no);
 }
 
+/**
+ * 铺视频时，人物站位和镜头正文里的角色名后面补上具体资产图。
+ * 写成 `胡景元（锁定@图片1）`，编号与当前视频节点连着的参考图一致。已有锁定的名字不再叠一次。
+ */
+export function lockProduceCharacterMentions(text: string, locks: ReadonlyArray<{ name: string; label: string }>) {
+    const source = String(text || "");
+    if (!source || !locks.length) return source;
+    const labelByName = new Map<string, string | null>();
+    for (const item of locks) {
+        const name = String(item.name || "").trim();
+        const label = String(item.label || "").trim().replace(/^@/, "");
+        if (!name || !label) continue;
+        const existing = labelByName.get(name);
+        if (existing === undefined) labelByName.set(name, label);
+        else if (existing !== label) labelByName.set(name, null);
+    }
+    const ordered = [...labelByName.entries()]
+        .filter((entry): entry is [string, string] => Boolean(entry[0]) && typeof entry[1] === "string")
+        .map(([name, label]) => ({ name, label }))
+        .sort((a, b) => Array.from(b.name).length - Array.from(a.name).length);
+    if (!ordered.length) return source;
+    let out = "";
+    let index = 0;
+    while (index < source.length) {
+        const hit = ordered.find((candidate) => source.startsWith(candidate.name, index));
+        if (!hit) {
+            out += source.charAt(index);
+            index += 1;
+            continue;
+        }
+        const afterName = index + hit.name.length;
+        const existingLock = source.slice(afterName).match(/^（(?:锁定)?@[^）]*）/);
+        if (existingLock) {
+            out += `${hit.name}（锁定@${hit.label}）`;
+            index = afterName + existingLock[0].length;
+            continue;
+        }
+        const next = source.charAt(afterName);
+        if (next === "（" || next === "(") {
+            out += hit.name;
+            index = afterName;
+            continue;
+        }
+        out += `${hit.name}（锁定@${hit.label}）`;
+        index = afterName;
+    }
+    return out;
+}
+
 export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): ProduceWorkflowInputs {
     const byId = new Map(nodes.map((node) => [node.id, node]));
     const texts: ProduceWorkflowInputs["texts"] = [];

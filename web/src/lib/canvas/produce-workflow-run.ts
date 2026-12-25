@@ -28,6 +28,7 @@ import {
     produceAssetMatchKey,
     produceIncludesBlockingPrompt,
     produceShotsMissingBlocking,
+    lockProduceCharacterMentions,
     stripProduceVideoModelLine,
     withProduceShotBlocking,
     produceAssetOwnerKey,
@@ -1076,8 +1077,21 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
     const references = buildNodeMentionReferences(video, nodes, connections);
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
+    const characterLocks: Array<{ name: string; label: string }> = [];
+    const lockedCharacters = new Set<string>();
+    for (const { refs } of plan) {
+        for (const ref of refs) {
+            if (ref.role !== "character" || lockedCharacters.has(ref.id)) continue;
+            const label = labels.get(ref.id);
+            if (!label) continue;
+            lockedCharacters.add(ref.id);
+            const names = new Set([ref.title, produceAssetOwnerKey(ref.title)].map((name) => String(name || "").trim()).filter(Boolean));
+            for (const name of names) characterLocks.push({ name, label });
+        }
+    }
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
-        const body = includeBlocking ? withProduceShotBlocking(shot) : stripProduceVideoModelLine(shot.prompt);
+        const rawBody = includeBlocking ? withProduceShotBlocking(shot) : stripProduceVideoModelLine(shot.prompt);
+        const body = lockProduceCharacterMentions(rawBody, characterLocks);
         if (!refs.length) return { ...shot, prompt: body };
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);
