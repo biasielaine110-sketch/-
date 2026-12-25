@@ -392,7 +392,29 @@ function isProduceShotParagraph(line: string) {
         .trim()
         .replace(/^\*+/, "")
         .trim();
-    return /^(?:镜头|主体|光线风格|光线|动作)\s*[：:]/.test(text) || /^(?:近景|中近景|中景|中远景|远景|大远景|全景|特写|大特写|机位)(?:[，,。\s]|$)/.test(text);
+    return /^(?:镜头|主体|光线风格|光线|动作|焦距|焦段|运镜|景别|表演)\s*[：:]/.test(text) || /^(?:近景|中近景|中景|中远景|远景|大远景|全景|特写|大特写|机位|\d+\s*mm)(?:[，,。\s]|$)/.test(text);
+}
+
+const PRODUCE_SPOKEN_IN_BLOCKING = /(对白|旁白|现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效|切点)\s*[：:]/;
+
+/** 站位里如果夹了对白或镜头句，拆回镜头正文，避免人物站位带着台词。 */
+export function peelProduceBlockingSpeech(blocking: string, prompt: string) {
+    const source = String(blocking || "").trim();
+    const body = String(prompt || "").trim();
+    const match = PRODUCE_SPOKEN_IN_BLOCKING.exec(source);
+    if (!match || match.index == null) return { blocking: source, prompt: body };
+    const head = source.slice(0, match.index).trim();
+    const tail = source.slice(match.index).trim();
+    const promptHasDialogue = /对白\s*[：:]/.test(body);
+    const promptHasShot = /(?:镜头|焦距|焦段|主体|光线风格|动作)\s*[：:]|近景|中景|特写|\d+\s*mm/.test(body);
+    let extra = "";
+    if (!promptHasDialogue) extra = tail;
+    else if (!promptHasShot) {
+        const shotAt = tail.search(/(?:镜头|焦距|焦段|主体|光线风格|动作)\s*[：:]|近景|中景|特写|\d+\s*mm/);
+        extra = shotAt >= 0 ? tail.slice(shotAt).trim() : "";
+    }
+    if (extra && body.includes(extra)) extra = "";
+    return { blocking: head, prompt: extra ? `${body}\n${extra}`.trim() : body };
 }
 
 function splitProduceSpokenTail(value: string) {
@@ -539,7 +561,8 @@ export function quoteProduceSpokenLines(text: string, speakerNames: readonly str
         const bodyStart = start + match[0].length;
         const sectionEnd = nextProduceSectionIndex(source, bodyStart);
         const spokenTake = kind === "切点" ? null : takeProduceSpokenBody(source, bodyStart, sectionEnd, names, kind === "对白");
-        const bodyEnd = spokenTake ? spokenTake.end : sectionEnd;
+        const cutEnd = kind === "切点" ? source.indexOf("\n", bodyStart) : -1;
+        const bodyEnd = spokenTake ? spokenTake.end : cutEnd >= 0 ? Math.min(sectionEnd, cutEnd) : sectionEnd;
         const body = spokenTake ? spokenTake.body : source.slice(bodyStart, bodyEnd);
         if (kind === "对白") {
             const core = body.trim();
@@ -565,94 +588,6 @@ export function quoteProduceSpokenLines(text: string, speakerNames: readonly str
     const tail = source.slice(cursor).trim();
     if (tail) chunks.push(tail);
     return chunks.join("\n");
-}
-
-function isProduceDialogueContinuation(line: string) {
-    const text = String(line || "").trim();
-    return /^\*\*/.test(text) || /^[“"「『]/.test(text) || /^(?:无|无对白|无台词)[。.]?$/.test(text) || /^[^\s：:]{1,16}(?:（[^）]*）)?\s*[：:]/.test(text);
-}
-
-/** 铺视频时每镜按：镜头编号、人物站位、镜头、对白。 */
-export function arrangeProduceShotPrompt(input: { no: number; blocking?: string; prompt: string }) {
-    const blocking = String(input.blocking || "").trim();
-    const lens: string[] = [];
-    const dialogue: string[] = [];
-    const narration: string[] = [];
-    let ambience = "";
-    let cut = "";
-    let mode: "lens" | "dialogue" | "narration" = "lens";
-    for (const raw of String(input.prompt || "").replace(/【人物站位】/g, "").split("\n")) {
-        const line = raw.trim();
-        if (!line || line === "人物站位" || line === blocking) continue;
-        if (/^对白[：:]?\s*无[。.]?$/.test(line)) {
-            dialogue.splice(0, dialogue.length, "无。");
-            mode = "lens";
-            continue;
-        }
-        if (/^对白[：:]?\s*$/.test(line)) {
-            mode = "dialogue";
-            continue;
-        }
-        const dialogueInline = line.match(/^对白[：:]\s*(.+)$/);
-        if (dialogueInline) {
-            mode = "dialogue";
-            dialogue.push(dialogueInline[1].trim());
-            continue;
-        }
-        if (/^旁白[：:]?\s*$/.test(line)) {
-            mode = "narration";
-            continue;
-        }
-        const narrationInline = line.match(/^旁白[：:]\s*(.+)$/);
-        if (narrationInline) {
-            mode = "narration";
-            narration.push(narrationInline[1].trim());
-            continue;
-        }
-        const sound = line.match(/^现场环境声[：:]\s*(.*)$/);
-        if (sound) {
-            ambience = sound[1].trim();
-            mode = "lens";
-            continue;
-        }
-        const cutLine = line.match(/^切点[：:]\s*(.*)$/);
-        if (cutLine) {
-            cut = cutLine[1].trim();
-            mode = "lens";
-            continue;
-        }
-        const lensLabel = line.match(/^镜头[：:]?\s*(.*)$/);
-        if (lensLabel && (line === "镜头" || /^镜头[：:]/.test(line))) {
-            mode = "lens";
-            if (lensLabel[1].trim()) lens.push(lensLabel[1].trim());
-            continue;
-        }
-        if (mode === "dialogue") {
-            if (isProduceDialogueContinuation(line) && !isProduceShotParagraph(line)) {
-                dialogue.push(line);
-                continue;
-            }
-            mode = "lens";
-        } else if (mode === "narration") {
-            if (!isProduceShotParagraph(line) && !/^现场环境声[：:]/.test(line)) {
-                narration.push(line);
-                continue;
-            }
-            mode = "lens";
-        }
-        lens.push(line);
-    }
-    const dialogueText = dialogue.join("\n").trim();
-    const silent = !dialogueText || /^(?:无|无对白|无台词)[。.]?$/.test(dialogueText);
-    const lines = [`-镜头${String(Math.max(1, Math.round(Number(input.no) || 1))).padStart(2, "0")}`];
-    if (blocking) lines.push("人物站位", blocking);
-    const lensText = lens.join("\n").trim();
-    if (lensText) lines.push("镜头", lensText);
-    lines.push(silent ? "对白：无。" : "对白", ...(silent ? [] : [dialogueText]));
-    if (narration.length) lines.push("旁白", narration.join("\n"));
-    if (ambience) lines.push(`现场环境声：${ambience}`);
-    if (cut) lines.push(`切点：${cut}`);
-    return lines.join("\n");
 }
 
 export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): ProduceWorkflowInputs {
@@ -1144,7 +1079,7 @@ function shotSeconds(shot: ProduceWorkflowShot) {
 
 export function buildMergedProducePrompt(shots: ProduceWorkflowShot[]) {
     if (shots.length === 1) return shots[0].prompt;
-    return [`多镜头连续片段（共 ${shots.length} 镜）：`, ...shots.map((shot) => shot.prompt)].join("\n\n");
+    return [`多镜头连续片段（共 ${shots.length} 镜）：`, ...shots.map((shot) => `- **第${shot.no}镜**\n${shot.prompt}`)].join("\n\n");
 }
 
 export function mergeProduceShotsShots(shots: ProduceWorkflowShot[], perVideo: number): ProduceWorkflowVideoGroup[] {

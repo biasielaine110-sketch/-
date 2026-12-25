@@ -40,8 +40,9 @@ import {
     produceShotsMissingBlocking,
     lockProduceCharacterMentions,
     quoteProduceSpokenLines,
-    arrangeProduceShotPrompt,
+    peelProduceBlockingSpeech,
     stripProduceVideoModelLine,
+    withProduceShotBlocking,
     produceAssetOwnerKey,
     produceVideoLayoutSignature,
     readProduceWorkflow,
@@ -1255,11 +1256,10 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
         }
     }
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
-        const rawBody = stripProduceVideoModelLine(shot.prompt);
+        const prepared = peelProduceBlockingSpeech(String(shot.blocking || ""), stripProduceVideoModelLine(shot.prompt));
+        const rawBody = includeBlocking ? withProduceShotBlocking({ ...shot, blocking: prepared.blocking, prompt: prepared.prompt }) : prepared.prompt;
         const locked = lockProduceCharacterMentions(rawBody, characterLocks);
-        const quoted = quoteProduceSpokenLines(locked, characterLocks.map((item) => item.name));
-        const blocking = includeBlocking ? lockProduceCharacterMentions(String(shot.blocking || "").trim(), characterLocks) : "";
-        const body = arrangeProduceShotPrompt({ no: shot.no, blocking, prompt: quoted });
+        const body = quoteProduceSpokenLines(locked, characterLocks.map((item) => item.name));
         if (!refs.length) return { ...shot, prompt: body };
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);
