@@ -47,6 +47,7 @@ export function CanvasProduceWorkflowNodeContent({
     const imageModel = resolveModelForCapability(globalConfig, state.imageModel || globalConfig.imageModel, "image");
     const videoModel = resolveModelForCapability(globalConfig, state.videoModel || globalConfig.videoModel, "video");
     const [briefDraft, setBriefDraft] = useState(state.brief || "");
+    const [shotsDraft, setShotsDraft] = useState(String(normalizeProduceMergeShots(state.shotsPerVideo)));
     const stage = state.stage || "idle";
     const running = Boolean(busy);
     const softBorder = `1px solid ${theme.node.stroke}`;
@@ -58,6 +59,10 @@ export function CanvasProduceWorkflowNodeContent({
     useEffect(() => {
         setBriefDraft(state.brief || "");
     }, [node.id]);
+
+    useEffect(() => {
+        setShotsDraft(String(normalizeProduceMergeShots(state.shotsPerVideo)));
+    }, [node.id, state.shotsPerVideo]);
 
     const saveBrief = (value: string) => {
         setBriefDraft(value);
@@ -71,6 +76,12 @@ export function CanvasProduceWorkflowNodeContent({
     const mergeMode = state.videoMergeMode === "seconds" ? "seconds" : "shots";
     const shotsPerVideo = normalizeProduceMergeShots(state.shotsPerVideo);
     const secondsPerVideo = normalizeProduceMergeSeconds(state.secondsPerVideo);
+    const shotsPreset = (PRODUCE_MERGE_SHOTS_OPTIONS as readonly number[]).includes(shotsPerVideo);
+    const commitShotsDraft = () => {
+        const next = normalizeProduceMergeShots(shotsDraft);
+        setShotsDraft(String(next));
+        patchWorkflowConfig({ videoMergeMode: "shots", shotsPerVideo: next });
+    };
     const videoGroups = useMemo(() => groupProduceShotsForVideo(state), [state]);
     const videoGroupCount = videoGroups.length;
     const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === produceVideoLayoutSignature(videoGroups);
@@ -140,7 +151,7 @@ export function CanvasProduceWorkflowNodeContent({
             </div>
 
             {/**
-             * 第 6 步铺视频链路前的「合镜」设置：按镜数（几个镜头合一个视频）或按秒数（15/30/45 秒一段）。
+             * 第 6 步铺视频链路前的「合镜」设置：按镜数（几个镜头合一个视频，可手填）或按秒数（15/30/45/60 秒一段）。
              * 改动只影响铺链路时生成的视频节点分组，不会触发任何生成。
              */}
             <div className="flex flex-col gap-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
@@ -178,6 +189,37 @@ export function CanvasProduceWorkflowNodeContent({
                             {count} 镜合 1
                         </button>
                     ))}
+                    <label
+                        className={chipBase}
+                        style={chipStyle(mergeMode === "shots" && !shotsPreset)}
+                        title="手动填写每几镜合一个视频"
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                    >
+                        每
+                        <input
+                            data-canvas-text-input
+                            data-canvas-no-zoom
+                            type="number"
+                            min={1}
+                            max={24}
+                            inputMode="numeric"
+                            aria-label="手动填写每几镜合一个视频"
+                            className="w-7 rounded border-0 bg-transparent p-0 text-center text-[11px] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                            style={{ color: "inherit" }}
+                            value={shotsDraft}
+                            onChange={(event) => setShotsDraft(event.target.value)}
+                            onBlur={commitShotsDraft}
+                            onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    (event.currentTarget as HTMLInputElement).blur();
+                                }
+                            }}
+                            onClick={(event) => event.stopPropagation()}
+                        />
+                        镜合 1
+                    </label>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
                     <button
