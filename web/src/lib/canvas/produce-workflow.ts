@@ -217,11 +217,22 @@ function readProduceShotBlocking(row: Record<string, unknown> | ProduceWorkflowS
     return String(record.blocking || record.blocking_detail || record.blockingDetail || record["人物站位描述"] || record["人物站位"] || "").trim();
 }
 
+/** 视频提示词不写当前视频模型。模型自己会选，这一行只会占提示词。 */
+export function stripProduceVideoModelLine(prompt: string) {
+    return String(prompt || "")
+        .split(/\r?\n/)
+        .filter((line) => !/^\s*(?:现行|当前|默认)?\s*(?:画布)?\s*视频模型\s*[：:]/.test(line))
+        .join("\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+}
+
 function normalizeProduceShot(shot: ProduceWorkflowShot): ProduceWorkflowShot {
     const names = Array.isArray(shot.assetTitles) ? shot.assetTitles : [];
     const blocking = readProduceShotBlocking(shot);
     return {
         ...shot,
+        prompt: stripProduceVideoModelLine(shot.prompt),
         assetTitles: names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean),
         ...(blocking ? { blocking } : { blocking: undefined }),
     };
@@ -230,7 +241,7 @@ function normalizeProduceShot(shot: ProduceWorkflowShot): ProduceWorkflowShot {
 /** 铺视频时把站位垫在镜头正文上面。没有站位的旧分镜保持原提示词。 */
 export function withProduceShotBlocking(shot: ProduceWorkflowShot) {
     const blocking = String(shot.blocking || "").trim();
-    const prompt = String(shot.prompt || "").trim();
+    const prompt = stripProduceVideoModelLine(String(shot.prompt || ""));
     if (!blocking) return prompt;
     if (prompt.includes(blocking) || prompt.includes("【人物站位】")) return prompt;
     return `【人物站位】\n${blocking}\n${prompt}`;
@@ -371,7 +382,7 @@ export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
             const row = item as Record<string, unknown>;
             const no = Number(row.no) > 0 ? Number(row.no) : index + 1;
             const title = String(row.title || `镜头${no}`).trim();
-            const prompt = String(row.prompt || "").trim();
+            const prompt = stripProduceVideoModelLine(String(row.prompt || ""));
             const seconds = String(row.seconds || "5").trim() || "5";
             const names = Array.isArray(row.assetTitles) ? row.assetTitles : typeof row.assetTitles === "string" ? row.assetTitles.split(/[,，、;；\n]/) : [];
             const assetTitles = names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean);
@@ -457,13 +468,14 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 "blocking 不写长相与穿着。角色长相和这套衣服已由资产图锁定。",
                 "对白写成「角色名：台词」。没有人说话时写「对白：无」。",
                 "提示词只保留剧本对白和现场声，禁止配乐、BGM、歌曲、哼唱、旁白和额外台词。",
-                "assetTitles 只能写已确认资产名本身，例如「胡景元」，不要写 character / 角色 / 场景 / 道具前缀。不要写死 Seedance / Higgsfield / LibTV，按当前默认视频模型来写。",
+                "assetTitles 只能写已确认资产名本身，例如「胡景元」，不要写 character / 角色 / 场景 / 道具前缀。",
+                "视频提示词里不要写视频模型名称，也不要写「现行画布视频模型」「当前画布视频模型」这类行。",
                 "单镜建议 4 到 8 秒，总镜数按剧本需要，最多 24 镜。",
             ].join("\n"),
         },
         {
             role: "user" as const,
-            content: `需求：\n${input.brief}\n\n剧本：\n${input.script}\n\n已确认资产：\n${assetLines}\n\n默认视频模型：${input.videoModelLabel}`,
+            content: `需求：\n${input.brief}\n\n剧本：\n${input.script}\n\n已确认资产：\n${assetLines}\n\n当前视频模型可接受的时长按画布默认来选。视频提示词里不要写模型名称。`,
         },
     ];
 }

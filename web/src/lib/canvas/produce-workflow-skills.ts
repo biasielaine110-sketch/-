@@ -38,7 +38,7 @@ function docSkill(id: string, name: string, description: string, body: string): 
         id,
         name,
         description,
-        version: "canvas-2",
+        version: "canvas-3",
         kind: "doc",
         tools: [],
         systemHint: `${CANVAS_ADAPT}\n\n${body}`.slice(0, 8000),
@@ -142,7 +142,7 @@ export const PRODUCE_WORKFLOW_SKILL_PACKS: LocalSkillPack[] = [
         "higgsfield-prompt",
         "镜头提示词写法：主体、动作、镜头、光线。改编自 higgsfield-ai-prompt-skill，已去掉平台接口。",
         `# 镜头提示词
-按五层写：当前画布视频模型、镜头、主体、光线风格、动作。不要写死某个外部模型名。
+按四层写：镜头、主体、光线风格、动作。提示词里不要写当前视频模型名称，也不要写「现行画布视频模型」这一行。
 - 一条视频提示词只保留 1 个主动作，最多 1 到 2 个次动作。
 - 图生视频只写会动、会变的东西，不要重复描述参考图里已经看见的静态内容。人物站位仍要写清，参考图没有锁定这一镜谁站在画面哪一侧。
 - 文生视频才从零写完整场面：主体外形、环境、动作、镜头、光线。

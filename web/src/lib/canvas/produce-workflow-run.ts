@@ -28,6 +28,7 @@ import {
     produceAssetMatchKey,
     produceIncludesBlockingPrompt,
     produceShotsMissingBlocking,
+    stripProduceVideoModelLine,
     withProduceShotBlocking,
     produceAssetOwnerKey,
     produceVideoLayoutSignature,
@@ -1076,7 +1077,7 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
-        const body = includeBlocking ? withProduceShotBlocking(shot) : shot.prompt;
+        const body = includeBlocking ? withProduceShotBlocking(shot) : stripProduceVideoModelLine(shot.prompt);
         if (!refs.length) return { ...shot, prompt: body };
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);
