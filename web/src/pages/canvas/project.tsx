@@ -227,8 +227,11 @@ import { CanvasMochianiPanel } from "@/components/canvas/canvas-mochiani-panel";
 import { CanvasMochianiNodeContent, prewarmMochianiBridge } from "@/components/canvas/canvas-mochiani-node-content";
 import { CanvasReverseVideoNodeContent, type ReverseVideoLinkedText } from "@/components/canvas/canvas-reverse-video-node-content";
 import { CanvasProduceWorkflowNodeContent } from "@/components/canvas/canvas-produce-workflow-node-content";
+import { CanvasProduceWorkflowHappywanNodeContent } from "@/components/canvas/canvas-produce-workflow-happywan-node-content";
 import { collectProduceWorkflowInputs, readProduceWorkflow, type CanvasProduceWorkflowState } from "@/lib/canvas/produce-workflow";
+import { readProduceWorkflowHappywan, type CanvasProduceWorkflowHappywanState } from "@/lib/canvas/produce-workflow-happywan";
 import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
+import { runProduceWorkflowHappywanAction } from "@/lib/canvas/produce-workflow-happywan-run";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
@@ -892,6 +895,10 @@ function AtelierCanvasPage() {
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
     const produceWorkflowBusyRef = useRef(new Set<string>());
     const [produceWorkflowBusyIds, setProduceWorkflowBusyIds] = useState<Set<string>>(new Set());
+    const happywanWorkflowBusyRef = useRef(new Set<string>());
+    const [happywanWorkflowBusyIds, setHappywanWorkflowBusyIds] = useState<Set<string>>(new Set());
+    const happywanWorkflowAbortRef = useRef(new Map<string, AbortController>());
+    const happywanWorkflowActiveNodeRef = useRef(new Map<string, string>());
     const produceWorkflowAbortRef = useRef(new Map<string, AbortController>());
     const produceWorkflowActiveNodeRef = useRef(new Map<string, string>());
     const [connectingParams, setConnectingParams] = useState<ConnectionHandle | null>(null);
@@ -5223,6 +5230,13 @@ function AtelierCanvasPage() {
             if (!isModifierShortcut && !event.altKey && !event.shiftKey && key === "d") {
                 event.preventDefault();
                 createNode(CanvasNodeType.ProduceWorkflow);
+                return;
+            }
+
+            // Shift+D = 出片工作流-happywan。原出片工作流仍用 D，两边节点分开。
+            if (!isModifierShortcut && !event.altKey && event.shiftKey && key.toLowerCase() === "d") {
+                event.preventDefault();
+                createNode(CanvasNodeType.ProduceWorkflowHappywan);
                 return;
             }
 
@@ -18309,6 +18323,119 @@ function AtelierCanvasPage() {
         [effectiveConfig, handleGenerateNode, isAiConfigReady, openConfigDialog, sendChatMessage],
     );
 
+    useEffect(() => {
+        if (happywanWorkflowBusyIds.size) return;
+        const readyWorkflows = nodes.filter((node) => {
+            if (node.type !== CanvasNodeType.ProduceWorkflowHappywan) return false;
+            const state = readProduceWorkflowHappywan(node.metadata);
+            if (state.assetsConfirmed || !state.assetNodeIds?.length) return false;
+            if (state.stage !== "error" && state.stage !== "generating_assets") return false;
+            return state.assetNodeIds.every((id) => produceAssetMediaReady(nodes.find((item) => item.id === id)));
+        });
+        if (!readyWorkflows.length) return;
+        const readyIds = new Set(readyWorkflows.map((node) => node.id));
+        setNodes((prev) =>
+            prev.map((node) => {
+                if (!readyIds.has(node.id)) return node;
+                const state = readProduceWorkflowHappywan(node.metadata);
+                if (state.assetsConfirmed || state.stage === "assets_ready") return node;
+                return {
+                    ...node,
+                    metadata: {
+                        ...node.metadata,
+                        produceWorkflowHappywan: {
+                            ...state,
+                            stage: "assets_ready",
+                            assetsConfirmed: false,
+                            error: "",
+                            statusText: "资产图已出。请检查后点「资产已确认」。",
+                        },
+                    },
+                };
+            }),
+        );
+    }, [nodes, happywanWorkflowBusyIds, setNodes]);
+
+    const handleHappywanWorkflowPause = useCallback(
+        (nodeId: string) => {
+            happywanWorkflowAbortRef.current.get(nodeId)?.abort();
+            const activeId = happywanWorkflowActiveNodeRef.current.get(nodeId);
+            if (activeId) stopGenerationForNode(activeId);
+        },
+        [stopGenerationForNode],
+    );
+
+    const handleHappywanWorkflowRun = useCallback(
+        (nodeId: string, action: ProduceWorkflowAction) => {
+            if (happywanWorkflowBusyRef.current.has(nodeId)) return;
+            happywanWorkflowBusyRef.current.add(nodeId);
+            setHappywanWorkflowBusyIds(new Set(happywanWorkflowBusyRef.current));
+            const controller = new AbortController();
+            happywanWorkflowAbortRef.current.set(nodeId, controller);
+            const workflowState = readProduceWorkflowHappywan(nodesRef.current.find((node) => node.id === nodeId)?.metadata);
+            const textModel = resolveModelForCapability(effectiveConfig, workflowState.textModel || effectiveConfig.textModel, "text");
+            const imageModel = resolveModelForCapability(effectiveConfig, workflowState.imageModel || effectiveConfig.imageModel, "image");
+            const videoModel = resolveModelForCapability(effectiveConfig, workflowState.videoModel || effectiveConfig.videoModel, "video");
+            const videoConfig = { ...effectiveConfig, model: videoModel, videoModel };
+            void runProduceWorkflowHappywanAction(nodeId, action, {
+                getNodes: () => nodesRef.current,
+                getConnections: () => connectionsRef.current,
+                commitGraph: (nextNodes, nextConnections) => {
+                    nodesRef.current = nextNodes;
+                    connectionsRef.current = nextConnections;
+                    setNodes(nextNodes);
+                    setConnections(nextConnections);
+                },
+                patchWorkflow: (id, patch: Partial<CanvasProduceWorkflowHappywanState>) => {
+                    const apply = (node: CanvasNodeData): CanvasNodeData =>
+                        node.id === id ? { ...node, metadata: { ...node.metadata, produceWorkflowHappywan: { ...readProduceWorkflowHappywan(node.metadata), ...patch } } } : node;
+                    nodesRef.current = nodesRef.current.map(apply);
+                    setNodes((prev) => prev.map(apply));
+                },
+                generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
+                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }),
+                askText: async (id, messages, onDelta, signal) => {
+                    const source = nodesRef.current.find((node) => node.id === id);
+                    const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;
+                    const textConfig = buildGenerationConfig(effectiveConfig, textSource, "text");
+                    if (!isAiConfigReady(textConfig, textConfig.model)) {
+                        openConfigDialog(true);
+                        throw new Error("请先配置可用的文本模型");
+                    }
+                    return requestImageQuestion(textConfig, messages, onDelta || (() => undefined), { signal: signal || controller.signal });
+                },
+                ensureReady: (mode) => {
+                    const model = mode === "text" ? textModel : mode === "image" ? imageModel : videoModel;
+                    const probe = { metadata: { model, generationMode: mode } } as CanvasNodeData;
+                    const config = buildGenerationConfig(effectiveConfig, probe, mode);
+                    if (!isAiConfigReady(config, config.model)) {
+                        openConfigDialog(true);
+                        return false;
+                    }
+                    return true;
+                },
+                shouldPause: () => controller.signal.aborted,
+                signal: controller.signal,
+                setActiveNode: (id) => {
+                    happywanWorkflowActiveNodeRef.current.set(nodeId, id);
+                },
+                textModel,
+                imageModel,
+                videoModel,
+                textModelLabel: textModel ? modelOptionLabel(effectiveConfig, textModel) : "",
+                imageModelLabel: imageModel ? modelOptionLabel(effectiveConfig, imageModel) : "",
+                videoModelLabel: videoModel ? modelOptionLabel(effectiveConfig, videoModel) : "",
+                clampVideoSeconds: (seconds) => String(clampVideoSecondsForModel(seconds, videoConfig, seconds)),
+            }).finally(() => {
+                happywanWorkflowBusyRef.current.delete(nodeId);
+                happywanWorkflowAbortRef.current.delete(nodeId);
+                happywanWorkflowActiveNodeRef.current.delete(nodeId);
+                setHappywanWorkflowBusyIds(new Set(happywanWorkflowBusyRef.current));
+            });
+        },
+        [effectiveConfig, handleGenerateNode, isAiConfigReady, openConfigDialog, sendChatMessage],
+    );
+
     const handleDirectorExport = useCallback(
         (directorNodeId: string) => async (kind: "image" | "video", blob: Blob) => {
             const director = nodesRef.current.find((node) => node.id === directorNodeId);
@@ -18469,6 +18596,18 @@ function AtelierCanvasPage() {
                     />
                 );
             }
+            if (contentNode.type === CanvasNodeType.ProduceWorkflowHappywan) {
+                return (
+                    <CanvasProduceWorkflowHappywanNodeContent
+                        node={contentNode}
+                        inputs={collectProduceWorkflowInputs(contentNode.id, nodes, connections)}
+                        busy={happywanWorkflowBusyIds.has(contentNode.id)}
+                        onConfigChange={handleConfigNodeChange}
+                        onRun={handleHappywanWorkflowRun}
+                        onPause={handleHappywanWorkflowPause}
+                    />
+                );
+            }
             if (contentNode.type === CanvasNodeType.Mochiani) {
                 return (
                     <CanvasMochianiNodeContent
@@ -18592,11 +18731,14 @@ function AtelierCanvasPage() {
             reverseVideoGenModel,
             reverseVideoModel,
             produceWorkflowBusyIds,
+            happywanWorkflowBusyIds,
             connections,
             effectiveConfig,
             handleConfigNodeChange,
             handleProduceWorkflowPause,
             handleProduceWorkflowRun,
+            handleHappywanWorkflowPause,
+            handleHappywanWorkflowRun,
             handleReverseScriptPromptFlagsChange,
             handleReverseVideoRun,
             runMergeNode,

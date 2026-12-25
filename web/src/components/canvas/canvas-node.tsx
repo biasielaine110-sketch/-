@@ -762,7 +762,7 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Script && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.ReverseVideo && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Mochiani && props.renderNodeContent) return props.renderNodeContent(props.node);
-    if (props.node.type === CanvasNodeType.ProduceWorkflow && props.renderNodeContent) return props.renderNodeContent(props.node);
+    if ((props.node.type === CanvasNodeType.ProduceWorkflow || props.node.type === CanvasNodeType.ProduceWorkflowHappywan) && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Chat) return <ChatNodeContent {...props} />;
     if (
         props.isBatchRoot ||
@@ -854,6 +854,7 @@ const nodeContentRenderers = {
     [CanvasNodeType.ReverseVideo]: EmptyReverseVideoContent,
     [CanvasNodeType.Mochiani]: EmptyMochianiContent,
     [CanvasNodeType.ProduceWorkflow]: EmptyProduceWorkflowContent,
+    [CanvasNodeType.ProduceWorkflowHappywan]: EmptyProduceWorkflowHappywanContent,
 } satisfies Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>;
 
 function EmptyMochianiContent({ theme }: NodeContentRendererProps) {
@@ -872,6 +873,16 @@ function EmptyProduceWorkflowContent({ theme }: NodeContentRendererProps) {
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
             <Workflow className="size-7 opacity-35" />
             <span className="text-sm">{t("canvas.nodeTypes.produceWorkflow")}</span>
+        </div>
+    );
+}
+
+function EmptyProduceWorkflowHappywanContent({ theme }: NodeContentRendererProps) {
+    const { t } = useTranslation();
+    return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
+            <Workflow className="size-7 opacity-35" />
+            <span className="text-sm">{t("canvas.nodeTypes.produceWorkflowHappywan")}</span>
         </div>
     );
 }

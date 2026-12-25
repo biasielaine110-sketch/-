@@ -646,6 +646,7 @@ export default {
             reverseVideo: "Video reverse",
             mochiani: "MochiAni video",
             produceWorkflow: "Production workflow",
+            produceWorkflowHappywan: "Production workflow HappyWan",
         },
         videoMerge: {
             summary: "{{count}} clips · {{duration}}",
@@ -2478,6 +2479,7 @@ export default {
             createReverseVideo: "Create a reverse-video node",
             createVideoMerge: "Create a video-merge node",
             createProduceWorkflow: "Create a produce-workflow node",
+            createProduceWorkflowHappywan: "Create a HappyWan produce-workflow node",
             focusNode: "Focus the selected node; with nothing selected, return to canvas center",
             selectNodeToFocus: "Keep only one node selected, then press F to focus; with nothing selected, F returns to canvas center",
             resetNodeSize: "Images: downscale pixels to 99% and overwrite; videos: scale to 60% (creates a new video node)",

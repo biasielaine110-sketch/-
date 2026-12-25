@@ -25,6 +25,7 @@ export enum CanvasNodeType {
     ReverseVideo = "reverse-video",
     Mochiani = "mochiani",
     ProduceWorkflow = "produce-workflow",
+    ProduceWorkflowHappywan = "produce-workflow-happywan",
 }
 
 // Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".
@@ -947,6 +948,38 @@ export type CanvasNodeMetadata = {
         videoModel?: string;
         /** 铺视频提示词是否写入人物站位。缺省开；显式 false 才关。 */
         includeBlockingPrompt?: boolean;
+    };
+    /** 出片工作流-happywan 的进度。只给这个新节点用，原出片工作流不读。 */
+    produceWorkflowHappywan?: {
+        brief?: string;
+        stage?: string;
+        statusText?: string;
+        error?: string;
+        scriptNodeId?: string;
+        assetPlanNodeId?: string;
+        shotPlanNodeId?: string;
+        assetNodeIds?: string[];
+        videoNodeIds?: string[];
+        mergeNodeId?: string;
+        assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
+        shots?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; blocking?: string; episode?: number }>;
+        episodes?: Array<{ no: number; title: string; script: string }>;
+        episodeSource?: string;
+        episodeNodeId?: string;
+        assetsConfirmed?: boolean;
+        videoMergeMode?: "shots" | "seconds";
+        shotsPerVideo?: number;
+        secondsPerVideo?: number;
+        videoLayoutKey?: string;
+        styleTemplateId?: string;
+        textModel?: string;
+        imageModel?: string;
+        videoModel?: string;
+        includeBlockingPrompt?: boolean;
+        /** HappyWan 全片画幅。写分镜前锁定。 */
+        happywanAspect?: "9:16" | "16:9";
+        /** HappyWan 分段提示词。一段就是一条视频。 */
+        segments?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; episode?: number }>;
     };
     mochianiConfig?: {
         modelKey?: string;

@@ -36,6 +36,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.ReverseVideo]: { width: 460, height: 560, get title() { return i18n.t("canvas.nodeTypes.reverseVideo"); } },
     [CanvasNodeType.Mochiani]: { width: 560, height: 820, get title() { return i18n.t("canvas.nodeTypes.mochiani"); } },
     [CanvasNodeType.ProduceWorkflow]: { width: 560, height: 740, get title() { return i18n.t("canvas.nodeTypes.produceWorkflow"); } },
+    [CanvasNodeType.ProduceWorkflowHappywan]: { width: 560, height: 780, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowHappywan"); } },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
 export const NODE_SPECS = {
@@ -110,6 +111,10 @@ export const NODE_SPECS = {
     [CanvasNodeType.ProduceWorkflow]: {
         width: 560, height: 740, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].title; },
         metadata: { status: "idle", produceWorkflow: { stage: "idle", brief: "" } },
+    },
+    [CanvasNodeType.ProduceWorkflowHappywan]: {
+        width: 560, height: 780, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].title; },
+        metadata: { status: "idle", produceWorkflowHappywan: { stage: "idle", brief: "", happywanAspect: "9:16" } },
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;
 

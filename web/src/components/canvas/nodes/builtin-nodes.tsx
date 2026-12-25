@@ -49,6 +49,7 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     { type: CanvasNodeType.Mochiani, title: i18n.t("canvas.nodeTypes.mochiani"), icon: <Clapperboard className={iconClass} />, minimapColor: "#f472b6", hasSourceHandle: false, hidePanel: true },
     // 独立出片工作流：只收参考材料，产物是它自己建的文本 / 图片 / 视频 / 合并节点。
     { type: CanvasNodeType.ProduceWorkflow, title: i18n.t("canvas.nodeTypes.produceWorkflow"), icon: <Workflow className={iconClass} />, minimapColor: "#22d3ee", hasSourceHandle: false, hidePanel: true },
+    { type: CanvasNodeType.ProduceWorkflowHappywan, title: i18n.t("canvas.nodeTypes.produceWorkflowHappywan"), icon: <Workflow className={iconClass} />, minimapColor: "#f59e0b", hasSourceHandle: false, hidePanel: true },
 ].map((def) => {
     const spec = NODE_SPECS[def.type];
     return { ...def, title: spec.title, defaultSize: { width: spec.width, height: spec.height }, defaultMetadata: spec.metadata };
