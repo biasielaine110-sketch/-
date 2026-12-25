@@ -309,19 +309,29 @@ function wrapProduceSpokenText(value: string) {
 
 function matchProduceSpeakerAt(text: string, index: number, names: readonly string[]) {
     const slice = text.slice(index);
+    const wrapped = slice.match(/^\*+/);
+    const star = wrapped?.[0].length || 0;
+    const body = slice.slice(star);
     const ordered = [...names].filter(Boolean).sort((a, b) => Array.from(b).length - Array.from(a).length);
     for (const name of ordered) {
-        if (!slice.startsWith(name)) continue;
-        const tail = slice.slice(name.length).match(/^(?:（[^）]*）|\([^)]*\))?\s*[：:]/);
+        if (!body.startsWith(name)) continue;
+        const tail = body.slice(name.length).match(/^(?:（[^）]*）|\([^)]*\))?\s*\**\s*[：:]/);
         if (!tail) continue;
-        const lock = slice.slice(name.length).match(/^(?:（[^）]*）|\([^)]*\))/)?.[0] || "";
-        return { label: `${name}${lock}`, length: name.length + tail[0].length };
+        const lock = body.slice(name.length).match(/^(?:（[^）]*）|\([^)]*\))/)?.[0] || "";
+        return { label: `${name}${lock}`, length: star + name.length + tail[0].length };
     }
-    const generic = slice.match(/^([^\s：:，,。！？；;“”"「」『』]{1,16}(?:（[^）]*）|\([^)]*\))?)\s*[：:]/);
+    const generic = body.match(/^([^\s：:，,。！？；;“”"「」『』*]{1,16}(?:（[^）]*）|\([^)]*\))?)\s*\**\s*[：:]/);
     if (!generic) return null;
     const bare = generic[1].replace(/（.*$/, "").replace(/\(.*$/, "");
-    if (/^(?:现场声|切点|音效|镜头|主体|光线风格|光线|动作|对白|旁白)$/.test(bare)) return null;
-    return { label: generic[1], length: generic[0].length };
+    if (/^(?:现场环境声|现场声|环境声|切点|音效|镜头|主体|光线风格|光线|动作|对白|旁白)$/.test(bare)) return null;
+    return { label: generic[1], length: star + generic[0].length };
+}
+
+function formatProduceSpeakerLine(label: string) {
+    const bare = String(label || "").replace(/^\*+|\*+$/g, "").trim();
+    const name = bare.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").trim() || bare;
+    if (!name) return "";
+    return `**${name}（锁定${name}）**`;
 }
 
 function findNextProduceSpeaker(text: string, from: number, names: readonly string[]) {
@@ -329,7 +339,11 @@ function findNextProduceSpeaker(text: string, from: number, names: readonly stri
         const hit = matchProduceSpeakerAt(text, index, names);
         if (!hit) continue;
         const prev = text.charAt(index - 1);
-        const known = names.some((name) => name && text.startsWith(name, index));
+        const known = names.some((name) => {
+            if (!name) return false;
+            const stars = text.slice(index).match(/^\*+/)?.[0].length || 0;
+            return text.startsWith(name, index + stars);
+        });
         if (known || /[。！？…\s”"」』]/.test(prev)) return index;
     }
     return text.length;
@@ -344,15 +358,13 @@ function quoteProduceDialogueBody(body: string, names: readonly string[]) {
     let out = "";
     let matched = false;
     while (index < core.length) {
-        while (core.charAt(index) === " ") index += 1;
+        while (/\s/.test(core.charAt(index))) index += 1;
         const speaker = matchProduceSpeakerAt(core, index, names);
         if (!speaker) break;
         matched = true;
-        out += `${speaker.label}：`;
-        index += speaker.length;
-        const next = findNextProduceSpeaker(core, index, names);
-        out += wrapProduceSpokenText(core.slice(index, next));
-        index = next;
+        const line = `${formatProduceSpeakerLine(speaker.label)}：${wrapProduceSpokenText(core.slice(index + speaker.length, findNextProduceSpeaker(core, index + speaker.length, names)))}`;
+        out += out ? `\n${line}` : line;
+        index = findNextProduceSpeaker(core, index + speaker.length, names);
     }
     if (!matched) return `${leading}${wrapProduceSpokenText(core)}${trailing}`;
     if (index < core.length) out += core.slice(index);
@@ -360,37 +372,62 @@ function quoteProduceDialogueBody(body: string, names: readonly string[]) {
 }
 
 function quoteProduceNarrationBody(body: string) {
-    const leading = body.match(/^\s*/)?.[0] || "";
-    const trailing = body.match(/\s*$/)?.[0] || "";
     const core = body.trim();
-    if (!core || /^(?:无|无旁白)[。.]?$/.test(core)) return body;
+    if (!core || /^(?:无|无旁白)[。.]?$/.test(core)) return core;
     const speaker = matchProduceSpeakerAt(core, 0, []);
-    if (speaker) return `${leading}${speaker.label}：${wrapProduceSpokenText(core.slice(speaker.length))}${trailing}`;
-    return `${leading}${wrapProduceSpokenText(core)}${trailing}`;
+    if (speaker) return `${formatProduceSpeakerLine(speaker.label)}：${wrapProduceSpokenText(core.slice(speaker.length))}`;
+    return wrapProduceSpokenText(core);
 }
 
-/** 铺视频时，对白和旁白的说话内容用 “” 隔开。`对白：无` 保持原样。 */
+function formatProduceDialogueBlock(body: string, names: readonly string[]) {
+    const core = body.trim();
+    if (!core || /^(?:无|无对白|无台词)[。.]?$/.test(core)) return core.replace(/[。.]$/, "") || "无";
+    return quoteProduceDialogueBody(core, names).trim();
+}
+
+/** 铺视频时，对白、旁白和环境声各自单独起行，说话内容用 “” 隔开。 */
 export function quoteProduceSpokenLines(text: string, speakerNames: readonly string[] = []) {
     const source = String(text || "");
     if (!source) return source;
     const names = [...new Set(speakerNames.map((name) => String(name || "").trim()).filter(Boolean))];
-    const marker = /(对白|旁白)\s*[：:]/g;
-    let out = "";
-    let cursor = 0;
-    for (const match of source.matchAll(marker)) {
-        const start = match.index ?? 0;
-        if (start < cursor) continue;
+    const marker = /(对白|旁白|现场环境声|现场声|环境声|音效|切点)\s*[：:]/g;
+    const matches = [...source.matchAll(marker)];
+    if (!matches.length) return source;
+    const first = matches[0].index ?? 0;
+    const prefix = source.slice(0, first).trimEnd();
+    const lines: string[] = [];
+    for (let index = 0; index < matches.length; index += 1) {
+        const match = matches[index];
         const kind = match[1];
-        out += source.slice(cursor, start) + match[0];
-        const bodyStart = start + match[0].length;
-        const endMark = kind === "对白" ? /(?:现场声|切点|旁白)\s*[：:]|\n/ : /(?:现场声|切点|对白)\s*[：:]|\n/;
-        const endRel = source.slice(bodyStart).search(endMark);
-        const bodyEnd = endRel < 0 ? source.length : bodyStart + endRel;
+        const bodyStart = (match.index ?? 0) + match[0].length;
+        const bodyEnd = index + 1 < matches.length ? (matches[index + 1].index ?? source.length) : source.length;
         const body = source.slice(bodyStart, bodyEnd);
-        out += kind === "旁白" ? quoteProduceNarrationBody(body) : quoteProduceDialogueBody(body, names);
-        cursor = bodyEnd;
+        if (kind === "对白") {
+            const core = body.trim();
+            if (!core || /^(?:无|无对白|无台词)[。.]?$/.test(core)) {
+                lines.push("对白：无。");
+                continue;
+            }
+            lines.push("对白：");
+            const dialogue = formatProduceDialogueBlock(body, names);
+            if (dialogue) lines.push(dialogue);
+            continue;
+        }
+        if (kind === "旁白") {
+            lines.push("旁白：");
+            const narration = quoteProduceNarrationBody(body);
+            if (narration) lines.push(narration);
+            continue;
+        }
+        if (kind === "切点") {
+            const cut = body.trim();
+            lines.push(cut ? `切点：${cut}` : "切点：");
+            continue;
+        }
+        const sound = body.trim();
+        lines.push(sound ? `现场环境声：${sound}` : "现场环境声：");
     }
-    return out + source.slice(cursor);
+    return [prefix, ...lines].filter((line, index) => index === 0 ? Boolean(line) : true).join("\n");
 }
 
 export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): ProduceWorkflowInputs {
