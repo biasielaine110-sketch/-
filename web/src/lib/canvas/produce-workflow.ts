@@ -438,7 +438,7 @@ export function buildProduceAssetMessages(input: { brief: string; script: string
                 "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
                 "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是左右并排的两个半身视图，左边是正面半身定妆（胸部以上，脸大且清楚），右边是同一人的半身剧照（带电影感构图、光影和情绪氛围）；下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，均从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
                 "场景各出一条，size 用 16:9。场景图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一个场景，不要拆成多条资产。",
-                "道具各出一条，size 用 9:16。道具图只画一张纯透视图，看清这一件道具的外形、材质和体积。不要四拼、不要四宫格、不要正面侧面俯视反打分格，不要三视图。画面中不要出现人物、人手或人脸。",
+                "道具各出一条，size 用 9:16。道具图是一张竖版上下两视图：上半是纯正视图，平视看清正面外形；下半是透视图，看清体积和纵深。上下是同一件道具，材质、颜色、比例一致。不要四拼、不要四宫格、不要侧面俯视反打，不要三视图。画面中不要出现人物、人手或人脸。",
                 "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
                 "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
             ].join("\n"),
@@ -543,7 +543,7 @@ export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWo
             continue;
         }
         if (asset.role === "prop") {
-            props.push(withProducePropPerspectivePrompt(asset));
+            props.push(withProducePropTwoViewPrompt(asset));
             continue;
         }
         const key = produceAssetOwnerKey(asset.title) || asset.title.trim();
@@ -604,25 +604,27 @@ function producePropAppearance(prompt: string) {
     if (perspective) return perspective[1].trim();
     const marker = /画面内容：([\s\S]*)$/.exec(text);
     if (marker) return marker[1].replace(/画面中不要出现人物、人手或人脸，只表现这件道具本身。?/g, "").trim();
-    if (/四拼参考图|四宫格|2x2|纯透视图/.test(text)) return "";
+    if (/四拼参考图|四宫格|2x2|纯透视图|上下两视图/.test(text)) return "";
     return text;
 }
 
-/** 道具资产图只要一张 9:16 纯透视图，不要四视角拼图。 */
-export function buildProducePropPerspectivePrompt(asset: Pick<ProduceWorkflowAsset, "title" | "prompt">) {
+/** 道具资产图固定成 9:16 上下两视图：上纯正视，下透视。 */
+export function buildProducePropTwoViewPrompt(asset: Pick<ProduceWorkflowAsset, "title" | "prompt">) {
     const detail = producePropAppearance(asset.prompt).replace(/[。.\s]+$/u, "");
     return [
-        `道具「${asset.title}」纯透视图，竖版9:16构图。`,
-        "只画这一件道具本身的一个透视角度，看清外形、材质和体积。",
-        "不要四拼、不要四宫格、不要正面侧面俯视反打分格，不要三视图。",
+        `道具「${asset.title}」上下两视图，竖版9:16构图。`,
+        "上半：纯正视图，镜头正对道具正面，平视，看清正面外形、比例和表面细节。",
+        "下半：透视图，用一个能看清体积和纵深的透视角度画同一件道具。",
+        "上下必须是同一件道具，材质、颜色、磨损和比例保持一致。",
+        "不要四拼、不要四宫格、不要侧面俯视反打，不要三视图。",
         "画面中不要出现人物、人手或人脸，只表现这件道具本身。",
-        "干净背景，无文字，无边框，无水印。",
+        "干净背景，上下可以留细分隔，无文字，无边框标题，无水印。",
         detail ? `道具外形与材质：${detail}。` : "",
     ].join("");
 }
 
-function withProducePropPerspectivePrompt(asset: ProduceWorkflowAsset): ProduceWorkflowAsset {
-    return { ...asset, role: "prop", size: "9:16", prompt: buildProducePropPerspectivePrompt(asset) };
+function withProducePropTwoViewPrompt(asset: ProduceWorkflowAsset): ProduceWorkflowAsset {
+    return { ...asset, role: "prop", size: "9:16", prompt: buildProducePropTwoViewPrompt(asset) };
 }
 
 /** 出片工作流铺视频时，提示词末尾固定追加的禁止项与强制声明。逐字使用用户原文。 */
