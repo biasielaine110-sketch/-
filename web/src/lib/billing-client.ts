@@ -607,15 +607,6 @@ export async function withChargedGeneration<T>(model: string, kind: "image" | "v
     }
 }
 
-/** 相对地址和本站地址算同源。跨域直连不能带 cookie，上游若回 `Access-Control-Allow-Origin: *`，带凭证的请求会被浏览器拦下。 */
-function isSameOriginRequestUrl(requestUrl: string, baseUrl?: string) {
-    try {
-        return new URL(requestUrl || "/", baseUrl || window.location.origin).origin === window.location.origin;
-    } catch {
-        return false;
-    }
-}
-
 export function installBillingRequestPatches() {
     if (typeof window === "undefined") return;
     const marker = window as Window & { __nwwBillingPatched?: boolean };
@@ -627,8 +618,6 @@ export function installBillingRequestPatches() {
         const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         // 计费接口本身不需要也不应携带上游生成 job，避免旧 job 污染下一次 charge。
         if (/\/api\/billing\//i.test(requestUrl)) return nativeFetch(input, init);
-        // 计费任务头和登录 cookie 只给本站代理用。aicost.me / haoji.io 这类直连上游回的是 ACAO *，带凭证就会被 CORS 拦掉。
-        if (!isSameOriginRequestUrl(requestUrl)) return nativeFetch(input, init);
         const requestBody = init?.body ?? (input instanceof Request ? input.body : undefined);
         const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
         const jobId = headers.get("X-Nww-Job") || activeJobForRequest(modelFromRequestBody(requestBody));
@@ -640,14 +629,8 @@ export function installBillingRequestPatches() {
 
     axios.interceptors.request.use((config) => {
         const requestUrl = String(config.url || "");
-        const sameOrigin = isSameOriginRequestUrl(requestUrl, config.baseURL || window.location.origin);
         if (/\/api\/billing\//i.test(requestUrl)) {
             config.withCredentials = true;
-            return config;
-        }
-        if (!sameOrigin) {
-            // 直连第三方接口不能覆盖调用方的 withCredentials:false，更不能改成 true。
-            config.withCredentials = false;
             return config;
         }
         config.headers = config.headers || {};
