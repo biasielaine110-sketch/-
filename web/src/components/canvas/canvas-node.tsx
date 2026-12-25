@@ -2554,12 +2554,15 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
     );
 }, videoPlayerPropsEqual);
 
-function VideoNodeContent({ node, theme, onDeleteBatchImage, onTranscodeVideoNode }: NodeContentRendererProps) {
+function VideoNodeContent({ node, theme, onDeleteBatchImage, onTranscodeVideoNode, generationActive = false, onCancelGeneration, onRefetchVideoTask }: NodeContentRendererProps) {
     const { t } = useTranslation();
     const content = String(node.metadata?.content || "").trim();
     const storageKey = String(node.metadata?.storageKey || "").trim();
     const transcode = node.metadata?.transcodeNeeded;
     const [transcoding, setTranscoding] = useState(false);
+    // generationActive 时 NodeContent 会跳过 LoadingContent。空视频节点还没写入 images[] 时会落到这里，必须自己挂读秒。
+    const restoring = Boolean(node.metadata?.mediaRestoring) && !generationActive && node.metadata?.status !== "loading";
+    const isGenerating = Boolean(generationActive) || node.metadata?.status === "loading";
     /**
      * 「这条浏览器解不开」的浮层（2026-12-06）。
      *
@@ -2593,13 +2596,25 @@ function VideoNodeContent({ node, theme, onDeleteBatchImage, onTranscodeVideoNod
     ) : null;
     // 🔴 刷新后 content 被 scrub 成空，但 storageKey 还在。以前这里直接画「空视频」，
     // 播放器根本挂不上，也就无法从 IndexedDB 自愈 —— 用户看到的就是「导入视频刷新丢失」。
-    if (!content && !storageKey)
+    if (!content && !storageKey) {
+        if (isGenerating || restoring) {
+            return (
+                <LoadingContent
+                    theme={theme}
+                    nodeId={node.id}
+                    metadata={node.metadata}
+                    onCancel={onCancelGeneration ? () => onCancelGeneration(node.id) : undefined}
+                    onRefetchVideoTask={onRefetchVideoTask && node.metadata?.videoTask?.id ? () => void onRefetchVideoTask(node) : undefined}
+                />
+            );
+        }
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
                 <Video className="size-7 opacity-35" />
                 <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
             </div>
         );
+    }
     return (
         <div className="relative h-full w-full overflow-hidden rounded-[inherit]">
             <CanvasLazyMedia>
