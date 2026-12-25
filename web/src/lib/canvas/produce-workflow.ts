@@ -89,7 +89,14 @@ export type CanvasProduceWorkflowState = {
     textModel?: string;
     imageModel?: string;
     videoModel?: string;
+    /** 铺视频提示词是否写入人物站位。缺省开；显式 `false` 才关。 */
+    includeBlockingPrompt?: boolean;
 };
+
+/** 出片工作流铺视频时是否带人物站位。没写过这个开关时默认带上。 */
+export function produceIncludesBlockingPrompt(state: Pick<CanvasProduceWorkflowState, "includeBlockingPrompt">) {
+    return state.includeBlockingPrompt !== false;
+}
 
 export type ProduceWorkflowInputs = {
     texts: Array<{ id: string; title: string; content: string }>;
@@ -152,6 +159,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         textModel: typeof raw.textModel === "string" ? raw.textModel : "",
         imageModel: typeof raw.imageModel === "string" ? raw.imageModel : "",
         videoModel: typeof raw.videoModel === "string" ? raw.videoModel : "",
+        includeBlockingPrompt: raw.includeBlockingPrompt !== false,
     };
 }
 

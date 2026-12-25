@@ -937,6 +937,8 @@ export type CanvasNodeMetadata = {
         textModel?: string;
         imageModel?: string;
         videoModel?: string;
+        /** 铺视频提示词是否写入人物站位。缺省开；显式 false 才关。 */
+        includeBlockingPrompt?: boolean;
     };
     mochianiConfig?: {
         modelKey?: string;

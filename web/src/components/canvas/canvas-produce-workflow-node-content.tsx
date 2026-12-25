@@ -11,6 +11,7 @@ import {
     normalizeProduceMergeShots,
     PRODUCE_MERGE_SECONDS_OPTIONS,
     PRODUCE_MERGE_SHOTS_OPTIONS,
+    produceIncludesBlockingPrompt,
     produceVideoLayoutSignature,
     produceWorkflowStageLabel,
     readProduceWorkflow,
@@ -73,6 +74,7 @@ export function CanvasProduceWorkflowNodeContent({
     const videoGroups = useMemo(() => groupProduceShotsForVideo(state), [state]);
     const videoGroupCount = videoGroups.length;
     const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === produceVideoLayoutSignature(videoGroups);
+    const includeBlockingPrompt = produceIncludesBlockingPrompt(state);
     const chipFill = theme.node.fill === "#292524" ? "#141414" : "#ffffff";
     const chipBase = "inline-flex h-6 items-center rounded-full border px-2 text-[11px] transition";
     const chipStyle = (active: boolean): React.CSSProperties => ({
@@ -208,6 +210,21 @@ export function CanvasProduceWorkflowNodeContent({
                         </button>
                     ))}
                 </div>
+                <button
+                    type="button"
+                    className={chipBase}
+                    style={chipStyle(includeBlockingPrompt)}
+                    aria-pressed={includeBlockingPrompt}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        patchWorkflowConfig({ includeBlockingPrompt: !includeBlockingPrompt, videoLayoutKey: "" });
+                    }}
+                    title={includeBlockingPrompt ? "铺视频提示词会写入人物站位。点一下可取消。" : "铺视频提示词不带人物站位。点一下可重新勾选。"}
+                >
+                    {includeBlockingPrompt ? "☑" : "☐"} 人物站位
+                </button>
             </div>
 
             <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>

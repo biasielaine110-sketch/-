@@ -26,6 +26,7 @@ import {
     parseProduceAssets,
     parseProduceShots,
     produceAssetMatchKey,
+    produceIncludesBlockingPrompt,
     produceShotsMissingBlocking,
     withProduceShotBlocking,
     produceAssetOwnerKey,
@@ -236,8 +237,14 @@ async function waitSettled(getNodes: () => CanvasNodeData[], nodeId: string, tim
     return getNodes().find((item) => item.id === nodeId);
 }
 
+function nodeHasMedia(node: CanvasNodeData | undefined) {
+    if (!node) return false;
+    if (node.metadata?.content || node.metadata?.storageKey) return true;
+    return (node.metadata?.images || []).some((image) => Boolean(image.content || image.storageKey));
+}
+
 function mediaReady(node: CanvasNodeData | undefined) {
-    return Boolean(node && (node.metadata?.status === "success" || node.metadata?.content || node.metadata?.storageKey) && (node.metadata?.content || node.metadata?.storageKey));
+    return nodeHasMedia(node);
 }
 
 /** 资产图节点上已经有图。手动重生成或替换后也算，不要求必须是这次自动生成写进去的。 */
@@ -267,6 +274,22 @@ async function settleProduceAssetGeneration(deps: ProduceWorkflowRunDeps, imageI
 function produceAssetNodeSize(asset: ProduceWorkflowAsset) {
     const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
     return nodeSizeFromRatio(asset.size, spec.width, spec.height) || { width: spec.width, height: spec.height };
+}
+
+function produceAssetNodeMatches(node: CanvasNodeData, asset: ProduceWorkflowAsset) {
+    const title = node.title || "";
+    if (produceAssetMatchKey(title) && produceAssetMatchKey(title) === produceAssetMatchKey(asset.title)) return true;
+    return asset.role === "character" && produceAssetOwnerKey(title) === produceAssetOwnerKey(asset.title);
+}
+
+/** 已有同名资产图就复用，优先用已经出过图的节点。 */
+function findReusableProduceAssetNode(nodes: CanvasNodeData[], asset: ProduceWorkflowAsset, used: Set<string>, preferredIds: string[]) {
+    const images = nodes.filter((node) => node.type === CanvasNodeType.Image && !used.has(node.id) && produceAssetNodeMatches(node, asset));
+    const preferred = new Set(preferredIds);
+    return images.find((node) => preferred.has(node.id) && mediaReady(node))
+        || images.find((node) => mediaReady(node))
+        || images.find((node) => preferred.has(node.id))
+        || images[0];
 }
 
 function planProduceAssetGrid(anchor: CanvasNodeData, assets: ProduceWorkflowAsset[], occupied: ReturnType<typeof collectCanvasOccupied>) {
@@ -493,7 +516,6 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             deps.patchWorkflow(nodeId, { stage: "generating_assets", error: "", statusText: "正在用默认生图模型出资产图…", assetsConfirmed: false });
             const previousIds = state.assetNodeIds || [];
-            const previousNodes = previousIds.map((id) => nodeById(deps.getNodes(), id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Image));
             const used = new Set<string>();
             const assetNodeIds: string[] = [];
             let nodes = deps.getNodes();
@@ -503,16 +525,12 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             for (let index = 0; index < assets.length; index += 1) {
                 const asset = assets[index];
                 const slot = slots[index];
-                const reusable = previousNodes.find((node) => {
-                    if (used.has(node.id)) return false;
-                    if (node.title === asset.title) return true;
-                    return asset.role === "character" && produceAssetOwnerKey(node.title || "") === produceAssetOwnerKey(asset.title);
-                });
+                const reusable = findReusableProduceAssetNode(nodes, asset, used, previousIds);
                 if (reusable) {
                     used.add(reusable.id);
                     nodes = nodes.map((node) => {
                         if (node.id !== reusable.id) return node;
-                        const keepMedia = Boolean(node.metadata?.content || node.metadata?.storageKey);
+                        const keepMedia = nodeHasMedia(node);
                         const sized = applyNodeConfigPatch(
                             {
                                 ...node,
@@ -563,7 +581,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     assetNodeIds.push(created.id);
                 }
             }
-            const leftoverIds = previousIds.filter((id) => !used.has(id));
+            const leftoverIds = previousIds.filter((id) => !used.has(id) && !nodeHasMedia(nodeById(nodes, id)));
             const cleaned = dropNodes(leftoverIds, nodes, connections);
             nodes = cleaned.nodes;
             connections = cleaned.connections;
@@ -580,27 +598,43 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             deps.commitGraph(nodes, connections);
             deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], assets });
             const assetDoneCount = () => assetNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length;
-            const keepExisting = true;
+            const missingAssets = assets
+                .map((asset, assetIndex) => ({ asset, imageId: assetNodeIds[assetIndex] }))
+                .filter((item) => item.imageId && !mediaReady(nodeById(deps.getNodes(), item.imageId)));
+            if (!missingAssets.length) {
+                deps.patchWorkflow(nodeId, {
+                    stage: "assets_ready",
+                    assetNodeIds,
+                    assets,
+                    assetsConfirmed: false,
+                    error: "",
+                    statusText: "资产图已齐，没有需要补的图。请检查后点「资产已确认」。",
+                });
+                return;
+            }
+            deps.patchWorkflow(nodeId, {
+                statusText: `已有 ${assetDoneCount()} 张资产图，只补 ${missingAssets.length} 张：${missingAssets.map((item) => item.asset.title).join("、")}`,
+            });
             const deferred: Array<{ asset: ProduceWorkflowAsset; imageId: string }> = [];
-            for (let index = 0; index < assets.length; index += PRODUCE_ASSET_GENERATE_BATCH) {
+            for (let index = 0; index < missingAssets.length; index += PRODUCE_ASSET_GENERATE_BATCH) {
                 if (paused(deps)) {
                     markPaused(deps, nodeId, "generating_assets", `已暂停出资产图。已完成 ${assetDoneCount()}/${assets.length}，可再次点击「确认并生成资产图」继续。`);
                     return;
                 }
-                const batch = assets
-                    .map((asset, assetIndex) => ({ asset, imageId: assetNodeIds[assetIndex], order: assetIndex }))
-                    .slice(index, index + PRODUCE_ASSET_GENERATE_BATCH)
-                    .filter((item) => item.imageId && !(keepExisting && mediaReady(nodeById(deps.getNodes(), item.imageId))));
+                const batch = missingAssets.slice(index, index + PRODUCE_ASSET_GENERATE_BATCH).filter((item) => item.imageId && !mediaReady(nodeById(deps.getNodes(), item.imageId)));
                 if (!batch.length) continue;
-                const rangeFrom = index + 1;
-                const rangeTo = Math.min(assets.length, index + PRODUCE_ASSET_GENERATE_BATCH);
                 deps.patchWorkflow(nodeId, {
-                    statusText: `正在批量生成资产图 第 ${rangeFrom}–${rangeTo} 张 / 共 ${assets.length} 张：${batch.map((item) => item.asset.title).join("、")}`,
+                    statusText: `正在补缺失资产图 ${index + 1}–${index + batch.length} / 共 ${missingAssets.length} 张：${batch.map((item) => item.asset.title).join("、")}`,
                 });
                 await Promise.all(
                     batch.map(async (item) => {
                         deps.setActiveNode?.(item.imageId);
-                        if (keepExisting && mediaReady(nodeById(deps.getNodes(), item.imageId))) return;
+                        if (mediaReady(nodeById(deps.getNodes(), item.imageId))) return;
+                        const current = nodeById(deps.getNodes(), item.imageId);
+                        if (current?.metadata?.status === "loading") {
+                            await waitSettled(deps.getNodes, item.imageId, PRODUCE_ASSET_STALL_MS);
+                            if (mediaReady(nodeById(deps.getNodes(), item.imageId))) return;
+                        }
                         const settled = await settleProduceAssetGeneration(deps, item.imageId, item.asset.prompt);
                         if (!settled.ready) deferred.push({ asset: item.asset, imageId: item.imageId });
                     }),
@@ -760,7 +794,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 fail("还没有分镜。");
                 return;
             }
-            const missingBlocking = produceShotsMissingBlocking(shots);
+            const missingBlocking = produceIncludesBlockingPrompt(state) ? produceShotsMissingBlocking(shots) : [];
             if (missingBlocking.length) {
                 fail(`第${missingBlocking.join("、")}镜没有人物站位。请重新点「写分镜」，再铺视频链路。`);
                 return;
@@ -816,7 +850,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 const graph = existing ? nodes : [...nodes, target];
                 if (!existing) nodes = graph;
                 connections = assetConnections(target.id, matchedAssetIds, matchedVoices.map((voice) => voice.id), connections, graph);
-                const prompt = boundVideoPrompt(plan, matchedVoices, target, graph, connections);
+                const prompt = boundVideoPrompt(plan, matchedVoices, target, graph, connections, produceIncludesBlockingPrompt(state));
                 if (existing) {
                     usedPrevious.add(existing.id);
                     const layoutChanged = existing.title !== group.title || existing.metadata?.prompt !== prompt || existing.metadata?.seconds !== seconds || (deps.videoModel && existing.metadata?.model !== deps.videoModel);
@@ -888,7 +922,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 fail("还没有分镜。");
                 return;
             }
-            const missingBlocking = produceShotsMissingBlocking(shots);
+            const missingBlocking = produceIncludesBlockingPrompt(state) ? produceShotsMissingBlocking(shots) : [];
             if (missingBlocking.length) {
                 fail(`第${missingBlocking.join("、")}镜没有人物站位。请重新点「写分镜」，再铺视频链路。`);
                 return;
@@ -908,6 +942,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 video,
                 deps.getNodes(),
                 deps.getConnections(),
+                produceIncludesBlockingPrompt(state),
             );
             const layoutMatches =
                 state.videoLayoutKey === produceVideoLayoutSignature(groups) &&
@@ -1036,12 +1071,12 @@ function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAss
     return plan;
 }
 
-function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: ProduceWorkflowVoice[], video: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: ProduceWorkflowVoice[], video: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[], includeBlocking: boolean) {
     const references = buildNodeMentionReferences(video, nodes, connections);
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
-        const body = withProduceShotBlocking(shot);
+        const body = includeBlocking ? withProduceShotBlocking(shot) : shot.prompt;
         if (!refs.length) return { ...shot, prompt: body };
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);
