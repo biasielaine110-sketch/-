@@ -41,6 +41,7 @@ import {
     lockProduceCharacterMentions,
     quoteProduceSpokenLines,
     peelProduceBlockingSpeech,
+    completeProduceShotPrompt,
     stripProduceVideoModelLine,
     withProduceShotBlocking,
     produceAssetOwnerKey,
@@ -1256,7 +1257,7 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
         }
     }
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
-        const prepared = peelProduceBlockingSpeech(String(shot.blocking || ""), stripProduceVideoModelLine(shot.prompt));
+        const prepared = peelProduceBlockingSpeech(String(shot.blocking || ""), completeProduceShotPrompt(shot.prompt, shot.assetTitles));
         const rawBody = includeBlocking ? withProduceShotBlocking({ ...shot, blocking: prepared.blocking, prompt: prepared.prompt }) : prepared.prompt;
         const locked = lockProduceCharacterMentions(rawBody, characterLocks);
         const body = quoteProduceSpokenLines(locked, characterLocks.map((item) => item.name));
