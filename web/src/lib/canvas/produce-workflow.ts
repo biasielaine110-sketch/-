@@ -57,7 +57,52 @@ export type ProduceWorkflowShot = {
     assetTitles: string[];
     /** 这一镜的人物站位描述。铺视频时写成【人物站位】块。 */
     blocking?: string;
+    /** 拆成多集后，这一镜属于第几集。 */
+    episode?: number;
 };
+
+export type ProduceWorkflowEpisode = {
+    no: number;
+    title: string;
+    script: string;
+};
+
+/** 单集最多 24 镜、每镜按上限 8 秒。超过 192 秒就再拆一集。 */
+export const PRODUCE_SINGLE_EPISODE_SECONDS = 192;
+
+export function estimateProduceScriptSeconds(script: string) {
+    const chars = (String(script || "").match(/[\u4e00-\u9fff]/g) || []).length;
+    return Math.max(0, Math.round(chars / 4));
+}
+
+export function produceEpisodeCount(script: string) {
+    const seconds = estimateProduceScriptSeconds(script);
+    if (seconds <= PRODUCE_SINGLE_EPISODE_SECONDS) return 1;
+    return Math.ceil(seconds / PRODUCE_SINGLE_EPISODE_SECONDS);
+}
+
+export function produceScriptNeedsEpisodeSplit(script: string) {
+    return produceEpisodeCount(script) > 1;
+}
+
+export function produceEpisodesCoverScript(episodes: ProduceWorkflowEpisode[], script: string) {
+    const needed = produceEpisodeCount(script);
+    if (needed <= 1) return episodes.length === 0;
+    return episodes.length >= needed && episodes.every((episode) => estimateProduceScriptSeconds(episode.script) <= PRODUCE_SINGLE_EPISODE_SECONDS);
+}
+
+export function formatProduceEpisodeSplitStatus(episodes: ProduceWorkflowEpisode[]) {
+    const parts = episodes.map((episode) => `第${episode.no}集约 ${estimateProduceScriptSeconds(episode.script)} 秒`);
+    return `已拆成 ${episodes.length} 集。${parts.join("，")}。资产和音色各集共用。`;
+}
+
+export function renumberProduceEpisodes(episodes: ProduceWorkflowEpisode[]) {
+    return episodes.map((episode, index) => ({
+        no: index + 1,
+        title: `第${index + 1}集`,
+        script: episode.script,
+    }));
+}
 
 export type CanvasProduceWorkflowState = {
     brief?: string;
@@ -72,6 +117,11 @@ export type CanvasProduceWorkflowState = {
     mergeNodeId?: string;
     assets?: ProduceWorkflowAsset[];
     shots?: ProduceWorkflowShot[];
+    /** 剧本超过单集可拍时长时拆出的分集。资产和音色各集共用。 */
+    episodes?: ProduceWorkflowEpisode[];
+    /** 拆集时所依据的剧本原文。剧本改过就重新拆。 */
+    episodeSource?: string;
+    episodeNodeId?: string;
     assetsConfirmed?: boolean;
     /** 第 6 步「铺视频链路」时每个视频节点合并几个镜头 / 凑多少秒。 */
     videoMergeMode?: ProduceWorkflowVideoMergeMode;
@@ -150,6 +200,9 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         mergeNodeId: typeof raw.mergeNodeId === "string" ? raw.mergeNodeId : "",
         assets: Array.isArray(raw.assets) ? raw.assets.filter(isAsset) : [],
         shots: Array.isArray(raw.shots) ? raw.shots.filter(isShot).map(normalizeProduceShot) : [],
+        episodes: Array.isArray(raw.episodes) ? raw.episodes.filter(isEpisode) : [],
+        episodeSource: typeof raw.episodeSource === "string" ? raw.episodeSource : "",
+        episodeNodeId: typeof raw.episodeNodeId === "string" ? raw.episodeNodeId : "",
         assetsConfirmed: raw.assetsConfirmed === true,
         videoMergeMode: raw.videoMergeMode === "seconds" ? "seconds" : "shots",
         shotsPerVideo: normalizeProduceMergeShots(raw.shotsPerVideo),
@@ -173,6 +226,12 @@ function isShot(value: unknown): value is ProduceWorkflowShot {
     if (!value || typeof value !== "object") return false;
     const item = value as ProduceWorkflowShot;
     return Number(item.no) > 0 && Boolean(String(item.prompt || "").trim());
+}
+
+function isEpisode(value: unknown): value is ProduceWorkflowEpisode {
+    if (!value || typeof value !== "object") return false;
+    const item = value as ProduceWorkflowEpisode;
+    return Number(item.no) > 0 && Boolean(String(item.script || "").trim());
 }
 
 /**
@@ -229,11 +288,13 @@ export function stripProduceVideoModelLine(prompt: string) {
 function normalizeProduceShot(shot: ProduceWorkflowShot): ProduceWorkflowShot {
     const names = Array.isArray(shot.assetTitles) ? shot.assetTitles : [];
     const blocking = readProduceShotBlocking(shot);
+    const episode = Number(shot.episode);
     return {
         ...shot,
         prompt: stripProduceVideoModelLine(shot.prompt),
         assetTitles: names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean),
         ...(blocking ? { blocking } : { blocking: undefined }),
+        ...(episode > 0 ? { episode } : { episode: undefined }),
     };
 }
 
@@ -581,6 +642,45 @@ export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
         .slice(0, 24);
 }
 
+export function parseProduceEpisodes(raw: string): ProduceWorkflowEpisode[] {
+    const data = extractJsonObject(raw) as { episodes?: unknown } | null;
+    const list = Array.isArray(data?.episodes) ? data.episodes : [];
+    return list
+        .map((item, index) => {
+            const row = item as Record<string, unknown>;
+            const no = Number(row.no) > 0 ? Number(row.no) : index + 1;
+            const title = String(row.title || `第${no}集`).trim() || `第${no}集`;
+            const script = String(row.script || "").trim();
+            return { no, title, script } satisfies ProduceWorkflowEpisode;
+        })
+        .filter((item) => item.script);
+}
+
+export function formatProduceEpisodePlan(episodes: ProduceWorkflowEpisode[]) {
+    return episodes.map((episode) => `${episode.title}\n${episode.script}`).join("\n\n");
+}
+
+export function buildProduceEpisodeSplitMessages(script: string, episodeCount: number) {
+    const count = Math.max(2, Math.round(episodeCount) || 2);
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布出片工作流的分集编辑。只输出 JSON，不要解释。",
+                '格式：{"episodes":[{"no":1,"title":"第1集","script":"这一集完整剧本"}]}',
+                `把剧本拆成 ${count} 集。在剧情转折或剪辑点切开，不要从一句对白中间切断。`,
+                `每集按正文对白和动作估算，不超过 ${PRODUCE_SINGLE_EPISODE_SECONDS} 秒，也就是最多 24 镜。`,
+                "各集都要能单独拍摄，人物、场景和前后因果要接得上。",
+                "每集保留可拍的分场、动作和对白，不要改写成梗概。",
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: `请拆成 ${count} 集。\n\n剧本：\n${script}`,
+        },
+    ];
+}
+
 export function buildProduceScriptMessages(input: {
     brief: string;
     texts: ProduceWorkflowInputs["texts"];
@@ -637,7 +737,7 @@ export function buildProduceAssetMessages(input: { brief: string; script: string
     ];
 }
 
-export function buildProduceShotMessages(input: { brief: string; script: string; assets: ProduceWorkflowAsset[]; videoModelLabel: string }) {
+export function buildProduceShotMessages(input: { brief: string; script: string; assets: ProduceWorkflowAsset[]; videoModelLabel: string; episodeLabel?: string }) {
     const assetLines = input.assets
         .map((item) => {
             const role = item.role === "scene" ? "场景" : item.role === "prop" ? "道具" : "角色";
@@ -659,12 +759,15 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 "提示词只保留剧本对白和现场声，禁止配乐、BGM、歌曲、哼唱、旁白和额外台词。",
                 "assetTitles 只能写已确认资产名本身，例如「胡景元」，不要写 character / 角色 / 场景 / 道具前缀。",
                 "视频提示词里不要写视频模型名称，也不要写「现行画布视频模型」「当前画布视频模型」这类行。",
-                "单镜建议 4 到 8 秒，总镜数按剧本需要，最多 24 镜。",
-            ].join("\n"),
+                "单镜建议 4 到 8 秒，总镜数按这一集剧本需要，最多 24 镜。",
+                input.episodeLabel ? `现在只写${input.episodeLabel}的分镜，不要把另一集的情节写进来。` : "",
+            ]
+                .filter(Boolean)
+                .join("\n"),
         },
         {
             role: "user" as const,
-            content: `需求：\n${input.brief}\n\n剧本：\n${input.script}\n\n已确认资产：\n${assetLines}\n\n当前视频模型可接受的时长按画布默认来选。视频提示词里不要写模型名称。`,
+            content: `需求：\n${input.brief}\n\n${input.episodeLabel ? `${input.episodeLabel}剧本` : "剧本"}：\n${input.script}\n\n已确认资产：\n${assetLines}\n\n当前视频模型可接受的时长按画布默认来选。视频提示词里不要写模型名称。`,
         },
     ];
 }
@@ -859,7 +962,8 @@ export function formatProduceShotPlan(shots: ProduceWorkflowShot[]) {
         .map((shot) => {
             const blocking = shot.blocking ? `\n人物站位：${shot.blocking}` : "";
             const assets = shot.assetTitles.length ? `\n资产：${shot.assetTitles.join("、")}` : "";
-            return `${shot.no}. ${shot.title} · ${shot.seconds}秒\n${shot.prompt}${blocking}${assets}`;
+            const episode = shot.episode ? `第${shot.episode}集 · ` : "";
+            return `${episode}${shot.no}. ${shot.title} · ${shot.seconds}秒\n${shot.prompt}${blocking}${assets}`;
         })
         .join("\n\n");
 }
@@ -922,11 +1026,22 @@ export function mergeProduceShotsBySeconds(shots: ProduceWorkflowShot[], targetS
     return groups;
 }
 
+function groupProduceShotList(shots: ProduceWorkflowShot[], state: Pick<CanvasProduceWorkflowState, "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo">) {
+    if (state.videoMergeMode === "seconds") return mergeProduceShotsBySeconds(shots, normalizeProduceMergeSeconds(state.secondsPerVideo));
+    return mergeProduceShotsShots(shots, normalizeProduceMergeShots(state.shotsPerVideo));
+}
+
 export function groupProduceShotsForVideo(state: Pick<CanvasProduceWorkflowState, "shots" | "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo">): ProduceWorkflowVideoGroup[] {
     const shots = state.shots || [];
     if (!shots.length) return [];
-    if (state.videoMergeMode === "seconds") return mergeProduceShotsBySeconds(shots, normalizeProduceMergeSeconds(state.secondsPerVideo));
-    return mergeProduceShotsShots(shots, normalizeProduceMergeShots(state.shotsPerVideo));
+    const episodeNos = [...new Set(shots.map((shot) => Number(shot.episode) || 0).filter((no) => no > 0))].sort((a, b) => a - b);
+    if (episodeNos.length <= 1) return groupProduceShotList(shots, state);
+    return episodeNos.flatMap((episode) =>
+        groupProduceShotList(
+            shots.filter((shot) => Number(shot.episode) === episode),
+            state,
+        ).map((group) => ({ ...group, title: `第${episode}集 · ${group.title}` })),
+    );
 }
 
 export function produceVideoLayoutSignature(groups: readonly ProduceWorkflowVideoGroup[]) {

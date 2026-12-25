@@ -18204,6 +18204,8 @@ function AtelierCanvasPage() {
                     const apply = (node: CanvasNodeData): CanvasNodeData =>
                         node.id === id ? { ...node, metadata: { ...node.metadata, produceWorkflow: { ...readProduceWorkflow(node.metadata), ...patch } } } : node;
                     // 用函数式更新，避免对话节点刚写完剧本时，工作流状态回写把 Chat 的 success 盖回 loading。
+                    // 同一轮里后续步骤要从 nodesRef 读到刚写入的分集状态，所以这里同步一份。
+                    nodesRef.current = nodesRef.current.map(apply);
                     setNodes((prev) => prev.map(apply));
                 },
                 generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
