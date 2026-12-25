@@ -276,7 +276,7 @@ function readProduceShotBlocking(row: Record<string, unknown> | ProduceWorkflowS
     return String(record.blocking || record.blocking_detail || record.blockingDetail || record["人物站位描述"] || record["人物站位"] || "").trim();
 }
 
-const PRODUCE_SHOT_FIELD_MARK = /(镜头|主体|光线风格|光线|动作|对白|旁白|现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效|切点)\s*[：:]/g;
+const PRODUCE_SHOT_FIELD_MARK = /(镜头|主体|光线风格|光线|动作|时长|对白|旁白|现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效|切点)\s*[：:]/g;
 
 function splitProduceShotSentences(text: string) {
     return String(text || "")
@@ -316,23 +316,39 @@ function readProduceShotFields(prompt: string) {
     return { fields, unlabeled: unlabeled.filter(Boolean).join("\n") };
 }
 
-/** 按分镜技能把镜头正文补成：镜头、主体、光线风格、动作、对白、现场声、切点。不写视频模型行，也不编造原文没有的焦段。 */
-export function completeProduceShotPrompt(prompt: string, assetTitles: readonly string[] = []) {
+function readProduceShotSeconds(prompt: string, seconds?: string) {
+    const given = String(seconds || "").replace(/[^\d.]/g, "");
+    if (given) return given;
+    const labeled = String(prompt || "").match(/时长\s*[：:]?\s*(\d+(?:\.\d+)?)\s*秒/);
+    return labeled?.[1] || "";
+}
+
+function stripProduceDurationClause(text: string) {
+    return String(text || "")
+        .replace(/时长\s*[：:]?\s*\d+(?:\.\d+)?\s*秒[。.]?/g, "")
+        .replace(/[ \t]+\n/g, "\n")
+        .trim();
+}
+
+/** 按分镜技能把镜头正文补成：镜头、时长、主体、光线风格、动作、对白、现场声、切点。不写视频模型行，也不编造原文没有的焦段。 */
+export function completeProduceShotPrompt(prompt: string, assetTitles: readonly string[] = [], seconds?: string) {
     const source = stripProduceVideoModelLine(prompt);
     if (!source) return source;
     const { fields, unlabeled } = readProduceShotFields(source);
     const buckets = { 镜头: [] as string[], 光线风格: [] as string[], 动作: [] as string[] };
     for (const sentence of splitProduceShotSentences(unlabeled)) buckets[classifyProduceShotSentence(sentence)].push(sentence);
-    const lens = [fields.get("镜头"), buckets.镜头.join("")].filter(Boolean).join("");
-    const light = [fields.get("光线风格"), buckets.光线风格.join("")].filter(Boolean).join("");
-    const action = [fields.get("动作"), buckets.动作.join("")].filter(Boolean).join("");
+    const lens = stripProduceDurationClause([fields.get("镜头"), buckets.镜头.join("")].filter(Boolean).join(""));
+    const light = stripProduceDurationClause([fields.get("光线风格"), buckets.光线风格.join("")].filter(Boolean).join(""));
+    const action = stripProduceDurationClause([fields.get("动作"), buckets.动作.join("")].filter(Boolean).join(""));
     const mentioned = assetTitles.map((name) => String(name || "").trim()).filter((name) => name && source.includes(name));
-    const subject = fields.get("主体") || mentioned.join("、") || "这一镜画面中的人物";
-    const dialogue = fields.get("对白") || "无";
-    const sound = fields.get("现场声") || "";
-    const cut = fields.get("切点") || "";
+    const subject = stripProduceDurationClause(fields.get("主体") || mentioned.join("、") || "这一镜画面中的人物");
+    const dialogue = stripProduceDurationClause(fields.get("对白") || "无") || "无";
+    const sound = stripProduceDurationClause(fields.get("现场声") || "");
+    const cut = stripProduceDurationClause(fields.get("切点") || "");
+    const duration = readProduceShotSeconds(source, seconds);
     const lines = [
         `镜头：${lens || action || source}`,
+        ...(duration ? [`时长：${duration}秒`] : []),
         `主体：${subject}`,
         `光线风格：${light || "沿用本镜已写出的光线，不另加光源。"}`,
         `动作：${action || "人物保持当前姿态。"}`,
@@ -359,7 +375,7 @@ function normalizeProduceShot(shot: ProduceWorkflowShot): ProduceWorkflowShot {
     const episode = Number(shot.episode);
     return {
         ...shot,
-        prompt: completeProduceShotPrompt(shot.prompt, names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean)),
+        prompt: completeProduceShotPrompt(shot.prompt, names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean), shot.seconds),
         assetTitles: names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean),
         ...(blocking ? { blocking } : { blocking: undefined }),
         ...(episode > 0 ? { episode } : { episode: undefined }),
@@ -613,7 +629,7 @@ function nextProduceSectionIndex(source: string, from: number) {
 
 /** 铺视频时，对白、旁白和环境声各自单独起行，说话内容用 “” 隔开。 */
 export function quoteProduceSpokenLines(text: string, speakerNames: readonly string[] = []) {
-    const source = String(text || "").replace(/时长\s*[：:]?\s*\d+(?:\.\d+)?\s*秒[。.]?/g, "");
+    const source = String(text || "");
     if (!source.trim()) return source;
     const names = [...new Set(speakerNames.map((name) => String(name || "").trim()).filter(Boolean))];
     const matches = [...source.matchAll(PRODUCE_SPOKEN_MARK)];
@@ -793,7 +809,7 @@ export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
             const seconds = String(row.seconds || "5").trim() || "5";
             const names = Array.isArray(row.assetTitles) ? row.assetTitles : typeof row.assetTitles === "string" ? row.assetTitles.split(/[,，、;；\n]/) : [];
             const assetTitles = names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean);
-            const prompt = completeProduceShotPrompt(String(row.prompt || ""), assetTitles);
+            const prompt = completeProduceShotPrompt(String(row.prompt || ""), assetTitles, seconds);
             const blocking = readProduceShotBlocking(row);
             return { no, title, prompt, seconds, assetTitles, ...(blocking ? { blocking } : {}) } satisfies ProduceWorkflowShot;
         })
@@ -910,11 +926,12 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 "你是画布出片工作流的分镜导演。只输出 JSON，不要解释。",
                 '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","blocking":"人物站位描述","seconds":"5","assetTitles":["资产名"]}]}',
                 "每镜写清表演、走位、场景、焦段、光影、运镜、时长和切点。",
-                "每镜 prompt 必须按行写全这些标签，缺一不可：镜头、主体、光线风格、动作、对白、现场声、切点。",
+                "每镜 prompt 必须按行写全这些标签，缺一不可：镜头、时长、主体、光线风格、动作、对白、现场声、切点。",
+                "时长单独一行，放在主体上面，写成「时长：6秒」，秒数与这一镜的 seconds 一致。",
                 "镜头一行写景别、焦段和机位运镜，例如「镜头：近景，85mm，机位在案侧，固定」。焦段要写出具体毫米数。",
                 "主体写这一镜画面里的人和关键物件。光线风格写光源和落光。动作写看得见的表演节拍。",
                 "没有人说话时写「对白：无」。没有现场声时写「现场声：无」。切点写这一镜结束时停在哪。",
-                "prompt 示例：\n镜头：近景，85mm，机位在案侧，固定。\n主体：胡景元。\n光线风格：窗光切在半边脸上。\n动作：胡景元抬眼看向画面右侧。\n对白：胡景元：明夜子时交割。\n现场声：纸页轻响。\n切点：抬眼停住。",
+                "prompt 示例：\n镜头：近景，85mm，机位在案侧，固定。\n时长：6秒。\n主体：胡景元。\n光线风格：窗光切在半边脸上。\n动作：胡景元抬眼看向画面右侧。\n对白：胡景元：明夜子时交割。\n现场声：纸页轻响。\n切点：抬眼停住。",
                 "每镜必须另写 blocking，内容是这一镜的人物站位描述。prompt 里不要再重复整段站位。",
                 "blocking 写成一整段连贯文字，不要拆成清单。写法：场景类型，日或夜，主要家具与朝向、贴哪面墙；光源从哪来、落在哪。然后逐个写人物：画面左或右或中、前中后景、身体朝向、脸朝哪、手里的东西或正在做的动作。再写机位轴线，始终谁在画面左、谁在画面右；越肩或反打方向；门窗在哪面墙。",
                 "同场景第一镜写全空间底子、人物位置和轴线，约 150 到 260 字。后续镜段首写「承接上一镜，轴线仍为…」，未移动的人写「仍在…」，移动的人写「从…移到…」。左右归属不要对调。只有剧情明确换边时才改轴线，并写明原因。",
