@@ -55,6 +55,8 @@ export type ProduceWorkflowShot = {
     prompt: string;
     seconds: string;
     assetTitles: string[];
+    /** 这一镜的人物站位描述。铺视频时写成【人物站位】块。 */
+    blocking?: string;
 };
 
 export type CanvasProduceWorkflowState = {
@@ -191,12 +193,32 @@ export function produceAssetMatchKey(value: string) {
     return normalizeProduceAssetTitle(value).replace(/[\s「」【】“”]/g, "").toLowerCase();
 }
 
+function readProduceShotBlocking(row: Record<string, unknown> | ProduceWorkflowShot) {
+    const record = row as Record<string, unknown>;
+    return String(record.blocking || record.blocking_detail || record.blockingDetail || record["人物站位描述"] || record["人物站位"] || "").trim();
+}
+
 function normalizeProduceShot(shot: ProduceWorkflowShot): ProduceWorkflowShot {
     const names = Array.isArray(shot.assetTitles) ? shot.assetTitles : [];
+    const blocking = readProduceShotBlocking(shot);
     return {
         ...shot,
         assetTitles: names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean),
+        ...(blocking ? { blocking } : { blocking: undefined }),
     };
+}
+
+/** 铺视频时把站位垫在镜头正文上面。没有站位的旧分镜保持原提示词。 */
+export function withProduceShotBlocking(shot: ProduceWorkflowShot) {
+    const blocking = String(shot.blocking || "").trim();
+    const prompt = String(shot.prompt || "").trim();
+    if (!blocking) return prompt;
+    if (prompt.includes(blocking) || prompt.includes("【人物站位】")) return prompt;
+    return `【人物站位】\n${blocking}\n${prompt}`;
+}
+
+export function produceShotsMissingBlocking(shots: readonly ProduceWorkflowShot[]) {
+    return shots.filter((shot) => !String(shot.blocking || "").trim()).map((shot) => shot.no);
 }
 
 export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): ProduceWorkflowInputs {
@@ -314,7 +336,8 @@ export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
             const seconds = String(row.seconds || "5").trim() || "5";
             const names = Array.isArray(row.assetTitles) ? row.assetTitles : typeof row.assetTitles === "string" ? row.assetTitles.split(/[,，、;；\n]/) : [];
             const assetTitles = names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean);
-            return { no, title, prompt, seconds, assetTitles } satisfies ProduceWorkflowShot;
+            const blocking = readProduceShotBlocking(row);
+            return { no, title, prompt, seconds, assetTitles, ...(blocking ? { blocking } : {}) } satisfies ProduceWorkflowShot;
         })
         .filter((item) => item.prompt)
         .slice(0, 24);
@@ -387,8 +410,12 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
             role: "system" as const,
             content: [
                 "你是画布出片工作流的分镜导演。只输出 JSON，不要解释。",
-                '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","seconds":"5","assetTitles":["资产名"]}]}',
+                '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","blocking":"人物站位描述","seconds":"5","assetTitles":["资产名"]}]}',
                 "每镜写清表演、走位、场景、焦段、光影、运镜、时长和切点。",
+                "每镜必须另写 blocking，内容是这一镜的人物站位描述。prompt 里不要再重复整段站位。",
+                "blocking 写成一整段连贯文字，不要拆成清单。写法：场景类型，日或夜，主要家具与朝向、贴哪面墙；光源从哪来、落在哪。然后逐个写人物：画面左或右或中、前中后景、身体朝向、脸朝哪、手里的东西或正在做的动作。再写机位轴线，始终谁在画面左、谁在画面右；越肩或反打方向；门窗在哪面墙。",
+                "同场景第一镜写全空间底子、人物位置和轴线，约 150 到 260 字。后续镜段首写「承接上一镜，轴线仍为…」，未移动的人写「仍在…」，移动的人写「从…移到…」。左右归属不要对调。只有剧情明确换边时才改轴线，并写明原因。",
+                "blocking 不写长相与穿着。角色长相和这套衣服已由资产图锁定。",
                 "对白写成「角色名：台词」。没有人说话时写「对白：无」。",
                 "提示词只保留剧本对白和现场声，禁止配乐、BGM、歌曲、哼唱、旁白和额外台词。",
                 "assetTitles 只能写已确认资产名本身，例如「胡景元」，不要写 character / 角色 / 场景 / 道具前缀。不要写死 Seedance / Higgsfield / LibTV，按当前默认视频模型来写。",
@@ -565,8 +592,9 @@ export function formatProduceAssetPlan(assets: ProduceWorkflowAsset[]) {
 export function formatProduceShotPlan(shots: ProduceWorkflowShot[]) {
     return shots
         .map((shot) => {
+            const blocking = shot.blocking ? `\n人物站位：${shot.blocking}` : "";
             const assets = shot.assetTitles.length ? `\n资产：${shot.assetTitles.join("、")}` : "";
-            return `${shot.no}. ${shot.title} · ${shot.seconds}秒\n${shot.prompt}${assets}`;
+            return `${shot.no}. ${shot.title} · ${shot.seconds}秒\n${shot.prompt}${blocking}${assets}`;
         })
         .join("\n\n");
 }

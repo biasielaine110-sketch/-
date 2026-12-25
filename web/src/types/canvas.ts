@@ -922,7 +922,7 @@ export type CanvasNodeMetadata = {
         videoNodeIds?: string[];
         mergeNodeId?: string;
         assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
-        shots?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[] }>;
+        shots?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; blocking?: string }>;
         assetsConfirmed?: boolean;
         videoMergeMode?: "shots" | "seconds";
         shotsPerVideo?: number;

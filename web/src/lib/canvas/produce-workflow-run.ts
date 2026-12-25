@@ -26,6 +26,8 @@ import {
     parseProduceAssets,
     parseProduceShots,
     produceAssetMatchKey,
+    produceShotsMissingBlocking,
+    withProduceShotBlocking,
     produceAssetOwnerKey,
     produceVideoLayoutSignature,
     readProduceWorkflow,
@@ -731,6 +733,12 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 deps.patchWorkflow(nodeId, { shotPlanNodeId: written.nodeId });
                 return;
             }
+            const missingBlocking = produceShotsMissingBlocking(shots);
+            if (missingBlocking.length) {
+                fail(`第${missingBlocking.join("、")}镜没有人物站位。请重新点「写分镜」。`);
+                deps.patchWorkflow(nodeId, { shotPlanNodeId: written.nodeId, shots });
+                return;
+            }
             deps.patchWorkflow(nodeId, {
                 stage: "shots_ready",
                 shotPlanNodeId: written.nodeId,
@@ -750,6 +758,11 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             const shots = state.shots || [];
             if (!shots.length) {
                 fail("还没有分镜。");
+                return;
+            }
+            const missingBlocking = produceShotsMissingBlocking(shots);
+            if (missingBlocking.length) {
+                fail(`第${missingBlocking.join("、")}镜没有人物站位。请重新点「写分镜」，再铺视频链路。`);
                 return;
             }
             const groups = groupProduceShotsForVideo(state);
@@ -873,6 +886,11 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             const shots = state.shots || [];
             if (!shots.length) {
                 fail("还没有分镜。");
+                return;
+            }
+            const missingBlocking = produceShotsMissingBlocking(shots);
+            if (missingBlocking.length) {
+                fail(`第${missingBlocking.join("、")}镜没有人物站位。请重新点「写分镜」，再铺视频链路。`);
                 return;
             }
             if (!deps.ensureReady("video")) return;
@@ -1023,13 +1041,14 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
-        if (!refs.length) return shot;
+        const body = withProduceShotBlocking(shot);
+        if (!refs.length) return { ...shot, prompt: body };
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);
             if (!label) throw new Error(`第${shot.no}镜资产「${title}」缺少有效图片或连线，请检查资产图并重新铺视频链路。`);
             return `${label}（${title}）`;
         });
-        return { ...shot, prompt: `参考资产：${bindings.join("、")}\n${shot.prompt}` };
+        return { ...shot, prompt: `参考资产：${bindings.join("、")}\n${body}` };
     }));
     const voiceLines = voices.map((voice) => {
         const label = audioLabels.get(voice.id);

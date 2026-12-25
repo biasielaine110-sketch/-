@@ -38,7 +38,7 @@ function docSkill(id: string, name: string, description: string, body: string): 
         id,
         name,
         description,
-        version: "canvas-1",
+        version: "canvas-2",
         kind: "doc",
         tools: [],
         systemHint: `${CANVAS_ADAPT}\n\n${body}`.slice(0, 8000),
@@ -144,7 +144,7 @@ export const PRODUCE_WORKFLOW_SKILL_PACKS: LocalSkillPack[] = [
         `# 镜头提示词
 按五层写：当前画布视频模型、镜头、主体、光线风格、动作。不要写死某个外部模型名。
 - 一条视频提示词只保留 1 个主动作，最多 1 到 2 个次动作。
-- 图生视频只写会动、会变的东西，不要重复描述参考图里已经看见的静态内容。
+- 图生视频只写会动、会变的东西，不要重复描述参考图里已经看见的静态内容。人物站位仍要写清，参考图没有锁定这一镜谁站在画面哪一侧。
 - 文生视频才从零写完整场面：主体外形、环境、动作、镜头、光线。
 - 禁止空泛情绪词。把“悲伤/愤怒”拆成呼吸、眼神、肌肉、手部动作。
 - 身份外观和运动镜头分开写：先锁定人物可见特征，再写这一镜怎么动。
@@ -163,6 +163,7 @@ export const PRODUCE_WORKFLOW_SKILL_PACKS: LocalSkillPack[] = [
 - 先锁定全片统一的光线、色调和时代感，再逐镜继承。
 - 先声明角色、场景、道具，再写每一镜。同一角色跨镜保持服装、伤势、手持物。
 - 每镜写：景别与运镜、场面调度、动作节拍、对白、现场声、结束时人物停在哪。
+- 每镜另写人物站位：画面左中右、前中后景、身体朝向、脸朝哪、手里拿什么，以及机位轴线和谁在画面左、谁在画面右。同场景后续镜承接上一镜，左右归属不要对调。
 - 同一地点、同一批人、同一情绪单元可合成一镜；换场、换人、换调度、插入特写就拆镜。
 - 不要把悲伤或对峙拆得太碎。连续三镜不要重复同一景别加同一种运镜。
 - 刚离场的人写清从哪一侧出去、离开时手里拿着什么，方便下一镜接回。
@@ -198,6 +199,7 @@ export const PRODUCE_WORKFLOW_SKILL_PACKS: LocalSkillPack[] = [
 - 参考图不要堆砌。优先少而准：角色正面或有表情的一张、场景一张、关键道具一张。
 - 多视图分开写，不要把正侧背糊成一张说明。至少让一张参考带明确表情，避免对白时口型乱编。
 - 长动作拆成阶段，每段写结束状态：人在哪、朝哪、手里有什么、情绪停在哪。
+- 每镜写清人物站位：画面位置、前后景、身体朝向、脸朝哪，以及同场景里谁始终在画面左、谁在画面右。
 - 不兼容的任务拆开，例如激烈打斗和细腻表演不要塞进同一条提示词。
 - 对白、音效可以写进提示词，但只保留剧本对白和现场声。
 - 画布会把资产图连到视频节点；提示词里用资产名或 @图片N 点名，不要发明不存在的参考编号。
@@ -207,9 +209,12 @@ export const PRODUCE_WORKFLOW_SKILL_PACKS: LocalSkillPack[] = [
 
 export function ensureProduceWorkflowSkillsInstalled() {
     const store = useChatSkillPacksStore.getState();
-    const missing = PRODUCE_WORKFLOW_SKILL_PACKS.filter((pack) => !store.getPack(pack.id));
-    for (const pack of missing) store.upsert(pack);
-    return missing.map((pack) => pack.id);
+    const stale = PRODUCE_WORKFLOW_SKILL_PACKS.filter((pack) => {
+        const current = store.getPack(pack.id);
+        return !current || current.version !== pack.version || current.systemHint !== pack.systemHint;
+    });
+    for (const pack of stale) store.upsert(pack);
+    return stale.map((pack) => pack.id);
 }
 
 export function missingProduceWorkflowSkills(ids: readonly string[]) {
