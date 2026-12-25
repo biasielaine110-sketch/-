@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { App, Input } from "antd";
 import copy from "copy-to-clipboard";
 import { AtSign, Bot, Check, Combine, Copy, CopyPlus, Download, Eye, EyeOff, FolderOpen, GripVertical, Image as ImageIcon, LayoutGrid, ListChecks, ListEnd, MessageSquareText, Minus, Music, Pencil, Plus, ScanSearch, ScrollText, SendHorizontal, Settings2, Sparkles, Square, Trash2, Upload, Video, Wrench, X } from "lucide-react";
@@ -236,6 +237,8 @@ export function CanvasChatContent({
     const agentFolderInputRef = useRef<HTMLInputElement>(null);
     const agentInputRef = useRef<HTMLInputElement>(null);
     const skillsRootRef = useRef<HTMLDivElement>(null);
+    const skillsPanelRef = useRef<HTMLDivElement>(null);
+    const [skillsPanelStyle, setSkillsPanelStyle] = useState<CSSProperties>({});
     const agentRootRef = useRef<HTMLDivElement>(null);
     const canvasModelsRootRef = useRef<HTMLDivElement>(null);
     const [agentOpen, setAgentOpen] = useState(false);
@@ -304,7 +307,7 @@ export function CanvasChatContent({
                 return;
             }
             const target = event.target instanceof Element ? event.target : null;
-            const insideSkills = skillsOpen && Boolean(target && skillsRootRef.current?.contains(target));
+            const insideSkills = skillsOpen && Boolean(target && (skillsRootRef.current?.contains(target) || skillsPanelRef.current?.contains(target)));
             const insideAgent = agentOpen && Boolean(target && agentRootRef.current?.contains(target));
             const insideCanvasModels = canvasModelsOpen && Boolean(target && canvasModelsRootRef.current?.contains(target));
             // antd Select / 风格模板面板都 portal 到 body：点选项不算齿轮面板内，但仍要放行，
@@ -323,6 +326,39 @@ export function CanvasChatContent({
             window.removeEventListener("keydown", close);
         };
     }, [skillsOpen, agentOpen, canvasModelsOpen]);
+    // 对话节点外壳是 overflow-hidden，画布还有 scale。技能面板若继续 absolute 在节点里，
+    // 列表会被裁成一条，名字只剩 happyw...。改挂到 body，按按钮位置固定摆放。
+    useEffect(() => {
+        if (!skillsOpen) return;
+        const place = () => {
+            const anchor = skillsRootRef.current;
+            if (!anchor) return;
+            const rect = anchor.getBoundingClientRect();
+            const margin = 12;
+            const gap = 8;
+            const width = Math.min(448, Math.max(280, window.innerWidth - margin * 2));
+            const left = Math.max(margin, Math.min(window.innerWidth - width - margin, rect.left));
+            const spaceAbove = rect.top - margin;
+            const spaceBelow = window.innerHeight - rect.bottom - margin;
+            const openUp = spaceAbove >= 280 || spaceAbove >= spaceBelow;
+            setSkillsPanelStyle({
+                position: "fixed",
+                zIndex: 1200,
+                width,
+                left,
+                ...(openUp
+                    ? { bottom: window.innerHeight - rect.top + gap, maxHeight: Math.max(200, spaceAbove - gap) }
+                    : { top: rect.bottom + gap, maxHeight: Math.max(200, spaceBelow - gap) }),
+            });
+        };
+        place();
+        window.addEventListener("resize", place);
+        window.addEventListener("scroll", place, true);
+        return () => {
+            window.removeEventListener("resize", place);
+            window.removeEventListener("scroll", place, true);
+        };
+    }, [skillsOpen]);
     const connectedText = useMemo(
         () =>
             connectedTexts
@@ -1328,11 +1364,13 @@ export function CanvasChatContent({
                                     setCanvasModelsOpen(false);
                                 }}
                             />
-                            {skillsOpen ? (
+                            {skillsOpen ? createPortal(
                                 <div
+                                    ref={skillsPanelRef}
                                     data-canvas-no-zoom
-                                    className="absolute bottom-full left-0 z-30 mb-1 w-80 rounded-xl border p-2.5 shadow-lg text-[20px]"
-                                    style={{ background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text }}
+                                    data-canvas-shortcuts-ignore
+                                    className="flex flex-col rounded-xl border p-2.5 shadow-lg text-[20px]"
+                                    style={{ ...skillsPanelStyle, background: theme.toolbar.panel, borderColor: theme.node.stroke, color: theme.node.text }}
                                     onMouseDown={(event) => event.stopPropagation()}
                                     onPointerDown={(event) => event.stopPropagation()}
                                     /*
@@ -1397,7 +1435,7 @@ export function CanvasChatContent({
                                             </button>
                                         </div>
                                     </div>
-                                    <div className="thin-scrollbar max-h-72 space-y-0.5 overflow-y-auto overscroll-contain">
+                                    <div className="thin-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain">
                                         {listedSkills.map((skill) => {
                                             const active = enabledSkillIds.includes(skill.id);
                                             const hidden = (hiddenSkillIds || []).includes(skill.id);
@@ -1496,7 +1534,8 @@ export function CanvasChatContent({
                                                 : t("canvas.chat.skillsHiddenCount", { count: skillGroups.hidden.length })}
                                         </button>
                                     ) : null}
-                                </div>
+                                </div>,
+                                document.body,
                             ) : null}
                         </div>
                     ) : null}
