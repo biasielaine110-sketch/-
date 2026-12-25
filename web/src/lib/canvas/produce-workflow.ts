@@ -6,6 +6,7 @@
  *  - 写剧本 / 资产 / 分镜、出图、出视频默认跟随偏好，节点上可单独改选模型；
  *  - 人工确认闸门：资产图出来后必须用户点确认，才写分镜、才出视频。
  */
+import { dialogueMentionsSpeakerName, isSameScriptVoiceByName, isScriptGlobalAudioTitle, parseScriptDialogueSpeakers, scriptVoiceBaseName } from "@/lib/canvas/script-voice-align";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
 export const PRODUCE_WORKFLOW_NODE_TYPE = "produce-workflow";
@@ -92,6 +93,14 @@ export type ProduceWorkflowInputs = {
     texts: Array<{ id: string; title: string; content: string }>;
     images: Array<{ id: string; title: string; url: string }>;
     videos: Array<{ id: string; title: string; url: string }>;
+    audios: Array<{ id: string; title: string }>;
+};
+
+/** 连到出片工作流上的角色音色。标题归一成角色名，配乐标题不进这一列。 */
+export type ProduceWorkflowVoice = {
+    id: string;
+    title: string;
+    owner: string;
 };
 
 const STAGE_LABEL: Record<ProduceWorkflowStage, string> = {
@@ -161,6 +170,7 @@ export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeDa
     const texts: ProduceWorkflowInputs["texts"] = [];
     const images: ProduceWorkflowInputs["images"] = [];
     const videos: ProduceWorkflowInputs["videos"] = [];
+    const audios: ProduceWorkflowInputs["audios"] = [];
     for (const connection of connections) {
         if (connection.toNodeId !== nodeId) continue;
         const source = byId.get(connection.fromNodeId);
@@ -177,9 +187,54 @@ export function collectProduceWorkflowInputs(nodeId: string, nodes: CanvasNodeDa
         } else if (source.type === CanvasNodeType.Video) {
             const url = String(source.metadata?.content || "").trim();
             if (url) videos.push({ id: source.id, title: source.title || "视频", url });
+        } else if (source.type === CanvasNodeType.Audio) {
+            const ready = String(source.metadata?.content || source.metadata?.storageKey || "").trim();
+            if (ready) audios.push({ id: source.id, title: source.title || "音频" });
         }
     }
-    return { texts, images, videos };
+    return { texts, images, videos, audios };
+}
+
+/** 角色音色：标题写成「角色名的音色」。配乐不按人物音色挂。同一角色只允许一条。 */
+export function collectProduceVoices(audios: ProduceWorkflowInputs["audios"]): ProduceWorkflowVoice[] {
+    const voices: ProduceWorkflowVoice[] = [];
+    const seen = new Map<string, string>();
+    for (const audio of audios) {
+        if (isScriptGlobalAudioTitle(audio.title)) continue;
+        const owner = scriptVoiceBaseName(audio.title);
+        if (!owner) continue;
+        const key = owner.toLowerCase();
+        const previous = seen.get(key);
+        if (previous) throw new Error(`角色「${owner}」连了多条音色（${previous}、${audio.title}），请只保留一条。`);
+        seen.set(key, audio.title);
+        voices.push({ id: audio.id, title: audio.title, owner });
+    }
+    return voices;
+}
+
+/**
+ * 这一段该挂哪些音色：只认本段分镜里开口的角色。
+ * 说话人写成「角色名：」或「角色名说：」才能对上标题「角色名的音色」。
+ */
+export function planProduceGroupVoices(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], voices: ProduceWorkflowVoice[]): ProduceWorkflowVoice[] {
+    if (!voices.length) return [];
+    const speakers = new Set<string>();
+    const characterNames = assets.filter((asset) => asset.role === "character").map((asset) => produceAssetOwnerKey(asset.title) || asset.title);
+    for (const shot of shots) {
+        const text = `${shot.title}\n${shot.prompt}`;
+        for (const speaker of parseScriptDialogueSpeakers(text)) speakers.add(speaker);
+        for (const name of characterNames) {
+            if (dialogueMentionsSpeakerName(text, name)) speakers.add(name);
+        }
+        for (const voice of voices) {
+            if (dialogueMentionsSpeakerName(text, voice.owner)) speakers.add(voice.owner);
+        }
+    }
+    return voices.filter((voice) => [...speakers].some((speaker) => isSameScriptVoiceByName(voice.title, speaker) || isSameScriptVoiceByName(voice.owner, speaker)));
+}
+
+export function formatProduceVoiceBinding(label: string, owner: string) {
+    return `${label}（${owner}的音色参考），锁定音色、语气与语速，口型与台词同步。`;
 }
 
 export function extractJsonObject(raw: string): unknown {
@@ -295,6 +350,7 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 "你是画布出片工作流的分镜导演。只输出 JSON，不要解释。",
                 '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","seconds":"5","assetTitles":["资产名"]}]}',
                 "每镜写清表演、走位、场景、焦段、光影、运镜、时长和切点。",
+                "对白写成「角色名：台词」。没有人说话时写「对白：无」。",
                 "提示词只保留剧本对白和现场声，禁止配乐、BGM、歌曲、哼唱、旁白和额外台词。",
                 "assetTitles 只能从已确认资产名里选。不要写死 Seedance / Higgsfield / LibTV，按当前默认视频模型来写。",
                 "单镜建议 4 到 8 秒，总镜数按剧本需要，最多 24 镜。",

@@ -668,7 +668,7 @@ function buildAbShotCompliance(characterCount: number, audioCount = 0): string {
         : "";
     return [
         "【禁止项】",
-        "文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/帽子/僧帽/斗笠/头巾",
+        "文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/",
         "【强制声明】",
         `无背景音乐，仅保留环境音与人声与音效；画面禁字幕、文字、水印、Logo；禁止可读文字（指画面字幕文字，不含人声台词）；${cast}人物说的话必须放在 <d>[Chinese] … </d> 里，口型与台词同步。`,
         voiceLine,

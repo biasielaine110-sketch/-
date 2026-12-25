@@ -16,9 +16,12 @@ import {
     buildProduceScriptMessages,
     buildProduceShotMessages,
     collapseProduceAssets,
+    collectProduceVoices,
     collectProduceWorkflowInputs,
     formatProduceAssetPlan,
     formatProduceShotPlan,
+    formatProduceVoiceBinding,
+    planProduceGroupVoices,
     groupProduceShotsForVideo,
     parseProduceAssets,
     parseProduceShots,
@@ -30,6 +33,7 @@ import {
     type CanvasProduceWorkflowState,
     type ProduceWorkflowAsset,
     type ProduceWorkflowShot,
+    type ProduceWorkflowVoice,
 } from "@/lib/canvas/produce-workflow";
 import {
     ensureProduceWorkflowSkillsInstalled,
@@ -708,6 +712,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             const videoSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
             const assets = state.assets || [];
             const assetNodeIds = state.assetNodeIds || [];
+            const voices = collectProduceVoices(inputs.audios);
+            const voiceNodeIds = voices.map((voice) => voice.id);
             const previousIds = state.videoNodeIds || [];
             const previousNodes = previousIds.map((id) => nodeById(deps.getNodes(), id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Video));
             const usedPrevious = new Set<string>();
@@ -718,12 +724,16 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 const [slot] = placeRight(anchor, [videoSpec], nodes.filter((node) => !previousIds.includes(node.id)));
                 return slot;
             })();
-            const assetConnections = (targetId: string, matchedAssetIds: string[], connections: CanvasConnection[], nodes: CanvasNodeData[]) => {
+            const assetConnections = (targetId: string, matchedAssetIds: string[], matchedVoiceIds: string[], connections: CanvasConnection[], nodes: CanvasNodeData[]) => {
                 let next = connections;
                 for (const assetId of assetNodeIds) {
                     if (!matchedAssetIds.includes(assetId)) next = disconnect(assetId, targetId, next);
                 }
+                for (const voiceId of voiceNodeIds) {
+                    if (!matchedVoiceIds.includes(voiceId)) next = disconnect(voiceId, targetId, next);
+                }
                 for (const assetId of matchedAssetIds) next = connect(assetId, targetId, nodes, next);
+                for (const voiceId of matchedVoiceIds) next = connect(voiceId, targetId, nodes, next);
                 return next;
             };
             for (let index = 0; index < groups.length; index += 1) {
@@ -736,13 +746,14 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.title === group.title || node.metadata?.prompt === group.prompt));
                 const plan = planShotAssets(group.shots, assets, assetNodeIds);
                 const matchedAssetIds = [...new Set(plan.flatMap(({ refs }) => refs.map((item) => item.id)))];
+                const matchedVoices = planProduceGroupVoices(group.shots, assets, voices);
                 const position = { x: baseSlot.x, y: baseSlot.y + index * (videoSpec.height + 36) };
                 const target = existing ?? createCanvasNode(CanvasNodeType.Video, position, { status: "idle" });
                 // Resolve edge endpoints against the complete graph, including this new video node.
                 const graph = existing ? nodes : [...nodes, target];
                 if (!existing) nodes = graph;
-                connections = assetConnections(target.id, matchedAssetIds, connections, graph);
-                const prompt = boundVideoPrompt(plan, target, graph, connections);
+                connections = assetConnections(target.id, matchedAssetIds, matchedVoices.map((voice) => voice.id), connections, graph);
+                const prompt = boundVideoPrompt(plan, matchedVoices, target, graph, connections);
                 if (existing) {
                     usedPrevious.add(existing.id);
                     const layoutChanged = existing.title !== group.title || existing.metadata?.prompt !== prompt || existing.metadata?.seconds !== seconds || (deps.videoModel && existing.metadata?.model !== deps.videoModel);
@@ -783,7 +794,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                         title: group.title,
                         metadata: { ...target.metadata, prompt, composerContent: prompt, promptSyncAt: Date.now(), seconds, styleTemplateId: styleTemplateId || undefined, ...(deps.videoModel ? { model: deps.videoModel } : {}) },
                     };
-                    nodes = [...nodes, created];
+                    // target 已经进过 nodes，这里只换成带提示词的那份，避免同一 id 留下空节点。
+                    nodes = nodes.map((node) => (node.id === created.id ? created : node));
                     videoNodeIds.push(created.id);
                 }
             }
@@ -823,7 +835,11 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 return;
             }
             const expectedPrompt = (index: number, video: CanvasNodeData) => boundVideoPrompt(
-                planShotAssets(groups[index].shots, state.assets || [], state.assetNodeIds || []), video, deps.getNodes(), deps.getConnections(),
+                planShotAssets(groups[index].shots, state.assets || [], state.assetNodeIds || []),
+                planProduceGroupVoices(groups[index].shots, state.assets || [], collectProduceVoices(inputs.audios)),
+                video,
+                deps.getNodes(),
+                deps.getConnections(),
             );
             const layoutMatches =
                 state.videoLayoutKey === produceVideoLayoutSignature(groups) &&
@@ -952,9 +968,11 @@ function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAss
     return plan;
 }
 
-function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, video: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    const labels = new Map(buildNodeMentionReferences(video, nodes, connections).filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
-    return withProduceVideoComplianceSuffix(buildMergedProducePrompt(plan.map(({ shot, refs }) => {
+function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: ProduceWorkflowVoice[], video: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const references = buildNodeMentionReferences(video, nodes, connections);
+    const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
+    const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
+    const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
         if (!refs.length) return shot;
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);
@@ -962,5 +980,12 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, video: Canvas
             return `${label}（${title}）`;
         });
         return { ...shot, prompt: `参考资产：${bindings.join("、")}\n${shot.prompt}` };
-    })));
+    }));
+    const voiceLines = voices.map((voice) => {
+        const label = audioLabels.get(voice.id);
+        if (!label) throw new Error(`角色「${voice.owner}」的音色缺少有效音频或连线，请检查后重新铺视频链路。`);
+        return formatProduceVoiceBinding(label, voice.owner);
+    });
+    const body = voiceLines.length ? `参考音色：\n${voiceLines.join("\n")}\n${merged}` : merged;
+    return withProduceVideoComplianceSuffix(body);
 }

@@ -214,13 +214,13 @@ export function CanvasProduceWorkflowNodeContent({
                 <div className="mb-1 flex items-center gap-1.5 text-[11px] opacity-70">
                     <Link2 size={11} />
                     <span>
-                        连线材料 {inputs.texts.length} 文本 · {inputs.images.length} 图 · {inputs.videos.length} 视频
+                        连线材料 {inputs.texts.length} 文本 · {inputs.images.length} 图 · {inputs.videos.length} 视频 · {inputs.audios.length} 音频
                     </span>
                 </div>
                 <Input.TextArea
                     value={briefDraft}
                     onChange={(event) => saveBrief(event.target.value)}
-                    placeholder="写下创作需求。可把参考视频、参考图、已有剧本连进本节点。"
+                    placeholder="写下创作需求。可把参考视频、参考图、已有剧本、角色音色连进本节点。音色标题写成「角色名的音色」。"
                     autoSize={{ minRows: 3, maxRows: 6 }}
                 />
             </div>

@@ -5526,7 +5526,9 @@ function collapseImmediateRepeatedPhrasesOnce(text: string): string {
  */
 export function collapseLaidOutVideoPrompt(value: unknown): string {
     const text = collapseImmediateRepeatedPhrases(value);
-    return text.replace(/(微俯|微仰|平视|仰视|俯视|仰拍|俯拍|平拍|过肩|航拍|贴地|顶拍|侧拍)，\1/g, "$1");
+    return text
+        .replaceAll("文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/帽子/僧帽/斗笠/头巾", "文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/")
+        .replace(/(微俯|微仰|平视|仰视|俯视|仰拍|俯拍|平拍|过肩|航拍|贴地|顶拍|侧拍)，\1/g, "$1");
 }
 
 function findImmediatePhraseRepeat(text: string, index: number): { unit: string; count: number } | null {
