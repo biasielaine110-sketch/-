@@ -366,10 +366,20 @@ async function waitSettled(getNodes: () => CanvasNodeData[], nodeId: string, tim
     return getNodes().find((item) => item.id === nodeId);
 }
 
+function mediaSlotReady(slot: { content?: string; storageKey?: string; thumbnailContent?: string; thumbnailStorageKey?: string } | undefined) {
+    if (!slot) return false;
+    return Boolean(
+        String(slot.content || "").trim() ||
+            String(slot.storageKey || "").trim() ||
+            String(slot.thumbnailContent || "").trim() ||
+            String(slot.thumbnailStorageKey || "").trim(),
+    );
+}
+
 function nodeHasMedia(node: CanvasNodeData | undefined) {
     if (!node) return false;
-    if (node.metadata?.content || node.metadata?.storageKey) return true;
-    return (node.metadata?.images || []).some((image) => Boolean(image.content || image.storageKey));
+    if (mediaSlotReady(node.metadata)) return true;
+    return (node.metadata?.images || []).some((image) => mediaSlotReady(image));
 }
 
 function mediaReady(node: CanvasNodeData | undefined) {
@@ -681,10 +691,13 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                 height: NODE_DEFAULT_SIZE[CanvasNodeType.Image].height,
                                 metadata: {
                                     ...node.metadata,
+                                    // 已有图留在节点叠压里，重出提示词时不把原图清掉。
                                     content: keepMedia ? node.metadata?.content : "",
                                     storageKey: keepMedia ? node.metadata?.storageKey : undefined,
                                     thumbnailContent: keepMedia ? node.metadata?.thumbnailContent : "",
                                     thumbnailStorageKey: keepMedia ? node.metadata?.thumbnailStorageKey : undefined,
+                                    images: keepMedia ? node.metadata?.images : undefined,
+                                    primaryImageId: keepMedia ? node.metadata?.primaryImageId : undefined,
                                     status: keepMedia ? node.metadata?.status : "idle",
                                     ...(deps.imageModel ? { model: deps.imageModel } : {}),
                                 },
@@ -724,6 +737,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 }
             }
             const leftoverIds = previousIds.filter((id) => !used.has(id) && !nodeHasMedia(nodeById(nodes, id)));
+            // 上一轮已经出过图、但这轮名单里没有的资产节点继续留在画布上，不删原图。
             const cleaned = dropNodes(leftoverIds, nodes, connections);
             nodes = cleaned.nodes;
             connections = cleaned.connections;
@@ -750,12 +764,12 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     assets,
                     assetsConfirmed: false,
                     error: "",
-                    statusText: "资产图已齐，没有需要补的图。请检查后点「资产已确认」。",
+                    statusText: "已有资产图都留在原节点里，没有重新出图。请检查后点「资产已确认」。",
                 });
                 return;
             }
             deps.patchWorkflow(nodeId, {
-                statusText: `已有 ${assetDoneCount()} 张资产图，只补 ${missingAssets.length} 张：${missingAssets.map((item) => item.asset.title).join("、")}`,
+                statusText: `已有 ${assetDoneCount()} 张资产图留在原节点，只补 ${missingAssets.length} 张：${missingAssets.map((item) => item.asset.title).join("、")}`,
             });
             const deferred: Array<{ asset: ProduceWorkflowAsset; imageId: string }> = [];
             for (let index = 0; index < missingAssets.length; index += PRODUCE_ASSET_GENERATE_BATCH) {
@@ -771,6 +785,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 await Promise.all(
                     batch.map(async (item) => {
                         deps.setActiveNode?.(item.imageId);
+                        // 已经有过的资产图不再重出，原图继续留在节点叠压里。
                         if (mediaReady(nodeById(deps.getNodes(), item.imageId))) return;
                         const current = nodeById(deps.getNodes(), item.imageId);
                         if (current?.metadata?.status === "loading") {
