@@ -1256,23 +1256,27 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
     const references = buildNodeMentionReferences(video, nodes, connections);
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
-    const characterLocks: Array<{ name: string; label: string }> = [];
-    const lockedCharacters = new Set<string>();
+    const assetLocks: Array<{ name: string; label: string }> = [];
+    const speakerNames: string[] = [];
+    const lockedAssets = new Set<string>();
     for (const { refs } of plan) {
         for (const ref of refs) {
-            if (ref.role !== "character" || lockedCharacters.has(ref.id)) continue;
+            if ((ref.role !== "character" && ref.role !== "prop") || lockedAssets.has(ref.id)) continue;
             const label = labels.get(ref.id);
             if (!label) continue;
-            lockedCharacters.add(ref.id);
+            lockedAssets.add(ref.id);
             const names = new Set([ref.title, produceAssetOwnerKey(ref.title)].map((name) => String(name || "").trim()).filter(Boolean));
-            for (const name of names) characterLocks.push({ name, label });
+            for (const name of names) {
+                assetLocks.push({ name, label });
+                if (ref.role === "character") speakerNames.push(name);
+            }
         }
     }
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
         const prepared = peelProduceBlockingSpeech(String(shot.blocking || ""), completeProduceShotPrompt(shot.prompt, shot.assetTitles, shot.seconds));
         const rawBody = includeBlocking ? withProduceShotBlocking({ ...shot, blocking: prepared.blocking, prompt: prepared.prompt }) : prepared.prompt;
-        const locked = lockProduceCharacterMentions(rawBody, characterLocks);
-        const body = quoteProduceSpokenLines(locked, characterLocks.map((item) => item.name));
+        const locked = lockProduceCharacterMentions(rawBody, assetLocks);
+        const body = quoteProduceSpokenLines(locked, speakerNames);
         if (!refs.length) return { ...shot, prompt: body };
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);

@@ -396,7 +396,7 @@ export function produceShotsMissingBlocking(shots: readonly ProduceWorkflowShot[
 }
 
 /**
- * 铺视频时，人物站位和镜头正文里的角色名后面补上具体资产图。
+ * 铺视频时，人物站位和镜头正文里的角色名、道具名后面补上具体资产图。
  * 写成 `胡景元（锁定@图片1）`，编号与当前视频节点连着的参考图一致。已有锁定的名字不再叠一次。
  */
 export function lockProduceCharacterMentions(text: string, locks: ReadonlyArray<{ name: string; label: string }>) {
