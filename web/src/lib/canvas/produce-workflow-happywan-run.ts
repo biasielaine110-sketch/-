@@ -16,6 +16,7 @@ import {
     collectProduceVoices,
     collectProduceWorkflowInputs,
     formatProduceVoiceBinding,
+    lockProduceCharacterMentions,
     produceAssetMatchKey,
     produceAssetOwnerKey,
     readProduceWorkflow,
@@ -27,10 +28,10 @@ import {
 import {
     buildHappywanShotMessages,
     clampHappywanSegmentSeconds,
+    formatHappywanLayoutPrompt,
     formatHappywanSegmentPlan,
     happywanLayoutSignature,
     happywanShotSkillIds,
-    withCanvasImageMentions,
     HAPPYWAN_PROMPT_MAX_CHARS,
     parseHappywanSegments,
     readProduceWorkflowHappywan,
@@ -299,7 +300,7 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
             const graph = existing ? nodes : [...nodes, target];
             if (!existing) nodes = graph;
             connections = bindSegmentReferences(target.id, matchedAssetIds, matchedVoices.map((voice) => voice.id), assetNodeIds, voices.map((voice) => voice.id), connections, graph);
-            const prompt = buildHappywanVideoPrompt(segment, matchedVoices, target, graph, connections);
+            const prompt = buildHappywanVideoPrompt(segment, assets, assetNodeIds, matchedVoices, target, graph, connections);
             if (prompt.length > HAPPYWAN_PROMPT_MAX_CHARS) {
                 throw new Error(`第${segment.no}段提示词有 ${prompt.length} 字，超过 ${HAPPYWAN_PROMPT_MAX_CHARS} 字。请重新写分镜，把这一段拆短。`);
             }
@@ -418,7 +419,7 @@ async function generateHappywanVideos(nodeId: string, deps: ProduceWorkflowHappy
             const segment = segments[index];
             const video = deps.getNodes().find((node) => node.id === plannedIds[index]);
             if (!video || video.type !== CanvasNodeType.Video) throw new Error("视频节点已被移除，请重新铺视频链路。");
-            const prompt = buildHappywanVideoPrompt(segment, voicesForSegment(segment, state.assets || [], voices), video, deps.getNodes(), deps.getConnections());
+            const prompt = buildHappywanVideoPrompt(segment, state.assets || [], state.assetNodeIds || [], voicesForSegment(segment, state.assets || [], voices), video, deps.getNodes(), deps.getConnections());
             if (prompt !== video.metadata?.composerContent) throw new Error("资产连线或提示词已变化，请重新铺视频链路。");
             if (deps.videoModel && video.metadata?.model !== deps.videoModel) {
                 deps.commitGraph(
@@ -459,21 +460,70 @@ async function generateHappywanVideos(nodeId: string, deps: ProduceWorkflowHappy
 
 function buildHappywanVideoPrompt(
     segment: HappywanSegment,
+    assets: ProduceWorkflowAsset[],
+    assetNodeIds: string[],
     voices: ProduceWorkflowVoice[],
     video: CanvasNodeData,
     nodes: CanvasNodeData[],
     connections: CanvasConnection[],
 ) {
     const references = buildNodeMentionReferences(video, nodes, connections);
+    const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
+    const characterLocks = happywanCharacterLocks(assets, assetNodeIds, labels);
+    const speakerNames = characterLocks.map((item) => item.name);
+    const refs = happywanSegmentAssetRefs(segment, assets, assetNodeIds);
+    const bindings = refs.map((asset) => {
+        const label = labels.get(asset.id);
+        if (!label) throw new Error(`第${segment.no}段资产「${asset.title}」缺少有效图片或连线，请检查资产图并重新铺视频链路。`);
+        return `${label}（${asset.title}）`;
+    });
+    const spoken = formatHappywanLayoutPrompt(segment.prompt, speakerNames);
+    const locked = lockProduceCharacterMentions(spoken, characterLocks);
+    const promptBody = bindings.length ? `参考资产：${bindings.join("、")}\n${locked}` : locked;
     const voiceLines = voices.map((voice) => {
         const label = audioLabels.get(voice.id);
         if (!label) throw new Error(`角色「${voice.owner}」的音色缺少有效音频或连线，请检查后重新铺视频链路。`);
         return formatProduceVoiceBinding(label, voice.owner);
     });
-    const promptBody = withCanvasImageMentions(segment.prompt.trim());
     const body = voiceLines.length ? `${promptBody}\n参考音色：\n${voiceLines.join("\n")}` : promptBody;
     return withProduceVideoComplianceSuffix(body);
+}
+
+function happywanCharacterLocks(assets: ProduceWorkflowAsset[], assetNodeIds: string[], labels: Map<string, string>) {
+    const locks: Array<{ name: string; label: string }> = [];
+    const locked = new Set<string>();
+    assets.forEach((asset, index) => {
+        if (asset.role !== "character") return;
+        const id = assetNodeIds[index];
+        const label = id ? labels.get(id) : "";
+        if (!id || !label || locked.has(id)) return;
+        locked.add(id);
+        const names = new Set([asset.title, produceAssetOwnerKey(asset.title)].map((name) => String(name || "").trim()).filter(Boolean));
+        for (const name of names) locks.push({ name, label });
+    });
+    return locks;
+}
+
+function happywanSegmentAssetRefs(segment: HappywanSegment, assets: ProduceWorkflowAsset[], assetNodeIds: string[]) {
+    const pool = assets
+        .map((asset, index) => ({ ...asset, id: assetNodeIds[index] || "", key: produceAssetMatchKey(asset.title) }))
+        .filter((item) => item.id);
+    if (!segment.assetTitles.length) return pool;
+    const matched: typeof pool = [];
+    const seen = new Set<string>();
+    for (const name of segment.assetTitles) {
+        const key = produceAssetMatchKey(name);
+        if (!key) continue;
+        const exact = pool.filter((item) => item.key === key);
+        const candidates = exact.length
+            ? exact
+            : pool.filter((item) => item.role === "character" && produceAssetMatchKey(produceAssetOwnerKey(item.title)) === produceAssetMatchKey(produceAssetOwnerKey(key)));
+        if (candidates.length !== 1 || seen.has(candidates[0].id)) continue;
+        seen.add(candidates[0].id);
+        matched.push(candidates[0]);
+    }
+    return matched.length ? matched : pool;
 }
 
 function voicesForSegment(segment: HappywanSegment, assets: ProduceWorkflowAsset[], voices: ProduceWorkflowVoice[]) {

@@ -107,6 +107,169 @@ export function withCanvasImageMentions(prompt: string) {
     return String(prompt || "").replace(/@(?:图|Image)\s*(\d+)/gi, "@图片$1");
 }
 
+const HAPPYWAN_SECTION_LINE = /^【.+】/;
+const HAPPYWAN_SHOT_LINE = /^\[\d{2}:\d{2}/;
+const HAPPYWAN_SPEECH_CUE = /(?:说|问|喊|念|答|叫|道)\s*[：:]?\s*$/;
+
+/**
+ * 铺视频时，把时间轴里的「」对白改成原出片工作流的分行格式。
+ * 分镜文本节点仍保留 HappyWan 原文。
+ */
+export function formatHappywanLayoutPrompt(prompt: string, speakerNames: readonly string[] = []) {
+    const source = withCanvasImageMentions(String(prompt || "").trim());
+    if (!source) return source;
+    const names = uniqueSpeakerNames(speakerNames);
+    const lines = source.split("\n");
+    const out: string[] = [];
+    let inTimeline = false;
+    let shotLines: string[] = [];
+    const flushShot = () => {
+        if (!shotLines.length) return;
+        out.push(...formatHappywanShotDialogue(shotLines.join("\n"), names).split("\n"));
+        shotLines = [];
+    };
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (HAPPYWAN_SECTION_LINE.test(trimmed)) {
+            flushShot();
+            inTimeline = trimmed.startsWith("【分镜时间轴】");
+            out.push(line);
+            continue;
+        }
+        if (inTimeline && HAPPYWAN_SHOT_LINE.test(trimmed)) {
+            flushShot();
+            shotLines.push(line);
+            continue;
+        }
+        if (inTimeline && shotLines.length) {
+            shotLines.push(line);
+            continue;
+        }
+        out.push(line);
+    }
+    flushShot();
+    return out.join("\n");
+}
+
+function uniqueSpeakerNames(names: readonly string[]) {
+    return [...new Set(names.map((name) => String(name || "").trim()).filter(Boolean))].sort((a, b) => Array.from(b).length - Array.from(a).length);
+}
+
+function formatHappywanShotDialogue(shot: string, names: readonly string[]) {
+    const spoken = findHappywanSpoken(shot, names);
+    const visual = spoken.length ? stripHappywanSpokenClauses(shot, spoken) : shot.trim();
+    const dialogue = spoken.filter((item) => item.kind === "对白");
+    const narration = spoken.filter((item) => item.kind === "旁白");
+    const blocks = [visual];
+    if (dialogue.length) {
+        blocks.push("对白：", ...dialogue.map((item) => formatHappywanSpeakerLine(item.speaker, item.text)));
+    } else {
+        blocks.push("对白：无。");
+    }
+    if (narration.length) {
+        blocks.push("旁白：", ...narration.map((item) => (item.speaker ? formatHappywanSpeakerLine(item.speaker, item.text) : wrapHappywanSpokenText(item.text))));
+    }
+    return blocks.filter((line, index) => index === 0 || Boolean(line)).join("\n");
+}
+
+type HappywanSpoken = {
+    kind: "对白" | "旁白";
+    speaker: string;
+    text: string;
+    start: number;
+    end: number;
+};
+
+function findHappywanSpoken(text: string, names: readonly string[]) {
+    const found: HappywanSpoken[] = [];
+    const quote = /「([^」]*)」|“([^”]*)”|"([^"]*)"/g;
+    for (const match of text.matchAll(quote)) {
+        const inner = String(match[1] ?? match[2] ?? match[3] ?? "").trim();
+        const start = match.index ?? 0;
+        if (!inner || inner.startsWith("<")) continue;
+        const before = text.slice(0, start);
+        if (!HAPPYWAN_SPEECH_CUE.test(before) && !/[：:]\s*$/.test(before)) continue;
+        const window = before.slice(Math.max(0, before.length - 96));
+        const speaker = findHappywanSpeaker(window, names);
+        const narration = /旁白|画外声|内心独白|(?:^|[^A-Za-z])(?:VO|OS)(?:[^A-Za-z]|$)/.test(window.slice(-48));
+        found.push({
+            kind: narration ? "旁白" : "对白",
+            speaker,
+            text: inner,
+            start: happywanSpeechClauseStart(text, start, speaker, names),
+            end: start + match[0].length,
+        });
+    }
+    return found;
+}
+
+function findHappywanSpeaker(window: string, names: readonly string[]) {
+    const source = window.replace(/@图片\d+\s*/g, "");
+    for (const name of names) {
+        const at = source.lastIndexOf(name);
+        if (at < 0) continue;
+        const tail = source.slice(at + name.length);
+        if (/^(?:（[^）]*）|\([^)]*\))?\s*(?:\([^)]{0,48}\)\s*)?(?:说|问|喊|念|答|叫|道)?\s*[：:]?\s*$/.test(tail)) return name;
+    }
+    const generic = source.match(/([^\s，,。！？；;：:@（）()]{1,16})\s*(?:（[^）]*）|\([^)]*\))?\s*(?:\([^)]{0,48}\)\s*)?(?:说|问|喊|念|答|叫|道)?\s*[：:]?\s*$/);
+    const name = generic?.[1] || "";
+    return /^(?:旁白|画外|画外声|内心独白|VO|OS)$/i.test(name) ? "" : name;
+}
+
+function happywanSpeechClauseStart(text: string, quoteStart: number, speaker: string, names: readonly string[]) {
+    const before = text.slice(0, quoteStart);
+    const cue = before.match(/(?:\s*\([^)]{0,48}\)\s*)?(?:说|问|喊|念|答|叫|道)\s*[：:]?\s*$/);
+    if (cue && cue.index != null) return cue.index;
+    if (!speaker) {
+        const colon = before.match(/[：:]\s*$/);
+        return colon && colon.index != null ? colon.index : quoteStart;
+    }
+    const named = [...names, speaker].filter((name) => name && !/^(?:旁白|画外|画外声|内心独白|VO|OS)$/i.test(name)).sort((a, b) => Array.from(b).length - Array.from(a).length);
+    for (const name of named) {
+        const at = before.lastIndexOf(name);
+        if (at < 0) continue;
+        const tail = before.slice(at + name.length);
+        if (/^\s*(?:（[^）]*）|\([^)]*\))?\s*(?:\([^)]{0,48}\)\s*)?[：:]?\s*$/.test(tail)) return at;
+    }
+    const colon = before.match(/[：:]\s*$/);
+    return colon && colon.index != null ? colon.index : quoteStart;
+}
+
+function stripHappywanSpokenClauses(text: string, spoken: HappywanSpoken[]) {
+    let next = text;
+    for (const item of [...spoken].sort((a, b) => b.start - a.start)) {
+        const head = next.slice(0, item.start).replace(/[，,、\s]+$/g, "");
+        const tail = next.slice(item.end).replace(/^[，,、\s]+/g, "");
+        next = `${head}${tail}`;
+    }
+    const cleaned = next
+        .replace(/[，,、]\s*([。！？])/g, "$1")
+        .replace(/[，,、\s]+$/g, "")
+        .replace(/。{2,}/g, "。")
+        .trim();
+    if (cleaned && !/[。！？.]$/.test(cleaned)) return `${cleaned}。`;
+    return cleaned;
+}
+
+function formatHappywanSpeakerLine(speaker: string, text: string) {
+    const name = String(speaker || "")
+        .replace(/（[^）]*）/g, "")
+        .replace(/\([^)]*\)/g, "")
+        .trim();
+    const quoted = wrapHappywanSpokenText(text);
+    if (!name) return quoted;
+    return `**${name}（锁定${name}）**：${quoted}`;
+}
+
+function wrapHappywanSpokenText(value: string) {
+    const inner = String(value || "")
+        .trim()
+        .replace(/^[“"「『]+/, "")
+        .replace(/[”"」』]+$/, "")
+        .trim();
+    return inner ? `“${inner}”` : "";
+}
+
 export function happywanLayoutSignature(segments: readonly HappywanSegment[], aspect: HappywanAspect) {
     return JSON.stringify({
         aspect,
