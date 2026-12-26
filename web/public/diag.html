@@ -173,8 +173,8 @@
 
     await probe("本机网关 127.0.0.1:17800", "http://127.0.0.1:17800/v1/models", 4000);
     await noCorsProbe("本机网关可达性（no-cors）", "http://127.0.0.1:17800/v1/health", 4000);
-    await probe("Tailscale Funnel", "https://wb2api.tailb5bc86.ts.net/qf/v1/models", 10000);
-    await noCorsProbe("Funnel 可达性（no-cors）", "https://wb2api.tailb5bc86.ts.net/qf/v1/health", 10000);
+    await probe("Tailscale Funnel", "https://wb2api-1.tailb5bc86.ts.net/qf/v1/models", 10000);
+    await noCorsProbe("Funnel 可达性（no-cors）", "https://wb2api-1.tailb5bc86.ts.net/qf/v1/health", 10000);
     await probe("站点代理 /api/proxy", "/api/proxy?target=" + encodeURIComponent("https://api.seedance.nz/v1/models"), 10000, { Authorization: "Bearer sk-test" });
 
     dump.value = lines.join("\n");

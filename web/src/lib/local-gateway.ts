@@ -34,7 +34,7 @@ type LocalGatewayEntry = {
 const LOCAL_GATEWAY_PUBLIC_BASES: ReadonlyArray<LocalGatewayEntry> = [
     {
         host: /^(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):17800$/i,
-        base: "https://wb2api.tailb5bc86.ts.net/qf",
+        base: "https://wb2api-1.tailb5bc86.ts.net/qf",
         local: "http://127.0.0.1:17800",
     },
 ];
