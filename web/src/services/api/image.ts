@@ -987,6 +987,105 @@ function isHfsyApiBaseUrl(baseUrl: string) {
     return /hfsyapi\.cn/i.test(baseUrl.trim());
 }
 
+/** manju.my 模型广场：gpt-image-2.6 只接受这 7 个像素尺寸。 */
+const MANJU_IMAGE_SIZES = [
+    { size: "1024x1024", width: 1024, height: 1024 },
+    { size: "1536x864", width: 1536, height: 864 },
+    { size: "864x1536", width: 864, height: 1536 },
+    { size: "1536x1152", width: 1536, height: 1152 },
+    { size: "1152x1536", width: 1152, height: 1536 },
+    { size: "1536x1024", width: 1536, height: 1024 },
+    { size: "1024x1536", width: 1024, height: 1536 },
+] as const;
+
+function isManjuMyBaseUrl(baseUrl: string) {
+    try {
+        const host = new URL(baseUrl.trim()).hostname.toLowerCase();
+        return host === "manju.my" || host.endsWith(".manju.my");
+    } catch {
+        return /(?:^|\/\/|\.)manju\.my(?:[:/]|$)/i.test(baseUrl.trim());
+    }
+}
+
+function resolveManjuImageSize(size: string) {
+    const value = String(size || "").trim();
+    const exact = MANJU_IMAGE_SIZES.find((item) => item.size === value.toLowerCase().replace("×", "x"));
+    if (exact) return exact.size;
+    const dimensions = parseImageDimensions(value);
+    const ratioText = dimensions ? `${dimensions.width}:${dimensions.height}` : value.includes(":") ? value : "1:1";
+    let target = 1;
+    try {
+        const ratio = parseRatioValue(ratioText);
+        if (ratio.width > 0 && ratio.height > 0) target = ratio.width / ratio.height;
+    } catch {
+        target = 1;
+    }
+    return MANJU_IMAGE_SIZES.reduce((best, item) => (Math.abs(item.width / item.height - target) < Math.abs(best.width / best.height - target) ? item : best)).size;
+}
+
+async function uploadManjuReferenceImage(config: AiConfig, image: ReferenceImage, options?: RequestOptions) {
+    const dataUrl = await prepareReferenceDataUrl(image, 1);
+    const file = dataUrlToFile({ ...image, dataUrl });
+    const formData = new FormData();
+    formData.set("file", file);
+    const response = await withProxyFallback(
+        aiApiUrl(config, "/uploads?kind=image"),
+        (target) =>
+            axios.post<{ success?: boolean; message?: string; data?: { url?: string }; url?: string }>(target, formData, {
+                headers: aiHeaders(config),
+                signal: options?.signal,
+            }),
+        formData,
+    );
+    const payload = response.data;
+    const url = payload?.data?.url || payload?.url;
+    if (typeof url === "string" && isPublicHttpUrl(url)) return url;
+    throw new Error(payload?.message || apiText("providerImageUploadFailed"));
+}
+
+async function resolveManjuReferenceImages(config: AiConfig, references: ReferenceImage[], options?: RequestOptions) {
+    const refs = references.slice(0, 15);
+    const urls: string[] = [];
+    for (const image of refs) {
+        try {
+            urls.push(await uploadManjuReferenceImage(config, image, options));
+            continue;
+        } catch (error) {
+            if (options?.signal?.aborted || axios.isCancel(error)) throw error;
+        }
+        try {
+            const url = await resolveFetchableReferenceUrl(config, image, refs.length, { ...options, allowProviderUpload: false });
+            if (/^https?:\/\//i.test(url)) {
+                urls.push(url);
+                continue;
+            }
+        } catch (error) {
+            if (options?.signal?.aborted || axios.isCancel(error)) throw error;
+        }
+        // 文档写明参考图也兼容 data URL；上传和公网地址都失败时再内联，避免参考图被丢掉。
+        urls.push(await prepareReferenceDataUrl(image, refs.length));
+    }
+    if (!urls.length) throw new Error(apiText("referenceImageReadFailed"));
+    return urls;
+}
+
+/**
+ * manju.my 同步出图（文档 https://manju.my/docs/ ，模型广场 gpt-image-2.6）：
+ * POST /v1/images/generations，JSON。size 只能是广场列出的像素尺寸，n 为 1～4。
+ * 参考图放 reference_images，最多 15 张。不要走 multipart /images/edits，文档写明生成接口不收表单。
+ */
+async function requestManjuImage(config: AiConfig, prompt: string, references: ReferenceImage[], count: number, options?: RequestOptions) {
+    const body: Record<string, unknown> = {
+        model: config.model,
+        prompt: withSystemPrompt(config, prompt),
+        n: Math.max(1, Math.min(count, 4)),
+        size: resolveManjuImageSize(config.size),
+    };
+    if (references.length) body.reference_images = await resolveManjuReferenceImages(config, references, options);
+    const response = await postImageJson<ImageApiResponse>(config, "/images/generations", body, options);
+    return resolveImageApiResponse(config, response.data, options);
+}
+
 function isToapisBaseUrl(baseUrl: string) {
     // Domestic CN users use toapis.cn; the docs' international examples use toapis.com.
     return /toapis\.(com|cn)/i.test(baseUrl.trim());
@@ -4270,6 +4369,14 @@ async function requestGenerationInner(config: AiConfig, prompt: string, options?
             throw new Error(normalizeImageApiErrorMessage(readAxiosError(error, apiText("requestFailed")), requestConfig.model));
         }
     }
+    // manju.my：同步 /v1/images/generations。通用 gpt-image 路径会带 output_format，并把参考图送到 /images/edits。
+    if (isManjuMyBaseUrl(requestConfig.baseUrl)) {
+        try {
+            return await requestManjuImage(requestConfig, prompt, [], n, options);
+        } catch (error) {
+            throw new Error(normalizeImageApiErrorMessage(readAxiosError(error, apiText("requestFailed")), requestConfig.model));
+        }
+    }
     const imageParams = resolveOpenAiImageParams(requestConfig, n);
     try {
         const body = {
@@ -4485,6 +4592,15 @@ async function requestEditInner(config: AiConfig, prompt: string, references: Re
     if (isToapisBaseUrl(requestConfig.baseUrl) && isToapisGptImage2Model(requestConfig.model) && !mask) {
         try {
             return await requestToapisGptImage2(requestConfig, requestPrompt, references, n, options);
+        } catch (error) {
+            throw new Error(normalizeImageApiErrorMessage(readAxiosError(error, apiText("requestFailed")), requestConfig.model));
+        }
+    }
+    // manju.my 图生图仍走同步 JSON /images/generations + reference_images。
+    if (isManjuMyBaseUrl(requestConfig.baseUrl)) {
+        if (mask) throw new Error(apiText("geminiMaskUnsupported"));
+        try {
+            return await requestManjuImage(requestConfig, requestPrompt, references, n, options);
         } catch (error) {
             throw new Error(normalizeImageApiErrorMessage(readAxiosError(error, apiText("requestFailed")), requestConfig.model));
         }
