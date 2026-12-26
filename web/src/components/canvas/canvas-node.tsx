@@ -762,7 +762,7 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Script && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.ReverseVideo && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Mochiani && props.renderNodeContent) return props.renderNodeContent(props.node);
-    if ((props.node.type === CanvasNodeType.ProduceWorkflow || props.node.type === CanvasNodeType.ProduceWorkflowHappywan) && props.renderNodeContent) return props.renderNodeContent(props.node);
+    if ((props.node.type === CanvasNodeType.ProduceWorkflow || props.node.type === CanvasNodeType.ProduceWorkflowHappywan || props.node.type === CanvasNodeType.ProduceWorkflowLaoli) && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Chat) return <ChatNodeContent {...props} />;
     if (
         props.isBatchRoot ||
@@ -855,6 +855,7 @@ const nodeContentRenderers = {
     [CanvasNodeType.Mochiani]: EmptyMochianiContent,
     [CanvasNodeType.ProduceWorkflow]: EmptyProduceWorkflowContent,
     [CanvasNodeType.ProduceWorkflowHappywan]: EmptyProduceWorkflowHappywanContent,
+    [CanvasNodeType.ProduceWorkflowLaoli]: EmptyProduceWorkflowLaoliContent,
 } satisfies Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>;
 
 function EmptyMochianiContent({ theme }: NodeContentRendererProps) {
@@ -883,6 +884,16 @@ function EmptyProduceWorkflowHappywanContent({ theme }: NodeContentRendererProps
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
             <Workflow className="size-7 opacity-35" />
             <span className="text-sm">{t("canvas.nodeTypes.produceWorkflowHappywan")}</span>
+        </div>
+    );
+}
+
+function EmptyProduceWorkflowLaoliContent({ theme }: NodeContentRendererProps) {
+    const { t } = useTranslation();
+    return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
+            <Workflow className="size-7 opacity-35" />
+            <span className="text-sm">{t("canvas.nodeTypes.produceWorkflowLaoli")}</span>
         </div>
     );
 }

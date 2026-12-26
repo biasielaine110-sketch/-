@@ -647,6 +647,7 @@ export default {
             mochiani: "MochiAni 生视频",
             produceWorkflow: "出片工作流",
             produceWorkflowHappywan: "出片工作流-happywan",
+            produceWorkflowLaoli: "出片工作流-漫剧老李",
         },
         videoMerge: {
             summary: "{{count}} 段 · {{duration}}",
@@ -2487,6 +2488,7 @@ export default {
             createVideoMerge: "新建视频合并节点",
             createProduceWorkflow: "新建出片工作流节点",
             createProduceWorkflowHappywan: "新建出片工作流-happywan 节点",
+            createProduceWorkflowLaoli: "新建出片工作流-漫剧老李节点",
             focusNode: "定位选中节点；未选节点时回到画布中心",
             selectNodeToFocus: "选中多个节点时请先只留一个，再按 F 定位；未选节点按 F 会回到画布中心",
             resetNodeSize: "图片：像素缩小到 99% 并覆盖原图；视频：缩放到 60%（生成一个新视频节点）",

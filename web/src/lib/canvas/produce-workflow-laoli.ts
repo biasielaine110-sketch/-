@@ -1,0 +1,213 @@
+/**
+ * 出片工作流-漫剧老李的状态与提示词。
+ * 原出片工作流和 HappyWan 工作流不读这份状态。
+ */
+import { extractJsonObject, produceWorkflowStageLabel, readProduceWorkflow, type CanvasProduceWorkflowState, type ProduceWorkflowAsset, type ProduceWorkflowInputs, type ProduceWorkflowShot, type ProduceWorkflowStage } from "@/lib/canvas/produce-workflow";
+import type { CanvasNodeMetadata } from "@/types/canvas";
+
+export type LaoliAspect = "9:16" | "16:9" | "21:9";
+export type LaoliMarket = "domestic" | "overseas";
+export type LaoliIntensity = "R1" | "R2" | "R3";
+
+export type CanvasProduceWorkflowLaoliState = CanvasProduceWorkflowState & {
+    laoliAspect?: LaoliAspect;
+    laoliMarket?: LaoliMarket;
+    laoliIntensity?: LaoliIntensity;
+};
+
+export function readProduceWorkflowLaoli(metadata?: CanvasNodeMetadata | null): CanvasProduceWorkflowLaoliState {
+    const raw = metadata?.produceWorkflowLaoli;
+    const base = readProduceWorkflow({ produceWorkflow: raw });
+    const shots = raw && typeof raw === "object" && Array.isArray(raw.shots) ? raw.shots.filter(isLaoliShot).map(normalizeLaoliShot) : [];
+    const aspect = raw && typeof raw === "object" && (raw.laoliAspect === "16:9" || raw.laoliAspect === "21:9" || raw.laoliAspect === "9:16") ? raw.laoliAspect : "9:16";
+    const market = raw && typeof raw === "object" && raw.laoliMarket === "overseas" ? "overseas" : "domestic";
+    const intensity = raw && typeof raw === "object" && (raw.laoliIntensity === "R1" || raw.laoliIntensity === "R3") ? raw.laoliIntensity : "R2";
+    return { ...base, shots, laoliAspect: aspect, laoliMarket: market, laoliIntensity: intensity };
+}
+
+export function laoliStageLabel(stage?: string) {
+    if (stage === "planning_shots") return "正在写漫剧老李分镜";
+    if (stage === "shots_ready") return "漫剧老李分镜已就绪，待铺视频链路";
+    return produceWorkflowStageLabel(stage as ProduceWorkflowStage);
+}
+
+export function laoliLockLine(state: Pick<CanvasProduceWorkflowLaoliState, "laoliAspect" | "laoliMarket" | "laoliIntensity">) {
+    const aspect = state.laoliAspect === "16:9" || state.laoliAspect === "21:9" ? state.laoliAspect : "9:16";
+    const market = state.laoliMarket === "overseas" ? "海外发行" : "国内精品";
+    const intensity = state.laoliIntensity === "R1" || state.laoliIntensity === "R3" ? state.laoliIntensity : "R2";
+    return `发行：${market}。画幅：${aspect}。动作强度：${intensity}。`;
+}
+
+export function buildLaoliScriptMessages(input: {
+    brief: string;
+    texts: ProduceWorkflowInputs["texts"];
+    imageCount: number;
+    videoTitles: string[];
+    textModelLabel: string;
+    locks: string;
+}) {
+    const linked = input.texts.map((item) => `【${item.title}】\n${item.content}`).join("\n\n");
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布「出片工作流-漫剧老李」的编剧。只写可拍摄的中文分场剧本，不生图、不生视频。",
+                "遵守漫剧老李的剧本规程。场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。",
+                input.locks,
+                "不要输出注释，不要解释流程。",
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: [
+                `创作需求：\n${input.brief.trim() || "（未填写，请根据连线材料写一集短剧）"}`,
+                linked ? `连线文本：\n${linked}` : "",
+                input.videoTitles.length ? `已接入参考视频：${input.videoTitles.join("、")}。` : "",
+                input.imageCount ? `已接入参考图 ${input.imageCount} 张。` : "",
+                `本步只用文本模型「${input.textModelLabel}」写剧本。`,
+            ]
+                .filter(Boolean)
+                .join("\n\n"),
+        },
+    ];
+}
+
+export function buildLaoliAssetMessages(input: { brief: string; script: string; imageModelLabel: string; locks: string; aspect: LaoliAspect }) {
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布「出片工作流-漫剧老李」的资产提示词整理员。只输出 JSON，不要解释。",
+                '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"比例"}]}',
+                "每个角色、每个场景、每件关键道具各出一条。角色 title 只用角色名。",
+                "角色 prompt 写成一张 16:9 四格设定板：正面半身、侧面半身、正面全身、背面全身。同一人同一套服装，无文字无边框。size 用 16:9。",
+                `场景 size：室外或竖屏用 16:9；当前成片画幅是 ${input.aspect}。横屏大中型室内可用 21:9。`,
+                "道具 size 用 16:9，画面里只有这一件道具。",
+                "提示词按当前画布生图模型来写。",
+                input.locks,
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: `需求：\n${input.brief}\n\n剧本：\n${input.script}\n\n默认生图模型：${input.imageModelLabel}`,
+        },
+    ];
+}
+
+export function buildLaoliShotMessages(input: {
+    brief: string;
+    script: string;
+    assets: ProduceWorkflowAsset[];
+    locks: string;
+    episodeLabel?: string;
+}) {
+    const assetLines = input.assets
+        .map((item) => {
+            const role = item.role === "scene" ? "场景" : item.role === "prop" ? "道具" : "角色";
+            return `- ${item.title}（${role}）`;
+        })
+        .join("\n");
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布「出片工作流-漫剧老李」的分镜导演。只输出 JSON，不要解释。",
+                '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"投喂提示词","blocking":"人物站位","seconds":"6","assetTitles":["资产名"]}]}',
+                "每镜 prompt 按漫剧老李投喂顺序写：【画幅】【站位】【画面】【对白】【声音】【结束】。",
+                "blocking 单独写这一镜 00:00 的人物站位。同场后续镜承接上一镜，左右不要对调。",
+                "对白写成「角色：台词」。没有人说话写「对白：无」。声音只留现场声，禁止配乐、BGM、旁白。",
+                "assetTitles 只写已确认资产名。单镜 4 到 8 秒，最多 24 镜。",
+                "不要写视频模型名，不要写字幕。",
+                input.locks,
+                input.episodeLabel ? `现在只写${input.episodeLabel}的分镜。` : "",
+            ]
+                .filter(Boolean)
+                .join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: `需求：\n${input.brief}\n\n${input.episodeLabel ? `${input.episodeLabel}剧本` : "剧本"}：\n${input.script}\n\n已确认资产：\n${assetLines}`,
+        },
+    ];
+}
+
+export function parseLaoliAssets(raw: string): ProduceWorkflowAsset[] {
+    const data = extractJsonObject(raw) as { assets?: unknown } | null;
+    const list = Array.isArray(data?.assets) ? data.assets : [];
+    const parsed = list
+        .map((item) => {
+            const row = item as Record<string, unknown>;
+            const role = row.role === "scene" || row.role === "prop" ? row.role : "character";
+            const title = String(row.title || "").trim();
+            const prompt = String(row.prompt || "").trim();
+            const fallbackSize = role === "character" ? "16:9" : "16:9";
+            const size = String(row.size || fallbackSize).trim() || fallbackSize;
+            return { role, title, prompt, size } satisfies ProduceWorkflowAsset;
+        })
+        .filter((item) => item.title && item.prompt);
+    const seen = new Set<string>();
+    return parsed.filter((item) => {
+        const key = `${item.role}:${item.title}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    }).slice(0, 16);
+}
+
+export function parseLaoliShots(raw: string): ProduceWorkflowShot[] {
+    const data = extractJsonObject(raw) as { shots?: unknown } | null;
+    const list = Array.isArray(data?.shots) ? data.shots : [];
+    return list
+        .map((item, index) => normalizeLaoliShot(item, index))
+        .filter((item) => item.prompt)
+        .slice(0, 24);
+}
+
+export function laoliShotIssues(shots: readonly ProduceWorkflowShot[]) {
+    const issues: string[] = [];
+    shots.forEach((shot) => {
+        const text = `${shot.prompt}\n${shot.blocking || ""}`;
+        if (!String(shot.blocking || "").trim()) issues.push(`第${shot.no}镜没有人物站位`);
+        if (/BGM|配乐|背景音乐|歌曲|哼唱/.test(text)) issues.push(`第${shot.no}镜写了配乐`);
+        if (/字幕/.test(shot.prompt) && !/禁字幕|不要字幕|无字幕/.test(shot.prompt)) issues.push(`第${shot.no}镜写了字幕`);
+    });
+    return issues;
+}
+
+export function formatLaoliShotPlan(shots: readonly ProduceWorkflowShot[]) {
+    return shots
+        .map((shot) => {
+            const blocking = shot.blocking ? `\n人物站位：${shot.blocking}` : "";
+            const assets = shot.assetTitles.length ? `\n资产：${shot.assetTitles.join("、")}` : "";
+            const episode = shot.episode ? `第${shot.episode}集 · ` : "";
+            return `${episode}${shot.no}. ${shot.title} · ${shot.seconds}秒\n${shot.prompt}${blocking}${assets}`;
+        })
+        .join("\n\n");
+}
+
+export function laoliLayoutSignature(state: Pick<CanvasProduceWorkflowLaoliState, "shots" | "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo" | "laoliAspect" | "laoliIntensity">, groupKey: string) {
+    return [state.laoliAspect || "9:16", state.laoliIntensity || "R2", groupKey].join("|");
+}
+
+function isLaoliShot(value: unknown): value is ProduceWorkflowShot {
+    if (!value || typeof value !== "object") return false;
+    const item = value as ProduceWorkflowShot;
+    return Boolean(String(item.prompt || "").trim());
+}
+
+function normalizeLaoliShot(value: unknown, index = 0): ProduceWorkflowShot {
+    const row = (value || {}) as Record<string, unknown>;
+    const no = Number(row.no) > 0 ? Number(row.no) : index + 1;
+    const names = Array.isArray(row.assetTitles) ? row.assetTitles : typeof row.assetTitles === "string" ? String(row.assetTitles).split(/[,，、;；\n]/) : [];
+    const episode = Number(row.episode);
+    const blocking = String(row.blocking || "").trim();
+    return {
+        no,
+        title: String(row.title || `镜头${no}`).trim() || `镜头${no}`,
+        prompt: String(row.prompt || "").trim(),
+        seconds: String(row.seconds || "5").trim() || "5",
+        assetTitles: names.map((name) => String(name || "").trim()).filter(Boolean),
+        ...(blocking ? { blocking } : {}),
+        ...(episode > 0 ? { episode } : {}),
+    };
+}
