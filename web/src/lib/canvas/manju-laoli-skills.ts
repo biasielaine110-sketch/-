@@ -6,7 +6,7 @@
 import type { LocalSkillPack } from "@/lib/chat-skill-pack";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 
-export const MANJU_LAOLI_SKILL_VERSION = "laoli-canvas-1";
+export const MANJU_LAOLI_SKILL_VERSION = "laoli-canvas-2";
 
 export const LAOLI_SCRIPT_SKILL_IDS = ["laoli-director", "laoli-script"] as const;
 export const LAOLI_ASSET_SKILL_IDS = ["laoli-director", "laoli-asset"] as const;
@@ -62,6 +62,7 @@ export const MANJU_LAOLI_SKILL_PACKS: LocalSkillPack[] = [
 - 对白写成「角色：台词」，口语，能在镜头时长里说完。不写旁白解说剧情。
 - 人物要有明确欲望和对手。冲突靠选择升级，结局由人物行为造成。
 - 有参考文本、参考图或参考视频时，只吸收人物、场景和节奏，不复述成片解说。
+- 用户要求优化已有剧本时，保留原稿事件、人物和台词意思，只补神态、动作、站位，并把台词改成口语。
 - 不改成梗概，不输出创作说明，不提外部平台。`,
     ),
     docSkill(

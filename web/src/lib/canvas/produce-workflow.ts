@@ -396,7 +396,32 @@ export function produceShotsMissingBlocking(shots: readonly ProduceWorkflowShot[
 }
 
 /**
- * 铺视频时，人物站位和镜头正文里的角色名、道具名后面补上具体资产图。
+ * 铺视频时，把本段连上的角色、场景、道具图收成锁定表。
+ * 对白说话人只收角色名，场景和道具不参与开口判断。
+ */
+export function collectProduceAssetImageLocks(
+    assets: ReadonlyArray<{ id: string; role: ProduceWorkflowAsset["role"]; title: string }>,
+    labels: ReadonlyMap<string, string>,
+) {
+    const locks: Array<{ name: string; label: string }> = [];
+    const speakerNames: string[] = [];
+    const locked = new Set<string>();
+    for (const asset of assets) {
+        const id = String(asset.id || "").trim();
+        const label = id ? String(labels.get(id) || "").trim() : "";
+        if (!id || !label || locked.has(id)) continue;
+        locked.add(id);
+        const names = new Set([asset.title, produceAssetOwnerKey(asset.title)].map((name) => String(name || "").trim()).filter(Boolean));
+        for (const name of names) {
+            locks.push({ name, label });
+            if (asset.role === "character") speakerNames.push(name);
+        }
+    }
+    return { locks, speakerNames };
+}
+
+/**
+ * 铺视频时，人物站位和镜头正文里的角色名、场景名、道具名后面补上具体资产图。
  * 写成 `胡景元（锁定@图片1）`，编号与当前视频节点连着的参考图一致。已有锁定的名字不再叠一次。
  */
 export function lockProduceCharacterMentions(text: string, locks: ReadonlyArray<{ name: string; label: string }>) {

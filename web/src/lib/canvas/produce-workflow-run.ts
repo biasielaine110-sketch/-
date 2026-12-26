@@ -44,6 +44,7 @@ import {
     completeProduceShotPrompt,
     stripProduceVideoModelLine,
     withProduceShotBlocking,
+    collectProduceAssetImageLocks,
     produceAssetOwnerKey,
     produceVideoLayoutSignature,
     readProduceWorkflow,
@@ -1256,22 +1257,10 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
     const references = buildNodeMentionReferences(video, nodes, connections);
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
-    const assetLocks: Array<{ name: string; label: string }> = [];
-    const speakerNames: string[] = [];
-    const lockedAssets = new Set<string>();
-    for (const { refs } of plan) {
-        for (const ref of refs) {
-            if ((ref.role !== "character" && ref.role !== "prop") || lockedAssets.has(ref.id)) continue;
-            const label = labels.get(ref.id);
-            if (!label) continue;
-            lockedAssets.add(ref.id);
-            const names = new Set([ref.title, produceAssetOwnerKey(ref.title)].map((name) => String(name || "").trim()).filter(Boolean));
-            for (const name of names) {
-                assetLocks.push({ name, label });
-                if (ref.role === "character") speakerNames.push(name);
-            }
-        }
-    }
+    const { locks: assetLocks, speakerNames } = collectProduceAssetImageLocks(
+        plan.flatMap(({ refs }) => refs),
+        labels,
+    );
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
         const prepared = peelProduceBlockingSpeech(String(shot.blocking || ""), completeProduceShotPrompt(shot.prompt, shot.assetTitles, shot.seconds));
         const rawBody = includeBlocking ? withProduceShotBlocking({ ...shot, blocking: prepared.blocking, prompt: prepared.prompt }) : prepared.prompt;

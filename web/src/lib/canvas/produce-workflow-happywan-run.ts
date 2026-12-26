@@ -13,6 +13,7 @@ import { buildNodeMentionReferences } from "@/lib/canvas/canvas-resource-referen
 import { chatSkillsSystemHint } from "@/lib/chat-skills";
 import { ensureHappyWanDirectorSkillsInstalled } from "@/lib/canvas/happywan-director-skills";
 import {
+    collectProduceAssetImageLocks,
     collectProduceVoices,
     collectProduceWorkflowInputs,
     formatProduceVoiceBinding,
@@ -470,16 +471,15 @@ function buildHappywanVideoPrompt(
     const references = buildNodeMentionReferences(video, nodes, connections);
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
-    const characterLocks = happywanCharacterLocks(assets, assetNodeIds, labels);
-    const speakerNames = characterLocks.map((item) => item.name);
     const refs = happywanSegmentAssetRefs(segment, assets, assetNodeIds);
+    const { locks: assetLocks, speakerNames } = collectProduceAssetImageLocks(refs, labels);
     const bindings = refs.map((asset) => {
         const label = labels.get(asset.id);
         if (!label) throw new Error(`第${segment.no}段资产「${asset.title}」缺少有效图片或连线，请检查资产图并重新铺视频链路。`);
         return `${label}（${asset.title}）`;
     });
     const spoken = formatHappywanLayoutPrompt(segment.prompt, speakerNames);
-    const locked = lockProduceCharacterMentions(spoken, characterLocks);
+    const locked = lockProduceCharacterMentions(spoken, assetLocks);
     const promptBody = bindings.length ? `参考资产：${bindings.join("、")}\n${locked}` : locked;
     const voiceLines = voices.map((voice) => {
         const label = audioLabels.get(voice.id);
@@ -488,21 +488,6 @@ function buildHappywanVideoPrompt(
     });
     const body = voiceLines.length ? `${promptBody}\n参考音色：\n${voiceLines.join("\n")}` : promptBody;
     return withProduceVideoComplianceSuffix(body);
-}
-
-function happywanCharacterLocks(assets: ProduceWorkflowAsset[], assetNodeIds: string[], labels: Map<string, string>) {
-    const locks: Array<{ name: string; label: string }> = [];
-    const locked = new Set<string>();
-    assets.forEach((asset, index) => {
-        if (asset.role !== "character") return;
-        const id = assetNodeIds[index];
-        const label = id ? labels.get(id) : "";
-        if (!id || !label || locked.has(id)) return;
-        locked.add(id);
-        const names = new Set([asset.title, produceAssetOwnerKey(asset.title)].map((name) => String(name || "").trim()).filter(Boolean));
-        for (const name of names) locks.push({ name, label });
-    });
-    return locks;
 }
 
 function happywanSegmentAssetRefs(segment: HappywanSegment, assets: ProduceWorkflowAsset[], assetNodeIds: string[]) {

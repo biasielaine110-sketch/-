@@ -3,7 +3,10 @@
  * 原出片工作流和 HappyWan 工作流不读这份状态。
  */
 import { extractJsonObject, produceWorkflowStageLabel, readProduceWorkflow, type CanvasProduceWorkflowState, type ProduceWorkflowAsset, type ProduceWorkflowInputs, type ProduceWorkflowShot, type ProduceWorkflowStage } from "@/lib/canvas/produce-workflow";
+import type { ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import type { CanvasNodeMetadata } from "@/types/canvas";
+
+export type ProduceWorkflowLaoliAction = ProduceWorkflowAction | "optimizeScript";
 
 export type LaoliAspect = "9:16" | "16:9" | "21:9";
 export type LaoliMarket = "domestic" | "overseas";
@@ -65,6 +68,33 @@ export function buildLaoliScriptMessages(input: {
                 input.videoTitles.length ? `已接入参考视频：${input.videoTitles.join("、")}。` : "",
                 input.imageCount ? `已接入参考图 ${input.imageCount} 张。` : "",
                 `本步只用文本模型「${input.textModelLabel}」写剧本。`,
+            ]
+                .filter(Boolean)
+                .join("\n\n"),
+        },
+    ];
+}
+
+export function buildLaoliOptimizeScriptMessages(input: { script: string; brief: string; locks: string; textModelLabel: string }) {
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布「出片工作流-漫剧老李」的剧本优化员。只输出优化后的完整剧本，不生图、不生视频。",
+                "原稿里的事件、人物、场次顺序和结局保持不动。不新增人物，不删场，不改情节结果。",
+                "只补看得见的神态、动作和站位：谁在画面哪一侧，脸和身体朝哪，手在做什么，表情怎么变。",
+                "台词意思保持原句。可以把书面说法改成这个角色会说出口的口语，不改谁在说，不删关键信息，不另写新对白。",
+                "场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。",
+                input.locks,
+                "不要输出注释，不要解释改了什么，不要写创作说明。",
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: [
+                input.brief.trim() ? `创作需求，只作语气参考，不得据此改事件：\n${input.brief.trim()}` : "",
+                `原稿：\n${input.script.trim()}`,
+                `本步只用文本模型「${input.textModelLabel}」优化这份剧本。`,
             ]
                 .filter(Boolean)
                 .join("\n\n"),

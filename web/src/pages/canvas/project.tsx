@@ -233,7 +233,7 @@ import { collectProduceWorkflowInputs, readProduceWorkflow, type CanvasProduceWo
 import { readProduceWorkflowHappywan, type CanvasProduceWorkflowHappywanState } from "@/lib/canvas/produce-workflow-happywan";
 import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import { runProduceWorkflowHappywanAction } from "@/lib/canvas/produce-workflow-happywan-run";
-import { readProduceWorkflowLaoli, type CanvasProduceWorkflowLaoliState } from "@/lib/canvas/produce-workflow-laoli";
+import { readProduceWorkflowLaoli, type CanvasProduceWorkflowLaoliState, type ProduceWorkflowLaoliAction } from "@/lib/canvas/produce-workflow-laoli";
 import { runProduceWorkflowLaoliAction } from "@/lib/canvas/produce-workflow-laoli-run";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
@@ -18493,7 +18493,7 @@ function AtelierCanvasPage() {
     );
 
     const handleLaoliWorkflowRun = useCallback(
-        (nodeId: string, action: ProduceWorkflowAction) => {
+        (nodeId: string, action: ProduceWorkflowLaoliAction) => {
             if (laoliWorkflowBusyRef.current.has(nodeId)) return;
             laoliWorkflowBusyRef.current.add(nodeId);
             setLaoliWorkflowBusyIds(new Set(laoliWorkflowBusyRef.current));

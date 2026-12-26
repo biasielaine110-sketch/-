@@ -14,8 +14,7 @@ import {
     produceVideoLayoutSignature,
     type ProduceWorkflowInputs,
 } from "@/lib/canvas/produce-workflow";
-import { laoliLayoutSignature, laoliStageLabel, readProduceWorkflowLaoli } from "@/lib/canvas/produce-workflow-laoli";
-import type { ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
+import { laoliLayoutSignature, laoliStageLabel, readProduceWorkflowLaoli, type ProduceWorkflowLaoliAction } from "@/lib/canvas/produce-workflow-laoli";
 import { resolveModelForCapability, useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
@@ -25,7 +24,7 @@ type Props = {
     inputs: ProduceWorkflowInputs;
     busy?: boolean;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
-    onRun: (nodeId: string, action: ProduceWorkflowAction) => void;
+    onRun: (nodeId: string, action: ProduceWorkflowLaoliAction) => void;
     onPause?: (nodeId: string) => void;
 };
 
@@ -50,6 +49,7 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
     const secondsPerVideo = normalizeProduceMergeSeconds(state.secondsPerVideo);
     const shotsPreset = (PRODUCE_MERGE_SHOTS_OPTIONS as readonly number[]).includes(shotsPerVideo);
     const videoGroups = useMemo(() => groupProduceShotsForVideo(state), [state]);
+    const canOptimizeScript = inputs.texts.some((item) => item.content.trim()) || Boolean(state.scriptNodeId);
     const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === laoliLayoutSignature(state, produceVideoLayoutSignature(videoGroups));
     const chipFill = theme.node.fill === "#292524" ? "#141414" : "#ffffff";
     const chipBase = "inline-flex h-6 items-center rounded-full border px-2 text-[11px] transition";
@@ -203,6 +203,7 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                     <Button size="small" danger icon={<Pause size={12} />} onClick={() => onPause?.(node.id)}>暂停</Button>
                 ) : null}
                 <Button size="small" icon={<ScrollText size={12} />} disabled={running} onClick={() => onRun(node.id, "script")}>1 对话写剧本</Button>
+                <Button size="small" disabled={running || !canOptimizeScript} title={canOptimizeScript ? undefined : "请先把要优化的剧本连进本节点"} onClick={() => onRun(node.id, "optimizeScript")}>优化已有剧本</Button>
                 <Button size="small" disabled={running || !state.scriptNodeId} onClick={() => onRun(node.id, "assets")}>2 整理资产提示词</Button>
                 <Button size="small" icon={<ImageIcon size={12} />} disabled={running || !state.assets?.length} onClick={() => onRun(node.id, "generateAssets")}>3 确认并生成资产图</Button>
                 <Button size="small" disabled={running || stage !== "assets_ready"} onClick={() => onRun(node.id, "confirmAssets")}>4 资产已确认</Button>
