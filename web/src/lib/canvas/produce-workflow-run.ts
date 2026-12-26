@@ -942,7 +942,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 videoLayoutKey: "",
                 error: "",
                 statusText: multiEpisode
-                    ? `已写出 ${episodes.length} 集共 ${shots.length} 镜。先选合镜方式，再点「铺视频链路」。后一集会铺在前一集后面。`
+                    ? `已写出 ${episodes.length} 集共 ${shots.length} 镜。先选合镜方式，再点「铺视频链路」。视频链路会按镜头顺序连续往下铺，不按集拆开。`
                     : `已写出 ${shots.length} 镜。先选合镜方式，再点「铺视频链路」查看提示词，没问题后再生成视频。`,
             });
             return;
@@ -1072,10 +1072,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 videoLayoutKey: produceVideoLayoutSignature(groups),
                 error: "",
                 statusText: (() => {
-                    const episodeCount = new Set(shots.map((shot) => Number(shot.episode) || 0).filter((no) => no > 0)).size;
-                    return episodeCount > 1
-                        ? `已铺好 ${episodeCount} 集共 ${groups.length} 段视频链路（${shots.length} 镜）。后一集在前一集后面。请检查提示词与时长，确认后再生成视频。`
-                        : `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）。请检查提示词与时长，确认后再生成视频。`;
+                    return `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）。请检查提示词与时长，确认后再生成视频。`;
                 })(),
             });
             return;

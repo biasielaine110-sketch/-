@@ -1215,14 +1215,8 @@ function groupProduceShotList(shots: ProduceWorkflowShot[], state: Pick<CanvasPr
 export function groupProduceShotsForVideo(state: Pick<CanvasProduceWorkflowState, "shots" | "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo">): ProduceWorkflowVideoGroup[] {
     const shots = state.shots || [];
     if (!shots.length) return [];
-    const episodeNos = [...new Set(shots.map((shot) => Number(shot.episode) || 0).filter((no) => no > 0))].sort((a, b) => a - b);
-    if (episodeNos.length <= 1) return groupProduceShotList(shots, state);
-    return episodeNos.flatMap((episode) =>
-        groupProduceShotList(
-            shots.filter((shot) => Number(shot.episode) === episode),
-            state,
-        ).map((group) => ({ ...group, title: `第${episode}集 · ${group.title}` })),
-    );
+    // 分集只用于写剧本和分镜。铺视频时整段按合镜规则连续往下铺，不在集与集之间断开。
+    return groupProduceShotList(shots, state);
 }
 
 export function produceVideoLayoutSignature(groups: readonly ProduceWorkflowVideoGroup[]) {
