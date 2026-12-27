@@ -538,11 +538,17 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             // 只连视频、参考图或只填需求时，仍走原来的重写一集。优化只在勾选且连入了剧本正文时执行。
             const optimizeSource = produceOptimizesScript(state) ? linkedScript : "";
             const optimizing = Boolean(optimizeSource);
-            if (!optimizing && !requireSkills(scriptSkillIds)) return;
+            if (!requireSkills(scriptSkillIds)) return;
             deps.patchWorkflow(nodeId, {
                 stage: "writing_script",
                 error: "",
-                statusText: optimizing ? "正在按原稿梳理逻辑并优化剧本…" : fullSkills ? "正在用对话节点写剧本，并调用完整版编剧与短剧技能…" : "正在用对话节点写剧本，并调用编剧与短剧技能…",
+                statusText: optimizing
+                    ? fullSkills
+                        ? "正在按原稿梳理逻辑并优化剧本，并调用完整版编剧与短剧技能…"
+                        : "正在按原稿梳理逻辑并优化剧本，并调用编剧与短剧技能…"
+                    : fullSkills
+                      ? "正在用对话节点写剧本，并调用完整版编剧与短剧技能…"
+                      : "正在用对话节点写剧本，并调用编剧与短剧技能…",
             });
             const placed = upsertChatNode({
                 existingId: state.scriptNodeId,
@@ -553,7 +559,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 linkFromIds: linkedIds,
                 textModel: deps.textModel,
                 imageModel: deps.imageModel,
-                skillIds: optimizing ? [] : [...scriptSkillIds],
+                skillIds: [...scriptSkillIds],
             });
             deps.commitGraph(placed.nodes, placed.connections);
             deps.patchWorkflow(nodeId, { scriptNodeId: placed.nodeId });

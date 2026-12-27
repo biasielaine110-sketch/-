@@ -28,6 +28,7 @@ import {
 } from "@/lib/canvas/canvas-chat-helpers";
 import { clearChatDraft, getChatDraft, setChatDraft } from "@/lib/canvas/canvas-chat-draft-store";
 import { getChatSkillDisplayName, getChatSkillListHint, listChatSkills, resolveChatSkillIds, splitChatSkillsByVisibility } from "@/lib/chat-skills";
+import { toggleProduceWorkflowSkillIds } from "@/lib/canvas/produce-workflow-skill-groups";
 import { localSkillPackDisplayName, parseSkillSources } from "@/lib/chat-skill-pack";
 import { normalizeAutodlH3Resolution } from "@/lib/autodl-h3-comfy";
 import { saveBlobAs } from "@/lib/fs/save-blob";
@@ -686,10 +687,7 @@ export function CanvasChatContent({
 
     const toggleSkill = (skillId: string) => {
         if (skillId === "canvas") return;
-        const selected = new Set(enabledSkillIds);
-        if (selected.has(skillId)) selected.delete(skillId);
-        else selected.add(skillId);
-        onSkillsChange?.(node.id, Array.from(selected));
+        onSkillsChange?.(node.id, toggleProduceWorkflowSkillIds(enabledSkillIds, skillId));
     };
 
     /**
