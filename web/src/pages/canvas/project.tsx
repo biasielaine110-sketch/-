@@ -230,7 +230,7 @@ import { CanvasProduceWorkflowNodeContent } from "@/components/canvas/canvas-pro
 import { CanvasProduceWorkflowHappywanNodeContent } from "@/components/canvas/canvas-produce-workflow-happywan-node-content";
 import { CanvasProduceWorkflowLaoliNodeContent } from "@/components/canvas/canvas-produce-workflow-laoli-node-content";
 import { collectProduceWorkflowInputs, readProduceWorkflow, type CanvasProduceWorkflowState } from "@/lib/canvas/produce-workflow";
-import { applyProduceChatReply, produceChatOwnerBusy, produceChatRevisionHint } from "@/lib/canvas/produce-workflow-chat-sync";
+import { applyProduceChatReply, produceChatRevisionHint } from "@/lib/canvas/produce-workflow-chat-sync";
 import { readProduceWorkflowHappywan, type CanvasProduceWorkflowHappywanState } from "@/lib/canvas/produce-workflow-happywan";
 import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import { runProduceWorkflowHappywanAction } from "@/lib/canvas/produce-workflow-happywan-run";
@@ -9291,7 +9291,7 @@ function AtelierCanvasPage() {
     const chatQueueBusyRef = useRef(new Set<string>());
     const drainChatSendQueueRef = useRef<(nodeId: string, attempt?: number) => void>(() => undefined);
     const sendChatMessageRef = useRef<
-        ((nodeId: string, text: string, options?: ChatSendOptions, internal?: { queuedMessageId?: string }) => Promise<string>) | null
+        ((nodeId: string, text: string, options?: ChatSendOptions, internal?: { queuedMessageId?: string; workflowOwned?: boolean }) => Promise<string>) | null
     >(null);
 
     /**
@@ -9368,7 +9368,7 @@ function AtelierCanvasPage() {
             nodeId: string,
             text: string,
             options: ChatSendOptions = { text: true, image: false },
-            internal?: { queuedMessageId?: string },
+            internal?: { queuedMessageId?: string; workflowOwned?: boolean },
         ): Promise<string> => {
             const { text: runText, image: runImage, linkedMedia = [] } = options;
             if (!runText && !runImage) return "";
@@ -9641,9 +9641,8 @@ function AtelierCanvasPage() {
                 const skillTools = resolveChatSkillTools(skillIds);
                 const skillsHint = chatSkillsSystemHint(skillIds);
                 const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
-                const revisionHint = produceChatOwnerBusy(nodeId, nodesRef.current, produceWorkflowBusyRef.current, happywanWorkflowBusyRef.current, laoliWorkflowBusyRef.current)
-                    ? ""
-                    : produceChatRevisionHint(nodeId, nodesRef.current);
+                // 工作流按钮自己发出的那一轮由执行器回写。用户在对话里的后续修改即使碰上工作流还在收尾，也要带上修改提示。
+                const revisionHint = internal?.workflowOwned ? "" : produceChatRevisionHint(nodeId, nodesRef.current);
                 const messagesWithSkills: AiTextMessage[] = [
                     ...(revisionHint ? [{ role: "system" as const, content: revisionHint }] : []),
                     ...(agentHint ? [{ role: "system" as const, content: agentHint }] : []),
@@ -10360,7 +10359,7 @@ function AtelierCanvasPage() {
                         };
                     }),
                 );
-                if (textAnswer && !produceChatOwnerBusy(nodeId, nodesRef.current, produceWorkflowBusyRef.current, happywanWorkflowBusyRef.current, laoliWorkflowBusyRef.current)) {
+                if (textAnswer && !internal?.workflowOwned) {
                     setNodes((prev) => {
                         const synced = applyProduceChatReply({
                             chatNodeId: nodeId,
@@ -18328,7 +18327,7 @@ function AtelierCanvasPage() {
                     setNodes((prev) => prev.map(apply));
                 },
                 generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
-                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }),
+                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true }),
                 askText: async (id, messages, onDelta, signal) => {
                     const source = nodesRef.current.find((node) => node.id === id);
                     const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;
@@ -18441,7 +18440,7 @@ function AtelierCanvasPage() {
                     setNodes((prev) => prev.map(apply));
                 },
                 generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
-                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }),
+                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true }),
                 askText: async (id, messages, onDelta, signal) => {
                     const source = nodesRef.current.find((node) => node.id === id);
                     const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;
@@ -18554,7 +18553,7 @@ function AtelierCanvasPage() {
                     setNodes((prev) => prev.map(apply));
                 },
                 generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
-                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }),
+                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true }),
                 askText: async (id, messages, onDelta, signal) => {
                     const source = nodesRef.current.find((node) => node.id === id);
                     const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;
