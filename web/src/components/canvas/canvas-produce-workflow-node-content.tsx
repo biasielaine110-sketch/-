@@ -13,6 +13,7 @@ import {
     PRODUCE_MERGE_SHOTS_OPTIONS,
     produceIncludesBlockingPrompt,
     produceOptimizesScript,
+    normalizeProduceScriptSeconds,
     produceVideoLayoutSignature,
     produceWorkflowStageLabel,
     readProduceWorkflow,
@@ -49,6 +50,7 @@ export function CanvasProduceWorkflowNodeContent({
     const videoModel = resolveModelForCapability(globalConfig, state.videoModel || globalConfig.videoModel, "video");
     const [briefDraft, setBriefDraft] = useState(state.brief || "");
     const [shotsDraft, setShotsDraft] = useState(String(normalizeProduceMergeShots(state.shotsPerVideo)));
+    const [scriptSecondsDraft, setScriptSecondsDraft] = useState(state.scriptSeconds ? String(state.scriptSeconds) : "");
     const stage = state.stage || "idle";
     const running = Boolean(busy);
     const softBorder = `1px solid ${theme.node.stroke}`;
@@ -64,6 +66,10 @@ export function CanvasProduceWorkflowNodeContent({
     useEffect(() => {
         setShotsDraft(String(normalizeProduceMergeShots(state.shotsPerVideo)));
     }, [node.id, state.shotsPerVideo]);
+
+    useEffect(() => {
+        setScriptSecondsDraft(state.scriptSeconds ? String(state.scriptSeconds) : "");
+    }, [node.id, state.scriptSeconds]);
 
     const saveBrief = (value: string) => {
         setBriefDraft(value);
@@ -88,6 +94,11 @@ export function CanvasProduceWorkflowNodeContent({
     const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === produceVideoLayoutSignature(videoGroups);
     const includeBlockingPrompt = produceIncludesBlockingPrompt(state);
     const optimizeScript = produceOptimizesScript(state);
+    const commitScriptSecondsDraft = () => {
+        const next = normalizeProduceScriptSeconds(scriptSecondsDraft);
+        setScriptSecondsDraft(next ? String(next) : "");
+        patchWorkflowConfig({ scriptSeconds: next });
+    };
     const chipFill = theme.node.fill === "#292524" ? "#141414" : "#ffffff";
     const chipBase = "inline-flex h-6 items-center rounded-full border px-2 text-[11px] transition";
     const chipStyle = (active: boolean): React.CSSProperties => ({
@@ -254,21 +265,6 @@ export function CanvasProduceWorkflowNodeContent({
                         </button>
                     ))}
                 </div>
-                <button
-                    type="button"
-                    className={chipBase}
-                    style={chipStyle(includeBlockingPrompt)}
-                    aria-pressed={includeBlockingPrompt}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        patchWorkflowConfig({ includeBlockingPrompt: !includeBlockingPrompt, videoLayoutKey: "" });
-                    }}
-                    title={includeBlockingPrompt ? "铺视频提示词会写入人物站位。点一下可取消。" : "铺视频提示词不带人物站位。点一下可重新勾选。"}
-                >
-                    {includeBlockingPrompt ? "☑" : "☐"} 人物站位
-                </button>
             </div>
 
             <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>
@@ -292,22 +288,72 @@ export function CanvasProduceWorkflowNodeContent({
                         暂停
                     </Button>
                 ) : null}
-                <button
-                    type="button"
-                    className={chipBase}
-                    style={chipStyle(optimizeScript)}
-                    aria-pressed={optimizeScript}
-                    disabled={running}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                        event.stopPropagation();
-                        patchWorkflowConfig({ optimizeScript: !optimizeScript });
-                    }}
-                    title={optimizeScript ? "已勾选：连入剧本时按原稿梳理不合理处并优化逻辑。只连视频或参考材料时，仍按原来的方式写一集。点一下去掉后，重新出一集。" : "未勾选：按原来的方式重新出一集。点一下可改回优化剧本。"}
-                >
-                    {optimizeScript ? "☑" : "☐"} 优化剧本
-                </button>
+                <div className="flex flex-wrap items-center gap-1">
+                    <button
+                        type="button"
+                        className={chipBase}
+                        style={chipStyle(includeBlockingPrompt)}
+                        aria-pressed={includeBlockingPrompt}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            patchWorkflowConfig({ includeBlockingPrompt: !includeBlockingPrompt, videoLayoutKey: "" });
+                        }}
+                        title={includeBlockingPrompt ? "铺视频提示词会写入人物站位。点一下可取消。" : "铺视频提示词不带人物站位。点一下可重新勾选。"}
+                    >
+                        {includeBlockingPrompt ? "☑" : "☐"} 人物站位
+                    </button>
+                    <button
+                        type="button"
+                        className={chipBase}
+                        style={chipStyle(optimizeScript)}
+                        aria-pressed={optimizeScript}
+                        disabled={running}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={(event) => {
+                            event.stopPropagation();
+                            patchWorkflowConfig({ optimizeScript: !optimizeScript });
+                        }}
+                        title={optimizeScript ? "已勾选：连入剧本时按原稿梳理不合理处并优化逻辑。只连视频或参考材料时，仍按原来的方式写一集。点一下去掉后，重新出一集。" : "未勾选：按原来的方式重新出一集。点一下可改回优化剧本。"}
+                    >
+                        {optimizeScript ? "☑" : "☐"} 优化剧本
+                    </button>
+                    <label
+                        className={chipBase}
+                        style={chipStyle(Boolean(normalizeProduceScriptSeconds(scriptSecondsDraft)))}
+                        title="填写后，重写剧情和优化剧本都按这个总时长处理。这是成片总时长，不是单集时长。不填则用默认时长。超过单集上限时，后面仍按原来的规则拆集。"
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onPointerDown={(event) => event.stopPropagation()}
+                    >
+                        总时长
+                        <input
+                            data-canvas-text-input
+                            data-canvas-no-zoom
+                            type="number"
+                            min={1}
+                            max={3600}
+                            inputMode="numeric"
+                            aria-label="剧本目标总时长，单位秒"
+                            placeholder="默认"
+                            disabled={running}
+                            className="w-10 rounded border-0 bg-transparent p-0 text-center text-[11px] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                            style={{ color: "inherit" }}
+                            value={scriptSecondsDraft}
+                            onChange={(event) => setScriptSecondsDraft(event.target.value)}
+                            onBlur={commitScriptSecondsDraft}
+                            onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    (event.currentTarget as HTMLInputElement).blur();
+                                }
+                            }}
+                            onClick={(event) => event.stopPropagation()}
+                        />
+                        秒
+                    </label>
+                </div>
                 <Button size="small" icon={<ScrollText size={12} />} disabled={running} onClick={() => onRun(node.id, "script")}>
                     1 对话写剧本
                 </Button>

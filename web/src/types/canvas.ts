@@ -951,6 +951,8 @@ export type CanvasNodeMetadata = {
         includeBlockingPrompt?: boolean;
         /** 写剧本时按原稿梳理逻辑并优化。缺省开；显式 false 才改回重写一集。 */
         optimizeScript?: boolean;
+        /** 写剧本或优化剧本时的目标总时长，单位秒。空 = 不指定，沿用默认时长。 */
+        scriptSeconds?: number;
     };
     /** 出片工作流-happywan 的进度。只给这个新节点用，原出片工作流不读。 */
     produceWorkflowHappywan?: {
@@ -981,6 +983,8 @@ export type CanvasNodeMetadata = {
         includeBlockingPrompt?: boolean;
         /** 写剧本时按原稿梳理逻辑并优化。缺省开；显式 false 才改回重写一集。 */
         optimizeScript?: boolean;
+        /** 写剧本或优化剧本时的目标总时长，单位秒。空 = 不指定，沿用默认时长。 */
+        scriptSeconds?: number;
         /** HappyWan 全片画幅。写分镜前锁定。 */
         happywanAspect?: "9:16" | "16:9";
         /** HappyWan 分段提示词。一段就是一条视频。 */

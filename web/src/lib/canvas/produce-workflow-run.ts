@@ -561,6 +561,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                           imageCount: inputs.images.length,
                           videoTitles: inputs.videos.map((item) => item.title),
                           textModelLabel: deps.textModelLabel,
+                          scriptSeconds: state.scriptSeconds,
                       })
                     : buildProduceScriptMessages({
                           brief,
@@ -568,6 +569,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                           imageCount: inputs.images.length,
                           videoTitles: inputs.videos.map((item) => item.title),
                           textModelLabel: deps.textModelLabel,
+                          scriptSeconds: state.scriptSeconds,
                       }),
             );
             const answer = (await deps.sendChat(placed.nodeId, prompt)).trim();

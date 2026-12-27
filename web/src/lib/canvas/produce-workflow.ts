@@ -143,6 +143,8 @@ export type CanvasProduceWorkflowState = {
     includeBlockingPrompt?: boolean;
     /** 写剧本时按原稿梳理逻辑并优化。缺省开；显式 `false` 才改回重写一集。 */
     optimizeScript?: boolean;
+    /** 写剧本或优化剧本时的目标总时长，单位秒。空 = 不指定，沿用默认时长。 */
+    scriptSeconds?: number;
 };
 
 /** 出片工作流铺视频时是否带人物站位。没写过这个开关时默认带上。 */
@@ -153,6 +155,21 @@ export function produceIncludesBlockingPrompt(state: Pick<CanvasProduceWorkflowS
 /** 写剧本时是否按原稿优化。没写过这个开关时默认优化。 */
 export function produceOptimizesScript(state: Pick<CanvasProduceWorkflowState, "optimizeScript">) {
     return state.optimizeScript !== false;
+}
+
+/** 剧本目标总时长。空、0 或无效时返回空，表示沿用默认时长。 */
+export function normalizeProduceScriptSeconds(value: unknown): number | undefined {
+    if (value === "" || value === null || value === undefined) return undefined;
+    const seconds = Math.round(Number(value));
+    if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+    return Math.min(3600, seconds);
+}
+
+export function produceScriptDurationLine(seconds?: number) {
+    const target = normalizeProduceScriptSeconds(seconds);
+    if (!target) return "";
+    const splitHint = target > PRODUCE_SINGLE_EPISODE_SECONDS ? `这是整部要得到的总时长，不是单集时长。单集仍按最多 ${PRODUCE_SINGLE_EPISODE_SECONDS} 秒来写，超出部分留给后面拆集。` : "这是整部要得到的总时长，不是单集时长。";
+    return `目标总时长约 ${target} 秒。${splitHint}按中文约 4 字每秒估算对白和动作，把整部剧本写成接近这个总时长。`;
 }
 
 /** 优化结果里，这段标记之后才是给后面资产和分镜用的剧本。 */
@@ -231,6 +248,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         videoModel: typeof raw.videoModel === "string" ? raw.videoModel : "",
         includeBlockingPrompt: raw.includeBlockingPrompt !== false,
         optimizeScript: raw.optimizeScript !== false,
+        scriptSeconds: normalizeProduceScriptSeconds(raw.scriptSeconds),
     };
 }
 
@@ -905,6 +923,7 @@ export function buildProduceOptimizeScriptMessages(input: {
     imageCount: number;
     videoTitles: string[];
     textModelLabel: string;
+    scriptSeconds?: number;
 }) {
     return [
         {
@@ -914,12 +933,15 @@ export function buildProduceOptimizeScriptMessages(input: {
                 "先找出原稿里不合理、前后对不上的地方：动机说不通、因果接不上、时间线冲突、人物行为前后不一致、场景或道具前后对不上、对白和已经交代的事实矛盾。",
                 "然后只改这些逻辑问题。保留主要人物、题材、主线和原稿要的结局。不另起一条新故事，不改成另一集。",
                 "改动只为让因果和人物行为成立。原稿已经合理的场次、事件和对白保持原样。",
+                produceScriptDurationLine(input.scriptSeconds) ? `${produceScriptDurationLine(input.scriptSeconds)}为贴近这个总时长，可以收束或补足对白和动作，但不另起新故事，不改结局。` : "",
                 "不要写人物站位。谁站在画面哪一侧、脸朝哪、机位轴线，留给后面的分镜。",
                 "场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。动作必须看得见、拍得出来。",
                 "先输出「【逻辑梳理】」，逐条写不合理处和你怎么改。没有问题时写明原稿逻辑成立。",
                 `再单独一行输出「${PRODUCE_OPTIMIZED_SCRIPT_MARK}」，这一行之后只写优化后的完整分场剧本。`,
                 "不要输出注释，不要解释流程，不要提 LibTV / Higgsfield / Codex。",
-            ].join("\n"),
+            ]
+                .filter(Boolean)
+                .join("\n"),
         },
         {
             role: "user" as const,
@@ -928,6 +950,7 @@ export function buildProduceOptimizeScriptMessages(input: {
                 `原稿：\n${input.script.trim()}`,
                 input.videoTitles.length ? `已接入参考视频：${input.videoTitles.join("、")}。参考片只帮助理解表演和场面，不得据此改情节。` : "",
                 input.imageCount ? `已接入参考图 ${input.imageCount} 张，只作人物或场景参考，不得据此改情节。` : "",
+                produceScriptDurationLine(input.scriptSeconds),
                 `本步只用文本模型「${input.textModelLabel}」梳理并优化这份原稿。`,
             ]
                 .filter(Boolean)
@@ -942,26 +965,33 @@ export function buildProduceScriptMessages(input: {
     imageCount: number;
     videoTitles: string[];
     textModelLabel: string;
+    scriptSeconds?: number;
 }) {
     const linked = input.texts.map((item) => `【${item.title}】\n${item.content}`).join("\n\n");
+    const totalSeconds = normalizeProduceScriptSeconds(input.scriptSeconds);
+    const spansEpisodes = Boolean(totalSeconds && totalSeconds > PRODUCE_SINGLE_EPISODE_SECONDS);
     return [
         {
             role: "system" as const,
             content: [
                 "你是画布出片工作流的编剧。只写可拍摄的中文分场剧本，不生图、不生视频。",
-                "写法同时遵守：主题立意、人物冲突、故事结构、分场、对白，以及短剧单集可拍格式。",
+                spansEpisodes ? "写法同时遵守：主题立意、人物冲突、故事结构、分场、对白，以及短剧可拍格式。先按目标总时长写完整剧本，不要压成单集。" : "写法同时遵守：主题立意、人物冲突、故事结构、分场、对白，以及短剧单集可拍格式。",
                 "场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。动作必须看得见、拍得出来。",
                 "有参考片时，先吸收光影、构图、表演、服化道节奏，再写新剧本，不要复述成片解说。",
+                produceScriptDurationLine(input.scriptSeconds),
                 "不要输出注释、不要解释流程、不要提 LibTV / Higgsfield / Codex。",
-            ].join("\n"),
+            ]
+                .filter(Boolean)
+                .join("\n"),
         },
         {
             role: "user" as const,
             content: [
-                `创作需求：\n${input.brief.trim() || "（未填写，请根据连线材料写一集短剧）"}`,
+                `创作需求：\n${input.brief.trim() || (spansEpisodes ? "（未填写，请根据连线材料按目标总时长写剧本）" : "（未填写，请根据连线材料写一集短剧）")}`,
                 linked ? `连线文本：\n${linked}` : "",
                 input.videoTitles.length ? `已接入参考视频：${input.videoTitles.join("、")}。附图是参考片抽帧，请据此把握光影、构图、表演和服化道。` : "",
                 input.imageCount ? `已接入参考图 ${input.imageCount} 张，请当作人物/场景参考。` : "",
+                produceScriptDurationLine(input.scriptSeconds),
                 `本步只用文本模型「${input.textModelLabel}」写剧本。`,
             ]
                 .filter(Boolean)
