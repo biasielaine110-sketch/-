@@ -648,6 +648,7 @@ export default {
             produceWorkflow: "Production workflow",
             produceWorkflowHappywan: "Production workflow HappyWan",
             produceWorkflowLaoli: "Production workflow Manju Laoli",
+            produceWorkflowFull: "Production workflow Full",
         },
         videoMerge: {
             summary: "{{count}} clips · {{duration}}",
@@ -2482,6 +2483,7 @@ export default {
             createProduceWorkflow: "Create a produce-workflow node",
             createProduceWorkflowHappywan: "Create a HappyWan produce-workflow node",
             createProduceWorkflowLaoli: "Create a Manju Laoli produce-workflow node",
+            createProduceWorkflowFull: "Create a full produce-workflow node",
             focusNode: "Focus the selected node; with nothing selected, return to canvas center",
             selectNodeToFocus: "Keep only one node selected, then press F to focus; with nothing selected, F returns to canvas center",
             resetNodeSize: "Images: downscale pixels to 99% and overwrite; videos: scale to 60% (creates a new video node)",

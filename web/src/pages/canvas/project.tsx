@@ -5255,6 +5255,13 @@ function AtelierCanvasPage() {
                 return;
             }
 
+            // Shift+F = 出片工作流-完整版。原版仍用 D，完整版技能用另一套 id。
+            if (!isModifierShortcut && !event.altKey && event.shiftKey && key.toLowerCase() === "f") {
+                event.preventDefault();
+                createNode(CanvasNodeType.ProduceWorkflowFull);
+                return;
+            }
+
             if (!isModifierShortcut && !event.altKey && !event.shiftKey && key === "f") {
                 event.preventDefault();
                 // 未选节点：视角回到画布原点中心（与缩放控件「重置」同一口径）。
@@ -9633,7 +9640,7 @@ function AtelierCanvasPage() {
                 const skillTools = resolveChatSkillTools(skillIds);
                 const skillsHint = chatSkillsSystemHint(skillIds);
                 const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
-                const revisionHint = produceChatOwnerBusy(nodeId, nodesRef.current, produceWorkflowBusyRef.current, happywanWorkflowBusyRef.current)
+                const revisionHint = produceChatOwnerBusy(nodeId, nodesRef.current, produceWorkflowBusyRef.current, happywanWorkflowBusyRef.current, laoliWorkflowBusyRef.current)
                     ? ""
                     : produceChatRevisionHint(nodeId, nodesRef.current);
                 const messagesWithSkills: AiTextMessage[] = [
@@ -10352,7 +10359,7 @@ function AtelierCanvasPage() {
                         };
                     }),
                 );
-                if (textAnswer && !produceChatOwnerBusy(nodeId, nodesRef.current, produceWorkflowBusyRef.current, happywanWorkflowBusyRef.current)) {
+                if (textAnswer && !produceChatOwnerBusy(nodeId, nodesRef.current, produceWorkflowBusyRef.current, happywanWorkflowBusyRef.current, laoliWorkflowBusyRef.current)) {
                     setNodes((prev) => {
                         const synced = applyProduceChatReply({
                             chatNodeId: nodeId,
@@ -18251,7 +18258,7 @@ function AtelierCanvasPage() {
     useEffect(() => {
         if (produceWorkflowBusyIds.size) return;
         const readyWorkflows = nodes.filter((node) => {
-            if (node.type !== CanvasNodeType.ProduceWorkflow) return false;
+            if (node.type !== CanvasNodeType.ProduceWorkflow && node.type !== CanvasNodeType.ProduceWorkflowFull) return false;
             const state = readProduceWorkflow(node.metadata);
             if (state.assetsConfirmed || !state.assetNodeIds?.length) return false;
             if (state.stage !== "error" && state.stage !== "generating_assets") return false;
@@ -18737,7 +18744,7 @@ function AtelierCanvasPage() {
                     />
                 );
             }
-            if (contentNode.type === CanvasNodeType.ProduceWorkflow) {
+            if (contentNode.type === CanvasNodeType.ProduceWorkflow || contentNode.type === CanvasNodeType.ProduceWorkflowFull) {
                 return (
                     <CanvasProduceWorkflowNodeContent
                         node={contentNode}
@@ -18746,6 +18753,7 @@ function AtelierCanvasPage() {
                         onConfigChange={handleConfigNodeChange}
                         onRun={handleProduceWorkflowRun}
                         onPause={handleProduceWorkflowPause}
+                        panelTitle={contentNode.type === CanvasNodeType.ProduceWorkflowFull ? "出片工作流-完整版" : "出片工作流"}
                     />
                 );
             }

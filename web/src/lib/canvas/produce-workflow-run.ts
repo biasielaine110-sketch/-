@@ -41,7 +41,7 @@ import {
     produceOptimizesScript,
     PRODUCE_OPTIMIZED_SCRIPT_MARK,
     produceOptimizedScriptBody,
-    produceScriptBody,
+    produceWorkflowScript,
     produceShotsMissingBlocking,
     lockProduceCharacterMentions,
     quoteProduceSpokenLines,
@@ -60,6 +60,13 @@ import {
     type ProduceWorkflowShot,
     type ProduceWorkflowVoice,
 } from "@/lib/canvas/produce-workflow";
+import {
+    ensureProduceWorkflowFullSkillsInstalled,
+    missingProduceWorkflowFullSkills,
+    PRODUCE_FULL_ASSET_SKILL_IDS,
+    PRODUCE_FULL_SCRIPT_SKILL_IDS,
+    PRODUCE_FULL_SHOT_SKILL_IDS,
+} from "@/lib/canvas/produce-workflow-full-skills";
 import {
     ensureProduceWorkflowSkillsInstalled,
     missingProduceWorkflowSkills,
@@ -489,7 +496,11 @@ function dropNodes(ids: string[], nodes: CanvasNodeData[], connections: CanvasCo
 
 export async function runProduceWorkflowAction(nodeId: string, action: ProduceWorkflowAction, deps: ProduceWorkflowRunDeps) {
     const workflow = deps.getNodes().find((node) => node.id === nodeId);
-    if (!workflow || workflow.type !== CanvasNodeType.ProduceWorkflow) return;
+    if (!workflow || (workflow.type !== CanvasNodeType.ProduceWorkflow && workflow.type !== CanvasNodeType.ProduceWorkflowFull)) return;
+    const fullSkills = workflow.type === CanvasNodeType.ProduceWorkflowFull;
+    const scriptSkillIds = fullSkills ? PRODUCE_FULL_SCRIPT_SKILL_IDS : PRODUCE_SCRIPT_SKILL_IDS;
+    const assetSkillIds = fullSkills ? PRODUCE_FULL_ASSET_SKILL_IDS : PRODUCE_ASSET_SKILL_IDS;
+    const shotSkillIds = fullSkills ? PRODUCE_FULL_SHOT_SKILL_IDS : PRODUCE_SHOT_SKILL_IDS;
     const state = readProduceWorkflow(workflow.metadata);
     const inputs = collectProduceWorkflowInputs(nodeId, deps.getNodes(), deps.getConnections());
     const brief = (state.brief || "").trim();
@@ -505,10 +516,11 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
     };
 
     const requireSkills = (ids: readonly string[]) => {
-        ensureProduceWorkflowSkillsInstalled();
-        const missing = missingProduceWorkflowSkills(ids);
+        if (fullSkills) ensureProduceWorkflowFullSkillsInstalled();
+        else ensureProduceWorkflowSkillsInstalled();
+        const missing = fullSkills ? missingProduceWorkflowFullSkills(ids) : missingProduceWorkflowSkills(ids);
         if (!missing.length) return true;
-        fail(`出片技能未就绪：${missing.join("、")}。请刷新页面后再试。`);
+        fail(`${fullSkills ? "完整版出片技能" : "出片技能"}未就绪：${missing.join("、")}。请刷新页面后再试。`);
         return false;
     };
 
@@ -526,11 +538,11 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             // 只连视频、参考图或只填需求时，仍走原来的重写一集。优化只在勾选且连入了剧本正文时执行。
             const optimizeSource = produceOptimizesScript(state) ? linkedScript : "";
             const optimizing = Boolean(optimizeSource);
-            if (!optimizing && !requireSkills(PRODUCE_SCRIPT_SKILL_IDS)) return;
+            if (!optimizing && !requireSkills(scriptSkillIds)) return;
             deps.patchWorkflow(nodeId, {
                 stage: "writing_script",
                 error: "",
-                statusText: optimizing ? "正在按原稿梳理逻辑并优化剧本…" : "正在用对话节点写剧本，并调用编剧与短剧技能…",
+                statusText: optimizing ? "正在按原稿梳理逻辑并优化剧本…" : fullSkills ? "正在用对话节点写剧本，并调用完整版编剧与短剧技能…" : "正在用对话节点写剧本，并调用编剧与短剧技能…",
             });
             const placed = upsertChatNode({
                 existingId: state.scriptNodeId,
@@ -541,7 +553,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 linkFromIds: linkedIds,
                 textModel: deps.textModel,
                 imageModel: deps.imageModel,
-                skillIds: optimizing ? [] : [...PRODUCE_SCRIPT_SKILL_IDS],
+                skillIds: optimizing ? [] : [...scriptSkillIds],
             });
             deps.commitGraph(placed.nodes, placed.connections);
             deps.patchWorkflow(nodeId, { scriptNodeId: placed.nodeId });
@@ -584,6 +596,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             deps.patchWorkflow(nodeId, {
                 stage: "script_ready",
                 scriptNodeId: placed.nodeId,
+                scriptText: script,
                 error: "",
                 statusText: optimizing ? "已按原稿梳理逻辑。对话里先列不合理处，后面是优化后的剧本。确认后再整理资产。" : "剧本已写在对话节点里。确认后再整理资产。",
                 assetsConfirmed: false,
@@ -605,14 +618,14 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
         }
 
         if (action === "assets") {
-            const script = produceScriptBody(nodeById(deps.getNodes(), state.scriptNodeId));
+            const script = produceWorkflowScript(state, nodeById(deps.getNodes(), state.scriptNodeId));
             if (!script) {
                 fail("还没有剧本。请先写剧本。");
                 return;
             }
             if (!deps.ensureReady("text")) return;
-            if (!requireSkills(PRODUCE_ASSET_SKILL_IDS)) return;
-            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在用资产对话整理提示词，并调用短剧写作技能…" });
+            if (!requireSkills(assetSkillIds)) return;
+            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: fullSkills ? "正在用资产对话整理提示词，并调用完整版短剧写作技能…" : "正在用资产对话整理提示词，并调用短剧写作技能…" });
             const chat = upsertChatNode({
                 existingId: state.assetChatNodeId,
                 title: "出片资产对话",
@@ -622,7 +635,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
                 textModel: deps.textModel,
                 imageModel: deps.imageModel,
-                skillIds: [...PRODUCE_ASSET_SKILL_IDS],
+                skillIds: [...assetSkillIds],
             });
             deps.commitGraph(chat.nodes, chat.connections);
             deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
@@ -887,13 +900,13 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 fail("请先确认资产图。");
                 return;
             }
-            const script = produceScriptBody(nodeById(deps.getNodes(), state.scriptNodeId));
+            const script = produceWorkflowScript(state, nodeById(deps.getNodes(), state.scriptNodeId));
             if (!script) {
                 fail("还没有剧本。");
                 return;
             }
             if (!deps.ensureReady("text")) return;
-            if (!requireSkills(PRODUCE_SHOT_SKILL_IDS)) return;
+            if (!requireSkills(shotSkillIds)) return;
             const episodes = await ensureProduceEpisodes({ nodeId, script, scriptNodeId: state.scriptNodeId, deps, paused });
             if (episodes === null) {
                 if (paused(deps)) markPaused(deps, nodeId, "assets_ready", "已暂停拆集。可再次点击「写分镜」继续。");
@@ -901,7 +914,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             const multiEpisode = episodes.length > 1;
             const shotJobs = multiEpisode ? episodes : [{ no: 1, title: "", script }];
-            deps.patchWorkflow(nodeId, { stage: "planning_shots", error: "", statusText: multiEpisode ? `正在分别写 ${episodes.length} 集分镜，并调用镜头提示词技能…` : "正在用分镜对话写分镜，并调用镜头提示词技能…" });
+            deps.patchWorkflow(nodeId, { stage: "planning_shots", error: "", statusText: multiEpisode ? `正在分别写 ${episodes.length} 集分镜，并调用${fullSkills ? "完整版" : ""}镜头提示词技能…` : `正在用分镜对话写分镜，并调用${fullSkills ? "完整版" : ""}镜头提示词技能…` });
             const chat = upsertChatNode({
                 existingId: readProduceWorkflow(deps.getNodes().find((node) => node.id === nodeId)?.metadata).shotChatNodeId,
                 title: "出片分镜对话",
@@ -911,7 +924,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 linkFromIds: [state.scriptNodeId, state.assetPlanNodeId, ...(state.assetNodeIds || [])].filter((id): id is string => Boolean(id)),
                 textModel: deps.textModel,
                 imageModel: deps.imageModel,
-                skillIds: [...PRODUCE_SHOT_SKILL_IDS],
+                skillIds: [...shotSkillIds],
             });
             deps.commitGraph(chat.nodes, chat.connections);
             deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });

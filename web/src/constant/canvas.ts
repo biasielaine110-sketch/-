@@ -38,6 +38,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.ProduceWorkflow]: { width: 560, height: 740, get title() { return i18n.t("canvas.nodeTypes.produceWorkflow"); } },
     [CanvasNodeType.ProduceWorkflowHappywan]: { width: 560, height: 780, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowHappywan"); } },
     [CanvasNodeType.ProduceWorkflowLaoli]: { width: 560, height: 920, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowLaoli"); } },
+    [CanvasNodeType.ProduceWorkflowFull]: { width: 560, height: 740, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowFull"); } },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
 export const NODE_SPECS = {
@@ -120,6 +121,10 @@ export const NODE_SPECS = {
     [CanvasNodeType.ProduceWorkflowLaoli]: {
         width: 560, height: 920, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].title; },
         metadata: { status: "idle", produceWorkflowLaoli: { stage: "idle", brief: "", laoliAspect: "9:16", laoliMarket: "domestic", laoliIntensity: "R2" } },
+    },
+    [CanvasNodeType.ProduceWorkflowFull]: {
+        width: 560, height: 740, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].title; },
+        metadata: { status: "idle", produceWorkflow: { stage: "idle", brief: "" } },
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;
 

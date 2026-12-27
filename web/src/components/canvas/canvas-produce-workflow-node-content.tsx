@@ -31,6 +31,7 @@ type CanvasProduceWorkflowNodeContentProps = {
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onRun: (nodeId: string, action: ProduceWorkflowAction) => void;
     onPause?: (nodeId: string) => void;
+    panelTitle?: string;
 };
 
 export function CanvasProduceWorkflowNodeContent({
@@ -40,6 +41,7 @@ export function CanvasProduceWorkflowNodeContent({
     onConfigChange,
     onRun,
     onPause,
+    panelTitle = "出片工作流",
 }: CanvasProduceWorkflowNodeContentProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const globalConfig = useConfigStore((store) => store.config);
@@ -118,7 +120,7 @@ export function CanvasProduceWorkflowNodeContent({
         >
             <div className="flex items-center gap-2">
                 <Clapperboard size={14} style={{ color: "#38bdf8" }} className="shrink-0" />
-                <span className="min-w-0 flex-1 truncate text-xs font-semibold opacity-80">出片工作流</span>
+                <span className="min-w-0 flex-1 truncate text-xs font-semibold opacity-80">{panelTitle}</span>
                 <span className="truncate text-[11px] opacity-55">{produceWorkflowStageLabel(stage)}</span>
             </div>
 

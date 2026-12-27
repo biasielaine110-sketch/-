@@ -15,6 +15,7 @@ import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
 import { installHappyWanDirectorSkillsWhenReady } from "@/lib/canvas/happywan-director-skills";
 import { installManjuLaoliSkillsWhenReady } from "@/lib/canvas/manju-laoli-skills";
+import { installProduceWorkflowFullSkillsWhenReady } from "@/lib/canvas/produce-workflow-full-skills";
 import { installProduceWorkflowSkillsWhenReady } from "@/lib/canvas/produce-workflow-skills";
 import { ensurePersistentStorage } from "@/services/storage-persistence";
 import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
@@ -36,6 +37,7 @@ void ensurePersistentStorage();
 // 本机默认缓存目录：没手动指定时建好 D:\HuaBu_huancun，新建画布之前就能落盘。
 void ensureDefaultLocalMediaCache();
 installProduceWorkflowSkillsWhenReady();
+installProduceWorkflowFullSkillsWhenReady();
 installHappyWanDirectorSkillsWhenReady();
 installManjuLaoliSkillsWhenReady();
 

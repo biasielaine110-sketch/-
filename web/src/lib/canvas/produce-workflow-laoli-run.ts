@@ -38,6 +38,7 @@ import {
     produceEpisodesCoverScript,
     produceScriptNeedsEpisodeSplit,
     produceVideoLayoutSignature,
+    produceWorkflowScript,
     readProduceWorkflow,
     renumberProduceEpisodes,
     textNodeBody,
@@ -206,6 +207,7 @@ async function writeLaoliScript(nodeId: string, deps: ProduceWorkflowLaoliRunDep
     deps.patchWorkflow(nodeId, {
         stage: "script_ready",
         scriptNodeId: placed.nodeId,
+        scriptText: answer,
         error: "",
         statusText: "剧本已写在对话节点里。确认后再整理资产。",
         assetsConfirmed: false,
@@ -234,7 +236,7 @@ async function optimizeLaoliScript(nodeId: string, deps: ProduceWorkflowLaoliRun
         .map((item) => `【${item.title}】\n${item.content}`)
         .join("\n\n")
         .trim();
-    const current = textNodeBody(deps.getNodes().find((node) => node.id === state.scriptNodeId));
+    const current = produceWorkflowScript(state, deps.getNodes().find((node) => node.id === state.scriptNodeId));
     const source = linked || current;
     if (!source) {
         fail("请先把要优化的剧本连进本节点。");
@@ -281,6 +283,7 @@ async function optimizeLaoliScript(nodeId: string, deps: ProduceWorkflowLaoliRun
     deps.patchWorkflow(nodeId, {
         stage: "script_ready",
         scriptNodeId: placed.nodeId,
+        scriptText: answer,
         error: "",
         statusText: "剧本已优化。确认后再整理资产。",
         assetsConfirmed: false,
@@ -304,7 +307,7 @@ async function writeLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRunDep
     if (!workflow) return;
     const state = readProduceWorkflowLaoli(workflow.metadata);
     const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
-    const script = textNodeBody(deps.getNodes().find((node) => node.id === state.scriptNodeId));
+    const script = produceWorkflowScript(state, deps.getNodes().find((node) => node.id === state.scriptNodeId));
     if (!script) {
         fail("还没有剧本。请先写剧本。");
         return;
@@ -524,7 +527,7 @@ async function writeLaoliShots(nodeId: string, deps: ProduceWorkflowLaoliRunDeps
         fail("请先确认资产图。");
         return;
     }
-    const script = textNodeBody(deps.getNodes().find((node) => node.id === state.scriptNodeId));
+    const script = produceWorkflowScript(state, deps.getNodes().find((node) => node.id === state.scriptNodeId));
     if (!script) {
         fail("还没有剧本。");
         return;

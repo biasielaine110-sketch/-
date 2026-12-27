@@ -55,6 +55,12 @@ const MAX_JSON_CHARS = 200_000;
 const MAX_FILE_CHARS = 200_000;
 /** 文档技能的正文要塞进每次请求的 system 提示词，所以单独设一个（比 pack 的 4000 宽）。 */
 const MAX_DOC_HINT_CHARS = 8_000;
+/** 出片工作流-完整版的技能 id 以 -full 结尾，正文按原文保留，不走 8000 字截断。 */
+const MAX_FULL_DOC_HINT_CHARS = 200_000;
+
+function docHintLimit(id: string) {
+    return id.endsWith("-full") ? MAX_FULL_DOC_HINT_CHARS : MAX_DOC_HINT_CHARS;
+}
 const MARKDOWN_RE = /\.(md|markdown)$/i;
 const READABLE_RE = /\.(md|markdown|txt|json)$/i;
 const SKIP_DIR_RE = /(^|\/)(node_modules|\.git|\.next|dist|build|__pycache__|\.venv|\.idea)(\/|$)/i;
@@ -335,7 +341,7 @@ export function normalizePersistedSkillPack(data: unknown): LocalSkillPack {
         description: description || name,
         ...(alias ? { alias } : {}),
         version: pack.version ? String(pack.version).slice(0, 32) : undefined,
-        systemHint: pack.systemHint ? String(pack.systemHint).slice(0, MAX_DOC_HINT_CHARS) : undefined,
+        systemHint: pack.systemHint ? String(pack.systemHint).slice(0, docHintLimit(id)) : undefined,
         kind: "doc",
         fileCount: typeof pack.fileCount === "number" ? pack.fileCount : undefined,
         tools: [],

@@ -110,6 +110,8 @@ export type CanvasProduceWorkflowState = {
     statusText?: string;
     error?: string;
     scriptNodeId?: string;
+    /** 对话确认过的剧本正文。后续改剧本时以这份为准，避免半截回复把旧剧本冲掉。 */
+    scriptText?: string;
     assetChatNodeId?: string;
     shotChatNodeId?: string;
     assetPlanNodeId?: string;
@@ -229,6 +231,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         statusText: typeof raw.statusText === "string" ? raw.statusText : "",
         error: typeof raw.error === "string" ? raw.error : "",
         scriptNodeId: typeof raw.scriptNodeId === "string" ? raw.scriptNodeId : "",
+        scriptText: typeof raw.scriptText === "string" ? raw.scriptText : "",
         assetChatNodeId: typeof raw.assetChatNodeId === "string" ? raw.assetChatNodeId : "",
         shotChatNodeId: typeof raw.shotChatNodeId === "string" ? raw.shotChatNodeId : "",
         assetPlanNodeId: typeof raw.assetPlanNodeId === "string" ? raw.assetPlanNodeId : "",
@@ -1355,4 +1358,27 @@ export function textNodeBody(node: CanvasNodeData | undefined) {
 /** 出片剧本节点：优化结果去掉前面的逻辑梳理，只把剧本交给后面步骤。 */
 export function produceScriptBody(node: CanvasNodeData | undefined) {
     return produceOptimizedScriptBody(textNodeBody(node));
+}
+
+/** 工作流已确认的剧本。没有单独存过时，才回退到对话节点的最后一条回复。 */
+export function produceWorkflowScript(state: Pick<CanvasProduceWorkflowState, "scriptText">, node: CanvasNodeData | undefined) {
+    const saved = String(state.scriptText || "").trim();
+    return saved || produceScriptBody(node);
+}
+
+/** 对话里改剧本时，只接受完整可拍剧本。半截说明或只改一场的回复不算。 */
+export function parseProduceScriptRevision(reply: string, previous = "") {
+    const raw = String(reply || "").trim();
+    if (!raw) return "";
+    const body = produceOptimizedScriptBody(raw);
+    if (!body) return "";
+    if (/^\s*\{[\s\S]*"(assets|shots|segments)"\s*:/.test(body)) return "";
+    const chinese = (body.match(/[\u4e00-\u9fff]/g) || []).length;
+    const marked = raw.includes(PRODUCE_OPTIMIZED_SCRIPT_MARK);
+    const hasScene = /(?:内|外)\s*[·・.]/.test(body) || /第\s*\d+\s*场/.test(body) || /场景/.test(body);
+    const hasDialogue = /[\u4e00-\u9fffA-Za-z0-9·]{1,16}\s*[：:][^\n]{1,}/.test(body);
+    if ((marked || hasScene) && chinese >= 20) return body;
+    if (hasDialogue && chinese >= 40 && (!previous || body.length >= Math.min(80, previous.length) || body.length >= previous.length * 0.35)) return body;
+    if (previous && body.length >= previous.length * 0.6 && chinese >= 40) return body;
+    return "";
 }

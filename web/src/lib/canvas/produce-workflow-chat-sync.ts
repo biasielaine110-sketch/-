@@ -1,6 +1,6 @@
 /**
- * 出片工作流 / HappyWan 的资产对话、分镜对话：
- * 后续修改若能解析成完整列表，就回写文本节点和内部数据。
+ * 出片工作流 / HappyWan / 漫剧老李的剧本对话、资产对话、分镜对话：
+ * 后续修改若能解析成完整结果，就回写文本节点和内部数据。
  * 出图、重写分镜、铺视频仍由用户再点按钮。
  */
 import { nanoid } from "nanoid";
@@ -14,8 +14,11 @@ import {
     formatProduceAssetPlan,
     formatProduceShotPlan,
     parseProduceAssets,
+    parseProduceScriptRevision,
     parseProduceShots,
+    produceOptimizedScriptBody,
     produceShotsMissingBlocking,
+    produceWorkflowScript,
     readProduceWorkflow,
     type CanvasProduceWorkflowState,
     type ProduceWorkflowShot,
@@ -26,12 +29,13 @@ import {
     readProduceWorkflowHappywan,
     type CanvasProduceWorkflowHappywanState,
 } from "@/lib/canvas/produce-workflow-happywan";
+import { readProduceWorkflowLaoli, type CanvasProduceWorkflowLaoliState } from "@/lib/canvas/produce-workflow-laoli";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 const GAP = 96;
 const PRODUCE_SHOT_REVISION_LIMIT = 240;
 
-type PlanChatKind = "assets" | "shots" | "happywan-shots";
+type PlanChatKind = "script" | "assets" | "shots" | "happywan-shots";
 
 type PlanChatOwner = {
     workflow: CanvasNodeData;
@@ -43,15 +47,30 @@ export function produceChatOwnerBusy(
     nodes: CanvasNodeData[],
     produceBusy: ReadonlySet<string>,
     happywanBusy: ReadonlySet<string>,
+    laoliBusy: ReadonlySet<string> = new Set(),
 ) {
     const owner = findPlanChatOwner(chatNodeId, nodes);
     if (!owner) return false;
-    return owner.workflow.type === CanvasNodeType.ProduceWorkflowHappywan ? happywanBusy.has(owner.workflow.id) : produceBusy.has(owner.workflow.id);
+    if (owner.workflow.type === CanvasNodeType.ProduceWorkflowHappywan) return happywanBusy.has(owner.workflow.id);
+    if (owner.workflow.type === CanvasNodeType.ProduceWorkflowLaoli) return laoliBusy.has(owner.workflow.id);
+    return produceBusy.has(owner.workflow.id);
 }
 
 export function produceChatRevisionHint(chatNodeId: string, nodes: CanvasNodeData[]) {
     const owner = findPlanChatOwner(chatNodeId, nodes);
     if (!owner) return "";
+    if (owner.kind === "script") {
+        const state = readOwnerState(owner.workflow);
+        const chat = nodes.find((node) => node.id === state.scriptNodeId);
+        const script = produceWorkflowScript(state, chat);
+        return [
+            "你正在按用户要求修改这一步的剧本。只输出修改后的完整可拍摄分场剧本，不要解释，不要只输出改动的一场。",
+            "场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。动作必须看得见、拍得出来。",
+            script ? `当前完整剧本：\n${script}` : "",
+        ]
+            .filter(Boolean)
+            .join("\n");
+    }
     if (owner.kind === "assets") {
         const state = readOwnerState(owner.workflow);
         return [
@@ -95,6 +114,7 @@ export function applyProduceChatReply(input: {
     if (!owner) return null;
     const reply = String(input.reply || "").trim();
     if (!reply) return null;
+    if (owner.kind === "script") return applyScriptReply(owner, reply, input.nodes, input.connections);
     if (owner.kind === "assets") return applyAssetReply(owner, reply, input.nodes, input.connections);
     if (owner.kind === "shots") return applyShotReply(owner, reply, input.nodes, input.connections);
     return applyHappywanShotReply(owner, reply, input.nodes, input.connections);
@@ -102,22 +122,73 @@ export function applyProduceChatReply(input: {
 
 function findPlanChatOwner(chatNodeId: string, nodes: CanvasNodeData[]): PlanChatOwner | null {
     for (const node of nodes) {
-        if (node.type === CanvasNodeType.ProduceWorkflow) {
+        if (node.type === CanvasNodeType.ProduceWorkflow || node.type === CanvasNodeType.ProduceWorkflowFull) {
             const state = readProduceWorkflow(node.metadata);
+            if (state.scriptNodeId === chatNodeId) return { workflow: node, kind: "script" };
             if (state.assetChatNodeId === chatNodeId) return { workflow: node, kind: "assets" };
             if (state.shotChatNodeId === chatNodeId) return { workflow: node, kind: "shots" };
         }
         if (node.type === CanvasNodeType.ProduceWorkflowHappywan) {
             const state = readProduceWorkflowHappywan(node.metadata);
+            if (state.scriptNodeId === chatNodeId) return { workflow: node, kind: "script" };
             if (state.assetChatNodeId === chatNodeId) return { workflow: node, kind: "assets" };
             if (state.shotChatNodeId === chatNodeId) return { workflow: node, kind: "happywan-shots" };
+        }
+        if (node.type === CanvasNodeType.ProduceWorkflowLaoli) {
+            const state = readProduceWorkflowLaoli(node.metadata);
+            if (state.scriptNodeId === chatNodeId) return { workflow: node, kind: "script" };
         }
     }
     return null;
 }
 
 function readOwnerState(node: CanvasNodeData) {
-    return node.type === CanvasNodeType.ProduceWorkflowHappywan ? readProduceWorkflowHappywan(node.metadata) : readProduceWorkflow(node.metadata);
+    if (node.type === CanvasNodeType.ProduceWorkflowHappywan) return readProduceWorkflowHappywan(node.metadata);
+    if (node.type === CanvasNodeType.ProduceWorkflowLaoli) return readProduceWorkflowLaoli(node.metadata);
+    return readProduceWorkflow(node.metadata);
+}
+
+function previousAssistantScript(chat: CanvasNodeData | undefined) {
+    const messages = chat?.metadata?.messages || [];
+    let skippedLatest = false;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message.role !== "assistant" || !String(message.text || "").trim()) continue;
+        if (!skippedLatest) {
+            skippedLatest = true;
+            continue;
+        }
+        return produceOptimizedScriptBody(String(message.text));
+    }
+    return "";
+}
+
+function applyScriptReply(owner: PlanChatOwner, reply: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const state = readOwnerState(owner.workflow);
+    const chat = nodes.find((node) => node.id === state.scriptNodeId);
+    const previous = String(state.scriptText || "").trim() || previousAssistantScript(chat);
+    const script = parseProduceScriptRevision(reply, previous);
+    if (!script) {
+        return patchOwner(owner.workflow, nodes, connections, {
+            ...(previous ? { scriptText: previous } : {}),
+            statusText: "这次修改没有给出完整剧本，内部数据没有改。",
+        });
+    }
+    const changed = script !== previous;
+    return patchOwner(owner.workflow, nodes, connections, {
+        stage: "script_ready",
+        scriptText: script,
+        error: "",
+        ...(changed
+            ? {
+                  assetsConfirmed: false,
+                  episodes: [],
+                  episodeSource: "",
+                  videoLayoutKey: "",
+              }
+            : {}),
+        statusText: changed ? "已按对话更新剧本。资产、分镜和视频没有自动重出，确认后再继续。" : "对话里的剧本和当前内部数据一致。",
+    });
 }
 
 function applyAssetReply(owner: PlanChatOwner, reply: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
@@ -224,13 +295,16 @@ function patchOwner(
     workflow: CanvasNodeData,
     nodes: CanvasNodeData[],
     connections: CanvasConnection[],
-    patch: Partial<CanvasProduceWorkflowState> & Partial<CanvasProduceWorkflowHappywanState>,
+    patch: Partial<CanvasProduceWorkflowState> & Partial<CanvasProduceWorkflowHappywanState> & Partial<CanvasProduceWorkflowLaoliState>,
 ) {
     return {
         nodes: nodes.map((node) => {
             if (node.id !== workflow.id) return node;
             if (node.type === CanvasNodeType.ProduceWorkflowHappywan) {
                 return { ...node, metadata: { ...node.metadata, produceWorkflowHappywan: { ...readProduceWorkflowHappywan(node.metadata), ...patch } } };
+            }
+            if (node.type === CanvasNodeType.ProduceWorkflowLaoli) {
+                return { ...node, metadata: { ...node.metadata, produceWorkflowLaoli: { ...readProduceWorkflowLaoli(node.metadata), ...patch } } };
             }
             return { ...node, metadata: { ...node.metadata, produceWorkflow: { ...readProduceWorkflow(node.metadata), ...patch } } };
         }),
