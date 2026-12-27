@@ -66,7 +66,6 @@ import {
     PRODUCE_ASSET_SKILL_IDS,
     PRODUCE_SCRIPT_SKILL_IDS,
     PRODUCE_SHOT_SKILL_IDS,
-    produceWorkflowSkillHint,
 } from "@/lib/canvas/produce-workflow-skills";
 import { videoMergeClipFromNode } from "@/lib/canvas/video-merge";
 import type { AiTextMessage } from "@/services/api/image";
@@ -513,11 +512,6 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
         return false;
     };
 
-    const withSkillHint = (ids: readonly string[], messages: AiTextMessage[]) => {
-        const hint = produceWorkflowSkillHint(ids);
-        return hint ? [{ role: "system" as const, content: hint }, ...messages] : messages;
-    };
-
     try {
         if (action === "script") {
             if (!brief && !inputs.texts.length && !inputs.images.length && !inputs.videos.length) {
@@ -618,58 +612,56 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             if (!deps.ensureReady("text")) return;
             if (!requireSkills(PRODUCE_ASSET_SKILL_IDS)) return;
-            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在整理资产提示词，并调用短剧写作技能…" });
-            const placed = upsertTextNode({
-                existingId: state.assetPlanNodeId,
-                title: "出片资产提示词",
-                content: "",
+            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在用资产对话整理提示词，并调用短剧写作技能…" });
+            const chat = upsertChatNode({
+                existingId: state.assetChatNodeId,
+                title: "出片资产对话",
                 anchor: nodeById(deps.getNodes(), state.scriptNodeId) || workflow,
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
                 linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
                 textModel: deps.textModel,
+                imageModel: deps.imageModel,
+                skillIds: [...PRODUCE_ASSET_SKILL_IDS],
             });
-            deps.commitGraph(placed.nodes, placed.connections);
-            deps.setActiveNode?.(placed.nodeId);
-            const answer = (await deps.askText(
-                placed.nodeId,
-                withSkillHint(PRODUCE_ASSET_SKILL_IDS, buildProduceAssetMessages({ brief, script, imageModelLabel: deps.imageModelLabel })),
-                (streamed) => {
-                    const nodes = deps.getNodes().map((node) =>
-                        node.id === placed.nodeId ? { ...node, metadata: { ...node.metadata, content: streamed, status: "loading" as const } } : node,
-                    );
-                    deps.commitGraph(nodes, deps.getConnections());
-                },
-                deps.signal,
-            )).trim();
+            deps.commitGraph(chat.nodes, chat.connections);
+            deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
+            deps.setActiveNode?.(chat.nodeId);
+            const answer = (await deps.sendChat(chat.nodeId, flattenMessages(buildProduceAssetMessages({ brief, script, imageModelLabel: deps.imageModelLabel })))).trim();
             if (paused(deps)) {
                 markPaused(deps, nodeId, "script_ready", "已暂停整理资产提示词。可再次点击「整理资产提示词」继续。");
                 return;
             }
+            if (!answer) {
+                const chatNode = nodeById(deps.getNodes(), chat.nodeId);
+                fail(String(chatNode?.metadata?.errorDetails || "").trim() || "资产对话没有返回提示词。");
+                return;
+            }
             const assets = parseProduceAssets(answer);
             const written = upsertTextNode({
-                existingId: placed.nodeId,
+                existingId: state.assetPlanNodeId,
                 title: "出片资产提示词",
                 content: assets.length ? formatProduceAssetPlan(assets) : answer || "（空）",
-                anchor: workflow,
+                anchor: nodeById(deps.getNodes(), chat.nodeId) || workflow,
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
-                linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                linkFromIds: [chat.nodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
                 textModel: deps.textModel,
             });
             deps.commitGraph(written.nodes, written.connections);
             if (!assets.length) {
-                fail("资产提示词没有解析出可用条目。请看资产提示词文本节点后重试。");
-                deps.patchWorkflow(nodeId, { assetPlanNodeId: written.nodeId });
+                fail("资产提示词没有解析出可用条目。请看资产对话后重试。");
+                deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId, assetPlanNodeId: written.nodeId });
                 return;
             }
             deps.patchWorkflow(nodeId, {
                 stage: "assets_planned",
+                assetChatNodeId: chat.nodeId,
                 assetPlanNodeId: written.nodeId,
                 assets,
                 assetsConfirmed: false,
                 error: "",
-                statusText: `已整理 ${assets.length} 条资产。确认后再生成资产图。`,
+                statusText: `已整理 ${assets.length} 条资产。可在「出片资产对话」里继续修改。确认后再生成资产图。`,
             });
             return;
         }
@@ -909,19 +901,21 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             const multiEpisode = episodes.length > 1;
             const shotJobs = multiEpisode ? episodes : [{ no: 1, title: "", script }];
-            deps.patchWorkflow(nodeId, { stage: "planning_shots", error: "", statusText: multiEpisode ? `正在分别写 ${episodes.length} 集分镜，并调用镜头提示词技能…` : "正在写分镜，并调用镜头提示词技能…" });
-            const placed = upsertTextNode({
-                existingId: readProduceWorkflow(deps.getNodes().find((node) => node.id === nodeId)?.metadata).shotPlanNodeId,
-                title: "出片分镜",
-                content: "",
+            deps.patchWorkflow(nodeId, { stage: "planning_shots", error: "", statusText: multiEpisode ? `正在分别写 ${episodes.length} 集分镜，并调用镜头提示词技能…` : "正在用分镜对话写分镜，并调用镜头提示词技能…" });
+            const chat = upsertChatNode({
+                existingId: readProduceWorkflow(deps.getNodes().find((node) => node.id === nodeId)?.metadata).shotChatNodeId,
+                title: "出片分镜对话",
                 anchor: nodeById(deps.getNodes(), state.assetPlanNodeId) || workflow,
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
                 linkFromIds: [state.scriptNodeId, state.assetPlanNodeId, ...(state.assetNodeIds || [])].filter((id): id is string => Boolean(id)),
                 textModel: deps.textModel,
+                imageModel: deps.imageModel,
+                skillIds: [...PRODUCE_SHOT_SKILL_IDS],
             });
-            deps.commitGraph(placed.nodes, placed.connections);
-            deps.setActiveNode?.(placed.nodeId);
+            deps.commitGraph(chat.nodes, chat.connections);
+            deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });
+            deps.setActiveNode?.(chat.nodeId);
             const shots: ProduceWorkflowShot[] = [];
             let nextNo = 1;
             for (const episode of shotJobs) {
@@ -930,34 +924,28 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     return;
                 }
                 if (multiEpisode) deps.patchWorkflow(nodeId, { statusText: `正在写${episode.title || `第${episode.no}集`}分镜…` });
-                const answer = (await deps.askText(
-                    placed.nodeId,
-                    withSkillHint(
-                        PRODUCE_SHOT_SKILL_IDS,
-                        buildProduceShotMessages({
-                            brief,
-                            script: episode.script,
-                            assets: state.assets || [],
-                            videoModelLabel: deps.videoModelLabel,
-                            episodeLabel: multiEpisode ? episode.title || `第${episode.no}集` : "",
-                        }),
-                    ),
-                    (streamed) => {
-                        const nodes = deps.getNodes().map((node) =>
-                            node.id === placed.nodeId ? { ...node, metadata: { ...node.metadata, content: streamed, status: "loading" as const } } : node,
-                        );
-                        deps.commitGraph(nodes, deps.getConnections());
-                    },
-                    deps.signal,
-                )).trim();
+                const answer = (
+                    await deps.sendChat(
+                        chat.nodeId,
+                        flattenMessages(
+                            buildProduceShotMessages({
+                                brief,
+                                script: episode.script,
+                                assets: state.assets || [],
+                                videoModelLabel: deps.videoModelLabel,
+                                episodeLabel: multiEpisode ? episode.title || `第${episode.no}集` : "",
+                            }),
+                        ),
+                    )
+                ).trim();
                 if (paused(deps)) {
                     markPaused(deps, nodeId, "assets_ready", "已暂停写分镜。可再次点击「写分镜」继续。");
                     return;
                 }
                 const parsed = parseProduceShots(answer);
                 if (!parsed.length) {
-                    fail(`${multiEpisode ? episode.title || `第${episode.no}集` : "分镜"}没有解析出可用镜头。请看分镜文本节点后重试。`);
-                    deps.patchWorkflow(nodeId, { shotPlanNodeId: placed.nodeId });
+                    fail(`${multiEpisode ? episode.title || `第${episode.no}集` : "分镜"}没有解析出可用镜头。请看分镜对话后重试。`);
+                    deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });
                     return;
                 }
                 for (const shot of parsed) {
@@ -965,31 +953,32 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 }
             }
             const written = upsertTextNode({
-                existingId: placed.nodeId,
+                existingId: readProduceWorkflow(deps.getNodes().find((node) => node.id === nodeId)?.metadata).shotPlanNodeId,
                 title: "出片分镜",
                 content: shots.length ? formatProduceShotPlan(shots) : "（空）",
-                anchor: workflow,
+                anchor: nodeById(deps.getNodes(), chat.nodeId) || workflow,
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
-                linkFromIds: [state.scriptNodeId].filter((id): id is string => Boolean(id)),
+                linkFromIds: [chat.nodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
                 textModel: deps.textModel,
             });
             deps.commitGraph(written.nodes, written.connections);
             const missingBlocking = produceShotsMissingBlocking(shots);
             if (missingBlocking.length) {
                 fail(`第${missingBlocking.join("、")}镜没有人物站位。请重新点「写分镜」。`);
-                deps.patchWorkflow(nodeId, { shotPlanNodeId: written.nodeId, shots });
+                deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId, shotPlanNodeId: written.nodeId, shots });
                 return;
             }
             deps.patchWorkflow(nodeId, {
                 stage: "shots_ready",
+                shotChatNodeId: chat.nodeId,
                 shotPlanNodeId: written.nodeId,
                 shots,
                 videoLayoutKey: "",
                 error: "",
                 statusText: multiEpisode
-                    ? `已写出 ${episodes.length} 集共 ${shots.length} 镜。先选合镜方式，再点「铺视频链路」。视频链路会按镜头顺序连续往下铺，不按集拆开。`
-                    : `已写出 ${shots.length} 镜。先选合镜方式，再点「铺视频链路」查看提示词，没问题后再生成视频。`,
+                    ? `已写出 ${episodes.length} 集共 ${shots.length} 镜。可在「出片分镜对话」里继续修改。先选合镜方式，再点「铺视频链路」。视频链路会按镜头顺序连续往下铺，不按集拆开。`
+                    : `已写出 ${shots.length} 镜。可在「出片分镜对话」里继续修改。先选合镜方式，再点「铺视频链路」查看提示词，没问题后再生成视频。`,
             });
             return;
         }

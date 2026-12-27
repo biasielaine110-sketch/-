@@ -923,6 +923,8 @@ export type CanvasNodeMetadata = {
         statusText?: string;
         error?: string;
         scriptNodeId?: string;
+        assetChatNodeId?: string;
+        shotChatNodeId?: string;
         assetPlanNodeId?: string;
         shotPlanNodeId?: string;
         assetNodeIds?: string[];
@@ -961,6 +963,8 @@ export type CanvasNodeMetadata = {
         statusText?: string;
         error?: string;
         scriptNodeId?: string;
+        assetChatNodeId?: string;
+        shotChatNodeId?: string;
         assetPlanNodeId?: string;
         shotPlanNodeId?: string;
         assetNodeIds?: string[];

@@ -5,12 +5,11 @@
  */
 import { nanoid } from "nanoid";
 
-import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
+import { DEFAULT_CHAT_FONT_SIZE, NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { createCanvasNode } from "@/lib/canvas/canvas-node-factory";
 import { collectCanvasOccupied, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
 import { resolveConnectionPairs } from "@/lib/canvas/canvas-node-geometry";
 import { buildNodeMentionReferences } from "@/lib/canvas/canvas-resource-references";
-import { chatSkillsSystemHint } from "@/lib/chat-skills";
 import { ensureHappyWanDirectorSkillsInstalled } from "@/lib/canvas/happywan-director-skills";
 import {
     collectProduceAssetImageLocks,
@@ -146,22 +145,23 @@ async function writeHappywanShots(nodeId: string, deps: ProduceWorkflowHappywanR
         statusText: jobs.length > 1 ? `正在分别写 ${jobs.length} 集 HappyWan 分镜…` : "正在用 HappyWan 技能写分镜…",
     });
     const anchor = deps.getNodes().find((node) => node.id === state.assetPlanNodeId) || workflow;
-    const placed = upsertTextNode({
-        existingId: state.shotPlanNodeId,
-        title: "HappyWan 分镜",
-        content: "",
+    const chat = upsertChatNode({
+        existingId: state.shotChatNodeId,
+        title: "HappyWan 分镜对话",
         anchor,
         nodes: deps.getNodes(),
         connections: deps.getConnections(),
         linkFromIds: [state.scriptNodeId, state.assetPlanNodeId, ...(state.assetNodeIds || [])].filter((id): id is string => Boolean(id)),
         textModel: deps.textModel,
+        imageModel: deps.imageModel,
+        skillIds,
     });
-    deps.commitGraph(placed.nodes, placed.connections);
-    deps.setActiveNode?.(placed.nodeId);
+    deps.commitGraph(chat.nodes, chat.connections);
+    deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });
+    deps.setActiveNode?.(chat.nodeId);
 
     const segments: HappywanSegment[] = [];
     let nextNo = 1;
-    const hint = chatSkillsSystemHint(skillIds);
     try {
         for (const episode of jobs) {
             if (paused(deps)) {
@@ -176,27 +176,15 @@ async function writeHappywanShots(nodeId: string, deps: ProduceWorkflowHappywanR
                 assets: (state.assets || []).map((asset) => ({ role: asset.role, title: asset.title })),
                 episodeLabel: jobs.length > 1 ? episode.title || `第${episode.no}集` : "",
             });
-            const answer = (
-                await deps.askText(
-                    placed.nodeId,
-                    hint ? [{ role: "system" as const, content: hint }, ...messages] : messages,
-                    (streamed) => {
-                        const nodes = deps.getNodes().map((node) =>
-                            node.id === placed.nodeId ? { ...node, metadata: { ...node.metadata, content: streamed, status: "loading" as const } } : node,
-                        );
-                        deps.commitGraph(nodes, deps.getConnections());
-                    },
-                    deps.signal,
-                )
-            ).trim();
+            const answer = (await deps.sendChat(chat.nodeId, flattenMessages(messages))).trim();
             if (paused(deps)) {
                 deps.patchWorkflow(nodeId, { stage: "assets_ready", error: "", statusText: "已暂停写分镜。可再次点击「写分镜」继续。" });
                 return;
             }
             const parsed = parseHappywanSegments(answer);
             if (!parsed.length) {
-                fail(`${jobs.length > 1 ? episode.title || `第${episode.no}集` : "分镜"}没有解析出可用的 HappyWan 分段。请看分镜文本节点后重试。`);
-                deps.patchWorkflow(nodeId, { shotPlanNodeId: placed.nodeId });
+                fail(`${jobs.length > 1 ? episode.title || `第${episode.no}集` : "分镜"}没有解析出可用的 HappyWan 分段。请看分镜对话后重试。`);
+                deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });
                 return;
             }
             for (const segment of parsed) {
@@ -218,23 +206,24 @@ async function writeHappywanShots(nodeId: string, deps: ProduceWorkflowHappywanR
     }
 
     const written = upsertTextNode({
-        existingId: placed.nodeId,
+        existingId: state.shotPlanNodeId,
         title: "HappyWan 分镜",
         content: formatHappywanSegmentPlan(segments),
-        anchor: workflow,
+        anchor: deps.getNodes().find((node) => node.id === chat.nodeId) || workflow,
         nodes: deps.getNodes(),
         connections: deps.getConnections(),
-        linkFromIds: [state.scriptNodeId].filter((id): id is string => Boolean(id)),
+        linkFromIds: [chat.nodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
         textModel: deps.textModel,
     });
     deps.commitGraph(written.nodes, written.connections);
     deps.patchWorkflow(nodeId, {
         stage: "shots_ready",
+        shotChatNodeId: chat.nodeId,
         shotPlanNodeId: written.nodeId,
         segments,
         videoLayoutKey: "",
         error: "",
-        statusText: `已写出 ${segments.length} 段 HappyWan 分镜。请检查后点「铺视频链路」。`,
+        statusText: `已写出 ${segments.length} 段 HappyWan 分镜。可在「HappyWan 分镜对话」里继续修改。请检查后点「铺视频链路」。`,
     });
 }
 
@@ -542,6 +531,74 @@ function bindSegmentReferences(
     for (const assetId of matchedAssetIds) next = connect(assetId, targetId, nodes, next);
     for (const voiceId of matchedVoiceIds) next = connect(voiceId, targetId, nodes, next);
     return next;
+}
+
+function flattenMessages(messages: Array<{ content: string | Array<{ type: string; text?: string }> }>) {
+    return messages
+        .map((message) => (typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text || "" : "")).join("\n")))
+        .filter(Boolean)
+        .join("\n\n");
+}
+
+function upsertChatNode(input: {
+    existingId?: string;
+    title: string;
+    anchor: CanvasNodeData;
+    nodes: CanvasNodeData[];
+    connections: CanvasConnection[];
+    linkFromIds: string[];
+    textModel: string;
+    imageModel: string;
+    skillIds: string[];
+}) {
+    const existing = input.existingId ? input.nodes.find((node) => node.id === input.existingId) : undefined;
+    if (existing && existing.type === CanvasNodeType.Chat) {
+        const nodes = input.nodes.map((node) =>
+            node.id === existing.id
+                ? {
+                      ...node,
+                      title: input.title,
+                      metadata: {
+                          ...node.metadata,
+                          model: input.textModel || node.metadata?.model,
+                          imageModel: input.imageModel || node.metadata?.imageModel,
+                          chatTextEnabled: true,
+                          chatImageEnabled: false,
+                          chatSkillIds: input.skillIds,
+                      },
+                  }
+                : node,
+        );
+        let connections = input.connections;
+        connections = connect(input.anchor.id, existing.id, nodes, connections);
+        for (const fromId of input.linkFromIds) connections = connect(fromId, existing.id, nodes, connections);
+        return { nodeId: existing.id, nodes, connections };
+    }
+    const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Chat];
+    const [slot] = planRightwardChainSlots({
+        source: { position: input.anchor.position, width: input.anchor.width, height: input.anchor.height },
+        sizes: [spec],
+        occupied: collectCanvasOccupied(input.nodes),
+        gap: GAP,
+    });
+    const created = {
+        ...createCanvasNode(CanvasNodeType.Chat, slot, {
+            status: "idle",
+            messages: [],
+            fontSize: DEFAULT_CHAT_FONT_SIZE,
+            chatTextEnabled: true,
+            chatImageEnabled: false,
+            chatSkillIds: input.skillIds,
+            ...(input.textModel ? { model: input.textModel } : {}),
+            ...(input.imageModel ? { imageModel: input.imageModel } : {}),
+        }),
+        title: input.title,
+    };
+    const nodes = [...input.nodes, created];
+    let connections = input.connections;
+    connections = connect(input.anchor.id, created.id, nodes, connections);
+    for (const fromId of input.linkFromIds) connections = connect(fromId, created.id, nodes, connections);
+    return { nodeId: created.id, nodes, connections };
 }
 
 function connect(fromNodeId: string, toNodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {

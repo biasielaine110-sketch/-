@@ -1,0 +1,303 @@
+/**
+ * 出片工作流 / HappyWan 的资产对话、分镜对话：
+ * 后续修改若能解析成完整列表，就回写文本节点和内部数据。
+ * 出图、重写分镜、铺视频仍由用户再点按钮。
+ */
+import { nanoid } from "nanoid";
+
+import { DEFAULT_CANVAS_FONT_SIZE, NODE_DEFAULT_SIZE } from "@/constant/canvas";
+import { createCanvasNode } from "@/lib/canvas/canvas-node-factory";
+import { collectCanvasOccupied, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
+import { resolveConnectionPairs } from "@/lib/canvas/canvas-node-geometry";
+import {
+    extractJsonObject,
+    formatProduceAssetPlan,
+    formatProduceShotPlan,
+    parseProduceAssets,
+    parseProduceShots,
+    produceShotsMissingBlocking,
+    readProduceWorkflow,
+    type CanvasProduceWorkflowState,
+    type ProduceWorkflowShot,
+} from "@/lib/canvas/produce-workflow";
+import {
+    formatHappywanSegmentPlan,
+    parseHappywanSegments,
+    readProduceWorkflowHappywan,
+    type CanvasProduceWorkflowHappywanState,
+} from "@/lib/canvas/produce-workflow-happywan";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
+
+const GAP = 96;
+const PRODUCE_SHOT_REVISION_LIMIT = 240;
+
+type PlanChatKind = "assets" | "shots" | "happywan-shots";
+
+type PlanChatOwner = {
+    workflow: CanvasNodeData;
+    kind: PlanChatKind;
+};
+
+export function produceChatOwnerBusy(
+    chatNodeId: string,
+    nodes: CanvasNodeData[],
+    produceBusy: ReadonlySet<string>,
+    happywanBusy: ReadonlySet<string>,
+) {
+    const owner = findPlanChatOwner(chatNodeId, nodes);
+    if (!owner) return false;
+    return owner.workflow.type === CanvasNodeType.ProduceWorkflowHappywan ? happywanBusy.has(owner.workflow.id) : produceBusy.has(owner.workflow.id);
+}
+
+export function produceChatRevisionHint(chatNodeId: string, nodes: CanvasNodeData[]) {
+    const owner = findPlanChatOwner(chatNodeId, nodes);
+    if (!owner) return "";
+    if (owner.kind === "assets") {
+        const state = readOwnerState(owner.workflow);
+        return [
+            "你正在修改这一步的资产提示词。只输出完整 JSON，不要解释。",
+            '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
+            "必须输出修改后的全部资产，不要只输出改动的一条。",
+            state.assets?.length ? `当前完整资产：\n${JSON.stringify({ assets: state.assets })}` : "",
+        ]
+            .filter(Boolean)
+            .join("\n");
+    }
+    if (owner.kind === "shots") {
+        const state = readProduceWorkflow(owner.workflow.metadata);
+        return [
+            "你正在修改这一步的分镜。只输出完整 JSON，不要解释。",
+            '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","blocking":"人物站位描述","seconds":"5","assetTitles":["资产名"],"episode":1}]}',
+            "必须输出修改后的全部镜头，不要只输出改动的一镜。每镜都要有人物站位 blocking。多集时每镜保留 episode。",
+            state.shots?.length ? `当前完整分镜：\n${JSON.stringify({ shots: state.shots })}` : "",
+        ]
+            .filter(Boolean)
+            .join("\n");
+    }
+    const state = readProduceWorkflowHappywan(owner.workflow.metadata);
+    return [
+        "你正在修改这一步的 HappyWan 分镜。只输出完整 JSON，不要解释。",
+        '格式：{"segments":[{"title":"第1段","seconds":"15","prompt":"HappyWan 提示词全文","assetTitles":["资产名"],"episode":1}]}',
+        "必须输出修改后的全部分段，不要只输出改动的一段。多集时每段保留 episode。",
+        state.segments?.length ? `当前完整分段：\n${JSON.stringify({ segments: state.segments })}` : "",
+    ]
+        .filter(Boolean)
+        .join("\n");
+}
+
+export function applyProduceChatReply(input: {
+    chatNodeId: string;
+    reply: string;
+    nodes: CanvasNodeData[];
+    connections: CanvasConnection[];
+}): { nodes: CanvasNodeData[]; connections: CanvasConnection[] } | null {
+    const owner = findPlanChatOwner(input.chatNodeId, input.nodes);
+    if (!owner) return null;
+    const reply = String(input.reply || "").trim();
+    if (!reply) return null;
+    if (owner.kind === "assets") return applyAssetReply(owner, reply, input.nodes, input.connections);
+    if (owner.kind === "shots") return applyShotReply(owner, reply, input.nodes, input.connections);
+    return applyHappywanShotReply(owner, reply, input.nodes, input.connections);
+}
+
+function findPlanChatOwner(chatNodeId: string, nodes: CanvasNodeData[]): PlanChatOwner | null {
+    for (const node of nodes) {
+        if (node.type === CanvasNodeType.ProduceWorkflow) {
+            const state = readProduceWorkflow(node.metadata);
+            if (state.assetChatNodeId === chatNodeId) return { workflow: node, kind: "assets" };
+            if (state.shotChatNodeId === chatNodeId) return { workflow: node, kind: "shots" };
+        }
+        if (node.type === CanvasNodeType.ProduceWorkflowHappywan) {
+            const state = readProduceWorkflowHappywan(node.metadata);
+            if (state.assetChatNodeId === chatNodeId) return { workflow: node, kind: "assets" };
+            if (state.shotChatNodeId === chatNodeId) return { workflow: node, kind: "happywan-shots" };
+        }
+    }
+    return null;
+}
+
+function readOwnerState(node: CanvasNodeData) {
+    return node.type === CanvasNodeType.ProduceWorkflowHappywan ? readProduceWorkflowHappywan(node.metadata) : readProduceWorkflow(node.metadata);
+}
+
+function applyAssetReply(owner: PlanChatOwner, reply: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const assets = parseProduceAssets(reply);
+    if (!assets.length) {
+        return patchOwner(owner.workflow, nodes, connections, {
+            statusText: "这次修改没有解析出完整资产列表，文本节点和内部数据都没有改。",
+        });
+    }
+    const state = readOwnerState(owner.workflow);
+    const chat = nodes.find((node) => node.id === state.assetChatNodeId) || owner.workflow;
+    const written = writePlanText({
+        existingId: state.assetPlanNodeId,
+        title: "出片资产提示词",
+        content: formatProduceAssetPlan(assets),
+        anchor: chat,
+        nodes,
+        connections,
+        linkFromIds: [state.assetChatNodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
+        textModel: state.textModel,
+    });
+    const hasImages = Boolean(state.assetNodeIds?.length);
+    return patchOwner(owner.workflow, written.nodes, written.connections, {
+        stage: hasImages ? "assets_ready" : "assets_planned",
+        assetPlanNodeId: written.nodeId,
+        assets,
+        assetsConfirmed: false,
+        videoLayoutKey: "",
+        error: "",
+        statusText: `已按对话更新 ${assets.length} 条资产。资产图没有自动重出，确认或重新生图后再继续。`,
+    });
+}
+
+function applyShotReply(owner: PlanChatOwner, reply: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const parsed = parseProduceShots(reply, PRODUCE_SHOT_REVISION_LIMIT).map((shot, index) => ({ ...shot, no: index + 1 }));
+    if (!parsed.length) {
+        return patchOwner(owner.workflow, nodes, connections, {
+            statusText: "这次修改没有解析出完整分镜列表，文本节点和内部数据都没有改。",
+        });
+    }
+    const missing = produceShotsMissingBlocking(parsed);
+    if (missing.length) {
+        return patchOwner(owner.workflow, nodes, connections, {
+            statusText: `这次修改的第${missing.join("、")}镜没有人物站位，文本节点和内部数据都没有改。`,
+        });
+    }
+    return writeShotPlan(owner, nodes, connections, parsed);
+}
+
+function writeShotPlan(owner: PlanChatOwner, nodes: CanvasNodeData[], connections: CanvasConnection[], shots: ProduceWorkflowShot[]) {
+    const state = readProduceWorkflow(owner.workflow.metadata);
+    const chat = nodes.find((node) => node.id === state.shotChatNodeId) || owner.workflow;
+    const written = writePlanText({
+        existingId: state.shotPlanNodeId,
+        title: "出片分镜",
+        content: formatProduceShotPlan(shots),
+        anchor: chat,
+        nodes,
+        connections,
+        linkFromIds: [state.shotChatNodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
+        textModel: state.textModel,
+    });
+    return patchOwner(owner.workflow, written.nodes, written.connections, {
+        stage: "shots_ready",
+        shotPlanNodeId: written.nodeId,
+        shots,
+        videoLayoutKey: "",
+        error: "",
+        statusText: `已按对话更新 ${shots.length} 镜。视频链路没有自动重铺，需要时再点「铺视频链路」。`,
+    });
+}
+
+function applyHappywanShotReply(owner: PlanChatOwner, reply: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const data = extractJsonObject(reply) as { segments?: unknown } | null;
+    const segments = Array.isArray(data?.segments) ? parseHappywanSegments(reply) : [];
+    if (!segments.length) {
+        return patchOwner(owner.workflow, nodes, connections, {
+            statusText: "这次修改没有解析出完整 HappyWan 分段，文本节点和内部数据都没有改。",
+        });
+    }
+    const state = readProduceWorkflowHappywan(owner.workflow.metadata);
+    const chat = nodes.find((node) => node.id === state.shotChatNodeId) || owner.workflow;
+    const written = writePlanText({
+        existingId: state.shotPlanNodeId,
+        title: "HappyWan 分镜",
+        content: formatHappywanSegmentPlan(segments),
+        anchor: chat,
+        nodes,
+        connections,
+        linkFromIds: [state.shotChatNodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
+        textModel: state.textModel,
+    });
+    return patchOwner(owner.workflow, written.nodes, written.connections, {
+        stage: "shots_ready",
+        shotPlanNodeId: written.nodeId,
+        segments,
+        videoLayoutKey: "",
+        error: "",
+        statusText: `已按对话更新 ${segments.length} 段 HappyWan 分镜。视频链路没有自动重铺，需要时再点「铺视频链路」。`,
+    });
+}
+
+function patchOwner(
+    workflow: CanvasNodeData,
+    nodes: CanvasNodeData[],
+    connections: CanvasConnection[],
+    patch: Partial<CanvasProduceWorkflowState> & Partial<CanvasProduceWorkflowHappywanState>,
+) {
+    return {
+        nodes: nodes.map((node) => {
+            if (node.id !== workflow.id) return node;
+            if (node.type === CanvasNodeType.ProduceWorkflowHappywan) {
+                return { ...node, metadata: { ...node.metadata, produceWorkflowHappywan: { ...readProduceWorkflowHappywan(node.metadata), ...patch } } };
+            }
+            return { ...node, metadata: { ...node.metadata, produceWorkflow: { ...readProduceWorkflow(node.metadata), ...patch } } };
+        }),
+        connections,
+    };
+}
+
+function writePlanText(input: {
+    existingId?: string;
+    title: string;
+    content: string;
+    anchor: CanvasNodeData;
+    nodes: CanvasNodeData[];
+    connections: CanvasConnection[];
+    linkFromIds: string[];
+    textModel?: string;
+}) {
+    const existing = input.existingId ? input.nodes.find((node) => node.id === input.existingId) : undefined;
+    if (existing && existing.type === CanvasNodeType.Text) {
+        const nodes = input.nodes.map((node) =>
+            node.id === existing.id
+                ? {
+                      ...node,
+                      title: input.title,
+                      metadata: {
+                          ...node.metadata,
+                          content: input.content,
+                          prompt: input.content,
+                          composerContent: input.content,
+                          status: "success" as const,
+                          ...(input.textModel ? { model: input.textModel } : {}),
+                      },
+                  }
+                : node,
+        );
+        let connections = input.connections;
+        for (const fromId of input.linkFromIds) connections = connect(fromId, existing.id, nodes, connections);
+        return { nodeId: existing.id, nodes, connections };
+    }
+    const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
+    const [slot] = planRightwardChainSlots({
+        source: { position: input.anchor.position, width: input.anchor.width, height: input.anchor.height },
+        sizes: [spec],
+        occupied: collectCanvasOccupied(input.nodes),
+        gap: GAP,
+    });
+    const created = {
+        ...createCanvasNode(CanvasNodeType.Text, slot, {
+            content: input.content,
+            prompt: input.content,
+            composerContent: input.content,
+            status: "success",
+            fontSize: DEFAULT_CANVAS_FONT_SIZE,
+            ...(input.textModel ? { model: input.textModel } : {}),
+        }),
+        title: input.title,
+    };
+    const nodes = [...input.nodes, created];
+    let connections = input.connections;
+    connections = connect(input.anchor.id, created.id, nodes, connections);
+    for (const fromId of input.linkFromIds) connections = connect(fromId, created.id, nodes, connections);
+    return { nodeId: created.id, nodes, connections };
+}
+
+function connect(fromNodeId: string, toNodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const existing = new Set(connections.map((item) => `${item.fromNodeId}->${item.toNodeId}`));
+    const pairs = resolveConnectionPairs(fromNodeId, toNodeId, nodes, "source");
+    const additions = pairs.filter((pair) => !existing.has(`${pair.fromNodeId}->${pair.toNodeId}`)).map((pair) => ({ id: nanoid(), ...pair }));
+    return additions.length ? [...connections, ...additions] : connections;
+}

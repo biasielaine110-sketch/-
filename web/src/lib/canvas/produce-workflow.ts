@@ -110,6 +110,8 @@ export type CanvasProduceWorkflowState = {
     statusText?: string;
     error?: string;
     scriptNodeId?: string;
+    assetChatNodeId?: string;
+    shotChatNodeId?: string;
     assetPlanNodeId?: string;
     shotPlanNodeId?: string;
     assetNodeIds?: string[];
@@ -227,6 +229,8 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         statusText: typeof raw.statusText === "string" ? raw.statusText : "",
         error: typeof raw.error === "string" ? raw.error : "",
         scriptNodeId: typeof raw.scriptNodeId === "string" ? raw.scriptNodeId : "",
+        assetChatNodeId: typeof raw.assetChatNodeId === "string" ? raw.assetChatNodeId : "",
+        shotChatNodeId: typeof raw.shotChatNodeId === "string" ? raw.shotChatNodeId : "",
         assetPlanNodeId: typeof raw.assetPlanNodeId === "string" ? raw.assetPlanNodeId : "",
         shotPlanNodeId: typeof raw.shotPlanNodeId === "string" ? raw.shotPlanNodeId : "",
         assetNodeIds: Array.isArray(raw.assetNodeIds) ? raw.assetNodeIds.filter((id): id is string => typeof id === "string") : [],
@@ -859,7 +863,7 @@ export function parseProduceAssets(raw: string): ProduceWorkflowAsset[] {
     return collapseProduceAssets(parsed);
 }
 
-export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
+export function parseProduceShots(raw: string, limit = 24): ProduceWorkflowShot[] {
     const data = extractJsonObject(raw) as { shots?: unknown } | null;
     const list = Array.isArray(data?.shots) ? data.shots : [];
     return list
@@ -872,10 +876,11 @@ export function parseProduceShots(raw: string): ProduceWorkflowShot[] {
             const assetTitles = names.map((name) => normalizeProduceAssetTitle(String(name || ""))).filter(Boolean);
             const prompt = completeProduceShotPrompt(String(row.prompt || ""), assetTitles, seconds);
             const blocking = readProduceShotBlocking(row);
-            return { no, title, prompt, seconds, assetTitles, ...(blocking ? { blocking } : {}) } satisfies ProduceWorkflowShot;
+            const episode = Number(row.episode) > 0 ? Number(row.episode) : undefined;
+            return { no, title, prompt, seconds, assetTitles, ...(blocking ? { blocking } : {}), ...(episode ? { episode } : {}) } satisfies ProduceWorkflowShot;
         })
         .filter((item) => item.prompt)
-        .slice(0, 24);
+        .slice(0, Math.max(1, limit));
 }
 
 export function parseProduceEpisodes(raw: string): ProduceWorkflowEpisode[] {

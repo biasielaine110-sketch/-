@@ -230,6 +230,7 @@ import { CanvasProduceWorkflowNodeContent } from "@/components/canvas/canvas-pro
 import { CanvasProduceWorkflowHappywanNodeContent } from "@/components/canvas/canvas-produce-workflow-happywan-node-content";
 import { CanvasProduceWorkflowLaoliNodeContent } from "@/components/canvas/canvas-produce-workflow-laoli-node-content";
 import { collectProduceWorkflowInputs, readProduceWorkflow, type CanvasProduceWorkflowState } from "@/lib/canvas/produce-workflow";
+import { applyProduceChatReply, produceChatOwnerBusy, produceChatRevisionHint } from "@/lib/canvas/produce-workflow-chat-sync";
 import { readProduceWorkflowHappywan, type CanvasProduceWorkflowHappywanState } from "@/lib/canvas/produce-workflow-happywan";
 import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import { runProduceWorkflowHappywanAction } from "@/lib/canvas/produce-workflow-happywan-run";
@@ -9632,7 +9633,15 @@ function AtelierCanvasPage() {
                 const skillTools = resolveChatSkillTools(skillIds);
                 const skillsHint = chatSkillsSystemHint(skillIds);
                 const agentHint = agent ? buildCanvasAgentSystemPrompt(agent) : "";
-                const messagesWithSkills: AiTextMessage[] = [...(agentHint ? [{ role: "system" as const, content: agentHint }] : []), ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []), ...requestMessages];
+                const revisionHint = produceChatOwnerBusy(nodeId, nodesRef.current, produceWorkflowBusyRef.current, happywanWorkflowBusyRef.current)
+                    ? ""
+                    : produceChatRevisionHint(nodeId, nodesRef.current);
+                const messagesWithSkills: AiTextMessage[] = [
+                    ...(revisionHint ? [{ role: "system" as const, content: revisionHint }] : []),
+                    ...(agentHint ? [{ role: "system" as const, content: agentHint }] : []),
+                    ...(skillsHint ? [{ role: "system" as const, content: skillsHint }] : []),
+                    ...requestMessages,
+                ];
                 const hasCanvasGenTools = skillTools.some((tool) =>
                     /^(create_image_nodes?|create_video_nodes?|create_video_merge_node|connect_nodes_batch|generate_nodes?)$/.test(tool.function.name),
                 );
@@ -10343,6 +10352,23 @@ function AtelierCanvasPage() {
                         };
                     }),
                 );
+                if (textAnswer && !produceChatOwnerBusy(nodeId, nodesRef.current, produceWorkflowBusyRef.current, happywanWorkflowBusyRef.current)) {
+                    setNodes((prev) => {
+                        const synced = applyProduceChatReply({
+                            chatNodeId: nodeId,
+                            reply: textAnswer,
+                            nodes: prev,
+                            connections: connectionsRef.current,
+                        });
+                        if (!synced) return prev;
+                        nodesRef.current = synced.nodes;
+                        if (synced.connections !== connectionsRef.current) {
+                            connectionsRef.current = synced.connections;
+                            setConnections(synced.connections);
+                        }
+                        return synced.nodes;
+                    });
+                }
                 return textAnswer;
             } catch (error) {
                 if (isGenerationCanceled(error) || controller.signal.aborted) return "";
