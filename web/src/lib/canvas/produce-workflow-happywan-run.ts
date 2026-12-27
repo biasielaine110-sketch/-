@@ -20,8 +20,8 @@ import {
     lockProduceCharacterMentions,
     produceAssetMatchKey,
     produceAssetOwnerKey,
+    produceScriptBody,
     readProduceWorkflow,
-    textNodeBody,
     withProduceVideoComplianceSuffix,
     type ProduceWorkflowAsset,
     type ProduceWorkflowVoice,
@@ -124,7 +124,7 @@ async function writeHappywanShots(nodeId: string, deps: ProduceWorkflowHappywanR
         fail("请先确认资产图。");
         return;
     }
-    const script = textNodeBody(deps.getNodes().find((node) => node.id === state.scriptNodeId));
+    const script = produceScriptBody(deps.getNodes().find((node) => node.id === state.scriptNodeId));
     if (!script) {
         fail("还没有剧本。");
         return;

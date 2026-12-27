@@ -14,6 +14,7 @@ import {
     buildMergedProducePrompt,
     buildProduceAssetMessages,
     buildProduceEpisodeSplitMessages,
+    buildProduceOptimizeScriptMessages,
     buildProduceScriptMessages,
     buildProduceShotMessages,
     collapseProduceAssets,
@@ -37,6 +38,10 @@ import {
     renumberProduceEpisodes,
     produceAssetMatchKey,
     produceIncludesBlockingPrompt,
+    produceOptimizesScript,
+    PRODUCE_OPTIMIZED_SCRIPT_MARK,
+    produceOptimizedScriptBody,
+    produceScriptBody,
     produceShotsMissingBlocking,
     lockProduceCharacterMentions,
     quoteProduceSpokenLines,
@@ -49,7 +54,6 @@ import {
     produceVideoLayoutSignature,
     readProduceWorkflow,
     withProduceVideoComplianceSuffix,
-    textNodeBody,
     type CanvasProduceWorkflowState,
     type ProduceWorkflowAsset,
     type ProduceWorkflowEpisode,
@@ -521,8 +525,19 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 return;
             }
             if (!deps.ensureReady("text")) return;
-            if (!requireSkills(PRODUCE_SCRIPT_SKILL_IDS)) return;
-            deps.patchWorkflow(nodeId, { stage: "writing_script", error: "", statusText: "正在用对话节点写剧本，并调用编剧与短剧技能…" });
+            const linkedScript = inputs.texts
+                .map((item) => `【${item.title}】\n${item.content}`)
+                .join("\n\n")
+                .trim();
+            // 只连视频、参考图或只填需求时，仍走原来的重写一集。优化只在勾选且连入了剧本正文时执行。
+            const optimizeSource = produceOptimizesScript(state) ? linkedScript : "";
+            const optimizing = Boolean(optimizeSource);
+            if (!optimizing && !requireSkills(PRODUCE_SCRIPT_SKILL_IDS)) return;
+            deps.patchWorkflow(nodeId, {
+                stage: "writing_script",
+                error: "",
+                statusText: optimizing ? "正在按原稿梳理逻辑并优化剧本…" : "正在用对话节点写剧本，并调用编剧与短剧技能…",
+            });
             const placed = upsertChatNode({
                 existingId: state.scriptNodeId,
                 title: "出片剧本",
@@ -532,43 +547,56 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 linkFromIds: linkedIds,
                 textModel: deps.textModel,
                 imageModel: deps.imageModel,
-                skillIds: [...PRODUCE_SCRIPT_SKILL_IDS],
+                skillIds: optimizing ? [] : [...PRODUCE_SCRIPT_SKILL_IDS],
             });
             deps.commitGraph(placed.nodes, placed.connections);
             deps.patchWorkflow(nodeId, { scriptNodeId: placed.nodeId });
             deps.setActiveNode?.(placed.nodeId);
 
             const prompt = flattenMessages(
-                buildProduceScriptMessages({
-                    brief,
-                    texts: inputs.texts,
-                    imageCount: inputs.images.length,
-                    videoTitles: inputs.videos.map((item) => item.title),
-                    textModelLabel: deps.textModelLabel,
-                }),
+                optimizing
+                    ? buildProduceOptimizeScriptMessages({
+                          brief,
+                          script: optimizeSource,
+                          imageCount: inputs.images.length,
+                          videoTitles: inputs.videos.map((item) => item.title),
+                          textModelLabel: deps.textModelLabel,
+                      })
+                    : buildProduceScriptMessages({
+                          brief,
+                          texts: inputs.texts,
+                          imageCount: inputs.images.length,
+                          videoTitles: inputs.videos.map((item) => item.title),
+                          textModelLabel: deps.textModelLabel,
+                      }),
             );
             const answer = (await deps.sendChat(placed.nodeId, prompt)).trim();
             if (paused(deps)) {
-                markPaused(deps, nodeId, "idle", "已暂停写剧本。可再次点击「对话写剧本」继续。");
+                markPaused(deps, nodeId, "idle", optimizing ? "已暂停优化剧本。可再次点击「对话写剧本」继续。" : "已暂停写剧本。可再次点击「对话写剧本」继续。");
                 return;
             }
             if (!answer) {
                 const chat = nodeById(deps.getNodes(), placed.nodeId);
-                fail(String(chat?.metadata?.errorDetails || "").trim() || "对话节点没有返回剧本。");
+                fail(String(chat?.metadata?.errorDetails || "").trim() || (optimizing ? "对话节点没有返回优化后的剧本。" : "对话节点没有返回剧本。"));
+                return;
+            }
+            const script = optimizing ? produceOptimizedScriptBody(answer) : answer;
+            if (optimizing && (!answer.includes(PRODUCE_OPTIMIZED_SCRIPT_MARK) || !script)) {
+                fail("优化结果里没有找到优化后的剧本。");
                 return;
             }
             deps.patchWorkflow(nodeId, {
                 stage: "script_ready",
                 scriptNodeId: placed.nodeId,
                 error: "",
-                statusText: "剧本已写在对话节点里。确认后再整理资产。",
+                statusText: optimizing ? "已按原稿梳理逻辑。对话里先列不合理处，后面是优化后的剧本。确认后再整理资产。" : "剧本已写在对话节点里。确认后再整理资产。",
                 assetsConfirmed: false,
                 episodes: [],
                 episodeSource: "",
             });
-            const split = await ensureProduceEpisodes({ nodeId, script: answer, scriptNodeId: placed.nodeId, deps, paused });
+            const split = await ensureProduceEpisodes({ nodeId, script, scriptNodeId: placed.nodeId, deps, paused });
             if (split === null) {
-                if (paused(deps)) markPaused(deps, nodeId, "script_ready", "已暂停拆集。可再次点击「对话写剧本」继续。");
+                if (paused(deps)) markPaused(deps, nodeId, "script_ready", optimizing ? "已暂停拆集。可再次点击「对话写剧本」继续。" : "已暂停拆集。可再次点击「对话写剧本」继续。");
                 return;
             }
             if (split.length > 1) {
@@ -581,7 +609,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
         }
 
         if (action === "assets") {
-            const script = textNodeBody(nodeById(deps.getNodes(), state.scriptNodeId));
+            const script = produceScriptBody(nodeById(deps.getNodes(), state.scriptNodeId));
             if (!script) {
                 fail("还没有剧本。请先写剧本。");
                 return;
@@ -865,7 +893,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 fail("请先确认资产图。");
                 return;
             }
-            const script = textNodeBody(nodeById(deps.getNodes(), state.scriptNodeId));
+            const script = produceScriptBody(nodeById(deps.getNodes(), state.scriptNodeId));
             if (!script) {
                 fail("还没有剧本。");
                 return;

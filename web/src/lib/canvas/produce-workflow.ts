@@ -141,11 +141,28 @@ export type CanvasProduceWorkflowState = {
     videoModel?: string;
     /** 铺视频提示词是否写入人物站位。缺省开；显式 `false` 才关。 */
     includeBlockingPrompt?: boolean;
+    /** 写剧本时按原稿梳理逻辑并优化。缺省开；显式 `false` 才改回重写一集。 */
+    optimizeScript?: boolean;
 };
 
 /** 出片工作流铺视频时是否带人物站位。没写过这个开关时默认带上。 */
 export function produceIncludesBlockingPrompt(state: Pick<CanvasProduceWorkflowState, "includeBlockingPrompt">) {
     return state.includeBlockingPrompt !== false;
+}
+
+/** 写剧本时是否按原稿优化。没写过这个开关时默认优化。 */
+export function produceOptimizesScript(state: Pick<CanvasProduceWorkflowState, "optimizeScript">) {
+    return state.optimizeScript !== false;
+}
+
+/** 优化结果里，这段标记之后才是给后面资产和分镜用的剧本。 */
+export const PRODUCE_OPTIMIZED_SCRIPT_MARK = "【优化后剧本】";
+
+export function produceOptimizedScriptBody(text: string) {
+    const source = String(text || "").trim();
+    const index = source.lastIndexOf(PRODUCE_OPTIMIZED_SCRIPT_MARK);
+    if (index < 0) return source;
+    return source.slice(index + PRODUCE_OPTIMIZED_SCRIPT_MARK.length).trim();
 }
 
 export type ProduceWorkflowInputs = {
@@ -213,6 +230,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         imageModel: typeof raw.imageModel === "string" ? raw.imageModel : "",
         videoModel: typeof raw.videoModel === "string" ? raw.videoModel : "",
         includeBlockingPrompt: raw.includeBlockingPrompt !== false,
+        optimizeScript: raw.optimizeScript !== false,
     };
 }
 
@@ -881,6 +899,43 @@ export function buildProduceEpisodeSplitMessages(script: string, episodeCount: n
     ];
 }
 
+export function buildProduceOptimizeScriptMessages(input: {
+    brief: string;
+    script: string;
+    imageCount: number;
+    videoTitles: string[];
+    textModelLabel: string;
+}) {
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布出片工作流的剧本审稿。只根据用户给的原稿梳理逻辑并优化，不生图、不生视频。",
+                "先找出原稿里不合理、前后对不上的地方：动机说不通、因果接不上、时间线冲突、人物行为前后不一致、场景或道具前后对不上、对白和已经交代的事实矛盾。",
+                "然后只改这些逻辑问题。保留主要人物、题材、主线和原稿要的结局。不另起一条新故事，不改成另一集。",
+                "改动只为让因果和人物行为成立。原稿已经合理的场次、事件和对白保持原样。",
+                "不要写人物站位。谁站在画面哪一侧、脸朝哪、机位轴线，留给后面的分镜。",
+                "场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。动作必须看得见、拍得出来。",
+                "先输出「【逻辑梳理】」，逐条写不合理处和你怎么改。没有问题时写明原稿逻辑成立。",
+                `再单独一行输出「${PRODUCE_OPTIMIZED_SCRIPT_MARK}」，这一行之后只写优化后的完整分场剧本。`,
+                "不要输出注释，不要解释流程，不要提 LibTV / Higgsfield / Codex。",
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: [
+                input.brief.trim() ? `创作需求，只作语气参考，不得据此改成新故事：\n${input.brief.trim()}` : "",
+                `原稿：\n${input.script.trim()}`,
+                input.videoTitles.length ? `已接入参考视频：${input.videoTitles.join("、")}。参考片只帮助理解表演和场面，不得据此改情节。` : "",
+                input.imageCount ? `已接入参考图 ${input.imageCount} 张，只作人物或场景参考，不得据此改情节。` : "",
+                `本步只用文本模型「${input.textModelLabel}」梳理并优化这份原稿。`,
+            ]
+                .filter(Boolean)
+                .join("\n\n"),
+        },
+    ];
+}
+
 export function buildProduceScriptMessages(input: {
     brief: string;
     texts: ProduceWorkflowInputs["texts"];
@@ -1260,4 +1315,9 @@ export function lastAssistantText(node: CanvasNodeData | undefined) {
 export function textNodeBody(node: CanvasNodeData | undefined) {
     if (node?.type === CanvasNodeType.Chat) return lastAssistantText(node);
     return String(node?.metadata?.content || node?.metadata?.prompt || "").trim();
+}
+
+/** 出片剧本节点：优化结果去掉前面的逻辑梳理，只把剧本交给后面步骤。 */
+export function produceScriptBody(node: CanvasNodeData | undefined) {
+    return produceOptimizedScriptBody(textNodeBody(node));
 }

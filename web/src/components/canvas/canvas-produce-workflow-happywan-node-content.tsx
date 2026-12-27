@@ -5,7 +5,7 @@ import { Clapperboard, Film, Image as ImageIcon, Link2, Pause, ScrollText } from
 import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
-import type { ProduceWorkflowInputs } from "@/lib/canvas/produce-workflow";
+import { produceOptimizesScript, type ProduceWorkflowInputs } from "@/lib/canvas/produce-workflow";
 import { happywanLayoutSignature, happywanStageLabel, readProduceWorkflowHappywan } from "@/lib/canvas/produce-workflow-happywan";
 import type { ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import { resolveModelForCapability, useConfigStore } from "@/stores/use-config-store";
@@ -36,6 +36,7 @@ export function CanvasProduceWorkflowHappywanNodeContent({ node, inputs, busy, o
     const aspect = state.happywanAspect === "16:9" ? "16:9" : "9:16";
     const segments = state.segments || [];
     const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === happywanLayoutSignature(segments, aspect);
+    const optimizeScript = produceOptimizesScript(state);
     const chipFill = theme.node.fill === "#292524" ? "#141414" : "#ffffff";
     const chipBase = "inline-flex h-6 items-center rounded-full border px-2 text-[11px] transition";
     const chipStyle = (active: boolean): React.CSSProperties => ({
@@ -146,6 +147,22 @@ export function CanvasProduceWorkflowHappywanNodeContent({ node, inputs, busy, o
                         暂停
                     </Button>
                 ) : null}
+                <button
+                    type="button"
+                    className={chipBase}
+                    style={chipStyle(optimizeScript)}
+                    aria-pressed={optimizeScript}
+                    disabled={running}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        patchWorkflowConfig({ optimizeScript: !optimizeScript });
+                    }}
+                    title={optimizeScript ? "已勾选：连入剧本时按原稿梳理不合理处并优化逻辑。只连视频或参考材料时，仍按原来的方式写一集。点一下去掉后，重新出一集。" : "未勾选：按原来的方式重新出一集。点一下可改回优化剧本。"}
+                >
+                    {optimizeScript ? "☑" : "☐"} 优化剧本
+                </button>
                 <Button size="small" icon={<ScrollText size={12} />} disabled={running} onClick={() => onRun(node.id, "script")}>
                     1 对话写剧本
                 </Button>
