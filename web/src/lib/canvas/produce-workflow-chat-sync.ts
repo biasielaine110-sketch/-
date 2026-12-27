@@ -42,6 +42,38 @@ type PlanChatOwner = {
     kind: PlanChatKind;
 };
 
+/**
+ * 工作流提交整图时，对话节点可能已经写完、或用户消息已经排进气泡。
+ * 提交快照若还停在生成中、或少了这些消息，就留住画布上更新的对话，避免自行修改一直显示排队中。
+ */
+export function keepLiveChatNodes(snapshot: CanvasNodeData[], live: CanvasNodeData[]) {
+    const liveById = new Map(live.map((node) => [node.id, node]));
+    return snapshot.map((node) => {
+        if (node.type !== CanvasNodeType.Chat) return node;
+        const current = liveById.get(node.id);
+        if (!current || current.type !== CanvasNodeType.Chat) return node;
+        const currentMessages = current.metadata?.messages || [];
+        const snapshotMessages = node.metadata?.messages || [];
+        const sameMessages =
+            currentMessages.length === snapshotMessages.length &&
+            currentMessages.every((message, index) => {
+                const other = snapshotMessages[index];
+                return message.id === other?.id && message.text === other.text && Boolean(message.queued) === Boolean(other.queued) && message.role === other.role;
+            });
+        if (sameMessages && current.metadata?.status === node.metadata?.status) return node;
+        if (currentMessages.length < snapshotMessages.length) return node;
+        return {
+            ...node,
+            metadata: {
+                ...node.metadata,
+                messages: currentMessages,
+                status: current.metadata?.status,
+                errorDetails: current.metadata?.errorDetails,
+            },
+        };
+    });
+}
+
 export function produceChatOwnerBusy(
     chatNodeId: string,
     nodes: CanvasNodeData[],

@@ -230,7 +230,7 @@ import { CanvasProduceWorkflowNodeContent } from "@/components/canvas/canvas-pro
 import { CanvasProduceWorkflowHappywanNodeContent } from "@/components/canvas/canvas-produce-workflow-happywan-node-content";
 import { CanvasProduceWorkflowLaoliNodeContent } from "@/components/canvas/canvas-produce-workflow-laoli-node-content";
 import { collectProduceWorkflowInputs, readProduceWorkflow, type CanvasProduceWorkflowState } from "@/lib/canvas/produce-workflow";
-import { applyProduceChatReply, produceChatRevisionHint } from "@/lib/canvas/produce-workflow-chat-sync";
+import { applyProduceChatReply, keepLiveChatNodes, produceChatRevisionHint } from "@/lib/canvas/produce-workflow-chat-sync";
 import { readProduceWorkflowHappywan, type CanvasProduceWorkflowHappywanState } from "@/lib/canvas/produce-workflow-happywan";
 import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import { runProduceWorkflowHappywanAction } from "@/lib/canvas/produce-workflow-happywan-run";
@@ -1152,8 +1152,8 @@ function AtelierCanvasPage() {
             cancelNativeVideoQueueJobsForNodes(affectedNodeIds);
             setRunningNodeId((current) => (current && (current === nodeId || runningIdsToClear.has(current) || affectedNodeIds.has(current)) ? null : current));
             setGenerationEpoch((value) => value + 1);
-            setNodes((prev) =>
-                prev.map((node) => {
+            setNodes((prev) => {
+                const next = prev.map((node) => {
                     if (!affectedNodeIds.has(node.id)) return node;
                     const loading = node.metadata?.status === NODE_STATUS_LOADING || node.metadata?.images?.some((image) => image.status === NODE_STATUS_LOADING) || node.metadata?.nativeVideoQueuePosition != null;
                     if (!loading) return node;
@@ -1182,8 +1182,14 @@ function AtelierCanvasPage() {
                             images: node.metadata?.images?.map((image) => (image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: pausedMessage } : image)),
                         },
                     };
-                }),
-            );
+                });
+                nodesRef.current = next;
+                return next;
+            });
+            // 对话被取消后，排队中的自行修改要接着跑，不能一直停在「排队中」。
+            window.setTimeout(() => {
+                for (const id of affectedNodeIds) drainChatSendQueueRef.current(id);
+            }, 0);
         },
         [t],
     );
@@ -9289,19 +9295,30 @@ function AtelierCanvasPage() {
      */
     const chatSendQueueRef = useRef(new Map<string, { text: string; options: ChatSendOptions; messageId: string }[]>());
     const chatQueueBusyRef = useRef(new Set<string>());
+    const chatSendingRef = useRef(new Set<string>());
     const drainChatSendQueueRef = useRef<(nodeId: string, attempt?: number) => void>(() => undefined);
     const sendChatMessageRef = useRef<
         ((nodeId: string, text: string, options?: ChatSendOptions, internal?: { queuedMessageId?: string; workflowOwned?: boolean }) => Promise<string>) | null
     >(null);
 
+    const chatNodeRequestActive = (nodeId: string) => {
+        if (chatSendingRef.current.has(nodeId)) return true;
+        for (const request of generationRequestsRef.current.values()) {
+            if (request.targetNodeId === nodeId || request.runningNodeId === nodeId || request.originNodeId === nodeId) return true;
+        }
+        return false;
+    };
+
+    const writeChatNodes = (updater: (prev: CanvasNodeData[]) => CanvasNodeData[]) => {
+        nodesRef.current = updater(nodesRef.current);
+        setNodes(updater);
+    };
+
     /**
      * 取队首接着跑。
      *
-     * ⚠️ 不能「节点在跑就直接 return」：`nodesRef` 是在 effect 里跟着 `nodes` 同步的，
-     * `finally` 里刚 `setNodes(status: success)` 时 ref 还停在 `loading`，直接返回 =
-     * 队列永远卡住（用户看到「排队中」一直不跑）。
-     * 所以这里带重试：还在 loading 就过 250ms 再看，最多 60 次（≈15s），
-     * 真卡死也只放弃这一轮，不会无限空转。
+     * 对话还在真正请求时继续等。状态停在 loading、但请求已经结束，说明是工作流回写把对话盖回了生成中；
+     * 这时要清掉假的 loading，再执行排队中的自行修改。
      */
     const drainChatSendQueue = useCallback((nodeId: string, attempt = 0) => {
         if (chatQueueBusyRef.current.has(nodeId)) return;
@@ -9311,14 +9328,14 @@ function AtelierCanvasPage() {
             chatSendQueueRef.current.delete(nodeId);
             return;
         }
-        if (node.metadata?.status === NODE_STATUS_LOADING) {
-            if (attempt >= 60) return;
-            /**
-             * 🔴 必须把 `attempt + 1` 传下去。以前这里只传 `nodeId`，`attempt` 每次都重新从 0 起算，
-             * 「最多 60 次」这条上限从来没生效过 —— 节点真卡住时会 250ms 一次永远空转。
-             */
+        if (chatNodeRequestActive(nodeId)) {
             window.setTimeout(() => drainChatSendQueueRef.current(nodeId, attempt + 1), 250);
             return;
+        }
+        if (node.metadata?.status === NODE_STATUS_LOADING) {
+            writeChatNodes((prev) =>
+                prev.map((item) => (item.id === nodeId && item.metadata?.status === NODE_STATUS_LOADING ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_IDLE } } : item)),
+            );
         }
         const queue = chatSendQueueRef.current.get(nodeId);
         if (!queue?.length) {
@@ -9341,7 +9358,7 @@ function AtelierCanvasPage() {
                 const latest = nodesRef.current.find((item) => item.id === nodeId);
                 const stuck = latest?.metadata?.messages?.some((message) => message.id === next.messageId && message.queued);
                 if (latest && stuck) {
-                    setNodes((prev) =>
+                    writeChatNodes((prev) =>
                         prev.map((node) => {
                             if (node.id !== nodeId) return node;
                             const messages = (node.metadata?.messages || []).map((message) => {
@@ -9375,7 +9392,7 @@ function AtelierCanvasPage() {
 
             const sourceNode = nodesRef.current.find((item) => item.id === nodeId);
             if (!sourceNode || sourceNode.type !== CanvasNodeType.Chat) return "";
-            if (sourceNode.metadata?.status === NODE_STATUS_LOADING) {
+            if (chatNodeRequestActive(nodeId)) {
                 /**
                  * 这一轮还在跑 → **排队**，不丢。
                  * 入队时就把这条消息挂进气泡（带 `queued`），用户能看见「已收下、等着执行」；
@@ -9387,7 +9404,7 @@ function AtelierCanvasPage() {
                     const queue = chatSendQueueRef.current.get(nodeId) || [];
                     queue.push({ text: queuedText, options, messageId });
                     chatSendQueueRef.current.set(nodeId, queue);
-                    setNodes((prev) =>
+                    writeChatNodes((prev) =>
                         prev.map((node) =>
                             node.id === nodeId
                                 ? {
@@ -9400,19 +9417,38 @@ function AtelierCanvasPage() {
                                 : node,
                         ),
                     );
+                    window.setTimeout(() => drainChatSendQueueRef.current(nodeId), 0);
                 }
                 return "";
             }
+            if (sourceNode.metadata?.status === NODE_STATUS_LOADING) {
+                writeChatNodes((prev) =>
+                    prev.map((node) => (node.id === nodeId && node.metadata?.status === NODE_STATUS_LOADING ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE } } : node)),
+                );
+            }
+            chatSendingRef.current.add(nodeId);
 
-            const linkedContext = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, ""));
+            let linkedContext: Awaited<ReturnType<typeof hydrateNodeGenerationContext>>;
+            let composerLinkedImages: Awaited<ReturnType<typeof resolveCanvasReferenceImages>> = [];
+            try {
+                linkedContext = await hydrateNodeGenerationContext(buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, ""));
+                // Media pinned in the composer (the "linked images" chips) that may not be wired as a connection
+                // or spelled out in the prompt — these must still reach image generation, e.g. Seedream reference images.
+                composerLinkedImages = linkedMedia.length ? await resolveCanvasReferenceImages(linkedMedia, nodesRef.current) : [];
+            } catch (error) {
+                chatSendingRef.current.delete(nodeId);
+                drainChatSendQueue(nodeId);
+                throw error;
+            }
             const linkedText = linkedContext.prompt.trim() || (sourceNode.metadata?.content || "").trim();
             const typedText = text.trim();
-            // Media pinned in the composer (the "linked images" chips) that may not be wired as a connection
-            // or spelled out in the prompt — these must still reach image generation, e.g. Seedream reference images.
-            const composerLinkedImages = linkedMedia.length ? await resolveCanvasReferenceImages(linkedMedia, nodesRef.current) : [];
             const hasLinkedMedia = (linkedContext.imageCount || 0) > 0 || (linkedContext.videoCount || 0) > 0 || composerLinkedImages.length > 0;
             const userText = typedText || linkedText || (hasLinkedMedia ? t("canvas.chat.defaultMediaPrompt") : "");
-            if (!userText) return "";
+            if (!userText) {
+                chatSendingRef.current.delete(nodeId);
+                drainChatSendQueue(nodeId);
+                return "";
+            }
 
             /**
              * 这一轮对话的资源解析只做一次。
@@ -9460,7 +9496,7 @@ function AtelierCanvasPage() {
             const queuedMessageId = internal?.queuedMessageId;
             const assistantId = nanoid();
             const assistantMessage: CanvasAssistantMessage = { id: assistantId, role: "assistant", text: "" };
-            const previousMessages = sourceNode.metadata?.messages || [];
+            const previousMessages = nodesRef.current.find((item) => item.id === nodeId)?.metadata?.messages || sourceNode.metadata?.messages || [];
             /** 排队那条消息入队时就挂进气泡了：这里复用并把标记清掉，别再加一条重复的用户消息。 */
             const reuseQueued = Boolean(queuedMessageId) && previousMessages.some((message) => message.id === queuedMessageId);
             /** 复用的那条不再进 history —— 否则本轮正文会以「历史 + 当前」出现两遍。 */
@@ -9471,7 +9507,7 @@ function AtelierCanvasPage() {
                 : [...previousMessages, userMessage, assistantMessage];
 
             const rollbackMessages = () => {
-                setNodes((prev) =>
+                writeChatNodes((prev) =>
                     prev.map((node) => {
                         if (node.id !== nodeId) return node;
                         return { ...node, metadata: { ...node.metadata, messages: previousMessages, status: NODE_STATUS_IDLE, errorDetails: undefined } };
@@ -9479,7 +9515,7 @@ function AtelierCanvasPage() {
                 );
             };
 
-            setNodes((prev) =>
+            writeChatNodes((prev) =>
                 prev.map((node) =>
                     node.id === nodeId
                         ? {
@@ -9506,11 +9542,15 @@ function AtelierCanvasPage() {
             if (runText && textConfig && !isAiConfigReady(textConfig, textConfig.model)) {
                 openConfigDialog(true);
                 rollbackMessages();
+                chatSendingRef.current.delete(nodeId);
+                drainChatSendQueue(nodeId);
                 return "";
             }
             if (runImage && imageConfig && !isAiConfigReady(imageConfig, imageConfig.model)) {
                 openConfigDialog(true);
                 rollbackMessages();
+                chatSendingRef.current.delete(nodeId);
+                drainChatSendQueue(nodeId);
                 return "";
             }
 
@@ -9530,7 +9570,7 @@ function AtelierCanvasPage() {
             let agentWrittenPrompt = "";
 
             const updateAssistantMessage = (patch: Partial<CanvasAssistantMessage>) => {
-                setNodes((prev) =>
+                writeChatNodes((prev) =>
                     prev.map((node) => {
                         if (node.id !== nodeId) return node;
                         const messages = (node.metadata?.messages || []).map((message) => {
@@ -10328,7 +10368,7 @@ function AtelierCanvasPage() {
 
                 if (controller.signal.aborted) return "";
 
-                setNodes((prev) =>
+                writeChatNodes((prev) =>
                     prev.map((node) => {
                         if (node.id !== nodeId) return node;
                         const currentAssistant = (node.metadata?.messages || []).find((message) => message.id === assistantId);
@@ -10378,9 +10418,14 @@ function AtelierCanvasPage() {
                 }
                 return textAnswer;
             } catch (error) {
-                if (isGenerationCanceled(error) || controller.signal.aborted) return "";
+                if (isGenerationCanceled(error) || controller.signal.aborted) {
+                    writeChatNodes((prev) =>
+                        prev.map((node) => (node.id === nodeId && node.metadata?.status === NODE_STATUS_LOADING ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE } } : node)),
+                    );
+                    return "";
+                }
                 const errorDetails = error instanceof Error ? error.message : String(error);
-                setNodes((prev) =>
+                writeChatNodes((prev) =>
                     prev.map((node) => {
                         if (node.id !== nodeId) return node;
                         const messages = (node.metadata?.messages || []).map((message) => (message.id === assistantId ? { ...message, role: "error" as const, text: errorDetails } : message));
@@ -10389,6 +10434,7 @@ function AtelierCanvasPage() {
                 );
                 return "";
             } finally {
+                chatSendingRef.current.delete(nodeId);
                 finishGenerationRequest(nodeId, controller);
                 setRunningNodeId((current) => (current === nodeId ? null : current));
                 // 收尾后接着跑队列里的下一条（用户在这轮跑的时候又发的）。
@@ -10398,6 +10444,20 @@ function AtelierCanvasPage() {
         [drainChatSendQueue, effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, startGenerationRequest, t],
     );
     sendChatMessageRef.current = sendChatMessage;
+
+    useEffect(() => {
+        if (!projectLoaded) return;
+        for (const node of nodesRef.current) {
+            if (node.type !== CanvasNodeType.Chat) continue;
+            const queued = (node.metadata?.messages || []).filter((message) => message.queued && message.role === "user" && message.text.trim());
+            if (!queued.length || chatSendQueueRef.current.get(node.id)?.length) continue;
+            chatSendQueueRef.current.set(
+                node.id,
+                queued.map((message) => ({ text: message.text, options: { text: true, image: false }, messageId: message.id })),
+            );
+            window.setTimeout(() => drainChatSendQueueRef.current(node.id), 0);
+        }
+    }, [projectLoaded]);
 
     /**
      * 「15秒-小说转剧本分镜」共用执行体：建带技能的对话 → 改写 → 可选写回指定文本节点 / 新建文本节点。
@@ -18313,9 +18373,10 @@ function AtelierCanvasPage() {
                 getNodes: () => nodesRef.current,
                 getConnections: () => connectionsRef.current,
                 commitGraph: (nextNodes, nextConnections) => {
-                    nodesRef.current = nextNodes;
+                    const merged = keepLiveChatNodes(nextNodes, nodesRef.current);
+                    nodesRef.current = merged;
                     connectionsRef.current = nextConnections;
-                    setNodes(nextNodes);
+                    setNodes((prev) => keepLiveChatNodes(nextNodes, prev));
                     setConnections(nextConnections);
                 },
                 patchWorkflow: (id, patch: Partial<CanvasProduceWorkflowState>) => {
@@ -18428,9 +18489,10 @@ function AtelierCanvasPage() {
                 getNodes: () => nodesRef.current,
                 getConnections: () => connectionsRef.current,
                 commitGraph: (nextNodes, nextConnections) => {
-                    nodesRef.current = nextNodes;
+                    const merged = keepLiveChatNodes(nextNodes, nodesRef.current);
+                    nodesRef.current = merged;
                     connectionsRef.current = nextConnections;
-                    setNodes(nextNodes);
+                    setNodes((prev) => keepLiveChatNodes(nextNodes, prev));
                     setConnections(nextConnections);
                 },
                 patchWorkflow: (id, patch: Partial<CanvasProduceWorkflowHappywanState>) => {
@@ -18541,9 +18603,10 @@ function AtelierCanvasPage() {
                 getNodes: () => nodesRef.current,
                 getConnections: () => connectionsRef.current,
                 commitGraph: (nextNodes, nextConnections) => {
-                    nodesRef.current = nextNodes;
+                    const merged = keepLiveChatNodes(nextNodes, nodesRef.current);
+                    nodesRef.current = merged;
                     connectionsRef.current = nextConnections;
-                    setNodes(nextNodes);
+                    setNodes((prev) => keepLiveChatNodes(nextNodes, prev));
                     setConnections(nextConnections);
                 },
                 patchWorkflow: (id, patch: Partial<CanvasProduceWorkflowLaoliState>) => {
