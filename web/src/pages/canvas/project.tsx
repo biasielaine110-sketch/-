@@ -5255,8 +5255,9 @@ function AtelierCanvasPage() {
                 return;
             }
 
-            // Shift+F = 出片工作流-完整版。原版仍用 D，完整版技能用另一套 id。
-            if (!isModifierShortcut && !event.altKey && event.shiftKey && key.toLowerCase() === "f") {
+            // S = 出片工作流-完整版。原版仍用 D，完整版技能用另一套 id。
+            // Ctrl/Cmd+S 是存草稿，上面已提前 return，不会冲突。
+            if (!isModifierShortcut && !event.altKey && !event.shiftKey && key === "s") {
                 event.preventDefault();
                 createNode(CanvasNodeType.ProduceWorkflowFull);
                 return;
