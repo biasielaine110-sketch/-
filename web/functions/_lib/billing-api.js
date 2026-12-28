@@ -1270,6 +1270,7 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
     // 同一任务全程固定一把 Key。新任务在同渠道可用 Key 里轮询分配，这样 4 秒错开的并发出图能摊到不同账号。
     // 429 failover 时 `excludedKeys` 会带上已撞限流的 Key，让选 Key 绕开它们。
     const excludedKeys = Array.isArray(options.excludedKeys) ? options.excludedKeys : [];
+    const channelScope = requestedChannelId || channelHost(targetUrl.toString());
     const scope = channelKeyScope(requestedChannelId, targetUrl.toString(), requestedModel);
     let apiKey = String(requestedJob?.apiKey || "").trim();
     if (apiKey && excludedKeys.includes(apiKey)) apiKey = "";
@@ -1305,7 +1306,7 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
         headers.set("content-length", String(injected.byteLength));
     }
 
-    return { ok: true, headers, body: nextBody, user, apiKey, channelKeys, scope };
+    return { ok: true, headers, body: nextBody, user, apiKey, channelKeys, scope, channelScope };
 }
 
 async function ensureAdmin(state, env) {

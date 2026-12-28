@@ -61,6 +61,29 @@ jobs:
           put_secret SMTP_PORT "$SMTP_PORT"
           put_secret ADMIN_USERNAME "$ADMIN_USERNAME"
           put_secret ADMIN_PASSWORD "$ADMIN_PASSWORD"
+      # 渠道级并发硬上限的 Durable Object 必须由独立 Worker 承载（Pages 不能自有 DO）。
+      # 先部署它，成功后再把绑定追加到 Pages 的 wrangler.toml；若 token 权限不足导致部署失败，
+      # 则不追加绑定，Pages 照常部署，代理层 fail-open 退回原有的 Key 冷却 + failover 软限流。
+      - name: Deploy channel concurrency limiter DO worker
+        id: limiter
+        continue-on-error: true
+        working-directory: web/limiter
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy
+      - name: Bind limiter DO to Pages when deployed
+        if: steps.limiter.outcome == 'success'
+        working-directory: web
+        run: |
+          cat >> wrangler.toml <<'EOF'
+
+          # 渠道级并发硬上限（由 infinite-atelier-limiter Worker 导出）
+          [[durable_objects.bindings]]
+          name = "CHANNEL_LIMITER"
+          class_name = "ChannelLimiter"
+          script_name = "infinite-atelier-limiter"
+          EOF
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:

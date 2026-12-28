@@ -1,0 +1,13 @@
+# 独立 Worker：承载渠道级并发硬上限的 Durable Object。
+# Pages 项目自身不能定义 DO，必须由本 Worker 导出类，再由 Pages 绑定调用。
+name = "infinite-atelier-limiter"
+main = "worker.js"
+compatibility_date = "2025-03-01"
+
+[[durable_objects.bindings]]
+name = "CHANNEL_LIMITER"
+class_name = "ChannelLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ChannelLimiter"]

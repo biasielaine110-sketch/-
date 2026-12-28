@@ -170,6 +170,64 @@ function buildOutboundHeaders(request, targetUrl) {
 }
 
 /**
+ * 渠道级并发硬上限（Durable Object）只对对话/文本类上游路径启用。
+ * 生图/视频是长任务，如果套同一个并发上限会严重误伤排队，所以不在此列。
+ */
+function isChatUpstreamPath(pathname) {
+    const path = String(pathname || "").toLowerCase();
+    if (/\/(images?|videos?)\b/.test(path) || path.includes("/upload")) return false;
+    return (
+        path.includes("/chat/") ||
+        /\/responses\b/.test(path) ||
+        path.includes("generatecontent") ||
+        path.includes("/messages") ||
+        /\/completions\b/.test(path)
+    );
+}
+
+/** 读一个 lease 的 DO 实例并 try-acquire；失败返回 null（fail-open），闸门拒绝返回 { ok:false }。 */
+async function acquireChannelSlot(namespace, scope, limit, leaseMs) {
+    const id = namespace.idFromName(String(scope || "default"));
+    const stub = namespace.get(id);
+    const res = await stub.fetch(new Request("https://channel-limiter/acquire", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ limit, leaseMs }),
+        signal: AbortSignal.timeout(4_000),
+    }));
+    return await res.json();
+}
+
+/** 归还 lease；best-effort，异常由调用方吞掉。 */
+async function releaseChannelSlot(namespace, scope, token) {
+    const id = namespace.idFromName(String(scope || "default"));
+    const stub = namespace.get(id);
+    await stub.fetch(new Request("https://channel-limiter/release", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token }),
+        signal: AbortSignal.timeout(4_000),
+    }));
+}
+
+/**
+ * DO 硬上限拒绝时返回带短 Retry-After 的 429，前端已有的 429 退避重试会接住并排队。
+ * 这里刻意不回租约到期时间（可能 30s+）：前端总重试预算只有 24s，回一个长值反而会让它
+ * 直接放弃；回 1s 让前端按自身指数退避柔和重试，等前一个请求 release 后即可拿到槽位。
+ */
+function corsRateLimitResponse(request) {
+    return new Response("渠道并发已达上限，请稍后重试", {
+        status: 429,
+        headers: {
+            ...CORS_HEADERS,
+            "Access-Control-Allow-Headers": request.headers.get("Access-Control-Request-Headers") || "*",
+            "Content-Type": "text/plain; charset=utf-8",
+            "Retry-After": "1",
+        },
+    });
+}
+
+/**
  * @param {Request} request
  * @param {Record<string, unknown>} [env]
  * @returns {Promise<Response>}
@@ -244,10 +302,35 @@ export async function handleProxy(request, env = {}) {
         let attempt = 0;
         const maxAttempts = canReplayBody ? 6 : 1;
 
+        const hardLimitNs = env.CHANNEL_LIMITER;
+        const hardLimitEnabled = Boolean(hardLimitNs && isChatUpstreamPath(targetUrl.pathname));
+        const hardLimit = Math.min(64, Math.max(1, Number(env.CHANNEL_CONCURRENCY_LIMIT) || 8));
+        // lease 覆盖整个 failover 预算 + 一点余量；正常结束会立刻 release，异常则靠租约自动回收。
+        const hardLimitLeaseMs = RATE_LIMIT_FAILOVER_DEADLINE_MS + 20_000;
+        /** @type {string} */
+        let leaseToken = "";
+        /** @type {string} */
+        let leaseScope = "";
+
+        try {
         for (;;) {
             const headers = buildOutboundHeaders(request, targetUrl);
             billing = await authorizeProxyRequest(request, targetUrl, headers, bufferedBody, store, { excludedKeys });
             if (!billing.ok) return corsErrorResponse(billing.message, billing.status, request);
+
+            // 渠道级并发硬上限：只有对话链路、且 DO 绑定存在时启用；任何异常都 fail-open 放行。
+            if (hardLimitEnabled && !leaseToken && billing.channelScope) {
+                try {
+                    const gate = await acquireChannelSlot(hardLimitNs, billing.channelScope, hardLimit, hardLimitLeaseMs);
+                    if (gate && gate.ok === false) return corsRateLimitResponse(request);
+                    if (gate && gate.ok && gate.token) {
+                        leaseToken = gate.token;
+                        leaseScope = billing.channelScope;
+                    }
+                } catch {
+                    // DO 绑定缺失或不可用 → 放行，退回现有 Key 冷却 + failover 软限流。
+                }
+            }
 
             /** @type {RequestInit} */
             const init = {
@@ -308,6 +391,15 @@ export async function handleProxy(request, env = {}) {
             statusText: upstream.statusText,
             headers: outHeaders,
         });
+        } finally {
+            if (leaseToken) {
+                try {
+                    await releaseChannelSlot(hardLimitNs, leaseScope, leaseToken);
+                } catch {
+                    // 归还失败不阻断响应；租约会到期自动回收。
+                }
+            }
+        }
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const timedOut = /aborted due to timeout|TimeoutError|timed out/i.test(message);
