@@ -88,6 +88,10 @@ export default function AdminPage() {
     const [generationUser, setGenerationUser] = useState<BillingUser | null>(null);
     const [generationItems, setGenerationItems] = useState<GenerationEventItem[]>([]);
     const [generationLoading, setGenerationLoading] = useState(false);
+    const ledgerUserRef = useRef<BillingUser | null>(null);
+    const generationUserRef = useRef<BillingUser | null>(null);
+    ledgerUserRef.current = ledgerUser;
+    generationUserRef.current = generationUser;
     const [pushOpen, setPushOpen] = useState(false);
     const [pushUser, setPushUser] = useState<BillingUser | null>(null);
     const [pushTarget, setPushTarget] = useState<"single" | "all">("single");
@@ -272,6 +276,11 @@ export default function AdminPage() {
             void reloadCredits().catch((error) => {
                 if (!disposed) message.error(error instanceof Error ? error.message : t("admin.loadFailed"));
             });
+            // 流水和生成记录弹窗打开期间跟着列表一起刷。静默失败，避免轮询把错误弹层刷满。
+            const ledgerTarget = ledgerUserRef.current;
+            if (ledgerTarget) refreshUserLedger(ledgerTarget, false);
+            const generationTarget = generationUserRef.current;
+            if (generationTarget) refreshGenerationEvents(generationTarget, false);
         };
         refresh();
         // 普通用户可能随时用卡密充值。管理页不能只在首次打开时拉一次，否则余额会停在旧值。
@@ -571,33 +580,52 @@ export default function AdminPage() {
             .catch((error) => message.error(error instanceof Error ? error.message : t("admin.passwordFailed")));
     };
 
-    const openUserLedger = (target: BillingUser) => {
-        setLedgerUser(target);
-        setLedgerItems([]);
-        setLedgerLoading(true);
+    const refreshUserLedger = (target: BillingUser, announceError = true) => {
         void fetchAdminBillingLedger(target.id)
-            .then((payload) => setLedgerItems(payload.items || []))
-            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.ledgerLoadFailed")))
-            .finally(() => setLedgerLoading(false));
+            .then((payload) => {
+                if (ledgerUserRef.current?.id !== target.id) return;
+                setLedgerItems(payload.items || []);
+            })
+            .catch((error) => {
+                if (announceError) message.error(error instanceof Error ? error.message : t("admin.ledgerLoadFailed"));
+            })
+            .finally(() => {
+                if (ledgerUserRef.current?.id === target.id) setLedgerLoading(false);
+            });
     };
 
-    const openGenerationEvents = (target: BillingUser) => {
-        setGenerationUser(target);
-        setGenerationItems([]);
-        setGenerationLoading(true);
+    const refreshGenerationEvents = (target: BillingUser, announceError = true) => {
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 8000);
         void fetch(`/api/generation-log?userId=${encodeURIComponent(target.id)}`, { credentials: "include", cache: "no-store", signal: controller.signal })
             .then(async (response) => {
                 const payload = await response.json().catch(() => ({})) as { ok?: boolean; error?: string; items?: GenerationEventItem[] };
                 if (!response.ok || payload.ok === false) throw new Error(payload.error || t("admin.generationLoadFailed"));
+                if (generationUserRef.current?.id !== target.id) return;
                 setGenerationItems(Array.isArray(payload.items) ? payload.items : []);
             })
-            .catch((error) => message.error(error instanceof Error && error.name !== "AbortError" ? error.message : t("admin.generationLoadFailed")))
+            .catch((error) => {
+                if (announceError && error instanceof Error && error.name !== "AbortError") message.error(error.message || t("admin.generationLoadFailed"));
+                else if (announceError && !(error instanceof Error)) message.error(t("admin.generationLoadFailed"));
+            })
             .finally(() => {
                 window.clearTimeout(timer);
-                setGenerationLoading(false);
+                if (generationUserRef.current?.id === target.id) setGenerationLoading(false);
             });
+    };
+
+    const openUserLedger = (target: BillingUser) => {
+        setLedgerUser(target);
+        setLedgerItems([]);
+        setLedgerLoading(true);
+        refreshUserLedger(target);
+    };
+
+    const openGenerationEvents = (target: BillingUser) => {
+        setGenerationUser(target);
+        setGenerationItems([]);
+        setGenerationLoading(true);
+        refreshGenerationEvents(target);
     };
 
     const openPush = (target: BillingUser) => {

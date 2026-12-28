@@ -8205,6 +8205,9 @@ function AtelierCanvasPage() {
                             storageKey: undefined,
                             primaryImageId: versionId,
                             mediaTaskRetrievePaused: undefined,
+                            // 新一轮还没拿到上游任务号。上一轮的 videoTask 必须在这里作废，
+                            // 否则计费落盘 / 限流续查 / 回到前台会拿旧 id 把旧成片写进这一轮的 loading 槽。
+                            videoTask: undefined,
                         },
                     };
                     pendingChildIds = [videoId];
@@ -8277,8 +8280,10 @@ function AtelierCanvasPage() {
                                 // 已剔除本节点 / 下游成片，避免同窗重生把上一段塞进参考位。
                                 referenceVideos,
                                 onBillingJobCreated: async (billingJobId) => {
+                                    // 计费预扣发生在上游建任务之前，这时还没有这一轮的 task id。
+                                    // 只挂 billingJobId，绝不回填旧 videoTask.id（空 id 也不会被续查当成可取回任务）。
                                     const next = nodesRef.current.map((item) => item.id === videoId
-                                        ? { ...item, metadata: { ...item.metadata, videoTask: { ...(item.metadata?.videoTask || {}), id: item.metadata?.videoTask?.id || "", provider: item.metadata?.videoTask?.provider || "openai", model: item.metadata?.videoTask?.model || generationConfig.model, billingJobId } } }
+                                        ? { ...item, metadata: { ...item.metadata, videoTask: { id: "", provider: "openai" as const, model: generationConfig.model, billingJobId } } }
                                         : item);
                                     nodesRef.current = next;
                                     setNodes(next);
@@ -8863,6 +8868,8 @@ function AtelierCanvasPage() {
                                   status: NODE_STATUS_LOADING,
                                   mediaRestoring: undefined,
                                   errorDetails: undefined,
+                                  // 视频重试会重新提交。先作废上一轮任务号，避免续查把旧成片写进正在重试的槽。
+                                  ...(item.type === CanvasNodeType.Video ? { videoTask: undefined } : {}),
                                   images: item.metadata?.images?.map((image) =>
                                       image.id === imageId
                                           ? { ...image, status: NODE_STATUS_LOADING, mediaRestoring: undefined, errorDetails: undefined }

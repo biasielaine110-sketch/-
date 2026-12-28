@@ -402,6 +402,12 @@ async function generateLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRun
         const reusable = findReusableAssetNode(nodes, asset, used, previousIds);
         if (reusable) {
             used.add(reusable.id);
+            // 画布别处已经有这张资产图：只认领 id，后面铺视频时原地连线。
+            // 不改标题、提示词、尺寸和坐标，删除本工作流时才不会连带改掉或框掉原资产。
+            if (!previousIds.includes(reusable.id)) {
+                assetNodeIds.push(reusable.id);
+                continue;
+            }
             nodes = nodes.map((node) => {
                 if (node.id !== reusable.id) return node;
                 const keepMedia = nodeHasMedia(node);

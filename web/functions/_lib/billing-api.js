@@ -680,7 +680,7 @@ async function readIndependentLedger(store, userId = "") {
     const prefix = `${LEDGER_ENTRY_PREFIX}${userId ? `${String(userId).trim()}:` : ""}`;
     const names = await listKvKeys(kv, prefix);
     const entries = await Promise.all(names.map(async (name) => {
-        const entry = await kv.get(name, "json");
+        const entry = await readKvJson(kv, name);
         return entry && typeof entry === "object" && entry.id ? entry : null;
     }));
     return entries.filter(Boolean);
@@ -2300,7 +2300,7 @@ export function createGenerationEventStore(kv) {
     };
     const readEvents = async () => {
         if (!kv) return memory.map((item) => normalizeGenerationEvent(item)).filter(Boolean);
-        const raw = await kv.get("billing:generation-events:v1", "json");
+        const raw = await readKvJson(kv, "billing:generation-events:v1");
         return (Array.isArray(raw) ? raw : []).map(normalizeGenerationEvent).filter(Boolean);
     };
     const writeEvents = async (events) => {
@@ -2345,6 +2345,12 @@ const BILLING_JOB_PREFIX = "billing:job:v1:";
 
 function billingJobKey(jobId) {
     return `${BILLING_JOB_PREFIX}${String(jobId || "").trim()}`;
+}
+
+const KV_FRESH_READ = { cacheTtl: 30 };
+
+function readKvJson(kv, key) {
+    return kv.get(key, { type: "json", ...KV_FRESH_READ });
 }
 
 async function putKvValue(kv, key, value) {
@@ -2396,7 +2402,7 @@ export function createKvBillingStore(kv, key = "billing:v1") {
         },
         async read() {
             if (!kv) return emptyBillingState();
-            const raw = await kv.get(key, "json");
+            const raw = await readKvJson(kv, key);
             const state = normalizeState(raw);
             // 账本快照里的旧任务只作迁移来源。代理校验以单独保存的任务为准。
             for (const job of state.jobs) rememberJob(job);
@@ -2443,7 +2449,7 @@ export function createKvBillingStore(kv, key = "billing:v1") {
             });
             let appliedCredits = new Map();
             for (let attempt = 0; attempt < 6; attempt += 1) {
-                const current = normalizeState(await kv.get(key, "json"));
+                const current = normalizeState(await readKvJson(kv, key));
                 const expected = new Map();
                 for (const change of deltas) {
                     const live = current.users.find((item) => item.id === change.id);
@@ -2467,7 +2473,7 @@ export function createKvBillingStore(kv, key = "billing:v1") {
                 // 每条流水独占一个键。整包快照被并发覆盖时，查看流水仍能按前缀找回。
                 await Promise.all(freshEntries.map((entry) => kv.put(ledgerEntryKey(entry), JSON.stringify(entry), { expirationTtl: LEDGER_ENTRY_TTL_SECONDS })));
                 await putKvValue(kv, key, { ...current, jobs: [] });
-                const saved = normalizeState(await kv.get(key, "json"));
+                const saved = normalizeState(await readKvJson(kv, key));
                 const applied = [...expected.entries()].every(([id, credits]) => {
                     const live = saved.users.find((item) => item.id === id);
                     return live && roundCredits(live.credits) === credits;
@@ -2478,7 +2484,7 @@ export function createKvBillingStore(kv, key = "billing:v1") {
                     return merged;
                 }
             }
-            if (appliedCredits.size) return normalizeState(await kv.get(key, "json"));
+            if (appliedCredits.size) return normalizeState(await readKvJson(kv, key));
             throw new Error("积分账户正在同时变更，请重试");
         },
     };

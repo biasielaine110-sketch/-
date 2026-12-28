@@ -722,8 +722,12 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 const reusable = findReusableProduceAssetNode(nodes, asset, used, previousIds);
                 if (reusable) {
                     used.add(reusable.id);
+                    // 画布别处已经有这张资产图：只认领并连线，坐标、尺寸和原图都不动。
+                    // 搬进当前资产区后，删工作流时框选会把原资产一起删掉。
+                    const foreign = !previousIds.includes(reusable.id);
                     nodes = nodes.map((node) => {
                         if (node.id !== reusable.id) return node;
+                        if (foreign) return node;
                         const keepMedia = nodeHasMedia(node);
                         const sized = applyNodeConfigPatch(
                             {
