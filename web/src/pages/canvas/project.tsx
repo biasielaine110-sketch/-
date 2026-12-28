@@ -12285,7 +12285,7 @@ function AtelierCanvasPage() {
 
             // 左边缘对齐：统一对齐到所选节点中最左侧的 x 坐标
             const targetX = Math.min(...sorted.map((n) => n.position.x));
-            // 垂直排布：起始 y 为第一个节点的 y，后续节点上下间隔 400px
+            // 垂直排布：起始 y 为第一个节点的 y，后续节点上下间隔 60px
             let currentY = sorted[0].position.y;
 
             // 记录每个移动的节点（包括 Group 内的子节点）的新位置
@@ -12307,7 +12307,7 @@ function AtelierCanvasPage() {
                     }
                 }
 
-                currentY = newY + item.height + 400;
+                currentY = newY + item.height + 60;
             }
 
             const nextNodes = currentNodes.map((node) => {

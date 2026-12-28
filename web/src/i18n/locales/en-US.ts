@@ -2351,7 +2351,7 @@ export default {
             batchGenerateSkipped: "{{count}} more were skipped (already running / no prompt / unsupported type)",
             group: "Group ({{count}})",
             organize: "Arrange nodes ({{count}})",
-            organizeDone: "Aligned to the left edge with a 400px vertical gap",
+            organizeDone: "Aligned to the left edge with a 60px vertical gap",
             organizeEmpty: "Select at least two nodes to arrange",
             groupCreated: "Grouped {{count}} nodes — select the group, press X and click a node downstream to pull every member in one go",
             groupEmpty: "Nothing in the selection can be grouped (a group cannot be grouped again)",
