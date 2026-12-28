@@ -291,6 +291,17 @@ export function CanvasProduceWorkflowNodeContent({
                     </Button>
                 ) : null}
                 <div className="flex flex-wrap items-center gap-1">
+                    <Button size="small" type="primary" icon={<ImageIcon size={12} />} disabled={running} onClick={() => onRun(node.id, "oneClickImages")} title="依次执行第 1、2、3 步：对话写剧本、整理资产提示词、确认并生成资产图">
+                        一键生图
+                    </Button>
+                    <Button size="small" type="primary" icon={<Link2 size={12} />} disabled={running} onClick={() => onRun(node.id, "oneClickLayout")} title="依次执行第 1～6 步：写剧本、整理资产、生成资产图、确认资产、写分镜、铺视频链路">
+                        一键铺链路
+                    </Button>
+                    <Button size="small" type="primary" icon={<Film size={12} />} disabled={running} onClick={() => onRun(node.id, "oneClickVideos")} title="依次执行第 1～7 步：写剧本、整理资产、生成资产图、确认资产、写分镜、铺视频链路、确认生成视频">
+                        一键出视频
+                    </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
                     <button
                         type="button"
                         className={chipBase}

@@ -9335,7 +9335,7 @@ function AtelierCanvasPage() {
     const chatSendingRef = useRef(new Set<string>());
     const drainChatSendQueueRef = useRef<(nodeId: string, attempt?: number) => void>(() => undefined);
     const sendChatMessageRef = useRef<
-        ((nodeId: string, text: string, options?: ChatSendOptions, internal?: { queuedMessageId?: string; workflowOwned?: boolean }) => Promise<string>) | null
+        ((nodeId: string, text: string, options?: ChatSendOptions, internal?: { queuedMessageId?: string; workflowOwned?: boolean; isolateHistory?: boolean }) => Promise<string>) | null
     >(null);
 
     const chatNodeRequestActive = (nodeId: string) => {
@@ -9422,7 +9422,7 @@ function AtelierCanvasPage() {
             nodeId: string,
             text: string,
             options: ChatSendOptions = { text: true, image: false },
-            internal?: { queuedMessageId?: string; workflowOwned?: boolean },
+            internal?: { queuedMessageId?: string; workflowOwned?: boolean; isolateHistory?: boolean },
         ): Promise<string> => {
             const { text: runText, image: runImage, linkedMedia = [] } = options;
             if (!runText && !runImage) return "";
@@ -9536,8 +9536,16 @@ function AtelierCanvasPage() {
             const previousMessages = nodesRef.current.find((item) => item.id === nodeId)?.metadata?.messages || sourceNode.metadata?.messages || [];
             /** 排队那条消息入队时就挂进气泡了：这里复用并把标记清掉，别再加一条重复的用户消息。 */
             const reuseQueued = Boolean(queuedMessageId) && previousMessages.some((message) => message.id === queuedMessageId);
-            /** 复用的那条不再进 history —— 否则本轮正文会以「历史 + 当前」出现两遍。 */
-            const historySource = reuseQueued ? previousMessages.filter((message) => message.id !== queuedMessageId) : previousMessages;
+            /**
+             * 复用的那条不再进 history —— 否则本轮正文会以「历史 + 当前」出现两遍。
+             * isolateHistory：出片工作流多集循环写分镜时，每集只带本集剧本、不带前几集的历史，
+             * 避免模型被前几集的分镜 JSON 带偏而只输出其中一集。气泡消息仍照常累积。
+             */
+            const historySource = internal?.isolateHistory
+                ? []
+                : reuseQueued
+                  ? previousMessages.filter((message) => message.id !== queuedMessageId)
+                  : previousMessages;
             const userMessage: CanvasAssistantMessage = { id: nanoid(), role: "user", text: userText };
             const nextMessages = reuseQueued
                 ? [...previousMessages.map((message) => (message.id === queuedMessageId ? { ...message, text: userText, queued: false } : message)), assistantMessage]
@@ -18651,7 +18659,7 @@ function AtelierCanvasPage() {
                     setNodes((prev) => prev.map(apply));
                 },
                 generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
-                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true }),
+                sendChat: (id, text, options) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true, isolateHistory: options?.isolateHistory }),
                 askText: async (id, messages, onDelta, signal) => {
                     const source = nodesRef.current.find((node) => node.id === id);
                     const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;
@@ -18765,7 +18773,7 @@ function AtelierCanvasPage() {
                     setNodes((prev) => prev.map(apply));
                 },
                 generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
-                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true }),
+                sendChat: (id, text, options) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true, isolateHistory: options?.isolateHistory }),
                 askText: async (id, messages, onDelta, signal) => {
                     const source = nodesRef.current.find((node) => node.id === id);
                     const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;
@@ -18879,7 +18887,7 @@ function AtelierCanvasPage() {
                     setNodes((prev) => prev.map(apply));
                 },
                 generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
-                sendChat: (id, text) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true }),
+                sendChat: (id, text, options) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true, isolateHistory: options?.isolateHistory }),
                 askText: async (id, messages, onDelta, signal) => {
                     const source = nodesRef.current.find((node) => node.id === id);
                     const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;

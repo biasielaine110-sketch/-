@@ -119,7 +119,7 @@ export function produceChatRevisionHint(chatNodeId: string, nodes: CanvasNodeDat
         return [
             "你正在修改这一步的分镜。只输出完整 JSON，不要解释。",
             '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","blocking":"人物站位描述","seconds":"5","assetTitles":["资产名"],"episode":1}]}',
-            "必须输出修改后的全部镜头，不要只输出改动的一镜。每镜都要有人物站位 blocking。多集时每镜保留 episode。",
+            "必须输出修改后的全部镜头，不要只输出改动的一镜，更不要只输出其中一集或两集。拆成几集就要把全部集数的镜头都写全。每镜都要有人物站位 blocking。多集时每镜保留 episode。",
             state.shots?.length ? `当前完整分镜：\n${JSON.stringify({ shots: state.shots })}` : "",
         ]
             .filter(Boolean)
@@ -287,6 +287,16 @@ function applyShotReply(owner: PlanChatOwner, reply: string, nodes: CanvasNodeDa
         return patchOwner(owner.workflow, nodes, connections, {
             statusText: `这次修改的第${missing.join("、")}镜没有人物站位，文本节点和内部数据都没有改。`,
         });
+    }
+    const state = readProduceWorkflow(owner.workflow.metadata);
+    if ((state.episodes?.length || 0) > 1) {
+        const covered = new Set(parsed.map((shot) => shot.episode));
+        const missingEpisodes = (state.episodes || []).filter((episode) => !covered.has(episode.no));
+        if (missingEpisodes.length) {
+            return patchOwner(owner.workflow, nodes, connections, {
+                statusText: `这次修改只覆盖了部分集，缺少${missingEpisodes.map((episode) => episode.title || `第${episode.no}集`).join("、")}，文本节点和内部数据都没有改。请输出全部 ${state.episodes?.length} 集的分镜。`,
+            });
+        }
     }
     return writeShotPlan(owner, nodes, connections, parsed);
 }

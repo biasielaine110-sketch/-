@@ -226,7 +226,9 @@ export function produceWorkflowStageLabel(stage?: string) {
 
 export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): CanvasProduceWorkflowState {
     const raw = metadata?.produceWorkflow;
-    if (!raw || typeof raw !== "object") return { stage: "idle", brief: "" };
+    if (!raw || typeof raw !== "object") {
+        return { stage: "idle", brief: "", videoMergeMode: "seconds", shotsPerVideo: 1, secondsPerVideo: 45 };
+    }
     return {
         brief: typeof raw.brief === "string" ? raw.brief : "",
         stage: (raw.stage as ProduceWorkflowStage) || "idle",
@@ -248,7 +250,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         episodeSource: typeof raw.episodeSource === "string" ? raw.episodeSource : "",
         episodeNodeId: typeof raw.episodeNodeId === "string" ? raw.episodeNodeId : "",
         assetsConfirmed: raw.assetsConfirmed === true,
-        videoMergeMode: raw.videoMergeMode === "seconds" ? "seconds" : "shots",
+        videoMergeMode: raw.videoMergeMode === "shots" ? "shots" : "seconds",
         shotsPerVideo: normalizeProduceMergeShots(raw.shotsPerVideo),
         secondsPerVideo: normalizeProduceMergeSeconds(raw.secondsPerVideo),
         videoLayoutKey: typeof raw.videoLayoutKey === "string" ? raw.videoLayoutKey : "",
@@ -1034,7 +1036,7 @@ export function buildProduceAssetMessages(input: { brief: string; script: string
     ];
 }
 
-export function buildProduceShotMessages(input: { brief: string; script: string; assets: ProduceWorkflowAsset[]; videoModelLabel: string; episodeLabel?: string }) {
+export function buildProduceShotMessages(input: { brief: string; script: string; assets: ProduceWorkflowAsset[]; videoModelLabel: string; episodeLabel?: string; episodeTotal?: number; episodeNo?: number }) {
     const assetLines = input.assets
         .map((item) => {
             const role = item.role === "scene" ? "场景" : item.role === "prop" ? "道具" : "角色";
@@ -1063,14 +1065,20 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 "assetTitles 只能写已确认资产名本身，例如「胡景元」，不要写 character / 角色 / 场景 / 道具前缀。",
                 "视频提示词里不要写视频模型名称，也不要写「现行画布视频模型」「当前画布视频模型」这类行。",
                 "单镜建议 4 到 8 秒，总镜数按这一集剧本需要，最多 24 镜。",
-                input.episodeLabel ? `现在只写${input.episodeLabel}的分镜，不要把另一集的情节写进来。` : "",
+                input.episodeLabel
+                    ? [
+                          `本剧共拆成 ${Math.max(1, Number(input.episodeTotal) || 1)} 集，现在只写${input.episodeLabel}（第 ${Math.max(1, Number(input.episodeNo) || 1)} 集）的分镜。`,
+                          `必须把这一集剧本从头到尾全部剧情都写成镜头，覆盖每一场、每一段对白和动作，不得只写其中一集、一幕或开头几镜，也不要把另一集的情节写进来。`,
+                          `这个 JSON 里每一镜都要带 "episode": ${Math.max(1, Number(input.episodeNo) || 1)} 字段。`,
+                      ].join("\n")
+                    : "必须把剧本从头到尾全部剧情都写成镜头，覆盖每一场、每一段对白和动作，不得只写开头或其中一段。",
             ]
                 .filter(Boolean)
                 .join("\n"),
         },
         {
             role: "user" as const,
-            content: `需求：\n${input.brief}\n\n${input.episodeLabel ? `${input.episodeLabel}剧本` : "剧本"}：\n${input.script}\n\n已确认资产：\n${assetLines}\n\n当前视频模型可接受的时长按画布默认来选。视频提示词里不要写模型名称。`,
+            content: `需求：\n${input.brief}\n\n${input.episodeLabel ? `${input.episodeLabel}剧本（共 ${Math.max(1, Number(input.episodeTotal) || 1)} 集，本轮只写这一集，务必写全这一集的全部镜头）` : "剧本（务必写全全部镜头）"}：\n${input.script}\n\n已确认资产：\n${assetLines}\n\n当前视频模型可接受的时长按画布默认来选。视频提示词里不要写模型名称。`,
         },
     ];
 }
@@ -1281,7 +1289,7 @@ export function normalizeProduceMergeShots(value: unknown) {
 
 export function normalizeProduceMergeSeconds(value: unknown) {
     const raw = Math.round(Number(value) || 0);
-    return raw >= 1 && raw <= 120 ? raw : 15;
+    return raw >= 1 && raw <= 120 ? raw : 45;
 }
 
 function shotSeconds(shot: ProduceWorkflowShot) {
@@ -1307,7 +1315,7 @@ export function mergeProduceShotsShots(shots: ProduceWorkflowShot[], perVideo: n
 }
 
 export function mergeProduceShotsBySeconds(shots: ProduceWorkflowShot[], targetSeconds: number): ProduceWorkflowVideoGroup[] {
-    const target = Math.max(1, Math.round(Number(targetSeconds) || 15));
+    const target = Math.max(1, Math.round(Number(targetSeconds) || 45));
     const groups: ProduceWorkflowVideoGroup[] = [];
     let current: ProduceWorkflowShot[] = [];
     let acc = 0;

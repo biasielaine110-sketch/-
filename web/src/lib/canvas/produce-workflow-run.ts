@@ -78,7 +78,25 @@ import { videoMergeClipFromNode } from "@/lib/canvas/video-merge";
 import type { AiTextMessage } from "@/services/api/image";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasVideoMergeClip } from "@/types/canvas";
 
-export type ProduceWorkflowAction = "script" | "assets" | "generateAssets" | "confirmAssets" | "shots" | "layoutVideos" | "generateVideos" | "merge";
+export type ProduceWorkflowAction =
+    | "script"
+    | "assets"
+    | "generateAssets"
+    | "confirmAssets"
+    | "shots"
+    | "layoutVideos"
+    | "generateVideos"
+    | "merge"
+    | "oneClickImages"
+    | "oneClickLayout"
+    | "oneClickVideos";
+
+/** 一键按钮：按序执行对应步骤，每步从最新状态读依赖，出错或暂停即停。 */
+const ONE_CLICK_STEPS: Record<"oneClickImages" | "oneClickLayout" | "oneClickVideos", readonly ProduceWorkflowAction[]> = {
+    oneClickImages: ["script", "assets", "generateAssets"],
+    oneClickLayout: ["script", "assets", "generateAssets", "confirmAssets", "shots", "layoutVideos"],
+    oneClickVideos: ["script", "assets", "generateAssets", "confirmAssets", "shots", "layoutVideos", "generateVideos"],
+};
 
 export type ProduceWorkflowRunDeps = {
     getNodes: () => CanvasNodeData[];
@@ -87,7 +105,7 @@ export type ProduceWorkflowRunDeps = {
     patchWorkflow: (nodeId: string, patch: Partial<CanvasProduceWorkflowState>) => void;
     generateNode: (nodeId: string, mode: "text" | "image" | "video", prompt: string) => Promise<void>;
     askText: (nodeId: string, messages: AiTextMessage[], onDelta?: (text: string) => void, signal?: AbortSignal) => Promise<string>;
-    sendChat: (nodeId: string, text: string) => Promise<string>;
+    sendChat: (nodeId: string, text: string, options?: { isolateHistory?: boolean }) => Promise<string>;
     shouldPause?: () => boolean;
     signal?: AbortSignal;
     setActiveNode?: (nodeId: string) => void;
@@ -495,6 +513,17 @@ function dropNodes(ids: string[], nodes: CanvasNodeData[], connections: CanvasCo
 }
 
 export async function runProduceWorkflowAction(nodeId: string, action: ProduceWorkflowAction, deps: ProduceWorkflowRunDeps) {
+    const comboSteps = ONE_CLICK_STEPS[action as keyof typeof ONE_CLICK_STEPS];
+    if (comboSteps) {
+        for (const step of comboSteps) {
+            if (paused(deps)) return;
+            await runProduceWorkflowAction(nodeId, step, deps);
+            if (paused(deps)) return;
+            const current = readProduceWorkflow(deps.getNodes().find((item) => item.id === nodeId)?.metadata);
+            if (current.stage === "error") return;
+        }
+        return;
+    }
     const workflow = deps.getNodes().find((node) => node.id === nodeId);
     if (!workflow || (workflow.type !== CanvasNodeType.ProduceWorkflow && workflow.type !== CanvasNodeType.ProduceWorkflowFull)) return;
     const fullSkills = workflow.type === CanvasNodeType.ProduceWorkflowFull;
@@ -961,8 +990,11 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                 assets: state.assets || [],
                                 videoModelLabel: deps.videoModelLabel,
                                 episodeLabel: multiEpisode ? episode.title || `第${episode.no}集` : "",
+                                episodeTotal: episodes.length,
+                                episodeNo: episode.no,
                             }),
                         ),
+                        { isolateHistory: true },
                     )
                 ).trim();
                 if (paused(deps)) {
@@ -971,12 +1003,22 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 }
                 const parsed = parseProduceShots(answer);
                 if (!parsed.length) {
-                    fail(`${multiEpisode ? episode.title || `第${episode.no}集` : "分镜"}没有解析出可用镜头。请看分镜对话后重试。`);
+                    fail(`${multiEpisode ? episode.title || `第${episode.no}集` : "分镜"}没有解析出可用镜头。完整 ${episodes.length} 集分镜未写全，请看分镜对话后重试。`);
                     deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });
                     return;
                 }
                 for (const shot of parsed) {
                     shots.push(multiEpisode ? { ...shot, no: nextNo++, episode: episode.no } : shot);
+                }
+            }
+            // 强制校验：拆成几集就必须写出几集，一集都不能少。
+            if (multiEpisode) {
+                const covered = new Set(shots.map((shot) => shot.episode));
+                const missing = episodes.filter((episode) => !covered.has(episode.no));
+                if (missing.length) {
+                    fail(`分镜只写出部分集，缺少${missing.map((episode) => episode.title || `第${episode.no}集`).join("、")}。请重新点「写分镜」，务必写全全部 ${episodes.length} 集。`);
+                    deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });
+                    return;
                 }
             }
             const written = upsertTextNode({
