@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AlignVerticalJustifyStart, Clapperboard, Combine, Download, Film, FolderOutput, FolderPlus, GripVertical, Group as GroupIcon, Image as ImageIcon, Info, Link2, Maximize2, Plus, Copy, Replace, Scissors, ScrollText, Settings2, SlidersHorizontal, Sparkles, Trash2, Unlink2, Video, WandSparkles } from "lucide-react";
+import { AlignVerticalJustifyStart, Clapperboard, Combine, Download, Film, FolderInput, FolderOutput, FolderPlus, GripVertical, Group as GroupIcon, Image as ImageIcon, Info, Link2, Maximize2, Plus, Copy, Replace, Scissors, ScrollText, Settings2, SlidersHorizontal, Sparkles, Trash2, Unlink2, Video, WandSparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useOrderDrag } from "@/hooks/use-order-drag";
@@ -63,6 +63,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可「另存为新画布」的节点数（>=1 就出现）。 */
     saveAsCanvasCount = 0,
     onSaveAsCanvas,
+    /** 选区里可「添加到现有画布」的节点数（>=1 就出现）。 */
+    addToCanvasCount = 0,
+    onAddToCanvas,
     h3OptimizeCount = 0,
     onH3OptimizeSelected,
     /** 选区里可批量转《长安异闻录》格式的节点数（图片 / 视频且提示词非空）。>=1 就出现。 */
@@ -138,6 +141,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可「另存为新画布」的节点数。>=1 才出现「另存画布」。 */
     saveAsCanvasCount?: number;
     onSaveAsCanvas?: () => void;
+    /** 选区里可「添加到现有画布」的节点数。>=1 才出现「添加到画布」。 */
+    addToCanvasCount?: number;
+    onAddToCanvas?: () => void;
     /** 选区里可做「h3 提示词优化」的节点数（图片 / 视频且提示词非空）。>=1 就出现。 */
     h3OptimizeCount?: number;
     onH3OptimizeSelected?: () => void;
@@ -198,6 +204,7 @@ export function CanvasNodeContextMenu({
     const showGroup = menu.type === "node" && Boolean(node) && groupCount > 1 && Boolean(onGroupSelected);
     const showOrganize = menu.type === "node" && Boolean(node) && organizeCount > 1 && Boolean(onOrganizeSelected);
     const showSaveAsCanvas = menu.type === "node" && Boolean(node) && saveAsCanvasCount >= 1 && Boolean(onSaveAsCanvas);
+    const showAddToCanvas = menu.type === "node" && Boolean(node) && addToCanvasCount >= 1 && Boolean(onAddToCanvas);
     // h3 提示词优化作用在**选区**上（点一次逐个转格式），所以哪怕只选了 1 个也出现。
     const showH3Optimize = menu.type === "node" && Boolean(node) && h3OptimizeCount > 0 && Boolean(onH3OptimizeSelected);
     // 「《长安异闻录》格式」同样作用在选区上（多选右键批量转，用户 2026-11-23 晚间第 03 条）：>=1 就出现。
@@ -221,7 +228,7 @@ export function CanvasNodeContextMenu({
     const showScriptAssetShare = menu.type === "node" && Boolean(node) && (scriptAssetShareCount ?? 0) > 1 && Boolean(onScriptAssetShare);
     // 批量替换首图/视频：选区里至少 2 个节点各自有对应链接媒体才出现。
     const showBatchReplaceMedia = menu.type === "node" && Boolean(node) && batchReplaceMediaCount > 1 && Boolean(onBatchReplaceMedia);
-    const showSelectionActions = showBatchGenerate || showGroup || showOrganize || showSaveAsCanvas || showH3Optimize || showChanganFormat || showScheme04Format || showAbShotFormat || showImageBatch || showVideoBatch || showScriptAssetShare || showBatchReplaceMedia;
+    const showSelectionActions = showBatchGenerate || showGroup || showOrganize || showSaveAsCanvas || showAddToCanvas || showH3Optimize || showChanganFormat || showScheme04Format || showAbShotFormat || showImageBatch || showVideoBatch || showScriptAssetShare || showBatchReplaceMedia;
 
     const quickImageToolIds = useMemo(() => {
         const normalized = normalizeImageQuickToolIds(imageQuickTools?.ids || []);
@@ -518,6 +525,17 @@ export function CanvasNodeContextMenu({
                             onClick={() => {
                                 onBeforeAction?.();
                                 onSaveAsCanvas?.();
+                                onClose();
+                            }}
+                        />
+                    ) : null}
+                    {showAddToCanvas ? (
+                        <MenuButton
+                            icon={<FolderInput className="size-4" />}
+                            label={t("canvas.contextMenu.addToCanvas", { count: addToCanvasCount })}
+                            onClick={() => {
+                                onBeforeAction?.();
+                                onAddToCanvas?.();
                                 onClose();
                             }}
                         />

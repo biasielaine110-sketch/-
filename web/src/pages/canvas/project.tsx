@@ -56,7 +56,7 @@ import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { fitNodeSize, nodeSizeFromRatio, sizeFromDisplayScalePercent } from "@/lib/canvas/canvas-node-size";
 import { collectReplaceMediaBatchTargets, collectReplacePrimaryCandidates, collectReplaceVideoCandidates, hasReplaceableMedia, type ReplaceMediaBatchTarget, type ReplacePrimaryCandidate } from "@/lib/canvas/canvas-replace-primary";
-import { App, Button, Input, Modal } from "antd";
+import { App, Button, Checkbox, Input, Modal } from "antd";
 import { DEFAULT_CANVAS_FONT_SIZE, NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
 import { buildCameraMovePrompt } from "@/constant/camera-moves";
@@ -833,6 +833,7 @@ function AtelierCanvasPage() {
     const renameProject = useCanvasStore((state) => state.renameProject);
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
     const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
+    const allProjects = useCanvasStore((state) => state.projects);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const nodesRef = useRef<CanvasNodeData[]>([]);
     const nodeByIdRef = useRef(new Map<string, CanvasNodeData>());
@@ -919,6 +920,8 @@ function AtelierCanvasPage() {
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [saveAsCanvasOpen, setSaveAsCanvasOpen] = useState(false);
     const [saveAsCanvasTitle, setSaveAsCanvasTitle] = useState("");
+    const [addToCanvasOpen, setAddToCanvasOpen] = useState(false);
+    const [addToCanvasTargetIds, setAddToCanvasTargetIds] = useState<string[]>([]);
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
     /** Bumped whenever generationRequestsRef changes so isNodeGenerating can re-render. */
@@ -1023,6 +1026,8 @@ function AtelierCanvasPage() {
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     /** 右键「另存画布」时冻结的选区：菜单点击后 contextMenu 会关闭，弹窗确认时要用这份快照。 */
     const saveAsCanvasNodeIdsRef = useRef<string[]>([]);
+    /** 右键「添加到画布」时冻结的选区 + 一级直连节点，弹窗确认时复用。 */
+    const addToCanvasNodeIdsRef = useRef<string[]>([]);
     const selectedConnectionIdsRef = useRef(selectedConnectionIds);
     const hoveredNodeIdRef = useRef(hoveredNodeId);
     const toolbarNodeIdRef = useRef(toolbarNodeId);
@@ -12420,6 +12425,80 @@ function AtelierCanvasPage() {
         message.success(t("canvas.contextMenu.saveAsCanvasDone", { name: title, count: clonedNodes.length }));
     }, [currentProject?.backgroundMode, currentProject?.showImageInfo, currentProject?.title, flushCanvasStorePersist, importProject, message, size.height, size.width, t, saveAsCanvasTitle]);
 
+    /** 右键「添加到画布」：打开目标画布选择弹窗，冻结选区 + 一级直连节点。 */
+    const openAddToCanvas = useCallback(() => {
+        const selected = Array.from(selectedNodeIdsRef.current);
+        if (!selected.length) {
+            message.warning(t("canvas.contextMenu.saveAsCanvasEmpty"));
+            return;
+        }
+        addToCanvasNodeIdsRef.current = expandConnectedNodeIds(selected);
+        setAddToCanvasTargetIds([]);
+        setAddToCanvasOpen(true);
+    }, [expandConnectedNodeIds, message, t]);
+
+    /**
+     * 确认追加：把选中的节点 + 一级直连节点（含内部连线）**追加**到每个选中的目标画布末尾，
+     * 不覆盖原画布内容。每个目标画布都重新分配节点 / 连线 id 并平移到现有内容右侧空地，
+     * 避免与目标已有节点撞号或压在一起；媒体字节仍按 storageKey 共享。
+     */
+    const confirmAddToCanvas = useCallback(async () => {
+        const idSet = new Set(addToCanvasNodeIdsRef.current);
+        const targetIds = Array.from(new Set(addToCanvasTargetIds));
+        if (!idSet.size || !targetIds.length) {
+            setAddToCanvasOpen(false);
+            return;
+        }
+        const sourceNodes = scrubProjectsBlobUrls(nodesRef.current.filter((node) => idSet.has(node.id)));
+        const sourceConnections = connectionsRef.current
+            .filter((connection) => idSet.has(connection.fromNodeId) && idSet.has(connection.toNodeId))
+            .map((connection) => ({ ...connection }));
+        const minLeft = sourceNodes.reduce((min, node) => Math.min(min, node.position.x), Infinity);
+        for (const targetId of targetIds) {
+            // 每次都从最新 store 读目标画布，保证多选时逐个追加、互不覆盖。
+            const fresh = useCanvasStore.getState().projects.find((project) => project.id === targetId);
+            if (!fresh) continue;
+            const isCurrent = targetId === projectId;
+            const existingNodes = isCurrent ? nodesRef.current : fresh.nodes;
+            const existingConnections = isCurrent ? connectionsRef.current : fresh.connections;
+            // 每个目标画布分配全新 id，避免与目标已有节点/连线撞号（含目标是当前画布自身）。
+            const idMap = new Map<string, string>();
+            const clonedNodes = sourceNodes.map((node) => {
+                const nextId = nanoid();
+                idMap.set(node.id, nextId);
+                return { ...node, id: nextId, position: { ...node.position }, metadata: node.metadata ? { ...node.metadata } : undefined };
+            });
+            // 组内成员的 metadata.groupId 跟着重映射；不在本次集合内的组引用解绑，防悬空。
+            for (const node of clonedNodes) {
+                const groupId = node.metadata?.groupId;
+                if (groupId && idMap.has(groupId)) node.metadata = { ...node.metadata, groupId: idMap.get(groupId) };
+                else if (groupId) node.metadata = { ...node.metadata, groupId: undefined };
+            }
+            // 整体平移到目标画布现有内容右侧，保持相对布局、不压住已有节点。
+            const maxRight = existingNodes.reduce((max, node) => Math.max(max, node.position.x + node.width), -Infinity);
+            const dx = Number.isFinite(maxRight) && Number.isFinite(minLeft) ? maxRight + CANVAS_FREE_SPACE_GAP - minLeft : 0;
+            if (dx) for (const node of clonedNodes) node.position.x += dx;
+            const clonedConnections = sourceConnections.map((connection) => ({
+                ...connection,
+                id: nanoid(),
+                fromNodeId: idMap.get(connection.fromNodeId) || connection.fromNodeId,
+                toNodeId: idMap.get(connection.toNodeId) || connection.toNodeId,
+            }));
+            const mergedNodes = [...existingNodes, ...clonedNodes];
+            const mergedConnections = [...existingConnections, ...clonedConnections];
+            if (isCurrent) {
+                setNodes(mergedNodes);
+                setConnections(mergedConnections);
+            }
+            updateProject(targetId, { nodes: mergedNodes, connections: mergedConnections });
+        }
+        await flushCanvasStorePersist({ urgent: true });
+        setAddToCanvasOpen(false);
+        addToCanvasNodeIdsRef.current = [];
+        setAddToCanvasTargetIds([]);
+        message.success(t("canvas.contextMenu.addToCanvasDone", { count: targetIds.length, nodes: idSet.size }));
+    }, [addToCanvasTargetIds, CANVAS_FREE_SPACE_GAP, flushCanvasStorePersist, message, projectId, setConnections, setNodes, t, updateProject]);
+
     const imageContextHandlers = useMemo<ImageToolHandlers>(
         () => ({
             onUpload: (node) => handleUploadRequest(node.id),
@@ -19509,6 +19588,8 @@ function AtelierCanvasPage() {
                         onOrganizeSelected={() => handleOrganizeSelected(organizableNodeIds)}
                         saveAsCanvasCount={saveAsCanvasCount}
                         onSaveAsCanvas={openSaveAsCanvas}
+                        addToCanvasCount={saveAsCanvasCount}
+                        onAddToCanvas={openAddToCanvas}
                         h3OptimizeCount={h3OptimizeTargets.length}
                         onH3OptimizeSelected={openH3Optimize}
                         changanFormatCount={changanFormatTargets.length}
@@ -19950,6 +20031,53 @@ function AtelierCanvasPage() {
                         placeholder={t("canvas.contextMenu.saveAsCanvasPlaceholder")}
                         maxLength={80}
                     />
+                </Modal>
+
+                <Modal
+                    title={t("canvas.contextMenu.addToCanvasTitle")}
+                    open={addToCanvasOpen}
+                    centered
+                    destroyOnHidden
+                    onCancel={() => {
+                        setAddToCanvasOpen(false);
+                        addToCanvasNodeIdsRef.current = [];
+                        setAddToCanvasTargetIds([]);
+                    }}
+                    footer={
+                        <>
+                            <Button
+                                onClick={() => {
+                                    setAddToCanvasOpen(false);
+                                    addToCanvasNodeIdsRef.current = [];
+                                    setAddToCanvasTargetIds([]);
+                                }}
+                            >
+                                {t("common.cancel")}
+                            </Button>
+                            <Button type="primary" disabled={!addToCanvasTargetIds.length} onClick={() => void confirmAddToCanvas()}>
+                                {t("canvas.contextMenu.addToCanvasConfirm")}
+                            </Button>
+                        </>
+                    }
+                >
+                    <p className="mb-3 text-sm opacity-60">{t("canvas.contextMenu.addToCanvasHint", { count: addToCanvasNodeIdsRef.current.length })}</p>
+                    <Checkbox.Group
+                        className="w-full"
+                        value={addToCanvasTargetIds}
+                        onChange={(checked) => setAddToCanvasTargetIds(checked.map(String))}
+                    >
+                        <div className="flex max-h-72 flex-col gap-1 overflow-y-auto thin-scrollbar">
+                            {allProjects.map((project) => (
+                                <Checkbox key={project.id} value={project.id} className="flex items-center rounded-lg px-2 py-2 [&>span:last-child]:flex [&>span:last-child]:w-full [&>span:last-child]:items-center [&>span:last-child]:gap-2">
+                                    <span className="min-w-0 flex-1 truncate text-sm">{project.title}</span>
+                                    {project.id === projectId ? (
+                                        <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] opacity-60">{t("canvas.contextMenu.addToCanvasCurrent")}</span>
+                                    ) : null}
+                                    <span className="shrink-0 text-xs opacity-50">{t("canvas.contextMenu.addToCanvasNodeCount", { count: project.nodes.length })}</span>
+                                </Checkbox>
+                            ))}
+                        </div>
+                    </Checkbox.Group>
                 </Modal>
 
                 <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onClose={() => setAssetPickerOpen(false)} />
