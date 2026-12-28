@@ -12016,31 +12016,18 @@ function AtelierCanvasPage() {
     }, [contextMenu, selectedNodeIds]);
 
     /**
-     * 沿连线求与种子节点连通的全部节点（无向 BFS）。
-     * 另存画布时把「与选中节点相连的节点」一并纳入，避免整条链路被截断成半截；
-     * 扩展后的集合两端都在其中的连线会被完整保留。
+     * 只取与种子节点「直接相连」的一层邻居（无向、不做传递扩展）。
+     * 例：选中 A，连带与 A 有连线直连的 B 一起另存，但不继续纳入与 B 相连的 C/D。
+     * 扩展后两端都在集合内的连线会被保留（即选区内部及选区↔直连邻居的连线）。
      */
     const expandConnectedNodeIds = useCallback((seedIds: string[]): string[] => {
         const existing = new Set(nodesRef.current.map((node) => node.id));
-        const collected = new Set(seedIds.filter((id) => existing.has(id)));
-        const adjacency = new Map<string, string[]>();
+        const seeds = new Set(seedIds.filter((id) => existing.has(id)));
+        const collected = new Set(seeds);
         for (const conn of connectionsRef.current) {
             if (!existing.has(conn.fromNodeId) || !existing.has(conn.toNodeId)) continue;
-            const fromList = adjacency.get(conn.fromNodeId);
-            if (fromList) fromList.push(conn.toNodeId);
-            else adjacency.set(conn.fromNodeId, [conn.toNodeId]);
-            const toList = adjacency.get(conn.toNodeId);
-            if (toList) toList.push(conn.fromNodeId);
-            else adjacency.set(conn.toNodeId, [conn.fromNodeId]);
-        }
-        const queue = Array.from(collected);
-        for (let i = 0; i < queue.length; i++) {
-            for (const next of adjacency.get(queue[i]) ?? []) {
-                if (!collected.has(next)) {
-                    collected.add(next);
-                    queue.push(next);
-                }
-            }
+            if (seeds.has(conn.fromNodeId)) collected.add(conn.toNodeId);
+            if (seeds.has(conn.toNodeId)) collected.add(conn.fromNodeId);
         }
         return Array.from(collected);
     }, []);

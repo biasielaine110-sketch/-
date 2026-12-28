@@ -2363,7 +2363,7 @@ export default {
             organizeEmpty: "至少选中两个节点才能整理",
             saveAsCanvas: "另存画布（{{count}} 个节点）",
             saveAsCanvasTitle: "另存为新画布",
-            saveAsCanvasHint: "把选中的节点、与它们相连的节点（共 {{count}} 个）及其连线另存到一个独立画布；原画布保持不变，图片/视频素材会共用，不会重复占用空间。",
+            saveAsCanvasHint: "把选中的节点及与它们直接相连的节点（共 {{count}} 个）及其连线另存到一个独立画布；原画布保持不变，图片/视频素材会共用，不会重复占用空间。",
             saveAsCanvasPlaceholder: "输入新画布名称",
             saveAsCanvasConfirm: "另存画布",
             saveAsCanvasCopy: "副本",
