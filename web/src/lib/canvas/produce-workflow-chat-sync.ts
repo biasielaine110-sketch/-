@@ -207,7 +207,28 @@ function applyScriptReply(owner: PlanChatOwner, reply: string, nodes: CanvasNode
         });
     }
     const changed = script !== previous;
-    return patchOwner(owner.workflow, nodes, connections, {
+    let nextNodes = nodes;
+    let nextConnections = connections;
+    // 剧本改完后把新正文同步到对话右侧的文本节点，而不只是存进工作流内部数据。
+    // 右侧已有文本节点时原地更新（保留其标题），不凭空另起一个，避免「数据变了、右侧还显示旧内容」。
+    if (changed && chat) {
+        const written = writePlanText({
+            existingId: state.episodeNodeId,
+            title: "出片剧本",
+            content: script,
+            anchor: chat,
+            nodes: nextNodes,
+            connections: nextConnections,
+            linkFromIds: [state.scriptNodeId].filter((id): id is string => Boolean(id)),
+            textModel: state.textModel,
+            preserveTitle: true,
+            reuseRightward: true,
+            onlyReuseExisting: true,
+        });
+        nextNodes = written.nodes;
+        nextConnections = written.connections;
+    }
+    return patchOwner(owner.workflow, nextNodes, nextConnections, {
         stage: "script_ready",
         scriptText: script,
         error: "",
@@ -353,14 +374,21 @@ function writePlanText(input: {
     connections: CanvasConnection[];
     linkFromIds: string[];
     textModel?: string;
+    preserveTitle?: boolean;
+    reuseRightward?: boolean;
+    onlyReuseExisting?: boolean;
 }) {
-    const existing = input.existingId ? input.nodes.find((node) => node.id === input.existingId) : undefined;
+    let existing = input.existingId ? input.nodes.find((node) => node.id === input.existingId) : undefined;
+    if (existing && existing.type !== CanvasNodeType.Text) existing = undefined;
+    // 剧本拆集节点 id 可能失效或未记录：从对话节点右侧找最近的文本节点原地更新，
+    // 而不是另起一个新节点，避免「数据变了、右侧那个还在显示旧内容」。
+    if (!existing && input.reuseRightward) existing = findRightwardTextNode(input.anchor, input.nodes);
     if (existing && existing.type === CanvasNodeType.Text) {
         const nodes = input.nodes.map((node) =>
             node.id === existing.id
                 ? {
                       ...node,
-                      title: input.title,
+                      title: input.preserveTitle ? node.title : input.title,
                       metadata: {
                           ...node.metadata,
                           content: input.content,
@@ -376,6 +404,8 @@ function writePlanText(input: {
         for (const fromId of input.linkFromIds) connections = connect(fromId, existing.id, nodes, connections);
         return { nodeId: existing.id, nodes, connections };
     }
+    // 剧本对话右侧本来就没有文本节点时，不凭空造一个，保持原样。
+    if (input.onlyReuseExisting) return { nodeId: "", nodes: input.nodes, connections: input.connections };
     const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Text];
     const [slot] = planRightwardChainSlots({
         source: { position: input.anchor.position, width: input.anchor.width, height: input.anchor.height },
@@ -399,6 +429,31 @@ function writePlanText(input: {
     connections = connect(input.anchor.id, created.id, nodes, connections);
     for (const fromId of input.linkFromIds) connections = connect(fromId, created.id, nodes, connections);
     return { nodeId: created.id, nodes, connections };
+}
+
+/**
+ * 找 anchor 右侧、纵向大致对齐的最近「剧本/分集」文本节点，用于 episodeNodeId 失效时原地更新。
+ * 只认剧本/分集标题，避免误把「出片资产提示词」「出片分镜」等其它文本节点覆盖成剧本。
+ */
+function findRightwardTextNode(anchor: CanvasNodeData, nodes: CanvasNodeData[]): CanvasNodeData | undefined {
+    const anchorRight = anchor.position.x + anchor.width;
+    const anchorMidY = anchor.position.y + anchor.height / 2;
+    let best: CanvasNodeData | undefined;
+    let bestScore = Infinity;
+    for (const node of nodes) {
+        if (node.type !== CanvasNodeType.Text) continue;
+        if (!/出片剧本|出片分集|出片分集剧本/.test(node.title || "")) continue;
+        if (node.position.x < anchorRight - GAP) continue;
+        const dx = node.position.x - anchorRight;
+        const dy = Math.abs(node.position.y + node.height / 2 - anchorMidY);
+        if (dy > Math.max(node.height, anchor.height) + GAP) continue;
+        const score = dx + dy;
+        if (score < bestScore) {
+            bestScore = score;
+            best = node;
+        }
+    }
+    return best;
 }
 
 function connect(fromNodeId: string, toNodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
