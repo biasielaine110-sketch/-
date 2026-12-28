@@ -933,6 +933,8 @@ export type CanvasNodeMetadata = {
         assetPlanNodeId?: string;
         shotPlanNodeId?: string;
         assetNodeIds?: string[];
+        /** 从画布别处认领的资产图 id：始终留在原位，任何轮次都不搬动或改写。 */
+        foreignAssetIds?: string[];
         videoNodeIds?: string[];
         mergeNodeId?: string;
         assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
@@ -974,6 +976,8 @@ export type CanvasNodeMetadata = {
         assetPlanNodeId?: string;
         shotPlanNodeId?: string;
         assetNodeIds?: string[];
+        /** 从画布别处认领的资产图 id：始终留在原位，任何轮次都不搬动或改写。 */
+        foreignAssetIds?: string[];
         videoNodeIds?: string[];
         mergeNodeId?: string;
         assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
@@ -1011,6 +1015,8 @@ export type CanvasNodeMetadata = {
         assetPlanNodeId?: string;
         shotPlanNodeId?: string;
         assetNodeIds?: string[];
+        /** 从画布别处认领的资产图 id：始终留在原位，任何轮次都不搬动或改写。 */
+        foreignAssetIds?: string[];
         videoNodeIds?: string[];
         mergeNodeId?: string;
         assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;

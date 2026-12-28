@@ -390,6 +390,9 @@ async function generateLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRun
     const styleTemplateId = (state.styleTemplateId || "").trim();
     deps.patchWorkflow(nodeId, { stage: "generating_assets", error: "", statusText: "正在用当前生图模型出资产图…", assetsConfirmed: false });
     const previousIds = state.assetNodeIds || [];
+    // 画布别处认领来的资产图单独记账：认领后 id 会进 assetNodeIds，
+    // 下一轮再点「确认并生成资产图」时不能因为 previousIds 包含它就被搬进资产区或改写。
+    const foreignIds = new Set<string>(state.foreignAssetIds || []);
     const used = new Set<string>();
     const assetNodeIds: string[] = [];
     let nodes = deps.getNodes();
@@ -404,7 +407,8 @@ async function generateLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRun
             used.add(reusable.id);
             // 画布别处已经有这张资产图：只认领 id，后面铺视频时原地连线。
             // 不改标题、提示词、尺寸和坐标，删除本工作流时才不会连带改掉或框掉原资产。
-            if (!previousIds.includes(reusable.id)) {
+            if (foreignIds.has(reusable.id) || !previousIds.includes(reusable.id)) {
+                foreignIds.add(reusable.id);
                 assetNodeIds.push(reusable.id);
                 continue;
             }
@@ -471,7 +475,7 @@ async function generateLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRun
         for (const inputImage of inputs.images) connections = connections.filter((item) => !(item.fromNodeId === inputImage.id && item.toNodeId === imageId));
     }
     deps.commitGraph(nodes, connections);
-    deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], assets });
+    deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], foreignAssetIds: [...foreignIds], assets });
     const missingAssets = assets
         .map((asset, assetIndex) => ({ asset, imageId: assetNodeIds[assetIndex] }))
         .filter((item) => item.imageId && !produceAssetMediaReady(deps.getNodes().find((node) => node.id === item.imageId)));

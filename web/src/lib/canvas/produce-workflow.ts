@@ -117,6 +117,8 @@ export type CanvasProduceWorkflowState = {
     assetPlanNodeId?: string;
     shotPlanNodeId?: string;
     assetNodeIds?: string[];
+    /** 从画布别处认领的资产图 id：这些图属于原位置，任何轮次都只连线、绝不搬动或改写。 */
+    foreignAssetIds?: string[];
     videoNodeIds?: string[];
     mergeNodeId?: string;
     assets?: ProduceWorkflowAsset[];
@@ -237,6 +239,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         assetPlanNodeId: typeof raw.assetPlanNodeId === "string" ? raw.assetPlanNodeId : "",
         shotPlanNodeId: typeof raw.shotPlanNodeId === "string" ? raw.shotPlanNodeId : "",
         assetNodeIds: Array.isArray(raw.assetNodeIds) ? raw.assetNodeIds.filter((id): id is string => typeof id === "string") : [],
+        foreignAssetIds: Array.isArray(raw.foreignAssetIds) ? raw.foreignAssetIds.filter((id): id is string => typeof id === "string") : [],
         videoNodeIds: Array.isArray(raw.videoNodeIds) ? raw.videoNodeIds.filter((id): id is string => typeof id === "string") : [],
         mergeNodeId: typeof raw.mergeNodeId === "string" ? raw.mergeNodeId : "",
         assets: Array.isArray(raw.assets) ? raw.assets.filter(isAsset) : [],

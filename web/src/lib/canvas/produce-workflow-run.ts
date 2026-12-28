@@ -710,6 +710,9 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             deps.patchWorkflow(nodeId, { stage: "generating_assets", error: "", statusText: "正在用默认生图模型出资产图…", assetsConfirmed: false });
             const previousIds = state.assetNodeIds || [];
+            // 画布别处认领来的资产图单独记账：认领后 id 会进 assetNodeIds，
+            // 下一轮再点「确认并生成资产图」时不能因为 previousIds 包含它就被搬进资产区。
+            const foreignIds = new Set<string>(state.foreignAssetIds || []);
             const used = new Set<string>();
             const assetNodeIds: string[] = [];
             let nodes = deps.getNodes();
@@ -724,7 +727,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     used.add(reusable.id);
                     // 画布别处已经有这张资产图：只认领并连线，坐标、尺寸和原图都不动。
                     // 搬进当前资产区后，删工作流时框选会把原资产一起删掉。
-                    const foreign = !previousIds.includes(reusable.id);
+                    const foreign = foreignIds.has(reusable.id) || !previousIds.includes(reusable.id);
+                    if (foreign) foreignIds.add(reusable.id);
                     nodes = nodes.map((node) => {
                         if (node.id !== reusable.id) return node;
                         if (foreign) return node;
@@ -798,7 +802,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 }
             }
             deps.commitGraph(nodes, connections);
-            deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], assets });
+            deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], foreignAssetIds: [...foreignIds], assets });
             const assetDoneCount = () => assetNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length;
             const missingAssets = assets
                 .map((asset, assetIndex) => ({ asset, imageId: assetNodeIds[assetIndex] }))
