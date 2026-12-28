@@ -170,19 +170,43 @@ function buildOutboundHeaders(request, targetUrl) {
 }
 
 /**
- * 渠道级并发硬上限（Durable Object）只对对话/文本类上游路径启用。
- * 生图/视频是长任务，如果套同一个并发上限会严重误伤排队，所以不在此列。
+ * 把上游请求归类到两条独立的并发硬上限（Durable Object）通道：
+ * - chat：对话/文本类，默认上限 16
+ * - media：图片/视频生成类，默认上限 30
+ * 轮询/查询、上传、GET/HEAD、音频等非生成请求返回 null，不占并发槽位。
+ * 两条通道用不同的 DO scope（渠道 + 通道类型）隔离，互不挤占计数。
+ *
+ * @param {string} pathname
+ * @param {string} method
+ * @param {(path: string) => boolean} isPoll
+ * @returns {"chat" | "media" | null}
  */
-function isChatUpstreamPath(pathname) {
+function classifyProxyLane(pathname, method, isPoll) {
     const path = String(pathname || "").toLowerCase();
-    if (/\/(images?|videos?)\b/.test(path) || path.includes("/upload")) return false;
-    return (
+    // 轮询/查询/取片是被动读取，不算活跃生成任务，绝不占槽位。
+    if (isPoll(path)) return null;
+    // 只有写方法才是发起生成；GET/HEAD 一律放行。
+    if (method !== "POST" && method !== "PUT" && method !== "PATCH") return null;
+    // 音频/语音/tts/suno 不在本次硬上限范围。
+    if (path.includes("/audio") || path.includes("/speech") || path.includes("/tts") || path.includes("/suno")) return null;
+    if (
+        /\/(images?|videos?|edits|generations|upscale)\b/.test(path) ||
+        path.includes("/mj") ||
+        path.includes("midjourney") ||
+        path.includes("/media/generations")
+    ) {
+        return "media";
+    }
+    if (
         path.includes("/chat/") ||
         /\/responses\b/.test(path) ||
         path.includes("generatecontent") ||
         path.includes("/messages") ||
         /\/completions\b/.test(path)
-    );
+    ) {
+        return "chat";
+    }
+    return null;
 }
 
 /** 读一个 lease 的 DO 实例并 try-acquire；失败返回 null（fail-open），闸门拒绝返回 { ok:false }。 */
@@ -289,7 +313,7 @@ export async function handleProxy(request, env = {}) {
             }
         }
 
-        const { authorizeProxyRequest, createKvBillingStore, markChannelKeyRateLimited } = await import("./billing-api.js");
+        const { authorizeProxyRequest, createKvBillingStore, markChannelKeyRateLimited, isPollUpstreamPath } = await import("./billing-api.js");
         const store = createKvBillingStore(env.TEMP_MEDIA_KV);
         const failoverStartedAt = Date.now();
         /** 本轮已经撞过 429 的 Key，避免换到同一把；只有缓冲好的请求体才安全回放。 */
@@ -303,10 +327,20 @@ export async function handleProxy(request, env = {}) {
         const maxAttempts = canReplayBody ? 6 : 1;
 
         const hardLimitNs = env.CHANNEL_LIMITER;
-        const hardLimitEnabled = Boolean(hardLimitNs && isChatUpstreamPath(targetUrl.pathname));
-        const hardLimit = Math.min(64, Math.max(1, Number(env.CHANNEL_CONCURRENCY_LIMIT) || 8));
-        // lease 覆盖整个 failover 预算 + 一点余量；正常结束会立刻 release，异常则靠租约自动回收。
-        const hardLimitLeaseMs = RATE_LIMIT_FAILOVER_DEADLINE_MS + 20_000;
+        const lane = classifyProxyLane(targetUrl.pathname, method, isPollUpstreamPath);
+        const hardLimitEnabled = Boolean(hardLimitNs && lane);
+        // 对话默认 16，图片/视频默认 30；可通过 CHAT_CONCURRENCY_LIMIT / MEDIA_CONCURRENCY_LIMIT 覆盖，
+        // 旧的 CHANNEL_CONCURRENCY_LIMIT 作为对话通道的向后兼容别名。
+        const laneLimitEnv = lane === "media"
+            ? env.MEDIA_CONCURRENCY_LIMIT
+            : (env.CHAT_CONCURRENCY_LIMIT ?? env.CHANNEL_CONCURRENCY_LIMIT);
+        const laneDefault = lane === "media" ? 30 : 16;
+        const hardLimit = Math.min(64, Math.max(1, Number(laneLimitEnv) || laneDefault));
+        // 正常结束会立刻 release；租约只在异常/崩溃时兜底回收。
+        // 媒体是长任务，租约需覆盖整个代理超时，避免长任务中途租约过期导致计数虚低、实际并发超上限。
+        const hardLimitLeaseMs = lane === "media"
+            ? Math.min(600_000, timeoutMs + 20_000)
+            : RATE_LIMIT_FAILOVER_DEADLINE_MS + 20_000;
         /** @type {string} */
         let leaseToken = "";
         /** @type {string} */
@@ -318,14 +352,15 @@ export async function handleProxy(request, env = {}) {
             billing = await authorizeProxyRequest(request, targetUrl, headers, bufferedBody, store, { excludedKeys });
             if (!billing.ok) return corsErrorResponse(billing.message, billing.status, request);
 
-            // 渠道级并发硬上限：只有对话链路、且 DO 绑定存在时启用；任何异常都 fail-open 放行。
+            // 渠道级并发硬上限：按「渠道 + 通道」隔离 DO 实例（对话 / 媒体互不挤占）；任何异常都 fail-open 放行。
             if (hardLimitEnabled && !leaseToken && billing.channelScope) {
                 try {
-                    const gate = await acquireChannelSlot(hardLimitNs, billing.channelScope, hardLimit, hardLimitLeaseMs);
+                    const slotScope = `${billing.channelScope}::${lane}`;
+                    const gate = await acquireChannelSlot(hardLimitNs, slotScope, hardLimit, hardLimitLeaseMs);
                     if (gate && gate.ok === false) return corsRateLimitResponse(request);
                     if (gate && gate.ok && gate.token) {
                         leaseToken = gate.token;
-                        leaseScope = billing.channelScope;
+                        leaseScope = slotScope;
                     }
                 } catch {
                     // DO 绑定缺失或不可用 → 放行，退回现有 Key 冷却 + failover 软限流。

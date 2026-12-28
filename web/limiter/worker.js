@@ -11,7 +11,7 @@
 
 function clampLimit(value) {
     const n = Number(value);
-    if (!Number.isFinite(n) || n <= 0) return 8;
+    if (!Number.isFinite(n) || n <= 0) return 16;
     return Math.min(64, Math.max(1, Math.round(n)));
 }
 
@@ -51,7 +51,7 @@ export class ChannelLimiter {
         } catch {
             // 空 body 用默认参数
         }
-        const limit = clampLimit(body.limit ?? this.env?.CHANNEL_CONCURRENCY_LIMIT ?? 8);
+        const limit = clampLimit(body.limit ?? this.env?.CHANNEL_CONCURRENCY_LIMIT ?? 16);
         const leaseMs = clampLease(body.leaseMs);
         const now = Date.now();
 
