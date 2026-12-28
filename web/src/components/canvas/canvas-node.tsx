@@ -635,7 +635,17 @@ export const CanvasNode = React.memo(function CanvasNode({
                                 ? "transparent"
                                 : theme.node.stroke,
                     borderStyle: isGroup ? "dashed" : "solid",
-                    boxShadow: isGroupDropTarget ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10` : isActive ? `0 0 0 1px ${selectionBlue}55` : isRelated ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)` : undefined,
+                    // 选中态高亮加倍：4px 实色外圈 + 柔和光晕（原 1px/33% 太弱看不清）；
+                    // 连线目标 / 聚焦关联态适度加强，拖放目标态保持原样式。
+                    boxShadow: isGroupDropTarget
+                        ? `0 0 0 2px ${selectionBlue}66, inset 0 0 0 999px ${selectionBlue}10`
+                        : isSelected
+                          ? `0 0 0 4px ${selectionBlue}cc, 0 0 22px 3px ${selectionBlue}66`
+                          : isActive
+                            ? `0 0 0 2px ${selectionBlue}88`
+                            : isRelated
+                              ? `0 0 0 1px ${theme.node.muted}55, 0 18px 48px rgba(0,0,0,.14)`
+                              : undefined,
                 }}
                 onMouseDown={(event) => onMouseDown(event, data.id)}
                 onDoubleClick={(event) => {

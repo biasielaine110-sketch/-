@@ -329,12 +329,12 @@ export async function handleProxy(request, env = {}) {
         const hardLimitNs = env.CHANNEL_LIMITER;
         const lane = classifyProxyLane(targetUrl.pathname, method, isPollUpstreamPath);
         const hardLimitEnabled = Boolean(hardLimitNs && lane);
-        // 对话默认 16，图片/视频默认 30；可通过 CHAT_CONCURRENCY_LIMIT / MEDIA_CONCURRENCY_LIMIT 覆盖，
+        // 对话默认 40，图片/视频默认 60；可通过 CHAT_CONCURRENCY_LIMIT / MEDIA_CONCURRENCY_LIMIT 覆盖，
         // 旧的 CHANNEL_CONCURRENCY_LIMIT 作为对话通道的向后兼容别名。
         const laneLimitEnv = lane === "media"
             ? env.MEDIA_CONCURRENCY_LIMIT
             : (env.CHAT_CONCURRENCY_LIMIT ?? env.CHANNEL_CONCURRENCY_LIMIT);
-        const laneDefault = lane === "media" ? 30 : 16;
+        const laneDefault = lane === "media" ? 60 : 40;
         const hardLimit = Math.min(64, Math.max(1, Number(laneLimitEnv) || laneDefault));
         // 正常结束会立刻 release；租约只在异常/崩溃时兜底回收。
         // 媒体是长任务，租约需覆盖整个代理超时，避免长任务中途租约过期导致计数虚低、实际并发超上限。
