@@ -2355,7 +2355,7 @@ export default {
             organizeEmpty: "Select at least two nodes to arrange",
             saveAsCanvas: "Save selection as canvas ({{count}} nodes)",
             saveAsCanvasTitle: "Save as new canvas",
-            saveAsCanvasHint: "Save the {{count}} selected nodes and their connections into a separate canvas. The current canvas stays unchanged, and images/videos share their storage without duplicating bytes.",
+            saveAsCanvasHint: "Save the selected nodes, the nodes connected to them ({{count}} in total), and their connections into a separate canvas. The current canvas stays unchanged, and images/videos share their storage without duplicating bytes.",
             saveAsCanvasPlaceholder: "Enter a name for the new canvas",
             saveAsCanvasConfirm: "Save as canvas",
             saveAsCanvasCopy: "copy",

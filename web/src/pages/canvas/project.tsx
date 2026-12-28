@@ -12015,11 +12015,41 @@ function AtelierCanvasPage() {
         return Array.from(selectedNodeIds);
     }, [contextMenu, selectedNodeIds]);
 
-    /** 右键菜单「另存画布」作用的节点数：选区里至少 1 个节点。 */
+    /**
+     * 沿连线求与种子节点连通的全部节点（无向 BFS）。
+     * 另存画布时把「与选中节点相连的节点」一并纳入，避免整条链路被截断成半截；
+     * 扩展后的集合两端都在其中的连线会被完整保留。
+     */
+    const expandConnectedNodeIds = useCallback((seedIds: string[]): string[] => {
+        const existing = new Set(nodesRef.current.map((node) => node.id));
+        const collected = new Set(seedIds.filter((id) => existing.has(id)));
+        const adjacency = new Map<string, string[]>();
+        for (const conn of connectionsRef.current) {
+            if (!existing.has(conn.fromNodeId) || !existing.has(conn.toNodeId)) continue;
+            const fromList = adjacency.get(conn.fromNodeId);
+            if (fromList) fromList.push(conn.toNodeId);
+            else adjacency.set(conn.fromNodeId, [conn.toNodeId]);
+            const toList = adjacency.get(conn.toNodeId);
+            if (toList) toList.push(conn.fromNodeId);
+            else adjacency.set(conn.toNodeId, [conn.fromNodeId]);
+        }
+        const queue = Array.from(collected);
+        for (let i = 0; i < queue.length; i++) {
+            for (const next of adjacency.get(queue[i]) ?? []) {
+                if (!collected.has(next)) {
+                    collected.add(next);
+                    queue.push(next);
+                }
+            }
+        }
+        return Array.from(collected);
+    }, []);
+
+    /** 右键菜单「另存画布」作用的节点数：选区至少 1 个节点，含与之相连的节点。 */
     const saveAsCanvasCount = useMemo(() => {
-        if (!contextMenu || contextMenu.type !== "node") return 0;
-        return selectedNodeIds.size;
-    }, [contextMenu, selectedNodeIds]);
+        if (!contextMenu || contextMenu.type !== "node" || !selectedNodeIds.size) return 0;
+        return expandConnectedNodeIds(Array.from(selectedNodeIds)).length;
+    }, [contextMenu, expandConnectedNodeIds, selectedNodeIds]);
 
     /**
      * 右键菜单「资产关联」作用的节点：选区里的**可承载资产池的节点**，>= 2 才出现。
@@ -12348,19 +12378,19 @@ function AtelierCanvasPage() {
     );
     organizeSelectedRef.current = handleOrganizeSelected;
 
-    /** 右键「另存画布」：打开命名弹窗，冻结当前选区。 */
+    /** 右键「另存画布」：打开命名弹窗，冻结选区 + 与之相连的节点。 */
     const openSaveAsCanvas = useCallback(() => {
-        const ids = Array.from(selectedNodeIdsRef.current);
-        if (!ids.length) {
+        const selected = Array.from(selectedNodeIdsRef.current);
+        if (!selected.length) {
             message.warning(t("canvas.contextMenu.saveAsCanvasEmpty"));
             return;
         }
-        saveAsCanvasNodeIdsRef.current = ids;
+        saveAsCanvasNodeIdsRef.current = expandConnectedNodeIds(selected);
         setSaveAsCanvasTitle(`${currentProject?.title || t("canvas.project.untitled")} - ${t("canvas.contextMenu.saveAsCanvasCopy")}`);
         setSaveAsCanvasOpen(true);
-    }, [currentProject?.title, message, t]);
+    }, [currentProject?.title, expandConnectedNodeIds, message, t]);
 
-    /** 确认另存：把选中的节点 + 其内部连线打包成一个独立新画布，媒体字节按 storageKey 共享。 */
+    /** 确认另存：把选中的节点 + 与之相连的节点 + 其内部连线打包成一个独立新画布，媒体字节按 storageKey 共享。 */
     const confirmSaveAsCanvas = useCallback(async () => {
         const ids = saveAsCanvasNodeIdsRef.current;
         const idSet = new Set(ids);
