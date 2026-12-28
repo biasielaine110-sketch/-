@@ -56,7 +56,7 @@ import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { fitNodeSize, nodeSizeFromRatio, sizeFromDisplayScalePercent } from "@/lib/canvas/canvas-node-size";
 import { collectReplaceMediaBatchTargets, collectReplacePrimaryCandidates, collectReplaceVideoCandidates, hasReplaceableMedia, type ReplaceMediaBatchTarget, type ReplacePrimaryCandidate } from "@/lib/canvas/canvas-replace-primary";
-import { App, Button, Modal } from "antd";
+import { App, Button, Input, Modal } from "antd";
 import { DEFAULT_CANVAS_FONT_SIZE, NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
 import { buildCameraMovePrompt } from "@/constant/camera-moves";
@@ -242,6 +242,7 @@ import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { DirectorPanel } from "@/components/canvas/director-panel";
 import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { scrubProjectsBlobUrls } from "@/lib/canvas/scrub-blob-urls";
 import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
 import { resolvePrimaryMediaSlot } from "@/lib/canvas/canvas-primary-media";
@@ -827,6 +828,7 @@ function AtelierCanvasPage() {
     const hydrated = useCanvasStore((state) => state.hydrated);
     const createProject = useCanvasStore((state) => state.createProject);
     const openProject = useCanvasStore((state) => state.openProject);
+    const importProject = useCanvasStore((state) => state.importProject);
     const updateProject = useCanvasStore((state) => state.updateProject);
     const renameProject = useCanvasStore((state) => state.renameProject);
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
@@ -915,6 +917,8 @@ function AtelierCanvasPage() {
     const [mouseWorld, setMouseWorld] = useState<Position>({ x: 0, y: 0 });
     const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+    const [saveAsCanvasOpen, setSaveAsCanvasOpen] = useState(false);
+    const [saveAsCanvasTitle, setSaveAsCanvasTitle] = useState("");
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
     /** Bumped whenever generationRequestsRef changes so isNodeGenerating can re-render. */
@@ -1017,6 +1021,8 @@ function AtelierCanvasPage() {
      */
     const episodeBandsRef = useRef<Map<string, { baseX: number; top: number; height: number; textId?: string; label?: string }>>(new Map());
     const selectedNodeIdsRef = useRef(selectedNodeIds);
+    /** 右键「另存画布」时冻结的选区：菜单点击后 contextMenu 会关闭，弹窗确认时要用这份快照。 */
+    const saveAsCanvasNodeIdsRef = useRef<string[]>([]);
     const selectedConnectionIdsRef = useRef(selectedConnectionIds);
     const hoveredNodeIdRef = useRef(hoveredNodeId);
     const toolbarNodeIdRef = useRef(toolbarNodeId);
@@ -12009,6 +12015,12 @@ function AtelierCanvasPage() {
         return Array.from(selectedNodeIds);
     }, [contextMenu, selectedNodeIds]);
 
+    /** 右键菜单「另存画布」作用的节点数：选区里至少 1 个节点。 */
+    const saveAsCanvasCount = useMemo(() => {
+        if (!contextMenu || contextMenu.type !== "node") return 0;
+        return selectedNodeIds.size;
+    }, [contextMenu, selectedNodeIds]);
+
     /**
      * 右键菜单「资产关联」作用的节点：选区里的**可承载资产池的节点**，>= 2 才出现。
      *
@@ -12335,6 +12347,61 @@ function AtelierCanvasPage() {
         [commitNodesNow, message, t],
     );
     organizeSelectedRef.current = handleOrganizeSelected;
+
+    /** 右键「另存画布」：打开命名弹窗，冻结当前选区。 */
+    const openSaveAsCanvas = useCallback(() => {
+        const ids = Array.from(selectedNodeIdsRef.current);
+        if (!ids.length) {
+            message.warning(t("canvas.contextMenu.saveAsCanvasEmpty"));
+            return;
+        }
+        saveAsCanvasNodeIdsRef.current = ids;
+        setSaveAsCanvasTitle(`${currentProject?.title || t("canvas.project.untitled")} - ${t("canvas.contextMenu.saveAsCanvasCopy")}`);
+        setSaveAsCanvasOpen(true);
+    }, [currentProject?.title, message, t]);
+
+    /** 确认另存：把选中的节点 + 其内部连线打包成一个独立新画布，媒体字节按 storageKey 共享。 */
+    const confirmSaveAsCanvas = useCallback(async () => {
+        const ids = saveAsCanvasNodeIdsRef.current;
+        const idSet = new Set(ids);
+        if (!idSet.size) {
+            setSaveAsCanvasOpen(false);
+            return;
+        }
+        const title = saveAsCanvasTitle.trim() || `${currentProject?.title || t("canvas.project.untitled")} - ${t("canvas.contextMenu.saveAsCanvasCopy")}`;
+        // 深拷贝 + scrub 掉 blob:/冗余 data:，只保留 storageKey（全局媒体库按 storageKey 共享字节，
+        // 另一个画布删掉也不会影响这里的图，因为清理会扫描全项目引用）。
+        const clonedNodes = scrubProjectsBlobUrls(nodesRef.current.filter((node) => idSet.has(node.id)));
+        // 只保留两端都在选区内的连线，避免悬空连线。
+        const clonedConnections = connectionsRef.current.filter((connection) => idSet.has(connection.fromNodeId) && idSet.has(connection.toNodeId)).map((connection) => ({ ...connection }));
+        // 让新画布打开时选中节点正好落在视口中央（viewport 语义：screen = world * k + viewport.xy）。
+        const bounds = clonedNodes.reduce(
+            (acc, node) => ({
+                left: Math.min(acc.left, node.position.x),
+                top: Math.min(acc.top, node.position.y),
+                right: Math.max(acc.right, node.position.x + node.width),
+                bottom: Math.max(acc.bottom, node.position.y + node.height),
+            }),
+            { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity },
+        );
+        const viewport = Number.isFinite(bounds.left)
+            ? { x: size.width / 2 - ((bounds.left + bounds.right) / 2), y: size.height / 2 - ((bounds.top + bounds.bottom) / 2), k: 1 }
+            : { x: 0, y: 0, k: 1 };
+        importProject({
+            title,
+            nodes: clonedNodes,
+            connections: clonedConnections,
+            chatSessions: [],
+            activeChatId: null,
+            backgroundMode: currentProject?.backgroundMode,
+            showImageInfo: currentProject?.showImageInfo,
+            viewport,
+        });
+        await flushCanvasStorePersist({ urgent: true });
+        setSaveAsCanvasOpen(false);
+        saveAsCanvasNodeIdsRef.current = [];
+        message.success(t("canvas.contextMenu.saveAsCanvasDone", { name: title, count: clonedNodes.length }));
+    }, [currentProject?.backgroundMode, currentProject?.showImageInfo, currentProject?.title, flushCanvasStorePersist, importProject, message, size.height, size.width, t, saveAsCanvasTitle]);
 
     const imageContextHandlers = useMemo<ImageToolHandlers>(
         () => ({
@@ -19423,6 +19490,8 @@ function AtelierCanvasPage() {
                         onGroupSelected={() => handleGroupSelected(groupableNodeIds)}
                         organizeCount={organizableNodeIds.length}
                         onOrganizeSelected={() => handleOrganizeSelected(organizableNodeIds)}
+                        saveAsCanvasCount={saveAsCanvasCount}
+                        onSaveAsCanvas={openSaveAsCanvas}
                         h3OptimizeCount={h3OptimizeTargets.length}
                         onH3OptimizeSelected={openH3Optimize}
                         changanFormatCount={changanFormatTargets.length}
@@ -19828,6 +19897,42 @@ function AtelierCanvasPage() {
                     }
                 >
                     <p className="text-sm opacity-60">{t("canvas.projectPage.clearDescription")}</p>
+                </Modal>
+
+                <Modal
+                    title={t("canvas.contextMenu.saveAsCanvasTitle")}
+                    open={saveAsCanvasOpen}
+                    centered
+                    destroyOnHidden
+                    onCancel={() => {
+                        setSaveAsCanvasOpen(false);
+                        saveAsCanvasNodeIdsRef.current = [];
+                    }}
+                    footer={
+                        <>
+                            <Button
+                                onClick={() => {
+                                    setSaveAsCanvasOpen(false);
+                                    saveAsCanvasNodeIdsRef.current = [];
+                                }}
+                            >
+                                {t("common.cancel")}
+                            </Button>
+                            <Button type="primary" onClick={() => void confirmSaveAsCanvas()}>
+                                {t("canvas.contextMenu.saveAsCanvasConfirm")}
+                            </Button>
+                        </>
+                    }
+                >
+                    <p className="mb-3 text-sm opacity-60">{t("canvas.contextMenu.saveAsCanvasHint", { count: saveAsCanvasNodeIdsRef.current.length })}</p>
+                    <Input
+                        autoFocus
+                        value={saveAsCanvasTitle}
+                        onChange={(event) => setSaveAsCanvasTitle(event.target.value)}
+                        onPressEnter={() => void confirmSaveAsCanvas()}
+                        placeholder={t("canvas.contextMenu.saveAsCanvasPlaceholder")}
+                        maxLength={80}
+                    />
                 </Modal>
 
                 <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onClose={() => setAssetPickerOpen(false)} />
