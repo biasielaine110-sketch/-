@@ -924,18 +924,96 @@ function channelHost(url) {
 
 const keyRoundRobin = new Map();
 
-async function nextRoundRobinIndex(store, scope, size) {
-    if (size <= 1) return 0;
+/**
+ * Key 429 冷却表：某把 Key 被上游回 429 后，记下它的冷却截止时间，
+ * 并发请求会跳过冷却中的 Key，避免所有人撞同一把（多人共用对话模型的 429 根因）。
+ * KV 主存 + isolate 内存兜底（dev / 无 KV 时仍生效）。
+ */
+const KEY_COOLDOWN_MS = 8_000;
+const KEY_COOLDOWN_MAX_MS = 60_000;
+const KEY_COOLDOWN_TTL_SECONDS = 120;
+const KEY_COOLDOWN_KV_PREFIX = "billing:key-cool:v1:";
+const keyCooldownMemory = new Map();
+
+function keyCooldownKvKey(scope) {
+    return `${KEY_COOLDOWN_KV_PREFIX}${scope}`;
+}
+
+async function readKeyCooldowns(store, scope) {
     const kv = store?.kv;
-    const key = `billing:key-rr:v1:${scope}`;
-    if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
-        const current = Math.max(0, Number(await kv.get(key)) || 0);
-        await kv.put(key, String(current + 1));
-        return current % size;
+    if (kv && typeof kv.get === "function") {
+        try {
+            const raw = await kv.get(keyCooldownKvKey(scope), { type: "json", cacheTtl: 30 });
+            if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+        } catch {
+            // fall through to memory
+        }
     }
-    const current = keyRoundRobin.get(scope) || 0;
-    keyRoundRobin.set(scope, current + 1);
-    return current % size;
+    return keyCooldownMemory.get(scope) || {};
+}
+
+async function writeKeyCooldowns(store, scope, map) {
+    const now = Date.now();
+    const pruned = {};
+    for (const [k, v] of Object.entries(map)) {
+        if (Number(v) > now) pruned[k] = Number(v);
+    }
+    keyCooldownMemory.set(scope, pruned);
+    const kv = store?.kv;
+    if (kv && typeof kv.put === "function") {
+        try {
+            await kv.put(keyCooldownKvKey(scope), JSON.stringify(pruned), { expirationTtl: KEY_COOLDOWN_TTL_SECONDS });
+        } catch {
+            // memory fallback still holds
+        }
+    }
+}
+
+/** 上游 429 时把某把 Key 冷却 N 秒（至少 KEY_COOLDOWN_MS，尊重 Retry-After，有上限）。 */
+export async function markChannelKeyRateLimited(store, scope, keyIndex, retryAfterMs = 0) {
+    const wait = Math.min(KEY_COOLDOWN_MAX_MS, Math.max(KEY_COOLDOWN_MS, Number(retryAfterMs) || 0));
+    const until = Date.now() + wait;
+    const map = await readKeyCooldowns(store, scope);
+    const key = String(keyIndex);
+    map[key] = Math.max(Number(map[key] || 0), until);
+    await writeKeyCooldowns(store, scope, map);
+}
+
+export function channelKeyScope(channelId, targetUrl, model) {
+    return `${channelId || channelHost(targetUrl)}:${model || "-"}`;
+}
+
+/**
+ * 选 Key：跳过冷却中、以及本次 failover 已试过的 Key，再在可用 Key 里轮询。
+ * 计数器仍用 KV（单 isolate 由 enqueueBilling 串行化；跨 isolate 靠冷却表兜底防撞）。
+ * 所有 Key 都冷却时退回未排除的 Key，让上层按退避等待，而不是无 Key 可用。
+ */
+async function nextRoundRobinIndex(store, scope, size, options = {}) {
+    if (size <= 1) return 0;
+    const excluded = new Set(options.excludedKeys || []);
+    const cooldowns = await readKeyCooldowns(store, scope);
+    const now = Date.now();
+    const available = [];
+    const fallback = [];
+    for (let i = 0; i < size; i += 1) {
+        if (excluded.has(i)) continue;
+        fallback.push(i);
+        if (Number(cooldowns[String(i)] || 0) <= now) available.push(i);
+    }
+    const pool = available.length ? available : fallback;
+    if (!pool.length) return 0;
+    if (pool.length === 1) return pool[0];
+    const kv = store?.kv;
+    const counterKey = `billing:key-rr:v1:${scope}`;
+    let current;
+    if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+        current = Math.max(0, Number(await kv.get(counterKey)) || 0);
+        await kv.put(counterKey, String(current + 1));
+    } else {
+        current = keyRoundRobin.get(scope) || 0;
+        keyRoundRobin.set(scope, current + 1);
+    }
+    return pool[current % pool.length];
 }
 
 function collectChannelLevelKeys(channel) {
@@ -1111,12 +1189,13 @@ function injectJsonApiKey(bodyBytes, apiKey) {
  * @param {Headers} headers
  * @param {ArrayBuffer | Uint8Array | undefined} body
  * @param {BillingStore} store
+ * @param {{ excludedKeys?: readonly string[] }} [options]
  */
-export async function authorizeProxyRequest(request, targetUrl, headers, body, store) {
-    return enqueueBilling(() => authorizeProxyRequestInner(request, targetUrl, headers, body, store));
+export async function authorizeProxyRequest(request, targetUrl, headers, body, store, options = {}) {
+    return enqueueBilling(() => authorizeProxyRequestInner(request, targetUrl, headers, body, store, options));
 }
 
-async function authorizeProxyRequestInner(request, targetUrl, headers, body, store) {
+async function authorizeProxyRequestInner(request, targetUrl, headers, body, store, options = {}) {
     const state = normalizeState(await store.read());
     const now = Date.now();
     // 代理只校验会话与任务，不能把旧目录写回 KV；实际退款由计费接口持久化。
@@ -1189,13 +1268,19 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
         model: requestedModel,
     });
     // 同一任务全程固定一把 Key。新任务在同渠道可用 Key 里轮询分配，这样 4 秒错开的并发出图能摊到不同账号。
+    // 429 failover 时 `excludedKeys` 会带上已撞限流的 Key，让选 Key 绕开它们。
+    const excludedKeys = Array.isArray(options.excludedKeys) ? options.excludedKeys : [];
+    const scope = channelKeyScope(requestedChannelId, targetUrl.toString(), requestedModel);
     let apiKey = String(requestedJob?.apiKey || "").trim();
+    if (apiKey && excludedKeys.includes(apiKey)) apiKey = "";
     if (!apiKey) {
         if (billed && channelKeys.length > 1) {
-            const scope = `${requestedChannelId || channelHost(targetUrl.toString())}:${requestedModel || "-"}`;
-            apiKey = channelKeys[await nextRoundRobinIndex(store, scope, channelKeys.length)] || "";
+            const excludedIndexes = channelKeys
+                .map((key, index) => (excludedKeys.includes(key) ? index : -1))
+                .filter((index) => index >= 0);
+            apiKey = channelKeys[await nextRoundRobinIndex(store, scope, channelKeys.length, { excludedKeys: excludedIndexes })] || "";
         } else {
-            apiKey = channelKeys[0] || "";
+            apiKey = channelKeys.find((key) => !excludedKeys.includes(key)) || channelKeys[0] || "";
         }
         if (apiKey && requestedJob) {
             requestedJob.apiKey = apiKey;
@@ -1220,7 +1305,7 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
         headers.set("content-length", String(injected.byteLength));
     }
 
-    return { ok: true, headers, body: nextBody, user };
+    return { ok: true, headers, body: nextBody, user, apiKey, channelKeys, scope };
 }
 
 async function ensureAdmin(state, env) {

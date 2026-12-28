@@ -124,6 +124,52 @@ async function fetchWithRetry(target, init, attempts = 3) {
 }
 
 /**
+ * 429 退避 + 多 Key failover 的总时间预算。对话链路上游限流时，代理先换下一把 Key，
+ * 全被挡回来再按 Retry-After 退避；预算到了就把最后那条真实 429 透传给前端（前端还有一层重试）。
+ */
+const RATE_LIMIT_FAILOVER_DEADLINE_MS = 20_000;
+const RATE_LIMIT_BASE_DELAY_MS = 400;
+
+/** 读 Retry-After（秒或 HTTP 日期），上限 30s，避免被上游超长值吊死。 */
+function readRetryAfterMs(headers) {
+    const raw = headers?.get?.("retry-after");
+    if (!raw) return 0;
+    const text = String(raw).trim();
+    if (/^\d+(\.\d+)?$/.test(text)) return Math.min(30_000, Math.round(Number(text) * 1000));
+    const date = Date.parse(text);
+    if (!Number.isNaN(date)) return Math.min(30_000, Math.max(0, date - Date.now()));
+    return 0;
+}
+
+function sleepMs(ms, signal) {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+        if (signal?.aborted) return resolve();
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        function onAbort() {
+            clearTimeout(timer);
+            resolve();
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+/** 每次 failover 重建一份干净的出站头，避免上一轮注入的 Key 残留。 */
+function buildOutboundHeaders(request, targetUrl) {
+    const headers = new Headers();
+    for (const [key, value] of request.headers.entries()) {
+        if (SKIP_HEADERS.has(key.toLowerCase())) continue;
+        headers.set(key, value);
+    }
+    headers.set("host", targetUrl.host);
+    headers.set("accept-encoding", "identity");
+    return headers;
+}
+
+/**
  * @param {Request} request
  * @param {Record<string, unknown>} [env]
  * @returns {Promise<Response>}
@@ -157,14 +203,6 @@ export async function handleProxy(request, env = {}) {
             return corsErrorResponse("unsupported protocol", 400, request);
         }
 
-        const headers = new Headers();
-        for (const [key, value] of request.headers.entries()) {
-            if (SKIP_HEADERS.has(key.toLowerCase())) continue;
-            headers.set(key, value);
-        }
-        headers.set("host", targetUrl.host);
-        headers.set("accept-encoding", "identity");
-
         const method = request.method || "GET";
         const hasBody = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
         const contentType = request.headers.get("content-type");
@@ -178,34 +216,10 @@ export async function handleProxy(request, env = {}) {
             bufferedBody = await request.arrayBuffer();
         }
 
-        const { authorizeProxyRequest, createKvBillingStore } = await import("./billing-api.js");
-        const billing = await authorizeProxyRequest(request, targetUrl, headers, bufferedBody, createKvBillingStore(env.TEMP_MEDIA_KV));
-        if (!billing.ok) return corsErrorResponse(billing.message, billing.status, request);
-
-        /** @type {RequestInit} */
-        const init = {
-            method,
-            headers,
-            signal: AbortSignal.timeout(timeoutMs),
-            redirect: "follow",
-        };
-
-        if (hasBody) {
-            if (billing.body) {
-                const bytes = billing.body instanceof Uint8Array ? billing.body : new Uint8Array(billing.body);
-                init.body = bytes.byteLength ? bytes : undefined;
-                if (bytes.byteLength) headers.set("content-length", String(bytes.byteLength));
-            } else if (bufferedBody) {
-                init.body = bufferedBody.byteLength ? bufferedBody : undefined;
-                if (bufferedBody.byteLength) headers.set("content-length", String(bufferedBody.byteLength));
-            } else {
-                init.body = request.body;
-            }
-        }
-
         // 可将旧 Funnel 的 Muse 路径迁到独立 HTTPS 隧道，无需把上游密钥交给浏览器。
+        let museManualRedirect = false;
         if (targetUrl.origin === "https://wb2api.tailb5bc86.ts.net" && targetUrl.pathname.startsWith("/muse/v1/")) {
-            init.redirect = "manual";
+            museManualRedirect = true;
             if (env.MUSE_PUBLIC_ORIGIN) {
                 const gateway = new URL(env.MUSE_PUBLIC_ORIGIN);
                 if (gateway.protocol !== "https:" || gateway.username || gateway.password || gateway.pathname !== "/" || gateway.search || gateway.hash) {
@@ -214,10 +228,69 @@ export async function handleProxy(request, env = {}) {
                 gateway.pathname = targetUrl.pathname.slice("/muse".length);
                 gateway.search = targetUrl.search;
                 targetUrl = gateway;
-                headers.set("host", gateway.host);
             }
         }
-        const upstream = await fetchWithRetry(targetUrl.toString(), init, bufferUpload ? 3 : 1);
+
+        const { authorizeProxyRequest, createKvBillingStore, markChannelKeyRateLimited } = await import("./billing-api.js");
+        const store = createKvBillingStore(env.TEMP_MEDIA_KV);
+        const failoverStartedAt = Date.now();
+        /** 本轮已经撞过 429 的 Key，避免换到同一把；只有缓冲好的请求体才安全回放。 */
+        const excludedKeys = [];
+        const canReplayBody = !hasBody || bufferedBody !== undefined;
+        /** @type {any} */
+        let billing = null;
+        /** @type {Response} */
+        let upstream = null;
+        let attempt = 0;
+        const maxAttempts = canReplayBody ? 6 : 1;
+
+        for (;;) {
+            const headers = buildOutboundHeaders(request, targetUrl);
+            billing = await authorizeProxyRequest(request, targetUrl, headers, bufferedBody, store, { excludedKeys });
+            if (!billing.ok) return corsErrorResponse(billing.message, billing.status, request);
+
+            /** @type {RequestInit} */
+            const init = {
+                method,
+                headers,
+                signal: AbortSignal.timeout(timeoutMs),
+                redirect: museManualRedirect ? "manual" : "follow",
+            };
+
+            if (hasBody) {
+                if (billing.body) {
+                    const bytes = billing.body instanceof Uint8Array ? billing.body : new Uint8Array(billing.body);
+                    init.body = bytes.byteLength ? bytes : undefined;
+                    if (bytes.byteLength) headers.set("content-length", String(bytes.byteLength));
+                } else if (bufferedBody) {
+                    init.body = bufferedBody.byteLength ? bufferedBody : undefined;
+                    if (bufferedBody.byteLength) headers.set("content-length", String(bufferedBody.byteLength));
+                } else {
+                    init.body = request.body;
+                }
+            }
+
+            upstream = await fetchWithRetry(targetUrl.toString(), init, bufferUpload ? 3 : 1);
+            if (upstream.status !== 429 || !canReplayBody || attempt + 1 >= maxAttempts) break;
+
+            // 429：把当前 Key 冷却，换下一把 Key 重试；全部 Key 都被挡回来时按 Retry-After 退避。
+            const retryAfterMs = readRetryAfterMs(upstream.headers);
+            const scope = billing.scope || "";
+            const keyIndex = billing.channelKeys ? billing.channelKeys.indexOf(billing.apiKey) : -1;
+            if (billing.apiKey && !excludedKeys.includes(billing.apiKey)) {
+                excludedKeys.push(billing.apiKey);
+                if (keyIndex >= 0) await markChannelKeyRateLimited(store, scope, keyIndex, retryAfterMs);
+            }
+            const totalKeys = billing.channelKeys ? billing.channelKeys.length : 0;
+            const moreKeys = totalKeys > excludedKeys.length;
+            // 还有没试过的 Key：短退避立刻换 Key（时间花在换账户上更划算）；全试完才按 Retry-After 长等。
+            const waitMs = moreKeys ? Math.min(800, RATE_LIMIT_BASE_DELAY_MS * (attempt + 1)) : Math.max(retryAfterMs, RATE_LIMIT_BASE_DELAY_MS * 2 ** attempt);
+            if (Date.now() + waitMs - failoverStartedAt > RATE_LIMIT_FAILOVER_DEADLINE_MS) break;
+            if (request.signal?.aborted) break;
+            await upstream.body?.cancel().catch(() => {});
+            attempt += 1;
+            await sleepMs(waitMs, request.signal);
+        }
 
         const outHeaders = new Headers();
         upstream.headers.forEach((value, key) => {
@@ -228,7 +301,7 @@ export async function handleProxy(request, env = {}) {
         outHeaders.set("Access-Control-Allow-Origin", "*");
         // 分片取片（`Range: bytes=a-b`）要靠 `content-range` 判断总长与片长；它不是 CORS
         // 安全头，不 expose 浏览器就一个都读不到（axios 拿到 undefined）。暴露这几个只读头即可。
-        outHeaders.set("Access-Control-Expose-Headers", "content-range, accept-ranges, content-length, content-type");
+        outHeaders.set("Access-Control-Expose-Headers", "content-range, accept-ranges, content-length, content-type, retry-after");
 
         return new Response(upstream.body, {
             status: upstream.status,

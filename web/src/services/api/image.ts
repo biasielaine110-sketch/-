@@ -3433,14 +3433,94 @@ async function readFetchError(response: Response, fallback: string) {
  * （`upstream exploded` / 网关默认页），状态码就丢了 —— 而「500 要不要再试一跳 chat」这个判断
  * 只看状态码才可靠。这里只加一个不可枚举的附加字段，`message` 一个字都不动。
  */
-function withHttpStatus(error: Error, status: number) {
+function withHttpStatus(error: Error, status: number, headers?: Headers) {
     Object.defineProperty(error, "httpStatus", { value: status, enumerable: false, configurable: true });
+    if (headers) {
+        const raw = headers.get("retry-after");
+        let retryAfterMs = 0;
+        if (raw) {
+            const seconds = Number(raw);
+            if (/^\d+(\.\d+)?$/.test(raw.trim()) && Number.isFinite(seconds)) retryAfterMs = Math.min(30_000, Math.max(0, seconds * 1000));
+            else {
+                const date = Date.parse(raw);
+                if (!Number.isNaN(date)) retryAfterMs = Math.min(30_000, Math.max(0, date - Date.now()));
+            }
+        }
+        Object.defineProperty(error, "retryAfterMs", { value: retryAfterMs, enumerable: false, configurable: true });
+    }
     return error;
 }
 
 function readHttpStatus(error: unknown) {
     const value = (error as { httpStatus?: unknown } | null | undefined)?.httpStatus;
     return typeof value === "number" ? value : undefined;
+}
+
+function readErrorRetryAfterMs(error: unknown) {
+    const value = (error as { retryAfterMs?: unknown } | null | undefined)?.retryAfterMs;
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * 对话链路 429 退避重试（jusuanhub-retry.ts 式，作用域 `requestChatTurn` 单一咽喉）。
+ *
+ * 多人共用同一个对话模型时，上游限流会回 429；计费代理模式下前端没有 Key，真正的
+ * 「换 Key」由服务端 `/api/proxy` 的 429 failover 环完成（冷却撞限流的 Key + 换下一把）。
+ * 前端这一层负责：
+ *  ① 直连模式（用户自带 Key）下按 Retry-After 退避重试；
+ *  ② 代理 failover 也没救回来时，稍等再重发一次 —— 重发会重新走代理选 Key，
+ *     此刻之前撞 429 的 Key 已在冷却表，于是自然换到另一把，而不是把 429 甩给用户。
+ * 只对 429 重；401/403/400 重试再多次也不会变，abort 立刻停。429 发生在读流之前，
+ * `onDelta` 还没输出过任何字，重试不会造成正文重复。
+ */
+const CHAT_429_MAX_ATTEMPTS = 4;
+const CHAT_429_DEADLINE_MS = 24_000;
+const CHAT_429_BASE_DELAY_MS = 600;
+
+function isChat429Error(error: unknown) {
+    if (readHttpStatus(error) === 429) return true;
+    const message = error instanceof Error ? error.message : String(error || "");
+    return /\b429\b|too many requests|rate[\s_-]?limit|请求被限流|触发限流/i.test(message);
+}
+
+function sleepChat429(ms: number, signal?: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+        }
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, Math.max(0, ms));
+        function onAbort() {
+            clearTimeout(timer);
+            reject(new DOMException("Aborted", "AbortError"));
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+async function runWithChat429Retry<T>(run: () => Promise<T>, options?: { signal?: AbortSignal }): Promise<T> {
+    const startedAt = Date.now();
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= CHAT_429_MAX_ATTEMPTS; attempt += 1) {
+        if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        try {
+            return await run();
+        } catch (error) {
+            lastError = error;
+            if (options?.signal?.aborted || isAbortError(error)) throw error;
+            if (!isChat429Error(error) || attempt >= CHAT_429_MAX_ATTEMPTS) break;
+            const backoff = Math.min(8_000, CHAT_429_BASE_DELAY_MS * 2 ** (attempt - 1));
+            const jitter = (attempt * 173) % 400;
+            const waitMs = Math.max(backoff, readErrorRetryAfterMs(error)) + jitter;
+            // 总预算不够这次等待就别干等：白等 30s 再抛同一个 429 比立刻报错更糟。
+            if (Date.now() + waitMs - startedAt > CHAT_429_DEADLINE_MS) break;
+            await sleepChat429(waitMs, options?.signal);
+        }
+    }
+    throw lastError;
 }
 
 function clarifyAuthError(message: string) {
@@ -3510,7 +3590,7 @@ async function requestStreamingResponse(config: AiConfig, body: Record<string, u
         body: JSON.stringify(await compressBodyImagesForProxy({ ...body, stream: true })),
         signal: options?.signal,
     });
-    if (!response.ok) throw withHttpStatus(new Error(await readFetchError(response, apiText("requestFailed"))), response.status);
+    if (!response.ok) throw withHttpStatus(new Error(await readFetchError(response, apiText("requestFailed"))), response.status, response.headers);
     if (!response.body) {
         const payload = (await response.json()) as ResponseApiPayload;
         validateResponsePayload(payload);
@@ -3735,7 +3815,7 @@ async function requestGeminiStreamingResponse(config: AiConfig, rawBody: Record<
     if (!response.ok) {
         const message = await readFetchError(response, apiText("requestFailed"));
         if (shouldFallbackGeminiStream(response, message)) return requestGeminiNonStreamingResponse(config, body, options);
-        throw new Error(message);
+        throw withHttpStatus(new Error(message), response.status, response.headers);
     }
     if (!response.body) {
         const payload = (await response.json()) as GeminiPayload;
@@ -3778,7 +3858,7 @@ async function requestGeminiNonStreamingResponse(config: AiConfig, rawBody: Reco
         body: JSON.stringify(body),
         signal: options?.signal,
     });
-    if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
+    if (!response.ok) throw withHttpStatus(new Error(await readFetchError(response, apiText("requestFailed"))), response.status, response.headers);
     const payload = (await response.json()) as GeminiPayload;
     noteChatUsageFromPayload(payload);
     const result = parseGeminiToolResponse(payload);
@@ -5032,6 +5112,15 @@ async function requestChatTurn(
     onDelta: (text: string) => void,
     options?: ChatRequestOptions,
 ): Promise<ToolResponseResult> {
+    return runWithChat429Retry(() => requestChatTurnInner(config, messages, onDelta, options), { signal: options?.signal });
+}
+
+async function requestChatTurnInner(
+    config: AiConfig,
+    messages: ResponseInputMessage[],
+    onDelta: (text: string) => void,
+    options?: ChatRequestOptions,
+): Promise<ToolResponseResult> {
     const safeMessages = sanitizeChatMessagesForApi(messages);
     const tools = options?.tools || [];
     const toolChoice = options?.toolChoice || "auto";
@@ -5177,7 +5266,7 @@ async function requestChatCompletionsTurn(
             ),
             signal: options?.signal,
         });
-        if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
+        if (!response.ok) throw withHttpStatus(new Error(await readFetchError(response, apiText("requestFailed"))), response.status, response.headers);
         const payload = (await response.json()) as Record<string, unknown>;
         noteChatUsageFromPayload(payload);
         const message = readChatCompletionMessage(payload);
@@ -5255,7 +5344,7 @@ async function requestStreamingChatCompletions(config: AiConfig, messages: Respo
         ),
         signal: options?.signal,
     });
-    if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
+    if (!response.ok) throw withHttpStatus(new Error(await readFetchError(response, apiText("requestFailed"))), response.status, response.headers);
     if (!response.body) {
         const payload = (await response.json()) as Record<string, unknown>;
         noteChatUsageFromPayload(payload);
