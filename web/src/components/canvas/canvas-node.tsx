@@ -1300,9 +1300,16 @@ function MarkerNodeContent({ node, theme, isEditingContent, textareaRef, onConte
         const next = Math.max(12, Math.min(96, fontSize + delta));
         if (next !== fontSize) onFontSizeChange?.(node.id, next);
     };
+    // 只有按钮 / 输入框拦事件，其余区域（工具栏空白、Tag 图标、文字展示区）都放行给节点外壳拖动。
+    // 之前工具栏整行 stopPropagation，标记节点空白时用户抓这一行根本拖不动。
+    const stopIfInteractive = (event: React.MouseEvent | React.PointerEvent) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest("button,textarea,input,[data-canvas-text-input]")) event.stopPropagation();
+    };
     return (
-        <div className="relative flex h-full w-full flex-col">
-            <div className="flex items-center gap-1 px-2 pt-2" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+        <div className="relative flex h-full w-full cursor-move flex-col" onMouseDown={stopIfInteractive} onPointerDown={stopIfInteractive}>
+            <div className="flex items-center gap-1 px-2 pt-2">
                 <Tag className="size-3.5 shrink-0" style={{ color }} />
                 <button type="button" className="grid size-6 place-items-center rounded-full border text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }} onClick={() => adjustFontSize(-4)} title={t("canvas.marker.smaller")}>−</button>
                 <span className="min-w-7 text-center text-[11px]" style={{ color: theme.node.muted }}>{fontSize}</span>
@@ -1339,7 +1346,7 @@ function MarkerNodeContent({ node, theme, isEditingContent, textareaRef, onConte
                 />
             ) : (
                 <div
-                    className="min-h-0 flex-1 cursor-text select-text overflow-hidden whitespace-pre-wrap break-words px-3 py-2"
+                    className="min-h-0 flex-1 cursor-move select-none overflow-hidden whitespace-pre-wrap break-words px-3 py-2"
                     style={textStyle}
                     onDoubleClick={(event) => {
                         event.stopPropagation();
