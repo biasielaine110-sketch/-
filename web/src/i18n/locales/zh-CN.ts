@@ -2359,7 +2359,7 @@ export default {
             batchGenerateSkipped: "另有 {{count}} 个节点被跳过（正在生成 / 没有提示词 / 类型不支持）",
             group: "成组（{{count}} 个）",
             organize: "整理节点（{{count}} 个）",
-            organizeDone: "已按左边缘对齐，上下间隔 60px",
+            organizeDone: "已按左边缘对齐，每列最多 5 个，间距 60px",
             organizeEmpty: "至少选中两个节点才能整理",
             groupCreated: "已把 {{count}} 个节点打成一个分组 —— 选中这个组按 X 再点下游节点，就能一次取到组内全部素材",
             groupEmpty: "选中的节点里没有可成组的内容（分组本身不能再次成组）",

@@ -12285,15 +12285,22 @@ function AtelierCanvasPage() {
 
             // 左边缘对齐：统一对齐到所选节点中最左侧的 x 坐标
             const targetX = Math.min(...sorted.map((n) => n.position.x));
-            // 垂直排布：起始 y 为第一个节点的 y，后续节点上下间隔 60px
-            let currentY = sorted[0].position.y;
+            const startY = sorted[0].position.y;
+            const MAX_ROWS_PER_COLUMN = 5;
+            const GAP = 60;
+            // 统一列宽取最大节点宽度，换列时不会和上一列重叠
+            const columnWidth = Math.max(...sorted.map((n) => n.width));
+            // 每列的下一个可用 y：竖向从上到下排，满 5 个就换到下一列
+            const columnNextY: number[] = [];
 
             // 记录每个移动的节点（包括 Group 内的子节点）的新位置
             const positionMap = new Map<string, Position>();
 
-            for (const item of sorted) {
-                const newX = targetX;
-                const newY = currentY;
+            sorted.forEach((item, index) => {
+                const col = Math.floor(index / MAX_ROWS_PER_COLUMN);
+                const newX = targetX + col * (columnWidth + GAP);
+                if (columnNextY[col] === undefined) columnNextY[col] = startY;
+                const newY = columnNextY[col];
                 const dx = newX - item.position.x;
                 const dy = newY - item.position.y;
                 positionMap.set(item.id, { x: newX, y: newY });
@@ -12307,8 +12314,8 @@ function AtelierCanvasPage() {
                     }
                 }
 
-                currentY = newY + item.height + 60;
-            }
+                columnNextY[col] = newY + item.height + GAP;
+            });
 
             const nextNodes = currentNodes.map((node) => {
                 const pos = positionMap.get(node.id);
