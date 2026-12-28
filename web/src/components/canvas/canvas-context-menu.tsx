@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Clapperboard, Combine, Download, Film, FolderPlus, GripVertical, Group as GroupIcon, Image as ImageIcon, Info, Link2, Maximize2, Plus, Copy, Replace, Scissors, ScrollText, Settings2, SlidersHorizontal, Sparkles, Trash2, Unlink2, Video, WandSparkles } from "lucide-react";
+import { AlignVerticalJustifyStart, Clapperboard, Combine, Download, Film, FolderPlus, GripVertical, Group as GroupIcon, Image as ImageIcon, Info, Link2, Maximize2, Plus, Copy, Replace, Scissors, ScrollText, Settings2, SlidersHorizontal, Sparkles, Trash2, Unlink2, Video, WandSparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useOrderDrag } from "@/hooks/use-order-drag";
@@ -58,6 +58,8 @@ export function CanvasNodeContextMenu({
     onBatchGenerate,
     groupCount = 0,
     onGroupSelected,
+    organizeCount = 0,
+    onOrganizeSelected,
     h3OptimizeCount = 0,
     onH3OptimizeSelected,
     /** 选区里可批量转《长安异闻录》格式的节点数（图片 / 视频且提示词非空）。>=1 就出现。 */
@@ -127,6 +129,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可成组的节点数（非分组节点）。>=2 才在菜单顶部出现「成组」。 */
     groupCount?: number;
     onGroupSelected?: () => void;
+    /** 选区里可整理的节点数。>=2 才在菜单出现「整理节点」。 */
+    organizeCount?: number;
+    onOrganizeSelected?: () => void;
     /** 选区里可做「h3 提示词优化」的节点数（图片 / 视频且提示词非空）。>=1 就出现。 */
     h3OptimizeCount?: number;
     onH3OptimizeSelected?: () => void;
@@ -185,6 +190,7 @@ export function CanvasNodeContextMenu({
         : [];
     const showBatchGenerate = menu.type === "node" && Boolean(node) && batchGenerateCount > 1 && Boolean(onBatchGenerate);
     const showGroup = menu.type === "node" && Boolean(node) && groupCount > 1 && Boolean(onGroupSelected);
+    const showOrganize = menu.type === "node" && Boolean(node) && organizeCount > 1 && Boolean(onOrganizeSelected);
     // h3 提示词优化作用在**选区**上（点一次逐个转格式），所以哪怕只选了 1 个也出现。
     const showH3Optimize = menu.type === "node" && Boolean(node) && h3OptimizeCount > 0 && Boolean(onH3OptimizeSelected);
     // 「《长安异闻录》格式」同样作用在选区上（多选右键批量转，用户 2026-11-23 晚间第 03 条）：>=1 就出现。
@@ -484,6 +490,16 @@ export function CanvasNodeContextMenu({
                             label={t("canvas.contextMenu.group", { count: groupCount })}
                             onClick={() => {
                                 onGroupSelected?.();
+                                onClose();
+                            }}
+                        />
+                    ) : null}
+                    {showOrganize ? (
+                        <MenuButton
+                            icon={<AlignVerticalJustifyStart className="size-4" />}
+                            label={t("canvas.contextMenu.organize", { count: organizeCount })}
+                            onClick={() => {
+                                onOrganizeSelected?.();
                                 onClose();
                             }}
                         />

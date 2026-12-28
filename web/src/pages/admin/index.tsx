@@ -6,7 +6,7 @@ import { Navigate } from "react-router-dom";
 
 import { CapabilityGroupHeader } from "@/components/layout/capability-group-header";
 import { useOrderDrag } from "@/hooks/use-order-drag";
-import { deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, requestAdminGrantCode, publishedModelId, saveAdminPublishedModels, sendAdminPush, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type AdminPushKind, type BillingLedgerItem, type BillingUser, type GenerationEventItem } from "@/lib/billing-client";
+import { createAdminUser, deleteAdminUser, fetchAdminBillingLedger, fetchAdminChannels, fetchAdminUsers, grantAdminCredits, requestAdminGrantCode, publishedModelId, saveAdminPublishedModels, sendAdminPush, setAdminUserDisabled, setAdminUserPassword, syncAdminChannels, type AdminPushKind, type BillingLedgerItem, type BillingUser, type GenerationEventItem } from "@/lib/billing-client";
 import { copyTextToClipboard } from "@/components/canvas/canvas-text-clipboard-menu";
 import { adminPriceResolutions, capabilitySupportsResolutionPrice, priceHasResolutionSplit, readPriceEntry, readTokenPrice, roundCreditAmount, type BillingPriceEntry, type BillingPriceMap, type BillingPriceUnit } from "@/lib/billing-price";
 import { setBillingCatalogPrices } from "@/lib/billing-runtime";
@@ -81,6 +81,11 @@ export default function AdminPage() {
     const [adminPassword, setAdminPassword] = useState("");
     const [passwordUser, setPasswordUser] = useState<BillingUser | null>(null);
     const [userPassword, setUserPassword] = useState("");
+    const [createUserOpen, setCreateUserOpen] = useState(false);
+    const [createUsername, setCreateUsername] = useState("");
+    const [createPassword, setCreatePassword] = useState("");
+    const [createEmail, setCreateEmail] = useState("");
+    const [createSubmitting, setCreateSubmitting] = useState(false);
     const [deleteUser, setDeleteUser] = useState<BillingUser | null>(null);
     const [ledgerUser, setLedgerUser] = useState<BillingUser | null>(null);
     const [ledgerItems, setLedgerItems] = useState<BillingLedgerItem[]>([]);
@@ -580,6 +585,30 @@ export default function AdminPage() {
             .catch((error) => message.error(error instanceof Error ? error.message : t("admin.passwordFailed")));
     };
 
+    const submitCreateUser = () => {
+        const username = createUsername.trim();
+        if (username.length < 3 || username.length > 32 || !/^[a-zA-Z0-9_]+$/.test(username)) {
+            message.error(t("admin.createUserInvalidName"));
+            return;
+        }
+        if (createPassword.length < 6) {
+            message.error(t("admin.passwordMin"));
+            return;
+        }
+        setCreateSubmitting(true);
+        void createAdminUser(username, createPassword, createEmail.trim() || undefined)
+            .then((payload) => {
+                setCreateUserOpen(false);
+                setCreateUsername("");
+                setCreatePassword("");
+                setCreateEmail("");
+                message.success(t("admin.createUserOk", { name: payload.user.username }));
+                return reloadCredits();
+            })
+            .catch((error) => message.error(error instanceof Error ? error.message : t("admin.createUserFailed")))
+            .finally(() => setCreateSubmitting(false));
+    };
+
     const refreshUserLedger = (target: BillingUser, announceError = true) => {
         void fetchAdminBillingLedger(target.id)
             .then((payload) => {
@@ -773,8 +802,15 @@ export default function AdminPage() {
                 </section>
 
                 <section className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
-                    <h2 className="text-sm font-medium">{t("admin.grantTitle")}</h2>
-                    <p className="mt-1 text-xs text-stone-500">{t("admin.grantHint")}</p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-sm font-medium">{t("admin.grantTitle")}</h2>
+                            <p className="mt-1 text-xs text-stone-500">{t("admin.grantHint")}</p>
+                        </div>
+                        <Button type="primary" onClick={() => setCreateUserOpen(true)}>
+                            {t("admin.createUser")}
+                        </Button>
+                    </div>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                         <select className="h-8 rounded-md border border-stone-300 bg-transparent px-2 text-sm dark:border-stone-700" value={grantUserId} onChange={(event) => setGrantUserId(event.target.value)}>
                             {subAccounts.map((item) => (
@@ -1373,6 +1409,22 @@ const parsed = readPriceEntry(readRowPrice(row));
                 destroyOnHidden
             >
                 <p className="text-sm text-stone-600 dark:text-stone-300">{t("admin.deleteUserConfirm", { name: deleteUser?.username || "" })}</p>
+            </Modal>
+            <Modal
+                title={t("admin.createUser")}
+                open={createUserOpen}
+                onCancel={() => setCreateUserOpen(false)}
+                onOk={submitCreateUser}
+                okText={t("admin.createUser")}
+                confirmLoading={createSubmitting}
+                destroyOnHidden
+            >
+                <div className="flex flex-col gap-3">
+                    <p className="text-xs text-stone-500">{t("admin.createUserHint")}</p>
+                    <Input value={createUsername} maxLength={32} placeholder={t("admin.createUserUsername")} autoComplete="off" onChange={(event) => setCreateUsername(event.target.value)} />
+                    <Input.Password value={createPassword} placeholder={t("admin.newPassword")} autoComplete="new-password" onChange={(event) => setCreatePassword(event.target.value)} />
+                    <Input value={createEmail} placeholder={t("admin.createUserEmail")} autoComplete="off" onChange={(event) => setCreateEmail(event.target.value)} />
+                </div>
             </Modal>
         </main>
     );

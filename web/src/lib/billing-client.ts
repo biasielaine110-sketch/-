@@ -237,6 +237,13 @@ export function fetchAdminUsers() {
     return billingRequest<{ users: BillingUser[] }>("/api/billing/admin/users");
 }
 
+export function createAdminUser(username: string, password: string, email?: string) {
+    return billingRequest<{ user: BillingUser }>("/api/billing/admin/create-user", {
+        method: "POST",
+        body: JSON.stringify({ username, password, email }),
+    });
+}
+
 export function requestAdminGrantCode() {
     return billingRequest<{ cooldownSec: number }>("/api/billing/admin/grant/code", {
         method: "POST",

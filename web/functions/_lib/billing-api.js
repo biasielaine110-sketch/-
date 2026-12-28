@@ -1865,6 +1865,35 @@ async function handleBillingRequestInner(request, store, env = {}, options = {},
             return jsonResponse({ ok: true, users: state.users.map(publicUser) });
         }
 
+        // 管理员直接开普通子账号：线上注册要邮箱验证码，管理员后台需要能免验证码建号。
+        if (path === "/api/billing/admin/create-user" && method === "POST") {
+            const body = await readJson(request);
+            const username = String(body.username || "").trim();
+            const password = String(body.password || "");
+            const email = normalizeEmail(body.email);
+            if (!USERNAME_RE.test(username)) return errorResponse("用户名需为 3–32 位字母、数字或下划线", 400);
+            if (password.length < 6) return errorResponse("密码至少 6 位", 400);
+            if (email && !EMAIL_RE.test(email)) return errorResponse("请填写有效邮箱", 400);
+            if (findUserByName(state, username)) return errorResponse("用户名已被占用", 409);
+            if (email && findUserByEmail(state, email)) return errorResponse("该邮箱已注册", 409);
+            const salt = randomId(16);
+            const created = {
+                id: randomId(8),
+                username,
+                email,
+                emailVerified: false,
+                passwordHash: await hashPassword(password, salt),
+                salt,
+                role: "user",
+                credits: 0,
+                createdAt: now,
+                disabled: false,
+            };
+            state.users.push(created);
+            await store.write(state);
+            return jsonResponse({ ok: true, user: publicUser(created) });
+        }
+
         if (path === "/api/billing/admin/push" && method === "POST") {
             const body = await readJson(request);
             const targetUserId = String(body.userId || "").trim();

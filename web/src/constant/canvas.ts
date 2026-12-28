@@ -28,6 +28,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.Director]: { width: 340, height: 240, get title() { return i18n.t("canvas.nodeTypes.director"); } },
     [CanvasNodeType.Chat]: { width: 840, height: 1387, get title() { return i18n.t("canvas.nodeTypes.chat"); } },
     [CanvasNodeType.Annotate]: { width: 420, height: 320, get title() { return i18n.t("canvas.nodeTypes.annotate"); } },
+    [CanvasNodeType.Marker]: { width: 280, height: 120, get title() { return i18n.t("canvas.nodeTypes.marker"); } },
     [CanvasNodeType.Merge]: { width: 480, height: 420, get title() { return i18n.t("canvas.nodeTypes.merge"); } },
     // 宽度 2200 = 分镜表自动适配上限：配置态必须与「生成分镜后」同宽，
     // 否则标题栏 / 方案行按钮会在生成前后因换行位置乱跳（用户 2026-12-09）。
@@ -77,6 +78,10 @@ export const NODE_SPECS = {
     [CanvasNodeType.Annotate]: {
         width: 420, height: 320, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Annotate].title; },
         metadata: { content: "", status: "idle", annotations: [] },
+    },
+    [CanvasNodeType.Marker]: {
+        width: 280, height: 120, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Marker].title; },
+        metadata: { content: "", status: "idle", fontSize: 28, fontColor: "#ff4d4f" },
     },
     [CanvasNodeType.Merge]: {
         width: 480, height: 420, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.Merge].title; },

@@ -1,4 +1,4 @@
-import { Clapperboard, Combine, FileText, Group, Grid2x2, Highlighter, Image as ImageIcon, MessageSquareText, Music2, ScrollText, Settings2, Video, Wand2, Workflow } from "lucide-react";
+import { Clapperboard, Combine, FileText, Group, Grid2x2, Highlighter, Image as ImageIcon, MessageSquareText, Music2, ScrollText, Settings2, Tag, Video, Wand2, Workflow } from "lucide-react";
 
 import i18n from "@/i18n";
 
@@ -32,6 +32,7 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     { type: CanvasNodeType.Text, title: i18n.t("assets.kinds.text"), icon: <FileText className={iconClass} />, minimapColor: undefined, resource: builtinResource },
     { type: CanvasNodeType.Image, title: i18n.t("assets.kinds.image"), icon: <ImageIcon className={iconClass} />, minimapColor: "#10b981", keepAspectRatio: (node: CanvasNodeData) => !node.metadata?.freeResize, resource: builtinResource },
     { type: CanvasNodeType.Annotate, title: i18n.t("canvas.nodeTypes.annotate"), icon: <Highlighter className={iconClass} />, minimapColor: "#f43f5e", keepAspectRatio: () => true, resource: builtinResource, hidePanel: true },
+    { type: CanvasNodeType.Marker, title: i18n.t("canvas.nodeTypes.marker"), icon: <Tag className={iconClass} />, minimapColor: "#facc15", hasSourceHandle: false, hasTargetHandle: false, hidePanel: true, transparentBackground: true },
     { type: CanvasNodeType.Video, title: i18n.t("assets.kinds.video"), icon: <Video className={iconClass} />, minimapColor: "#f97316", keepAspectRatio: () => true, resource: builtinResource },
     { type: CanvasNodeType.Audio, title: i18n.t("assets.kinds.audio"), icon: <Music2 className={iconClass} />, minimapColor: "#a855f7", resource: builtinResource },
     { type: CanvasNodeType.Config, title: i18n.t("canvas.configNode.title"), icon: <Settings2 className={iconClass} />, minimapColor: "#60a5fa", hasSourceHandle: false },

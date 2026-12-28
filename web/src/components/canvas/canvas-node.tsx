@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { App, Dropdown } from "antd";
-import { BookOpen, ChevronDown, ChevronRight, Clapperboard, Clock, Combine, Copy, Download, FolderSearch, Grid2x2, Group, Highlighter, Image as ImageIcon, Maximize2, MessageSquareText, Minus, Music2, Pause, Play, Plus, Puzzle, RefreshCw, ScrollText, Square, Star, Trash2, Video, Wand2, Workflow } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, Clapperboard, Clock, Combine, Copy, Download, FolderSearch, Grid2x2, Group, Highlighter, Image as ImageIcon, Maximize2, MessageSquareText, Minus, Music2, Pause, Play, Plus, Puzzle, RefreshCw, ScrollText, Square, Star, Tag, Trash2, Video, Wand2, Workflow } from "lucide-react";
 
 import { CanvasDisplayImage, CANVAS_DISPLAY_MAX_EDGE } from "@/lib/canvas/canvas-display-image";
 import { CanvasLazyMedia } from "@/lib/canvas/canvas-lazy-media";
@@ -134,6 +134,7 @@ type CanvasNodeProps = {
     onToggleChatDock?: (nodeId: string) => void;
     dockedChatNodeId?: string | null;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
+    onFontColorChange?: (nodeId: string, fontColor: string) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
     onEditText?: (node: CanvasNodeData) => void;
     onViewImage?: (node: CanvasNodeData, imageId?: string) => void;
@@ -151,6 +152,7 @@ type NodeContentRendererProps = {
     batchExpanded: boolean;
     renderNodeContent?: (node: CanvasNodeData) => ReactNode;
     onContentChange: (nodeId: string, content: string) => void;
+    onStartEditing?: () => void;
     onStopEditing: () => void;
     mentionReferences: CanvasResourceReference[];
     onRetry?: (node: CanvasNodeData) => void;
@@ -188,6 +190,7 @@ type NodeContentRendererProps = {
     onToggleChatDock?: (nodeId: string) => void;
     dockedChatNodeId?: string | null;
     onFontSizeChange?: (nodeId: string, fontSize: number) => void;
+    onFontColorChange?: (nodeId: string, fontColor: string) => void;
     onReorderLinkedMedia?: (nodeId: string, orderedNodeIds: string[]) => void;
     onEditText?: (node: CanvasNodeData) => void;
     onToggleBatch?: () => void;
@@ -258,6 +261,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onToggleChatDock,
     dockedChatNodeId,
     onFontSizeChange,
+    onFontColorChange,
     onReorderLinkedMedia,
     onEditText,
     onViewImage,
@@ -645,6 +649,11 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onViewImage?.(data);
                         return;
                     }
+                    if (data.type === CanvasNodeType.Marker) {
+                        event.stopPropagation();
+                        setIsEditingContent(true);
+                        return;
+                    }
                     if (data.type !== CanvasNodeType.Text) return;
                     event.stopPropagation();
                     if (onEditText) {
@@ -675,6 +684,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         renderNodeContent={renderNodeContent}
                         mentionReferences={mentionReferences}
                         onContentChange={onContentChange}
+                        onStartEditing={() => setIsEditingContent(true)}
                         onStopEditing={() => setIsEditingContent(false)}
                         onRetry={onRetry}
                         onRecoverMedia={onRecoverMedia}
@@ -700,6 +710,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                         onToggleChatDock={onToggleChatDock}
                         dockedChatNodeId={dockedChatNodeId}
                         onFontSizeChange={onFontSizeChange}
+                        onFontColorChange={onFontColorChange}
                         onReorderLinkedMedia={onReorderLinkedMedia}
                         onEditText={onEditText}
                         onToggleBatch={() => onToggleBatch?.(data.id)}
@@ -736,7 +747,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 <ResizeHandle corner="bottom-right" onMouseDown={handleResizeMouseDown} />
             </div>
 
-            <ConnectionHandleDot side="left" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "target")} />
+            <ConnectionHandleDot side="left" visible={(definition?.hasTargetHandle ?? true) && (hovered || isSelected || isConnecting)} onMouseDown={(event) => onConnectStart(event, data.id, "target")} />
             <ConnectionHandleDot
                 side="right"
                 visible={(definition?.hasSourceHandle ?? true) && data.type !== CanvasNodeType.Config && (hovered || isSelected || isConnecting)}
@@ -842,6 +853,7 @@ const nodeContentRenderers = {
     [CanvasNodeType.Text]: TextContent,
     [CanvasNodeType.Image]: ImageNodeContent,
     [CanvasNodeType.Annotate]: AnnotateNodeContent,
+    [CanvasNodeType.Marker]: MarkerNodeContent,
     [CanvasNodeType.Config]: EmptyImageContent,
     [CanvasNodeType.Video]: VideoNodeContent,
     [CanvasNodeType.Audio]: AudioNodeContent,
@@ -1273,6 +1285,70 @@ function MissingPluginContent({ theme, type }: Pick<NodeContentRendererProps, "t
             <Puzzle className="size-7 opacity-40" />
             <span className="text-sm">{t("canvas.node.missingPlugin")}</span>
             <span className="text-[11px] opacity-70">{t("canvas.node.missingPluginDescription", { type })}</span>
+        </div>
+    );
+}
+
+const MARKER_COLORS = ["#ff4d4f", "#fa8c16", "#fadb14", "#52c41a", "#1677ff", "#722ed1", "#ffffff", "#111111"];
+
+function MarkerNodeContent({ node, theme, isEditingContent, textareaRef, onContentChange, onStartEditing, onStopEditing, onFontSizeChange, onFontColorChange }: NodeContentRendererProps) {
+    const { t } = useTranslation();
+    const fontSize = Math.max(12, Math.min(96, node.metadata?.fontSize || 28));
+    const color = /^#[0-9a-fA-F]{6}$/.test(node.metadata?.fontColor || "") ? node.metadata!.fontColor! : "#ff4d4f";
+    const textStyle = { fontSize: `${fontSize}px`, lineHeight: 1.25, color, fontWeight: 700, boxSizing: "border-box" } as React.CSSProperties;
+    const adjustFontSize = (delta: number) => {
+        const next = Math.max(12, Math.min(96, fontSize + delta));
+        if (next !== fontSize) onFontSizeChange?.(node.id, next);
+    };
+    return (
+        <div className="relative flex h-full w-full flex-col" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="flex items-center gap-1 px-2 pt-2" onPointerDown={(event) => event.stopPropagation()}>
+                <Tag className="size-3.5 shrink-0" style={{ color }} />
+                <button type="button" className="grid size-6 place-items-center rounded-full border text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }} onClick={() => adjustFontSize(-4)} title={t("canvas.marker.smaller")}>−</button>
+                <span className="min-w-7 text-center text-[11px]" style={{ color: theme.node.muted }}>{fontSize}</span>
+                <button type="button" className="grid size-6 place-items-center rounded-full border text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }} onClick={() => adjustFontSize(4)} title={t("canvas.marker.larger")}>+</button>
+                <span className="mx-1 h-4 w-px" style={{ background: theme.node.stroke }} />
+                {MARKER_COLORS.map((item) => (
+                    <button
+                        key={item}
+                        type="button"
+                        className="size-4 rounded-full border"
+                        style={{ background: item, borderColor: item === color ? theme.node.text : "transparent", boxShadow: item === color ? `0 0 0 1px ${theme.node.text}` : undefined }}
+                        title={t("canvas.marker.color")}
+                        onClick={() => onFontColorChange?.(node.id, item)}
+                    />
+                ))}
+            </div>
+            {isEditingContent ? (
+                <textarea
+                    ref={textareaRef}
+                    className="min-h-0 w-full flex-1 resize-none border-none bg-transparent px-3 py-2 outline-none"
+                    style={textStyle}
+                    value={node.metadata?.content || ""}
+                    data-canvas-text-input
+                    data-canvas-shortcuts-ignore
+                    placeholder={t("canvas.marker.placeholder")}
+                    onChange={(event) => onContentChange(node.id, event.target.value)}
+                    onBlur={onStopEditing}
+                    onKeyDown={(event) => {
+                        if (event.key === "Escape") onStopEditing();
+                    }}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onWheel={(event) => event.stopPropagation()}
+                />
+            ) : (
+                <div
+                    className="min-h-0 flex-1 cursor-text select-text overflow-hidden whitespace-pre-wrap break-words px-3 py-2"
+                    style={textStyle}
+                    onDoubleClick={(event) => {
+                        event.stopPropagation();
+                        onStartEditing?.();
+                    }}
+                >
+                    {node.metadata?.content || <span style={{ color: theme.node.placeholder, fontWeight: 500 }}>{t("canvas.marker.placeholder")}</span>}
+                </div>
+            )}
         </div>
     );
 }

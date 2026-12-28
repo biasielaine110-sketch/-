@@ -1023,6 +1023,8 @@ function AtelierCanvasPage() {
     const viewportRef = useRef(viewport);
     const focusAnimRef = useRef<number | null>(null);
     const generateNodeRef = useRef<((nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => Promise<void>) | null>(null);
+    /** H 快捷键用的整理回调。`handleOrganizeSelected` 定义在下方，用 ref 转发避免 TDZ 和闭包过期。 */
+    const organizeSelectedRef = useRef<((nodeIds: string[]) => void) | null>(null);
     const connectingParamsRef = useRef(connectingParams);
     const connectionTargetNodeIdRef = useRef(connectionTargetNodeId);
     const audioMergePickingRef = useRef(false);
@@ -5291,6 +5293,12 @@ function AtelierCanvasPage() {
                 return;
             }
 
+            if (!isModifierShortcut && !event.altKey && !event.shiftKey && key === "h") {
+                event.preventDefault();
+                organizeSelectedRef.current?.(Array.from(selectedNodeIdsRef.current));
+                return;
+            }
+
             /**
              * 起一条 sticky 连线：选中的节点当锚点，之后连点其他节点即可逐个接上。
              * X（通用连线）与 Shift+B（视频合并拾取）共用这一份，别各写一遍 —— 两处的锚点方向
@@ -7291,8 +7299,12 @@ function AtelierCanvasPage() {
     );
 
     const handleFontSizeChange = useCallback((nodeId: string, fontSize: number) => {
-        const next = Math.max(10, Math.min(48, Math.round(fontSize)));
+        const next = Math.max(10, Math.min(96, Math.round(fontSize)));
         setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, fontSize: next } } : node)));
+    }, []);
+
+    const handleFontColorChange = useCallback((nodeId: string, fontColor: string) => {
+        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, fontColor } } : node)));
     }, []);
 
     const handleUploadRequest = useCallback((nodeId?: string, position?: Position) => {
@@ -11984,6 +11996,12 @@ function AtelierCanvasPage() {
         return ids.length >= 2 ? ids : [];
     }, [contextMenu, nodes, selectedNodeIds]);
 
+    /** 右键菜单「整理节点」作用的节点：选区里至少 2 个节点。 */
+    const organizableNodeIds = useMemo(() => {
+        if (!contextMenu || contextMenu.type !== "node" || selectedNodeIds.size < 2) return [];
+        return Array.from(selectedNodeIds);
+    }, [contextMenu, selectedNodeIds]);
+
     /**
      * 右键菜单「资产关联」作用的节点：选区里的**可承载资产池的节点**，>= 2 才出现。
      *
@@ -12242,6 +12260,67 @@ function AtelierCanvasPage() {
         },
         [message, t],
     );
+
+    const handleOrganizeSelected = useCallback(
+        (nodeIds: string[]) => {
+            const idSet = new Set(nodeIds);
+            const currentNodes = nodesRef.current;
+            const selected = currentNodes.filter((node) => idSet.has(node.id));
+            if (selected.length < 2) {
+                message.warning(t("canvas.contextMenu.organizeEmpty"));
+                return;
+            }
+            // 选中的 Group 节点 ID 集合：属于这些 Group 的子节点不作为独立顶层项整理，而是随着 Group 整体平移
+            const selectedGroupIds = new Set(selected.filter((n) => n.type === CanvasNodeType.Group).map((n) => n.id));
+            const itemsToArrange = selected.filter((n) => !n.metadata?.groupId || !selectedGroupIds.has(n.metadata.groupId));
+            if (itemsToArrange.length < 2) {
+                message.warning(t("canvas.contextMenu.organizeEmpty"));
+                return;
+            }
+            // 从上到下排布：先按 y 升序，y 相同时按 x 升序
+            const sorted = [...itemsToArrange].sort((a, b) => {
+                if (a.position.y !== b.position.y) return a.position.y - b.position.y;
+                return a.position.x - b.position.x;
+            });
+
+            // 左边缘对齐：统一对齐到所选节点中最左侧的 x 坐标
+            const targetX = Math.min(...sorted.map((n) => n.position.x));
+            // 垂直排布：起始 y 为第一个节点的 y，后续节点上下间隔 400px
+            let currentY = sorted[0].position.y;
+
+            // 记录每个移动的节点（包括 Group 内的子节点）的新位置
+            const positionMap = new Map<string, Position>();
+
+            for (const item of sorted) {
+                const newX = targetX;
+                const newY = currentY;
+                const dx = newX - item.position.x;
+                const dy = newY - item.position.y;
+                positionMap.set(item.id, { x: newX, y: newY });
+
+                // 如果是组框，组内成员同步平移相同的 dx, dy
+                if (item.type === CanvasNodeType.Group) {
+                    for (const child of currentNodes) {
+                        if (child.metadata?.groupId === item.id) {
+                            positionMap.set(child.id, { x: child.position.x + dx, y: child.position.y + dy });
+                        }
+                    }
+                }
+
+                currentY = newY + item.height + 400;
+            }
+
+            const nextNodes = currentNodes.map((node) => {
+                const pos = positionMap.get(node.id);
+                return pos ? { ...node, position: pos } : node;
+            });
+
+            void commitNodesNow(nextNodes);
+            message.success(t("canvas.contextMenu.organizeDone"));
+        },
+        [commitNodesNow, message, t],
+    );
+    organizeSelectedRef.current = handleOrganizeSelected;
 
     const imageContextHandlers = useMemo<ImageToolHandlers>(
         () => ({
@@ -19180,6 +19259,7 @@ function AtelierCanvasPage() {
                             onToggleChatDock={handleToggleChatDock}
                             dockedChatNodeId={dockedChatNodeId}
                             onFontSizeChange={handleFontSizeChange}
+                            onFontColorChange={handleFontColorChange}
                             onReorderLinkedMedia={handleReorderLinkedMedia}
                             onEditText={handleEditText}
                             onViewImage={handleNodeViewImage}
@@ -19327,6 +19407,8 @@ function AtelierCanvasPage() {
                         onBatchGenerate={() => handleBatchGenerate(batchGenerateNodeIds)}
                         groupCount={groupableNodeIds.length}
                         onGroupSelected={() => handleGroupSelected(groupableNodeIds)}
+                        organizeCount={organizableNodeIds.length}
+                        onOrganizeSelected={() => handleOrganizeSelected(organizableNodeIds)}
                         h3OptimizeCount={h3OptimizeTargets.length}
                         onH3OptimizeSelected={openH3Optimize}
                         changanFormatCount={changanFormatTargets.length}

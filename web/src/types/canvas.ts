@@ -19,6 +19,7 @@ export enum CanvasNodeType {
     Director = "director",
     Chat = "chat",
     Annotate = "annotate",
+    Marker = "marker",
     Merge = "merge",
     Script = "script",
     VideoMerge = "video-merge",
@@ -357,6 +358,8 @@ export type CanvasNodeMetadata = {
         bytes?: number;
     };
     fontSize?: number;
+    /** 标记节点的字色。只给标记牌用，不改文本节点的主题色。 */
+    fontColor?: string;
     generationMode?: CanvasGenerationMode;
     generationType?: CanvasImageGenerationType;
     /** 生图风格模板 id（见 constant/style-templates.ts）；文本会追加进生图提示词。 */
