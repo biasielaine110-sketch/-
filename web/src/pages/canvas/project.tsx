@@ -7299,8 +7299,15 @@ function AtelierCanvasPage() {
     );
 
     const handleFontSizeChange = useCallback((nodeId: string, fontSize: number) => {
-        const next = Math.max(10, Math.min(96, Math.round(fontSize)));
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, fontSize: next } } : node)));
+        setNodes((prev) => prev.map((node) => {
+            if (node.id !== nodeId) return node;
+            // 标记节点用作画布大字标牌，字号上限放到 260px；其它节点维持原上限。
+            const isMarker = node.type === CanvasNodeType.Marker;
+            const min = isMarker ? 12 : 10;
+            const max = isMarker ? 260 : 96;
+            const next = Math.max(min, Math.min(max, Math.round(fontSize)));
+            return { ...node, metadata: { ...node.metadata, fontSize: next } };
+        }));
     }, []);
 
     const handleFontColorChange = useCallback((nodeId: string, fontColor: string) => {

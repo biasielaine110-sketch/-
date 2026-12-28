@@ -1290,14 +1290,18 @@ function MissingPluginContent({ theme, type }: Pick<NodeContentRendererProps, "t
 }
 
 const MARKER_COLORS = ["#ff4d4f", "#fa8c16", "#fadb14", "#52c41a", "#1677ff", "#722ed1", "#ffffff", "#111111"];
+const MARKER_FONT_MIN = 12;
+const MARKER_FONT_MAX = 260;
 
 function MarkerNodeContent({ node, theme, isEditingContent, textareaRef, onContentChange, onStartEditing, onStopEditing, onFontSizeChange, onFontColorChange }: NodeContentRendererProps) {
     const { t } = useTranslation();
-    const fontSize = Math.max(12, Math.min(96, node.metadata?.fontSize || 28));
+    const fontSize = Math.max(MARKER_FONT_MIN, Math.min(MARKER_FONT_MAX, node.metadata?.fontSize || 28));
     const color = /^#[0-9a-fA-F]{6}$/.test(node.metadata?.fontColor || "") ? node.metadata!.fontColor! : "#ff4d4f";
     const textStyle = { fontSize: `${fontSize}px`, lineHeight: 1.25, color, fontWeight: 700, boxSizing: "border-box" } as React.CSSProperties;
-    const adjustFontSize = (delta: number) => {
-        const next = Math.max(12, Math.min(96, fontSize + delta));
+    const adjustFontSize = (direction: -1 | 1) => {
+        // 字号越大步长越大，方便从默认 28px 快速调到 260px，同时小字号仍可精细调节。
+        const step = fontSize >= 160 ? 24 : fontSize >= 80 ? 12 : 4;
+        const next = Math.max(MARKER_FONT_MIN, Math.min(MARKER_FONT_MAX, fontSize + direction * step));
         if (next !== fontSize) onFontSizeChange?.(node.id, next);
     };
     // 只有按钮 / 输入框拦事件，其余区域（工具栏空白、Tag 图标、文字展示区）都放行给节点外壳拖动。
@@ -1311,9 +1315,9 @@ function MarkerNodeContent({ node, theme, isEditingContent, textareaRef, onConte
         <div className="relative flex h-full w-full cursor-move flex-col" onMouseDown={stopIfInteractive} onPointerDown={stopIfInteractive}>
             <div className="flex items-center gap-1 px-2 pt-2">
                 <Tag className="size-3.5 shrink-0" style={{ color }} />
-                <button type="button" className="grid size-6 place-items-center rounded-full border text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }} onClick={() => adjustFontSize(-4)} title={t("canvas.marker.smaller")}>−</button>
+                <button type="button" className="grid size-6 place-items-center rounded-full border text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }} disabled={fontSize <= MARKER_FONT_MIN} onClick={() => adjustFontSize(-1)} title={t("canvas.marker.smaller")}>−</button>
                 <span className="min-w-7 text-center text-[11px]" style={{ color: theme.node.muted }}>{fontSize}</span>
-                <button type="button" className="grid size-6 place-items-center rounded-full border text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }} onClick={() => adjustFontSize(4)} title={t("canvas.marker.larger")}>+</button>
+                <button type="button" className="grid size-6 place-items-center rounded-full border text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }} disabled={fontSize >= MARKER_FONT_MAX} onClick={() => adjustFontSize(1)} title={t("canvas.marker.larger")}>+</button>
                 <span className="mx-1 h-4 w-px" style={{ background: theme.node.stroke }} />
                 {MARKER_COLORS.map((item) => (
                     <button
