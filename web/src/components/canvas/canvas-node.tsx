@@ -1301,8 +1301,8 @@ function MarkerNodeContent({ node, theme, isEditingContent, textareaRef, onConte
         if (next !== fontSize) onFontSizeChange?.(node.id, next);
     };
     return (
-        <div className="relative flex h-full w-full flex-col" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="flex items-center gap-1 px-2 pt-2" onPointerDown={(event) => event.stopPropagation()}>
+        <div className="relative flex h-full w-full flex-col">
+            <div className="flex items-center gap-1 px-2 pt-2" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
                 <Tag className="size-3.5 shrink-0" style={{ color }} />
                 <button type="button" className="grid size-6 place-items-center rounded-full border text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.text }} onClick={() => adjustFontSize(-4)} title={t("canvas.marker.smaller")}>−</button>
                 <span className="min-w-7 text-center text-[11px]" style={{ color: theme.node.muted }}>{fontSize}</span>
