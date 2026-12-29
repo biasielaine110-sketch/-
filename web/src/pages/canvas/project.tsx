@@ -1360,7 +1360,9 @@ function AtelierCanvasPage() {
                                     ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].height }
                                     : node.type === CanvasNodeType.ProduceWorkflowLaoli && node.height === 920
                                       ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].height }
-                                      : node;
+                                      : node.type === CanvasNodeType.ReverseVideo && (node.height === 645 || node.height === 560)
+                                        ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].height }
+                                        : node;
                     if (sized.type !== CanvasNodeType.Video && sized.type !== CanvasNodeType.Mochiani) return sized;
                     const prompt = typeof sized.metadata?.prompt === "string" ? sized.metadata.prompt : "";
                     const composer = typeof sized.metadata?.composerContent === "string" ? sized.metadata.composerContent : "";
