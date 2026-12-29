@@ -31,6 +31,7 @@ import {
     parseProduceAssets,
     parseProduceEpisodes,
     parseProduceShots,
+    normalizeProduceSceneTitle,
     estimateProduceScriptSeconds,
     formatProduceEpisodeSplitStatus,
     PRODUCE_SINGLE_EPISODE_SECONDS,
@@ -1488,8 +1489,17 @@ export function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWork
         for (const name of shot.assetTitles || []) {
             const key = assetKey(name);
             if (!key) continue;
-            const exact = pool.filter((item) => item.key === key);
-            const candidates = exact.length ? exact : pool.filter((item) => item.role === "character" && produceAssetMatchKey(produceAssetOwnerKey(item.key)) === produceAssetMatchKey(produceAssetOwnerKey(key)));
+            // 兼容旧分镜把场景写成「内·老宅正厅·夜」：先按原名精确匹配，
+            // 再按干净地点名归一后匹配，避免与已规整的资产名对不上而抛错中断铺视频。
+            const cleanKey = assetKey(normalizeProduceSceneTitle(name));
+            const keys = Array.from(new Set([key, cleanKey].filter(Boolean)));
+            // 优先干净地点名精确命中，再退回原名；都未命中才走角色别名兜底。
+            const exact = (cleanKey ? pool.filter((item) => item.key === cleanKey) : []).length
+                ? pool.filter((item) => item.key === cleanKey)
+                : pool.filter((item) => item.key === key);
+            const candidates = exact.length
+                ? exact
+                : pool.filter((item) => item.role === "character" && keys.some((candidate) => produceAssetMatchKey(produceAssetOwnerKey(item.key)) === produceAssetMatchKey(produceAssetOwnerKey(candidate))));
             if (candidates.length !== 1) throw new Error(`第${shot.no}镜资产「${name}」未唯一匹配，请核对已确认的资产名称。`);
             matches.add(candidates[0]);
         }

@@ -1179,7 +1179,8 @@ const PRODUCE_ASSET_FORMAT_RULES = [
     "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
     "角色必须覆盖剧本里所有会露脸、开口或有动作的人物，不要只列主角和关键人物：凡是有名字、有台词、有互动、反复出场或推动情节的重要配角（亲属、搭档、对手、反派、长辈、手下等）都要各出一条角色资产。宁可多列一条有戏份的配角，也不要漏掉；只有无姓名、无台词、一闪而过的背景群演才不单列。",
     "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是左右并排的两个半身视图，左边是正面半身定妆（胸部以上，脸大且清楚），右边是同一人的半身剧照（带电影感构图、光影和情绪氛围）；下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，均从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
-    "场景各出一条，size 用 16:9。title 只用「内/外·地点·时间」，不要带「场次 28-29」「第3场」这类场次编号。场景图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一个场景，同一处所只出一条，不要拆成多条资产。",
+    "场景按主要处所各出一条，size 用 16:9。title 只用干净的地点名（如「现代地下室」「老宅」「仓库」），不要加「内·」「外·」前缀，不要加「·日」「·夜」「·深夜」等时间后缀，也不要带「场次 28-29」「第3场」这类场次编号。",
+    "场景不要拆得太细：同一处所的不同区域/角落（如正厅、卧室、走廊、门口、院子、楼梯）合在同一条场景里描述，不要每个区域各出一条；只列剧情里实际发生的主要处所，宁少勿多。场景图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一个场景，同一处所只出一条，不要拆成多条资产。",
     "道具各出一条，size 用 9:16。道具图是一张竖版上下两视图：上半是纯正视图，平视看清正面外形；下半是透视图，看清体积和纵深。上下是同一件道具，材质、颜色、比例一致。不要四拼、不要四宫格、不要侧面俯视反打，不要三视图。画面中不要出现人物、人手或人脸。",
     "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
     "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
@@ -1212,7 +1213,7 @@ export function buildProduceSupplementAssetMessages(input: { brief: string; scri
                 '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
                 "把「现有资产」里的每一条原样保留在输出中，title、prompt、size、role 都不要改；在此基础上有遗漏才追加新条目。",
                 "逐句核对剧本，筛查现有资产里是否缺失重要或稍微重要的角色、场景与道具：凡是有名字、有台词、有互动、反复出场、推动情节或剧情里明确需要出现的关键道具都要补上；只有无姓名、无台词、一闪而过的背景群演与纯装饰物件才不单列。宁可多补一条有戏份的，也不要漏。",
-                "场景也要逐场核对：剧本里出现的具体处所/地点，凡现有资产里没有对应场景（role 为 scene）的，都要补一条，标题用「内/外·地点·时间」，size 用 16:9、2x2 四拼；同一处所只出一条场景资产，不要拆成多条。",
+                "场景按主要处所核对：剧本里实际发生的主要处所（不是每个区域/角落），凡现有资产里没有对应场景（role 为 scene）的才补一条，标题只用干净地点名（如「现代地下室」「仓库」，不加「内·」「外·」前缀、不加「·日」「·夜」时间后缀、不带场次编号），size 用 16:9、2x2 四拼；同一处所只出一条场景资产，不要拆成多条。",
                 "已存在的资产不要重复输出，同一角色/场景/道具只保留一条。",
                 PRODUCE_ASSET_FORMAT_RULES,
             ].join("\n"),
@@ -1239,8 +1240,8 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","blocking":"人物站位描述","seconds":"5","assetTitles":["资产名"]}]}',
                 "每镜写清表演、走位、场景、焦段、光影、运镜、时长和切点。",
                 "每镜 prompt 必须按行写全这些标签，缺一不可：镜头、场景、时长、主体、光线风格、动作、对白、现场声、切点。",
-                "场景一行写本镜所在处所，必须从已确认资产的场景名里原样挑一个（如「内·仓库内·深夜」），不要只写「仓库」「地下室」这类简称，也不要带场次编号。",
-                "每镜 blocking 开头的第一句也写明这个场景名（内/外·地点·时间），让场景图能准确对上本镜并连进视频链路。",
+                "场景一行写本镜所在处所，必须从已确认资产的场景名里原样挑一个干净地点名（如「现代地下室」「仓库」），不要自行加「内·」「外·」前缀或「·日」「·夜」时间后缀，也不要带场次编号。",
+                "每镜 blocking 开头的第一句也写明这个干净地点名（与「场景：」行一致），让场景图能准确对上本镜并连进视频链路。",
                 "每镜若有人开口说话，必须另写一行「角色音色：」，逐个写清每个说话角色说话时的年纪与音色，写成「角色名：年纪与音色描述」（如「胡景元：四十多岁男声，音色低沉温厚，语速偏慢」）；多个说话角色用「｜」分隔。没有人说话就不写这一行。",
                 "时长单独一行，放在主体上面，写成「时长：6秒」，秒数与这一镜的 seconds 一致。",
                 "镜头一行写景别、焦段和机位运镜，例如「镜头：近景，85mm，机位在案侧，固定」。焦段要写出具体毫米数。",
@@ -1326,15 +1327,62 @@ function upgradeProduceCharacterSheetPrompt(prompt: string) {
 /** 资产总数上限：场景优先保底，再按角色、道具填充（2026-12-30 从 16 提到 30）。 */
 export const PRODUCE_ASSET_MAX_COUNT = 30;
 
+/** 场景标题里的内外/时间修饰词，不算地点主体。 */
+const PRODUCE_SCENE_TITLE_MODIFIER = /^(?:内|外|内外|室内|室外|内景|外景|日|夜|晨|昏|日景|夜景|白天|夜晚|夜间|深夜|黑夜|清晨|黄昏|凌晨|中午|午后|上午|下午|傍晚)$/;
+/** 剧本场次编号前缀：「场次 28-29」「第3场」「3 」等，不算地点。 */
+const PRODUCE_SCENE_TITLE_EPISODE = /^(?:第?\s*\d+(?:\s*[-—~至]\s*\d+)?\s*场(?:次)?|场次\s*\d+(?:\s*[-—~至]\s*\d+)?|\d+\s*)\s*/;
+
+/** 把「内·现代地下室·日」「场次 28-29 内外·仓库内外·深夜」规整成干净地点名「现代地下室」「仓库内外」。 */
+export function normalizeProduceSceneTitle(value: string) {
+    const cleaned = String(value || "")
+        .normalize("NFKC")
+        .trim()
+        .replace(/^[「【“"']+|[」】”"']+$/g, "")
+        .trim()
+        .replace(PRODUCE_SCENE_TITLE_EPISODE, "");
+    const parts = cleaned
+        .split(/[·・./|｜\-—\s,，、]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    const places = parts.filter((item) => !PRODUCE_SCENE_TITLE_MODIFIER.test(item));
+    return places.length ? places.join("·") : cleaned;
+}
+
+/**
+ * 合并同处所的区域场景：先按干净地点名归一，再以「已存在的更短标题」为处所根，
+ * 把以它开头的区域场景（「仓库」+「仓库正厅」+「仓库走廊」）并入同一条，prompt 逐行去重合并。
+ * 只并入已有处所根，不凭空造新名字，避免把「地下车库」「地下室」这类不同处所误并。
+ */
+export function mergeProduceSceneAssets(scenes: ProduceWorkflowAsset[]): ProduceWorkflowAsset[] {
+    const normalized = scenes
+        .map((scene) => ({ ...scene, title: normalizeProduceSceneTitle(scene.title) || scene.title.trim() }))
+        .filter((scene) => scene.title)
+        .sort((a, b) => a.title.length - b.title.length);
+    const merged: ProduceWorkflowAsset[] = [];
+    for (const scene of normalized) {
+        const parent = merged.find((item) => scene.title === item.title || (item.title.length >= 2 && scene.title.startsWith(item.title)));
+        if (parent) {
+            const lines = parent.prompt.split(/\n+/).filter(Boolean);
+            for (const line of scene.prompt.split(/\n+/).filter(Boolean)) {
+                if (!lines.includes(line)) lines.push(line);
+            }
+            parent.prompt = lines.join("\n");
+        } else {
+            merged.push({ ...scene });
+        }
+    }
+    return merged;
+}
+
 export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWorkflowAsset[] {
-    const scenes: ProduceWorkflowAsset[] = [];
+    const rawScenes: ProduceWorkflowAsset[] = [];
     const props: ProduceWorkflowAsset[] = [];
     const characters: Array<{ key: string; prompts: string[] }> = [];
     const characterAt = new Map<string, number>();
 
     for (const asset of assets) {
         if (asset.role === "scene") {
-            scenes.push(withProduceAssetGridPrompt({ ...asset, size: "16:9" }));
+            rawScenes.push({ ...asset, size: "16:9" });
             continue;
         }
         if (asset.role === "prop") {
@@ -1365,8 +1413,9 @@ export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWo
         };
     });
 
-    // 场景优先保底（铺视频链路要靠场景图做空间参考），再按角色、道具依次填充到上限。
-    // 上限从 16 提到 30：人物多的短剧里，角色排在前会把排在后面的场景挤掉，导致场景图不生成也不连线。
+    // 场景按干净地点名归一、同处所区域合并（避免「内·现代地下室·日」这类怪名，也避免一处拆成多条），
+    // 再固定成 2x2 四拼；场景优先保底，再按角色、道具依次填充到上限。
+    const scenes = mergeProduceSceneAssets(rawScenes).map((item) => withProduceAssetGridPrompt({ ...item, size: "16:9" }));
     return [...scenes, ...collapsedCharacters, ...props].slice(0, PRODUCE_ASSET_MAX_COUNT);
 }
 
