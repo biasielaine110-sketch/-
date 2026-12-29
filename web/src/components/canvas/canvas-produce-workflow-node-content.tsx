@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, Input } from "antd";
+import { Button, Input, Select } from "antd";
 import { Clapperboard, Film, Image as ImageIcon, Link2, Pause, ScrollText } from "lucide-react";
 
 import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
@@ -14,7 +14,9 @@ import {
     produceIncludesBlockingPrompt,
     produceOptimizesScript,
     normalizeProduceScriptSeconds,
-    produceVideoLayoutSignature,
+    normalizeProduceVideoRatio,
+    produceVideoLayoutKey,
+    PRODUCE_VIDEO_RATIOS,
     produceWorkflowStageLabel,
     readProduceWorkflow,
     type ProduceWorkflowInputs,
@@ -93,7 +95,8 @@ export function CanvasProduceWorkflowNodeContent({
     };
     const videoGroups = useMemo(() => groupProduceShotsForVideo(state), [state]);
     const videoGroupCount = videoGroups.length;
-    const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === produceVideoLayoutSignature(videoGroups);
+    const videoRatio = normalizeProduceVideoRatio(state.videoRatio);
+    const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === produceVideoLayoutKey(videoGroups, videoRatio);
     const includeBlockingPrompt = produceIncludesBlockingPrompt(state);
     const optimizeScript = produceOptimizesScript(state);
     const commitScriptSecondsDraft = () => {
@@ -146,6 +149,19 @@ export function CanvasProduceWorkflowNodeContent({
                             placeholder="选择模型"
                             buttonStyle={{ border: `1px solid ${color}` }}
                         />
+                        {field === "videoModel" ? (
+                            <Select
+                                size="small"
+                                value={videoRatio}
+                                onChange={(next) => {
+                                    patchWorkflowConfig({ videoRatio: next, videoLayoutKey: "" });
+                                }}
+                                options={PRODUCE_VIDEO_RATIOS.map((ratio) => ({ value: ratio, label: ratio }))}
+                                popupMatchSelectWidth={false}
+                                title="铺视频链路时视频节点的画幅比例（默认 9:16），不影响生资产图比例"
+                                className="!w-[74px] shrink-0 !text-[11px]"
+                            />
+                        ) : null}
                     </div>
                 ))}
             </div>

@@ -51,7 +51,9 @@ import {
     withProduceShotBlocking,
     collectProduceAssetImageLocks,
     produceAssetOwnerKey,
+    produceVideoLayoutKey,
     produceVideoLayoutSignature,
+    normalizeProduceVideoRatio,
     readProduceWorkflow,
     withProduceVideoComplianceSuffix,
     type CanvasProduceWorkflowState,
@@ -1075,6 +1077,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             deps.patchWorkflow(nodeId, { stage: "laying_out_videos", error: "", statusText: `正在铺视频链路（${groups.length} 段 / ${shots.length} 镜）…` });
             const videoNodeIds: string[] = [];
             const videoSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
+            // 画幅只作用于铺出来的视频节点 metadata.size；资产图继续用 asset.size，不受影响。
+            const videoRatio = normalizeProduceVideoRatio(state.videoRatio);
             const assets = state.assets || [];
             const assetNodeIds = state.assetNodeIds || [];
             const voices = collectProduceVoices(inputs.audios);
@@ -1121,7 +1125,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 const prompt = boundVideoPrompt(plan, matchedVoices, target, graph, connections, produceIncludesBlockingPrompt(state));
                 if (existing) {
                     usedPrevious.add(existing.id);
-                    const layoutChanged = existing.title !== group.title || existing.metadata?.prompt !== prompt || existing.metadata?.seconds !== seconds || (deps.videoModel && existing.metadata?.model !== deps.videoModel);
+                    const layoutChanged = existing.title !== group.title || existing.metadata?.prompt !== prompt || existing.metadata?.seconds !== seconds || existing.metadata?.size !== videoRatio || (deps.videoModel && existing.metadata?.model !== deps.videoModel);
                     const reuseWidth = existing.width || videoSpec.width;
                     const reuseHeight = existing.height || videoSpec.height;
                     nodes = nodes.map((node) =>
@@ -1136,6 +1140,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                       composerContent: prompt,
                                       promptSyncAt: Date.now(),
                                       seconds,
+                                      size: videoRatio,
                                       styleTemplateId: styleTemplateId || undefined,
                                       ...(deps.videoModel ? { model: deps.videoModel } : {}),
                                       ...(layoutChanged
@@ -1157,7 +1162,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     const created = {
                         ...target,
                         title: group.title,
-                        metadata: { ...target.metadata, prompt, composerContent: prompt, promptSyncAt: Date.now(), seconds, styleTemplateId: styleTemplateId || undefined, ...(deps.videoModel ? { model: deps.videoModel } : {}) },
+                        metadata: { ...target.metadata, prompt, composerContent: prompt, promptSyncAt: Date.now(), seconds, size: videoRatio, styleTemplateId: styleTemplateId || undefined, ...(deps.videoModel ? { model: deps.videoModel } : {}) },
                     };
                     // target 已经进过 nodes，这里只换成带提示词的那份，避免同一 id 留下空节点。
                     nodes = nodes.map((node) => (node.id === created.id ? created : node));
@@ -1173,7 +1178,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             deps.patchWorkflow(nodeId, {
                 stage: "videos_planned",
                 videoNodeIds,
-                videoLayoutKey: produceVideoLayoutSignature(groups),
+                videoLayoutKey: produceVideoLayoutKey(groups, videoRatio),
                 error: "",
                 statusText: (() => {
                     return `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）。请检查提示词与时长，确认后再生成视频。`;
@@ -1214,12 +1219,19 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 deps.getConnections(),
                 produceIncludesBlockingPrompt(state),
             );
+            const videoRatio = normalizeProduceVideoRatio(state.videoRatio);
+            const legacyLayout = state.videoLayoutKey === produceVideoLayoutSignature(groups);
             const layoutMatches =
-                state.videoLayoutKey === produceVideoLayoutSignature(groups) &&
+                (state.videoLayoutKey === produceVideoLayoutKey(groups, videoRatio) || legacyLayout) &&
                 plannedNodes.length === groups.length &&
                 plannedNodes.every((node, index) => {
                     const seconds = deps.clampVideoSeconds ? deps.clampVideoSeconds(groups[index].seconds) : groups[index].seconds;
-                    return node && node.metadata?.seconds === seconds && node.metadata?.composerContent === expectedPrompt(index, node);
+                    return (
+                        node &&
+                        node.metadata?.seconds === seconds &&
+                        (legacyLayout || node.metadata?.size === videoRatio) &&
+                        node.metadata?.composerContent === expectedPrompt(index, node)
+                    );
                 });
             if (!layoutMatches) {
                 fail("视频合镜设置或提示词已变化，请先重新点「铺视频链路」核对后再生成视频。");

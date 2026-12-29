@@ -946,6 +946,8 @@ export type CanvasNodeMetadata = {
         videoMergeMode?: "shots" | "seconds";
         shotsPerVideo?: number;
         secondsPerVideo?: number;
+        /** 铺视频链路时视频节点的画幅比例（默认 9:16，只影响视频节点，不影响生资产图）。 */
+        videoRatio?: string;
         videoLayoutKey?: string;
         /**
          * 风格模板 id（用户 2026-12-20 第 02 条：出片工作流要能选风格）。
@@ -989,6 +991,8 @@ export type CanvasNodeMetadata = {
         videoMergeMode?: "shots" | "seconds";
         shotsPerVideo?: number;
         secondsPerVideo?: number;
+        /** 铺视频链路时视频节点的画幅比例（默认 9:16，只影响视频节点，不影响生资产图）。 */
+        videoRatio?: string;
         videoLayoutKey?: string;
         styleTemplateId?: string;
         textModel?: string;
@@ -1028,6 +1032,8 @@ export type CanvasNodeMetadata = {
         videoMergeMode?: "shots" | "seconds";
         shotsPerVideo?: number;
         secondsPerVideo?: number;
+        /** 铺视频链路时视频节点的画幅比例（默认 9:16，只影响视频节点，不影响生资产图）。 */
+        videoRatio?: string;
         videoLayoutKey?: string;
         styleTemplateId?: string;
         textModel?: string;

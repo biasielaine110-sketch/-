@@ -133,6 +133,8 @@ export type CanvasProduceWorkflowState = {
     videoMergeMode?: ProduceWorkflowVideoMergeMode;
     shotsPerVideo?: number;
     secondsPerVideo?: number;
+    /** 第 6 步「铺视频链路」时视频节点的画幅比例（落到 metadata.size，默认 9:16；不影响生资产图比例）。 */
+    videoRatio?: string;
     /** 最近一次铺视频链路时的分组签名：改了合镜设置但还没重新铺链路时，阻止直接生成。 */
     videoLayoutKey?: string;
     /**
@@ -227,7 +229,7 @@ export function produceWorkflowStageLabel(stage?: string) {
 export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): CanvasProduceWorkflowState {
     const raw = metadata?.produceWorkflow;
     if (!raw || typeof raw !== "object") {
-        return { stage: "idle", brief: "", videoMergeMode: "seconds", shotsPerVideo: 1, secondsPerVideo: 45 };
+        return { stage: "idle", brief: "", videoMergeMode: "seconds", shotsPerVideo: 1, secondsPerVideo: 45, videoRatio: DEFAULT_PRODUCE_VIDEO_RATIO };
     }
     return {
         brief: typeof raw.brief === "string" ? raw.brief : "",
@@ -253,6 +255,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         videoMergeMode: raw.videoMergeMode === "shots" ? "shots" : "seconds",
         shotsPerVideo: normalizeProduceMergeShots(raw.shotsPerVideo),
         secondsPerVideo: normalizeProduceMergeSeconds(raw.secondsPerVideo),
+        videoRatio: normalizeProduceVideoRatio(raw.videoRatio),
         videoLayoutKey: typeof raw.videoLayoutKey === "string" ? raw.videoLayoutKey : "",
         styleTemplateId: typeof raw.styleTemplateId === "string" ? raw.styleTemplateId : "",
         textModel: typeof raw.textModel === "string" ? raw.textModel : "",
@@ -1281,6 +1284,28 @@ export function formatProduceShotPlan(shots: ProduceWorkflowShot[]) {
 
 export const PRODUCE_MERGE_SHOTS_OPTIONS = [1, 2, 3, 4, 6] as const;
 export const PRODUCE_MERGE_SECONDS_OPTIONS = [15, 30, 45, 60] as const;
+
+/**
+ * 出片工作流「铺视频链路」的视频画幅档位（用户 2026-12-29：默认 9:16）。
+ * 只落到视频节点的 `metadata.size`（`buildGenerationConfig` 读它），**不影响生资产图比例**。
+ */
+export const PRODUCE_VIDEO_RATIOS = ["9:16", "16:9", "21:9", "1:1", "4:3", "3:4"] as const;
+export type ProduceVideoRatio = (typeof PRODUCE_VIDEO_RATIOS)[number];
+export const DEFAULT_PRODUCE_VIDEO_RATIO: ProduceVideoRatio = "9:16";
+
+/** 归一化视频画幅：认 `9:16` / `9x16` / `9×16` / 全角冒号 / 带空格，非法或空一律回落默认 9:16。 */
+export function normalizeProduceVideoRatio(value: unknown): ProduceVideoRatio {
+    const normalized = String(value ?? "")
+        .trim()
+        .replace(/[xX×：]/gi, ":")
+        .replace(/\s+/g, "");
+    return (PRODUCE_VIDEO_RATIOS as readonly string[]).includes(normalized) ? (normalized as ProduceVideoRatio) : DEFAULT_PRODUCE_VIDEO_RATIO;
+}
+
+/** 铺视频链路签名：在分组签名后附画幅，改画幅后需重新铺链路才允许生成视频。 */
+export function produceVideoLayoutKey(groups: readonly ProduceWorkflowVideoGroup[], videoRatio: string) {
+    return `${produceVideoLayoutSignature(groups)}::${normalizeProduceVideoRatio(videoRatio)}`;
+}
 
 export function normalizeProduceMergeShots(value: unknown) {
     const raw = Math.round(Number(value) || 0);
