@@ -109,6 +109,7 @@ export function produceChatRevisionHint(chatNodeId: string, nodes: CanvasNodeDat
             "你正在修改这一步的资产提示词。只输出完整 JSON，不要解释。",
             '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
             "必须输出修改后的全部资产，不要只输出改动的一条。",
+            "角色要覆盖剧本里所有会露脸、开口或有动作的人物，除主角和关键人物外，有名字、有台词、有互动、反复出场或推动情节的重要配角也要各出一条，不要只保留关键角色；每个角色只出一条，不同角色分开写。",
             state.assets?.length ? `当前完整资产：\n${JSON.stringify({ assets: state.assets })}` : "",
         ]
             .filter(Boolean)
