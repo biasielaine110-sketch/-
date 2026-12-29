@@ -6,29 +6,11 @@ export function imageReferenceLabel(index: number) {
     return i18n.t("imageReferences.label", { index: index + 1 });
 }
 
-/** 正文是否已显式点名这张参考图（如 `图片1` / `@图片1` / `<Picture 1>`），避免重复补绑定。 */
-function hasExplicitImageReference(text: string, canonicalLabel: string): boolean {
-    const aliases = imageReferenceAliases(canonicalLabel).sort((a, b) => b.length - a.length);
-    if (!aliases.length) return false;
-    const pattern = new RegExp(`(?<![0-9])(?:${aliases.map(escapeRegExp).join("|")})(?![0-9])`, "i");
-    return pattern.test(text);
-}
-
-function escapeRegExp(value: string) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 export function buildImageReferencePromptText(prompt: string, references: ReferenceImage[]) {
     const text = prompt.trim();
     if (!references.length) return text;
     const labels = references.map((_, index) => imageReferenceLabel(index));
-    // 只连入 1 张参考图、且正文没点名它时，自动在正文前补「图片1 」引用锚点。
-    // 关键：真正让模型把正文主体锁定到这张图的是正文里的 `图片1` 标记，而不是前缀里的
-    // 元信息说明（上次只改前缀所以画面仍乱）。这里补出的形态与用户手动 @图片1 插入 chip
-    // 后的出站文本完全一致（chip 序列化为裸 `图片1` + 一个空格），复用同一条前缀。
-    // 只在出站提示词生效，不改用户存储的提示词数据；多图或正文已点名则原样，不重复。
-    const anchoredText = references.length === 1 && !hasExplicitImageReference(text, labels[0]) ? `${labels[0]} ${text}` : text;
-    return i18n.t("imageReferences.promptPrefix", { labels: labels.join(i18n.t("imageReferences.separator")), prompt: anchoredText });
+    return i18n.t("imageReferences.promptPrefix", { labels: labels.join(i18n.t("imageReferences.separator")), prompt: text });
 }
 
 /**
