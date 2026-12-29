@@ -15,6 +15,7 @@ import {
     collectProduceAssetImageLocks,
     collectProduceVoices,
     collectProduceWorkflowInputs,
+    filterProduceVoiceDescriptions,
     formatProduceVoiceBinding,
     lockProduceCharacterMentions,
     produceAssetMatchKey,
@@ -475,7 +476,8 @@ function buildHappywanVideoPrompt(
         if (!label) throw new Error(`角色「${voice.owner}」的音色缺少有效音频或连线，请检查后重新铺视频链路。`);
         return formatProduceVoiceBinding(label, voice.owner);
     });
-    const body = voiceLines.length ? `${promptBody}\n参考音色：\n${voiceLines.join("\n")}` : promptBody;
+    const filtered = filterProduceVoiceDescriptions(promptBody, voices);
+    const body = voiceLines.length ? `${filtered}\n参考音色：\n${voiceLines.join("\n")}` : filtered;
     return withProduceVideoComplianceSuffix(body);
 }
 

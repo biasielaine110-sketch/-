@@ -301,6 +301,7 @@ export function buildHappywanShotMessages(input: {
                 `每段时长 ${HAPPYWAN_SEGMENT_MIN_SECONDS} 到 ${HAPPYWAN_SEGMENT_MAX_SECONDS} 秒。超过 ${HAPPYWAN_SEGMENT_MAX_SECONDS} 秒必须拆成下一段。`,
                 "参考图编号按下表固定，prompt 里只用这些 @图片N，并按这个编号连上对应资产图。不要写成 @图N，也不要发明表外编号。",
                 "对白写在分镜时间轴里，用「」。动作拟音用 {}。默认无BGM，只保留对白和现场声。",
+                "若某角色开口说话，必须在 prompt 里另写一行「角色音色：角色名：年纪与音色描述」（如「胡景元：四十多岁男声，音色低沉温厚，语速偏慢」），多个说话角色用「｜」分隔；没有说话就不写这行。",
                 "assetTitles 只写本段实际用到的资产名，不要加角色/场景/道具前缀。",
                 "不要输出注释，不要提 Higgsfield、LibTV、Seedance。",
                 input.episodeLabel ? `现在只写${input.episodeLabel}，不要把另一集的情节写进来。` : "",

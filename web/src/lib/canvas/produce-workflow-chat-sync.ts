@@ -121,6 +121,7 @@ export function produceChatRevisionHint(chatNodeId: string, nodes: CanvasNodeDat
             "你正在修改这一步的分镜。只输出完整 JSON，不要解释。",
             '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","blocking":"人物站位描述","seconds":"5","assetTitles":["资产名"],"episode":1}]}',
             "必须输出修改后的全部镜头，不要只输出改动的一镜，更不要只输出其中一集或两集。拆成几集就要把全部集数的镜头都写全。每镜都要有人物站位 blocking。多集时每镜保留 episode。",
+            "每镜若有人开口说话，prompt 里必须保留「角色音色：角色名：年纪与音色描述」一行，逐个写清每个说话角色的年纪与音色（如「胡景元：四十多岁男声，音色低沉温厚，语速偏慢」），多个说话角色用「｜」分隔；没有人说话就不写这行。",
             state.shots?.length ? `当前完整分镜：\n${JSON.stringify({ shots: state.shots })}` : "",
         ]
             .filter(Boolean)

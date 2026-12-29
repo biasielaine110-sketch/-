@@ -28,6 +28,7 @@ import {
     formatProduceAssetPlan,
     formatProduceEpisodePlan,
     formatProduceEpisodeSplitStatus,
+    filterProduceVoiceDescriptions,
     formatProduceVoiceBinding,
     groupProduceShotsForVideo,
     lockProduceCharacterMentions,
@@ -910,7 +911,8 @@ function buildLaoliVideoPrompt(
         if (!label) throw new Error(`角色「${voice.owner}」的音色缺少有效音频或连线，请检查后重新铺视频链路。`);
         return formatProduceVoiceBinding(label, voice.owner);
     });
-    const prompt = [header, voiceLines.length ? `参考音色：\n${voiceLines.join("\n")}` : "", body, "【约束】画面不要字幕，不要水印。声音不要配乐，不要旁白。"].filter(Boolean).join("\n");
+    const filteredBody = filterProduceVoiceDescriptions(body, voices);
+    const prompt = [header, voiceLines.length ? `参考音色：\n${voiceLines.join("\n")}` : "", filteredBody, "【约束】画面不要字幕，不要水印。声音不要配乐，不要旁白。"].filter(Boolean).join("\n");
     return withProduceVideoComplianceSuffix(prompt);
 }
 

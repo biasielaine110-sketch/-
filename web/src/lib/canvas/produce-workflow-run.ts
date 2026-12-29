@@ -24,6 +24,7 @@ import {
     formatProduceEpisodePlan,
     formatProduceShotPlan,
     formatProduceVoiceBinding,
+    filterProduceVoiceDescriptions,
     planProduceGroupVoices,
     groupProduceShotsForVideo,
     parseProduceAssets,
@@ -1374,11 +1375,14 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
         });
         return { ...shot, prompt: `参考资产：${bindings.join("、")}\n${body}` };
     }));
+    // 连了声音节点的说话角色：删掉正文里的年纪音色描述，只保留下面「参考音色：」的音色锁定信息；
+    // 没连声音节点的说话角色：保留其年纪音色描述，让模型按描述发声。
+    const filtered = filterProduceVoiceDescriptions(merged, voices);
     const voiceLines = voices.map((voice) => {
         const label = audioLabels.get(voice.id);
         if (!label) throw new Error(`角色「${voice.owner}」的音色缺少有效音频或连线，请检查后重新铺视频链路。`);
         return formatProduceVoiceBinding(label, voice.owner);
     });
-    const body = voiceLines.length ? `参考音色：\n${voiceLines.join("\n")}\n${merged}` : merged;
+    const body = voiceLines.length ? `参考音色：\n${voiceLines.join("\n")}\n${filtered}` : filtered;
     return withProduceVideoComplianceSuffix(body);
 }

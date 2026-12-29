@@ -327,7 +327,7 @@ function readProduceShotBlocking(row: Record<string, unknown> | ProduceWorkflowS
     return String(record.blocking || record.blocking_detail || record.blockingDetail || record["人物站位描述"] || record["人物站位"] || "").trim();
 }
 
-const PRODUCE_SHOT_FIELD_MARK = /(镜头|主体|光线风格|光线|动作|时长|对白|旁白|现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效|切点)\s*[：:]/g;
+const PRODUCE_SHOT_FIELD_MARK = /(镜头|主体|光线风格|光线|动作|时长|对白|角色音色|说话音色|旁白|现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效|切点)\s*[：:]/g;
 
 function splitProduceShotSentences(text: string) {
     return String(text || "")
@@ -394,6 +394,7 @@ export function completeProduceShotPrompt(prompt: string, assetTitles: readonly 
     const mentioned = assetTitles.map((name) => String(name || "").trim()).filter((name) => name && source.includes(name));
     const subject = stripProduceDurationClause(fields.get("主体") || mentioned.join("、") || "这一镜画面中的人物");
     const dialogue = stripProduceDurationClause(fields.get("对白") || "无") || "无";
+    const voice = stripProduceDurationClause(fields.get("角色音色") || fields.get("说话音色") || "");
     const sound = stripProduceDurationClause(fields.get("现场声") || "");
     const cut = stripProduceDurationClause(fields.get("切点") || "");
     const duration = readProduceShotSeconds(source, seconds);
@@ -405,6 +406,7 @@ export function completeProduceShotPrompt(prompt: string, assetTitles: readonly 
         `动作：${action || "人物保持当前姿态。"}`,
         `对白：${dialogue}`,
     ];
+    if (voice) lines.push(`角色音色：${voice}`);
     if (fields.get("旁白")) lines.push(`旁白：${fields.get("旁白")}`);
     if (sound) lines.push(`现场声：${sound}`);
     if (cut) lines.push(`切点：${cut}`);
@@ -695,7 +697,7 @@ function formatProduceDialogueBlock(body: string, names: readonly string[]) {
 
 const PRODUCE_AMBIENCE_LABEL = "现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效";
 const PRODUCE_SPOKEN_MARK = new RegExp(`(对白|旁白|${PRODUCE_AMBIENCE_LABEL}|切点)\\s*[：:]`, "g");
-const PRODUCE_SECTION_MARK = new RegExp(`(对白|旁白|${PRODUCE_AMBIENCE_LABEL}|切点|镜头|主体|光线风格|光线|动作|时长)\\s*[：:]|时长\\s*\\d+(?:\\.\\d+)?\\s*秒`, "g");
+const PRODUCE_SECTION_MARK = new RegExp(`(对白|角色音色|说话音色|旁白|${PRODUCE_AMBIENCE_LABEL}|切点|镜头|主体|光线风格|光线|动作|时长)\\s*[：:]|时长\\s*\\d+(?:\\.\\d+)?\\s*秒`, "g");
 
 function nextProduceSectionIndex(source: string, from: number) {
     PRODUCE_SECTION_MARK.lastIndex = from;
@@ -840,6 +842,48 @@ export function planProduceGroupVoices(shots: ProduceWorkflowShot[], assets: Pro
 
 export function formatProduceVoiceBinding(label: string, owner: string) {
     return `${label}（${owner}的音色参考），锁定音色、语气与语速，口型与台词同步。`;
+}
+
+const PRODUCE_VOICE_LINE = /^(\s*(?:角色音色|说话音色)\s*[：:]\s*)(.*)$/;
+
+/**
+ * 铺视频节点时按「该角色有没有连声音节点」处理提示词里的「角色音色：」文字描述：
+ * - 连了声音节点的说话角色：删掉其音色描述（音色已由「参考音色：」里的音色锁定信息给出，
+ *   再留一段文字描述反而会和参考音频打架）；
+ * - 没连声音节点的说话角色：保留其年纪与音色描述，让模型按描述发声。
+ * 所有说话角色都没连声音节点时原行保留；全都连了则整行删掉。
+ */
+export function filterProduceVoiceDescriptions(prompt: string, voices: ReadonlyArray<{ owner: string }>) {
+    const source = String(prompt || "");
+    if (!source || !voices.length) return source;
+    const linkedKeys = new Set<string>();
+    for (const voice of voices) {
+        const owner = String(voice.owner || "").trim();
+        if (!owner) continue;
+        for (const key of [produceAssetMatchKey(owner), produceAssetMatchKey(produceAssetOwnerKey(owner))]) {
+            if (key) linkedKeys.add(key);
+        }
+    }
+    if (!linkedKeys.size) return source;
+    const out: string[] = [];
+    for (const line of source.split("\n")) {
+        const match = PRODUCE_VOICE_LINE.exec(line);
+        if (!match) {
+            out.push(line);
+            continue;
+        }
+        const kept = match[2]
+            .split(/[｜|;；\n]+/)
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+            .filter((entry) => {
+                const name = entry.split(/[：:]/)[0]?.replace(/[（(][^）)]*[）)]/g, "").trim() || "";
+                const keys = [produceAssetMatchKey(name), produceAssetMatchKey(produceAssetOwnerKey(name))].filter(Boolean);
+                return !keys.some((key) => linkedKeys.has(key));
+            });
+        if (kept.length) out.push(`角色音色：${kept.join("｜")}`);
+    }
+    return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export function extractJsonObject(raw: string): unknown {
@@ -1055,11 +1099,12 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","blocking":"人物站位描述","seconds":"5","assetTitles":["资产名"]}]}',
                 "每镜写清表演、走位、场景、焦段、光影、运镜、时长和切点。",
                 "每镜 prompt 必须按行写全这些标签，缺一不可：镜头、时长、主体、光线风格、动作、对白、现场声、切点。",
+                "每镜若有人开口说话，必须另写一行「角色音色：」，逐个写清每个说话角色说话时的年纪与音色，写成「角色名：年纪与音色描述」（如「胡景元：四十多岁男声，音色低沉温厚，语速偏慢」）；多个说话角色用「｜」分隔。没有人说话就不写这一行。",
                 "时长单独一行，放在主体上面，写成「时长：6秒」，秒数与这一镜的 seconds 一致。",
                 "镜头一行写景别、焦段和机位运镜，例如「镜头：近景，85mm，机位在案侧，固定」。焦段要写出具体毫米数。",
                 "主体写这一镜画面里的人和关键物件。光线风格写光源和落光。动作写看得见的表演节拍。",
                 "没有人说话时写「对白：无」。没有现场声时写「现场声：无」。切点写这一镜结束时停在哪。",
-                "prompt 示例：\n镜头：近景，85mm，机位在案侧，固定。\n时长：6秒。\n主体：胡景元。\n光线风格：窗光切在半边脸上。\n动作：胡景元抬眼看向画面右侧。\n对白：胡景元：明夜子时交割。\n现场声：纸页轻响。\n切点：抬眼停住。",
+                "prompt 示例：\n镜头：近景，85mm，机位在案侧，固定。\n时长：6秒。\n主体：胡景元。\n光线风格：窗光切在半边脸上。\n动作：胡景元抬眼看向画面右侧。\n对白：胡景元：明夜子时交割。\n角色音色：胡景元：四十多岁男声，音色低沉温厚，语速偏慢。\n现场声：纸页轻响。\n切点：抬眼停住。",
                 "每镜必须另写 blocking，内容是这一镜的人物站位描述。prompt 里不要再重复整段站位。",
                 "blocking 写成一整段连贯文字，不要拆成清单。写法：场景类型，日或夜，主要家具与朝向、贴哪面墙；光源从哪来、落在哪。然后逐个写人物：画面左或右或中、前中后景、身体朝向、脸朝哪、手里的东西或正在做的动作。再写机位轴线，始终谁在画面左、谁在画面右；越肩或反打方向；门窗在哪面墙。",
                 "同场景第一镜写全空间底子、人物位置和轴线，约 150 到 260 字。后续镜段首写「承接上一镜，轴线仍为…」，未移动的人写「仍在…」，移动的人写「从…移到…」。左右归属不要对调。只有剧情明确换边时才改轴线，并写明原因。",
