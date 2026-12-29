@@ -17,7 +17,7 @@ import { dataUrlToFile, compressReferenceDataUrl, getDataUrlByteSize } from "@/l
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, decodeChannelModel, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
-import { resolveApiTransport, proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, forceProxyApiUrl, isKnownDirectCorsUrl, isLocalNetworkUrl, isTunnelCorsUrl, rewriteLocalMediaUrl } from "@/lib/api-proxy";
+import { resolveApiTransport, proxyApiUrl, proxyMediaUrl, forceProxyMediaUrl, forceProxyApiUrl, isKnownDirectCorsUrl, isLocalNetworkHost, isLocalNetworkUrl, isTunnelCorsUrl, rewriteLocalMediaUrl } from "@/lib/api-proxy";
 import { publicBaseForLocalGateway } from "@/lib/local-gateway";
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { describeQuotaLock, noteModelQuotaFailure, withModelQuotaGuard } from "@/lib/model-quota-lockout";
@@ -4226,11 +4226,35 @@ async function createManxueCatalogVideoTask(
 }
 
 /**
- * Haoji 参考素材：公网直链优先；本地素材先试渠道上传，再落本站临时托管，最后才退 data URL。
- * 文档允许内嵌 Base64，但整包 JSON 有 64 MiB 上限，能换成链接就换。
+ * Haoji 文档 §4.3 / §6 的公网参考素材判定：http/https 公网文件地址，不用登录即可直接下载，
+ * 允许带签名参数（文档示例即 `https://media.example.com/video.mp4?signature=EXAMPLE`）；
+ * 不能带账号密码或 #片段，不能是本机/内网或隧道域名（公网 DNS NXDOMAIN，机房拉不到）。
+ * 🔴 这里**不**用 `isExpiringSignedMediaUrl` 排除签名链——那是通联机房延迟拉取的保守口径；
+ * Haoji 在任务开始处理前实时校验链接，带签名的有效公网链按文档应直接提交。
  */
-async function resolveHaojiReferenceUrls(
-    config: AiConfig,
+export function isHaojiPublicMediaUrl(value: string) {
+    const raw = String(value || "").trim();
+    if (!/^https?:\/\//i.test(raw) || raw.startsWith("data:") || /^blob:/i.test(raw)) return false;
+    try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+        if (parsed.username || parsed.password || parsed.hash) return false;
+        if (isLocalNetworkHost(parsed.hostname)) return false;
+        if (isTunnelCorsUrl(raw)) return false;
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Haoji 参考素材：公网直链优先（含签名链）；本地素材读字节后走本站临时托管，
+ * 只认全球一致的 redis/kv（Cache API 同 colo 可读、Haoji 机房跨机房会 404），
+ * 否则退 data URL（文档允许内嵌 Base64，PNG/JPEG/GIF 单张 ≤32MB、整包 ≤64 MiB）。
+ * 🔴 Haoji 无 `/v1/files/upload` 上传口，绝不白撞。
+ */
+export async function resolveHaojiReferenceUrls(
+    _config: AiConfig,
     items: Array<{ url?: string; dataUrl?: string; storageKey?: string; name?: string; type?: string; id?: string; fallbackUrls?: string[]; storageKeys?: string[] }>,
     kind: "image" | "video" | "audio",
     maxCount: number,
@@ -4241,7 +4265,7 @@ async function resolveHaojiReferenceUrls(
     for (const item of items.slice(0, maxCount)) {
         const remote = [item.url, item.dataUrl]
             .map((value) => String(value || "").trim())
-            .find((value) => isPublicHttpUrl(value) && !value.startsWith("data:") && !/^blob:/i.test(value) && !isExpiringSignedMediaUrl(value));
+            .find(isHaojiPublicMediaUrl);
         if (remote) {
             urls.push(remote);
             continue;
@@ -4280,23 +4304,13 @@ async function resolveHaojiReferenceUrls(
             const typed = blob.type === mime ? blob : new Blob([blob], { type: mime });
             const filename = item.name || (kind === "image" ? publicImageFilename(typed) : kind === "video" ? "reference.mp4" : "reference.mp3");
             try {
-                const uploaded = await uploadProviderMediaFile(config, typed, filename, options);
-                if (isPublicHttpUrl(uploaded) && !uploaded.startsWith("data:")) {
-                    urls.push(uploaded);
-                    continue;
-                }
-            } catch {
-                // 渠道没有上传口时改走本站临时链
-            }
-            try {
                 const hosted = await uploadSiteTempMedia(typed, filename, options?.signal);
-                const hostedUrl = String(hosted.url || "").trim();
-                if (isPublicHttpUrl(hostedUrl)) {
-                    urls.push(hostedUrl);
+                if ((hosted.storage === "redis" || hosted.storage === "kv") && isPublicHttpUrl(hosted.url)) {
+                    urls.push(String(hosted.url).trim());
                     continue;
                 }
             } catch {
-                // 临时托管失败再退 data URL
+                // 临时托管失败或仅落到 cache 时再退 data URL
             }
             const dataUrl = await new Promise<string>((resolve, reject) => {
                 const reader = new FileReader();
