@@ -5854,15 +5854,21 @@ function AtelierCanvasPage() {
 
     const duplicateBatchImage = useCallback((node: CanvasNodeData, imageId: string) => {
         const image = node.metadata?.images?.find((item) => item.id === imageId);
-        if (!image?.content) return;
+        // 🔴 折叠多图里非主图的图在刷新后 blob: URL 失效，content 常为空、字节仍在 storageKey
+        // （或只剩缩略图），UI 靠 storageKey 照样能显示、复制按钮也在。只认 image.content 会让
+        // 「非主图点创建副本」静默 return、点了完全没反应。与 ExpandedImageCard 的 hasMedia 同口径。
+        const content = image?.content || image?.thumbnailContent || "";
+        if (!image || !(content || image.storageKey || image.thumbnailStorageKey)) return;
         const id = nanoid();
         const isVideo = node.type === CanvasNodeType.Video;
         const isAudio = node.type === CanvasNodeType.Audio;
+        const naturalWidth = image.naturalWidth || node.width;
+        const naturalHeight = image.naturalHeight || node.height;
         const size = isVideo
-            ? fitNodeSize(image.naturalWidth || node.width, image.naturalHeight || node.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT)
+            ? fitNodeSize(naturalWidth, naturalHeight, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT)
             : isAudio
               ? { width: node.width, height: node.height }
-              : fitNodeSize(image.naturalWidth, image.naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
+              : fitNodeSize(naturalWidth, naturalHeight, Math.max(node.width, node.height), Math.max(node.width, node.height));
         const copy: CanvasNodeData = {
             id,
             type: isVideo ? CanvasNodeType.Video : isAudio ? CanvasNodeType.Audio : CanvasNodeType.Image,
@@ -5870,12 +5876,12 @@ function AtelierCanvasPage() {
             position: { x: node.position.x + node.width * 2 + 96, y: node.position.y + node.height / 2 - size.height / 2 },
             ...size,
             metadata: {
-                content: image.content,
+                content,
                 storageKey: image.storageKey,
                 thumbnailContent: image.thumbnailContent,
                 thumbnailStorageKey: image.thumbnailStorageKey,
-                naturalWidth: image.naturalWidth,
-                naturalHeight: image.naturalHeight,
+                naturalWidth,
+                naturalHeight,
                 bytes: image.bytes,
                 mimeType: image.mimeType,
                 durationMs: isAudio ? node.metadata?.durationMs : undefined,
@@ -5908,10 +5914,12 @@ function AtelierCanvasPage() {
             },
         };
         setNodes((prev) => [...prev, copy]);
+        nodesRef.current = [...nodesRef.current, copy];
         setSelectedNodeIds(new Set([id]));
         setSelectedConnectionId(null);
         setDialogNodeId(id);
-    }, []);
+        message.success(t("canvas.shortcut.copyImageNodeDone"));
+    }, [message, t]);
 
     const handleNodePromptChange = useCallback((nodeId: string, prompt: string) => {
         // 与对话 createVideoNode / updateNodePrompt 同口径：prompt 与 composerContent 一起写，避免面板优先读 composer 时把改稿弹回。
