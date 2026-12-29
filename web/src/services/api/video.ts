@@ -4399,6 +4399,21 @@ async function haojiBlobLooksLikeVideo(blob: Blob) {
  * 下载失败时返回 null，让轮询继续，避免后台已出片却被前台判死。
  */
 async function downloadHaojiCompletedVideo(config: AiConfig, task: VideoGenerationTask, rawResponse: unknown, options?: RequestOptions): Promise<VideoGenerationResult | null> {
+    // 文档 §6 / 画布对接 §3：完成态查询直接返回签名直链 video_url / download_url / url，
+    // 免鉴权、可直接下载；优先用它取字节，绕开 /content?proxy=1 的代理多跳与 Range 分片。
+    const publicUrls = haojiPublicVideoUrls(rawResponse);
+    let publicFallback = "";
+    for (const url of publicUrls) {
+        try {
+            const result = await videoResultFromUrl(url, options, config);
+            if (result.blob && (await haojiBlobLooksLikeVideo(result.blob))) return result;
+            if (result.url && !isHaojiAuthContentUrl(result.url)) publicFallback = result.url;
+        } catch (error) {
+            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
+            console.warn("[haoji] 签名直链取片失败", { url, error: readAxiosError(error, "") });
+        }
+    }
+    // 查询里没有签名直链、或签名直链没拿到字节：退回文档 §7 的鉴权下载口 /content?proxy=1。
     const contentSeeds = [
         buildApiUrl(config.baseUrl, `/videos/${task.id}/content?proxy=1`),
         buildApiUrl(config.baseUrl, `/videos/${task.id}/content`),
@@ -4406,21 +4421,13 @@ async function downloadHaojiCompletedVideo(config: AiConfig, task: VideoGenerati
     try {
         const blob = await downloadAuthVideoContent(config, contentSeeds, options);
         if (await haojiBlobLooksLikeVideo(blob)) return { blob, mimeType: blob.type.startsWith("video/") ? blob.type : "video/mp4" };
+        console.warn("[haoji] /content 返回的内容不是视频字节（可能是 JSON 错误或跳转页）", contentSeeds);
     } catch (error) {
         if (axios.isCancel(error) || options?.signal?.aborted) throw error;
-        console.warn("[haoji] 鉴权取片暂未成功，改试签名直链", error);
-    }
-    let publicFallback = "";
-    for (const url of haojiPublicVideoUrls(rawResponse)) {
-        try {
-            const result = await videoResultFromUrl(url, options, config);
-            if (result.blob && (await haojiBlobLooksLikeVideo(result.blob))) return result;
-            if (result.url && !isHaojiAuthContentUrl(result.url)) publicFallback = result.url;
-        } catch (error) {
-            if (axios.isCancel(error) || options?.signal?.aborted) throw error;
-        }
+        console.warn("[haoji] 鉴权取片未成功", { seeds: contentSeeds, error: readAxiosError(error, "") });
     }
     if (publicFallback) return { url: publicFallback, mimeType: "video/mp4" };
+    console.warn("[haoji] 任务已完成但所有取片地址都未拿到视频字节", { contentSeeds, publicUrls, raw: describeVideoPayload(rawResponse) });
     return null;
 }
 
