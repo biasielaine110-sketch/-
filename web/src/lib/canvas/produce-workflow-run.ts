@@ -1415,9 +1415,48 @@ function assetKey(value: string) {
     return produceAssetMatchKey(value);
 }
 
+/** 场景标题里的内外/时间修饰词，不算地点主体。 */
+const PRODUCE_SCENE_MODIFIER = /^(?:内|外|室内|室外|内景|外景|日|夜|晨|昏|日景|夜景|白天|夜晚|夜间|清晨|黄昏|凌晨|中午|午后|上午|下午|傍晚|深夜)$/;
+
+/** 从场景资产标题提取地点词，供逐镜正文识别（「内·老宅正厅·夜」→「老宅正厅」「老宅」）。 */
+function produceScenePlaceTerms(title: string) {
+    const parts = String(title || "")
+        .normalize("NFKC")
+        .split(/[·・./|｜\-—\s,，、]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    const terms = new Set<string>();
+    for (const place of parts.filter((item) => !PRODUCE_SCENE_MODIFIER.test(item))) {
+        if (place.length >= 2) terms.add(place);
+        // 「老宅正厅」同时允许分镜只写「老宅」，避免写法略变就匹配不到。
+        if (place.length >= 4) terms.add(place.slice(0, 2));
+    }
+    return [...terms];
+}
+
+type PoolAsset = ProduceWorkflowAsset & { id: string; key: string };
+
+/** 为本镜挑出标题/正文/站位里出现的最贴切场景资产（最多一个）。 */
+function matchProduceSceneForShot(shot: ProduceWorkflowShot, scenes: PoolAsset[]) {
+    if (!scenes.length) return undefined;
+    const flatText = `${shot.title}\n${shot.prompt}\n${shot.blocking || ""}`.normalize("NFKC").replace(/[\s「」【】“”]/g, "");
+    let best: { item: PoolAsset; score: number } | undefined;
+    for (const item of scenes) {
+        const fullKey = item.key.replace(/[\s「」【】“”]/g, "");
+        let score = fullKey.length >= 2 && flatText.includes(fullKey) ? fullKey.length * 2 : 0;
+        for (const term of produceScenePlaceTerms(item.title)) {
+            const flat = term.replace(/[\s「」【】“”]/g, "");
+            if (flat.length >= 2 && flatText.includes(flat)) score = Math.max(score, flat.length);
+        }
+        if (score > 0 && (!best || score > best.score)) best = { item, score };
+    }
+    return best?.item;
+}
+
 /** 同一份逐镜匹配同时用于连线和正文。没有清单时从本镜文字找，不能跳过整镜。 */
-function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], ids: string[]) {
+export function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], ids: string[]) {
     const pool = assets.map((asset, i) => ({ ...asset, id: ids[i], key: assetKey(asset.title) }));
+    const scenes = pool.filter((item) => item.role === "scene");
     const plan = shots.map((shot) => {
         const matches = new Set<typeof pool[number]>();
         for (const name of shot.assetTitles || []) {
@@ -1436,6 +1475,11 @@ function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAss
                 text = text.split(item.key).join("\n");
             }
         }
+        // 写分镜时 assetTitles 通常只列角色/道具，场景名即使出现在正文/站位也常写成「内/外·地点·时间」，
+        // 与场景资产 title 逐字对不上，导致场景图既不连线也不进「参考资产：」锁定。
+        // 这里按场景地点核心词补一次匹配，把本镜场景图一并接进视频链路。
+        const scene = matchProduceSceneForShot(shot, scenes);
+        if (scene) matches.add(scene);
         return { shot, refs: [...matches] };
     });
     if (plan.every(({ refs }) => !refs.length)) {
