@@ -620,11 +620,30 @@ export function installBillingRequestPatches() {
     if (marker.__nwwBillingPatched) return;
     marker.__nwwBillingPatched = true;
 
+    // 🔴 只对同源请求（本站 /api/proxy、/api/billing 等计费链路）注入 X-Nww-Job 与
+    // credentials:include。对 DIRECT_CORS_HOSTS（haoji.io / aicost.me / manju.my 等）这类
+    // 浏览器直连上游，一旦带 credentials:include，preflight 会要求 ACAO 为精确 Origin，
+    // 而这些站点回的是 ACAO:*，被浏览器判「must not be wildcard '*' when credentials mode
+    // is 'include'」→ net::ERR_FAILED（2026-12-29 haoji.io 视频提交/轮询/取模型全部中招）。
+    // 直连上游靠 Authorization Bearer 鉴权，不需要本站 cookie，也不认识 X-Nww-Job。
+    const isSameOriginRequest = (url: string): boolean => {
+        const raw = String(url || "").trim();
+        if (!raw) return false;
+        if (raw.startsWith("/") && !raw.startsWith("//")) return true;
+        try {
+            return new URL(raw, window.location.origin).origin === window.location.origin;
+        } catch {
+            return false;
+        }
+    };
+
     const nativeFetch = window.fetch.bind(window);
     window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
         const requestUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         // 计费接口本身不需要也不应携带上游生成 job，避免旧 job 污染下一次 charge。
         if (/\/api\/billing\//i.test(requestUrl)) return nativeFetch(input, init);
+        // 跨域直连上游绝不带本站 cookie / job，保持 CORS 简单请求能通过 ACAO:* 校验。
+        if (!isSameOriginRequest(requestUrl)) return nativeFetch(input, init);
         const requestBody = init?.body ?? (input instanceof Request ? input.body : undefined);
         const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
         const jobId = headers.get("X-Nww-Job") || activeJobForRequest(modelFromRequestBody(requestBody));
@@ -638,6 +657,10 @@ export function installBillingRequestPatches() {
         const requestUrl = String(config.url || "");
         if (/\/api\/billing\//i.test(requestUrl)) {
             config.withCredentials = true;
+            return config;
+        }
+        if (!isSameOriginRequest(requestUrl)) {
+            config.withCredentials = false;
             return config;
         }
         config.headers = config.headers || {};
