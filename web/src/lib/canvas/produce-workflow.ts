@@ -925,6 +925,79 @@ export function filterProduceVoiceDescriptions(prompt: string, voices: ReadonlyA
     return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+/** 从镜头正文的「角色音色：」行收集每个说话角色的年纪与音色文字描述，按角色去重。 */
+export function collectProduceVoiceDescriptions(prompt: string): Array<{ owner: string; description: string }> {
+    const source = String(prompt || "");
+    const collected = new Map<string, { owner: string; description: string }>();
+    for (const line of source.split("\n")) {
+        const match = PRODUCE_VOICE_LINE.exec(line);
+        if (!match) continue;
+        for (const entry of match[2].split(/[｜|;；\n]+/).map((item) => item.trim()).filter(Boolean)) {
+            const colon = entry.search(/[：:]/);
+            if (colon <= 0) continue;
+            const owner = entry.slice(0, colon).replace(/[（(][^）)]*[）)]/g, "").trim();
+            const description = entry.slice(colon + 1).replace(/[。.\s]+$/u, "").trim();
+            if (!owner || !description) continue;
+            const key = produceAssetMatchKey(produceAssetOwnerKey(owner)) || owner.toLowerCase();
+            if (!collected.has(key)) collected.set(key, { owner, description });
+        }
+    }
+    return [...collected.values()];
+}
+
+/** 剥离正文里所有「角色音色：」行：音色已统一提到首段「参考音色：」，不再散落在每镜对话里。 */
+export function stripProduceVoiceDescriptions(prompt: string) {
+    const source = String(prompt || "");
+    if (!source) return source;
+    const out = source.split("\n").filter((line) => !PRODUCE_VOICE_LINE.test(line));
+    return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * 首段「参考音色：」的所有音色行：
+ * - 有音色音频的角色：参考音频的音色锁定；
+ * - 没有音频参考的说话角色：摘出分镜里的年纪与音色文字描述，写成「角色音色：<角色>（锁定@图片N）：<描述>」。
+ */
+export function buildProduceVoiceReferenceLines(input: {
+    prompt: string;
+    voices: ReadonlyArray<{ owner: string; id: string }>;
+    audioLabels: ReadonlyMap<string, string>;
+    assetLocks: ReadonlyArray<{ name: string; label: string }>;
+}) {
+    const audioLines: string[] = [];
+    const linkedKeys = new Set<string>();
+    for (const voice of input.voices) {
+        const label = input.audioLabels.get(voice.id);
+        if (!label) throw new Error(`角色「${voice.owner}」的音色缺少有效音频或连线，请检查后重新铺视频链路。`);
+        audioLines.push(formatProduceVoiceBinding(label, voice.owner));
+        const owner = String(voice.owner || "").trim();
+        if (!owner) continue;
+        for (const key of [produceAssetMatchKey(produceAssetOwnerKey(owner)), produceAssetMatchKey(owner)]) {
+            if (key) linkedKeys.add(key);
+        }
+    }
+    const lockByOwner = new Map<string, string>();
+    for (const item of input.assetLocks) {
+        const label = String(item.label || "").replace(/^@/, "").trim();
+        if (!label) continue;
+        for (const name of [item.name, produceAssetOwnerKey(item.name)]) {
+            const key = produceAssetMatchKey(name);
+            if (key) lockByOwner.set(key, label);
+        }
+    }
+    const textLines = collectProduceVoiceDescriptions(input.prompt)
+        .filter(({ owner }) => {
+            const keys = [produceAssetMatchKey(produceAssetOwnerKey(owner)), produceAssetMatchKey(owner)].filter(Boolean);
+            return !keys.some((key) => linkedKeys.has(key));
+        })
+        .map(({ owner, description }) => {
+            const key = produceAssetMatchKey(produceAssetOwnerKey(owner)) || produceAssetMatchKey(owner);
+            const label = key ? lockByOwner.get(key) : undefined;
+            return `角色音色：${label ? `${owner}（锁定@${label}）` : owner}：${description}。`;
+        });
+    return [...audioLines, ...textLines];
+}
+
 export function extractJsonObject(raw: string): unknown {
     const text = String(raw || "").trim();
     if (!text) return null;
