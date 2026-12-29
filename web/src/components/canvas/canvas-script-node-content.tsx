@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragE
 import { createPortal } from "react-dom";
 import { App, InputNumber, Modal } from "antd";
 import copy from "copy-to-clipboard";
-import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Ban, Clapperboard, Combine, Copy, CopyPlus, CornerDownRight, FileText, Film, GripVertical, Image as ImageIcon, Layers, Loader2, Lock, MapPinned, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, AlignJustify, Ban, Clapperboard, Combine, Copy, CopyPlus, CornerDownRight, FileText, Film, GripVertical, Image as ImageIcon, Layers, Link2, Loader2, Lock, MapPinned, Maximize2, Minus, Minimize2, Music2, Pause, PencilLine, Play, Plus, Ratio, RotateCcw, ScrollText, Sparkles, Square, Table2, Trash2, Unlock, User, Video, Wand2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
@@ -433,6 +433,11 @@ type CanvasScriptNodeContentProps = {
      */
     onAlignAssets?: (nodeId: string, metadata: Partial<CanvasNodeMetadata>) => void;
     /**
+     * **自动获取资产**：从整张画布识别资产图与音频节点，把分镜表里还缺的名字锁 / 分类 /
+     * 逐镜声音补上，并把命中的节点连成脚本节点的上游素材。只补缺失、不动已有。
+     */
+    onAutoFetchAssets?: (nodeId: string) => void;
+    /**
      * **资产池缩略图拖拽换位**：把本节点上游素材的连线按新顺序重排。
      * 顺序会跟随「铺链路」时把资产条素材接到图片 / 视频节点的先后，所以想让某张参考图排在前面就拖它。
      */
@@ -512,6 +517,7 @@ export function CanvasScriptNodeContent({
     onNameLockChange,
     onClearNameLocks,
     onAlignAssets,
+    onAutoFetchAssets,
     onReorderScriptAssets,
     onRemoveScriptAsset,
     inheritSources,
@@ -4506,6 +4512,23 @@ export function CanvasScriptNodeContent({
                  */}
                 <div className="ml-auto flex flex-col items-end gap-1">
                     <div className="flex items-center gap-1.5">
+                        {onAutoFetchAssets ? (
+                            <button
+                                type="button"
+                                className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 transition hover:opacity-100"
+                                style={{ borderColor: theme.node.stroke, opacity: 0.85 }}
+                                onMouseDown={(event) => event.stopPropagation()}
+                                onPointerDown={(event) => event.stopPropagation()}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    onAutoFetchAssets(node.id);
+                                }}
+                                title={t("canvas.scriptNode.autoFetchHint")}
+                            >
+                                <Link2 className="size-3.5" />
+                                {t("canvas.scriptNode.autoFetch")}
+                            </button>
+                        ) : null}
                         {onRegenerateAll ? (
                             <button
                                 type="button"

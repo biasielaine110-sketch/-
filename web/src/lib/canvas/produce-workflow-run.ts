@@ -128,6 +128,8 @@ export type ProduceWorkflowRunDeps = {
 const GAP = 96;
 /** 资产图并发批次：一拨最多同时出 10 张（用户 2026-12-20 晚间）。 */
 export const PRODUCE_ASSET_GENERATE_BATCH = 10;
+/** 资产图每列最多 6 张，超出换下一列，避免铺得太长太靠下。 */
+export const PRODUCE_ASSET_MAX_PER_COLUMN = 6;
 
 function nodeById(nodes: CanvasNodeData[], id?: string) {
     return id ? nodes.find((node) => node.id === id) : undefined;
@@ -465,10 +467,19 @@ function findReusableProduceAssetNode(nodes: CanvasNodeData[], asset: ProduceWor
         || images[0];
 }
 
-function planProduceAssetGrid(anchor: CanvasNodeData, assets: ProduceWorkflowAsset[], occupied: ReturnType<typeof collectCanvasOccupied>) {
+export function planProduceAssetGrid(anchor: CanvasNodeData, assets: ProduceWorkflowAsset[], occupied: ReturnType<typeof collectCanvasOccupied>) {
     const roles: Array<ProduceWorkflowAsset["role"]> = ["character", "scene", "prop"];
-    const groups = roles.map((role) => assets.map((asset, index) => ({ asset, index })).filter((item) => item.asset.role === role));
     const sizes = assets.map((asset) => produceAssetNodeSize(asset));
+    // 每个角色组内按每列最多 PRODUCE_ASSET_MAX_PER_COLUMN 张切分，超过就横向换列，
+    // 保持角色 / 场景 / 道具各自成块的顺序，但任何一列都不会拖得太长太靠下。
+    const groups = roles.flatMap((role) => {
+        const group = assets.map((asset, index) => ({ asset, index })).filter((item) => item.asset.role === role);
+        const chunks: Array<typeof group> = [];
+        for (let i = 0; i < group.length; i += PRODUCE_ASSET_MAX_PER_COLUMN) {
+            chunks.push(group.slice(i, i + PRODUCE_ASSET_MAX_PER_COLUMN));
+        }
+        return chunks;
+    });
     const colWidths = groups.map((group) => (group.length ? Math.max(...group.map((item) => sizes[item.index].width)) : 0));
     const colHeights = groups.map((group) =>
         group.reduce((sum, item, order) => sum + sizes[item.index].height + (order ? GAP : 0), 0),

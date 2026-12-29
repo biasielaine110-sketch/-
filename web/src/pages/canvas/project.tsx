@@ -290,6 +290,7 @@ import {
 import { applyScriptCharacterLook } from "@/lib/canvas/script-character-look";
 import { buildScriptAssetInheritPlan, buildScriptAssetSharePlan, collectScriptAssetGroupPeers, collectScriptInheritSources, isScriptAssetGroupCarrier, resolveScriptAssetGroupId, scriptAssetGroupIdOf, scriptRowAssetNames, sortScriptAssetGroupNodes, type ScriptAssetInheritOptions } from "@/lib/canvas/script-asset-inherit";
 import { planScriptAssetAlignSkipChange, planScriptAssetAlignment, shouldApplyScriptAssetAlignment } from "@/lib/canvas/script-asset-align";
+import { planScriptAutoFetchAssets } from "@/lib/canvas/script-auto-fetch-assets";
 import {
     isRowMountedAudio,
     isScriptGlobalAudioTitle,
@@ -14584,6 +14585,63 @@ function AtelierCanvasPage() {
         }
     }, [projectId, updateProject]);
 
+    /**
+     * **自动获取资产**：从整张画布识别资产图与音频节点，把分镜表里还缺的名字锁 / 分类 / 逐镜声音补上，
+     * 并把命中的节点补连成脚本节点上游素材（铺链路才能取到）。判定全在纯函数 `planScriptAutoFetchAssets`，
+     * 与「预挂资产自动对齐」同源；这里只负责补连线 + 合并 metadata + 落盘 + 提示。
+     */
+    const handleAutoFetchScriptAssets = useCallback(
+        (nodeId: string) => {
+            const scriptNode = nodesRef.current.find((item) => item.id === nodeId);
+            if (!scriptNode || scriptNode.type !== CanvasNodeType.Script) return;
+            const rows = scriptNode.metadata?.scriptRows;
+            if (!rows?.length) {
+                message.info(t("canvas.scriptNode.autoFetchNoRows"));
+                return;
+            }
+            const plan = planScriptAutoFetchAssets({
+                scriptNode,
+                nodes: nodesRef.current,
+                connections: connectionsRef.current,
+                rows,
+                preset: resolveStoryScriptPresetId(scriptNode.metadata?.scriptPreset),
+                extras: normalizeStoryScriptExtraColumns(scriptNode.metadata?.scriptExtraColumns),
+            });
+            if (!plan.changed) {
+                message.info(t("canvas.scriptNode.autoFetchNothing"));
+                return;
+            }
+            // 先补连线再落盘（同 handleLinkScriptAssets 的教训：先连线后 flush，刷新才不丢线）。
+            if (plan.connectNodeIds.length) {
+                const existing = new Set(connectionsRef.current.filter((c) => c.toNodeId === nodeId).map((c) => c.fromNodeId));
+                const added = plan.connectNodeIds
+                    .filter((id) => id !== nodeId && !existing.has(id))
+                    .map((id) => ({ id: nanoid(), fromNodeId: id, toNodeId: nodeId }));
+                if (added.length) {
+                    const nextConnections = [...connectionsRef.current, ...added];
+                    connectionsRef.current = nextConnections;
+                    setConnections(nextConnections);
+                }
+            }
+            if (Object.keys(plan.metadata).length) handleAlignScriptAssets(nodeId, plan.metadata);
+            // 无论有没有音频，补连线后都紧急落盘一次，避免刷新后常见「资产在、线没了」。
+            updateProject(projectId, {
+                nodes: nodesRef.current,
+                connections: connectionsRef.current,
+                chatSessions: chatSessionsRef.current,
+            });
+            void flushCanvasStorePersist({ urgent: true });
+            message.success(
+                t("canvas.scriptNode.autoFetchDone", {
+                    assets: plan.assetNames.length,
+                    voices: plan.voiceTitles.length,
+                    links: plan.connectNodeIds.length,
+                }),
+            );
+        },
+        [flushCanvasStorePersist, handleAlignScriptAssets, message, projectId, setConnections, t, updateProject],
+    );
+
     // 一键铺链路：每一镜铺出「文本（分镜提示词）→ 图片」两个节点，「视频」则按分段方式（单镜 / 每 N 镜 /
     // 按每段时长）合并——同一段里的多个关键帧会一起喂给那一个视频节点，多镜的提示词合成一条视频提示词。
     // 上游素材按分类连线：角色按分镜里的角色名逐镜匹配（名字一个都没对上时按「全连」兜底），场景 / 道具 /
@@ -19111,6 +19169,7 @@ function AtelierCanvasPage() {
                         onNameLockChange={handleNameLockChange}
                         onClearNameLocks={handleClearNameLocks}
                         onAlignAssets={handleAlignScriptAssets}
+                        onAutoFetchAssets={handleAutoFetchScriptAssets}
                         onReorderScriptAssets={handleReorderScriptAssets}
                         onRemoveScriptAsset={handleScriptAssetRemove}
                         inheritSources={getScriptInheritSources(contentNode.id)}
