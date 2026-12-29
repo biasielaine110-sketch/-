@@ -6,11 +6,27 @@ export function imageReferenceLabel(index: number) {
     return i18n.t("imageReferences.label", { index: index + 1 });
 }
 
+/** 正文是否已显式点名这张参考图（如 `图片1` / `@图片1` / `<Picture 1>`），避免重复补绑定。 */
+function hasExplicitImageReference(text: string, canonicalLabel: string): boolean {
+    const aliases = imageReferenceAliases(canonicalLabel).sort((a, b) => b.length - a.length);
+    if (!aliases.length) return false;
+    const pattern = new RegExp(`(?<![0-9])(?:${aliases.map(escapeRegExp).join("|")})(?![0-9])`, "i");
+    return pattern.test(text);
+}
+
+function escapeRegExp(value: string) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function buildImageReferencePromptText(prompt: string, references: ReferenceImage[]) {
     const text = prompt.trim();
     if (!references.length) return text;
     const labels = references.map((_, index) => imageReferenceLabel(index));
-    return i18n.t("imageReferences.promptPrefix", { labels: labels.join(i18n.t("imageReferences.separator")), prompt: text });
+    // 只连入 1 张参考图、且正文没点名它时，自动写明「以图片1为画面参照」，
+    // 免去用户每次手动 @图片1 锁定；多图或正文已点名则维持原前缀，不越界、不重复。
+    const singleAutoLock = references.length === 1 && !hasExplicitImageReference(text, labels[0]);
+    const prefixKey = singleAutoLock ? "singleRefPromptPrefix" : "promptPrefix";
+    return i18n.t(`imageReferences.${prefixKey}`, { labels: labels.join(i18n.t("imageReferences.separator")), prompt: text });
 }
 
 /**
