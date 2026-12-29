@@ -8257,7 +8257,7 @@ function AtelierCanvasPage() {
                             return next;
                         });
                     }
-                    setNodes((prev) =>
+                    const applyVideoRoundStart = (prev: CanvasNodeData[]) =>
                         writeVideoToSelf
                             ? prev.map((node) =>
                                   node.id === nodeId
@@ -8279,8 +8279,13 @@ function AtelierCanvasPage() {
                                         }
                                       : node,
                               )
-                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode],
-                    );
+                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode];
+                    // 🔴 必须同步刷新 nodesRef.current：紧接着 onBillingJobCreated / onTaskCreated 读
+                    // nodesRef.current 整体 setNodes(next)。管理员账号（无网络 await）下 onCharged 会同步触发，
+                    // 若这里只做函数式 setNodes，它们就会拿上一轮的 content/images（旧成片）覆盖本轮清空，
+                    // 表现为「同节点改两次又返回旧视频」，且旧 content 非空会让自动续查跳过。
+                    nodesRef.current = applyVideoRoundStart(nodesRef.current);
+                    setNodes(applyVideoRoundStart);
                     if (!writeVideoToSelf) {
                         const link = { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId };
                         connectionsRef.current = [...connectionsRef.current, link];
@@ -8320,36 +8325,40 @@ function AtelierCanvasPage() {
                                 onBillingJobCreated: async (billingJobId) => {
                                     // 计费预扣发生在上游建任务之前，这时还没有这一轮的 task id。
                                     // 只挂 billingJobId，绝不回填旧 videoTask.id（空 id 也不会被续查当成可取回任务）。
-                                    const next = nodesRef.current.map((item) => item.id === videoId
-                                        ? { ...item, metadata: { ...item.metadata, videoTask: { id: "", provider: "openai" as const, model: generationConfig.model, billingJobId } } }
-                                        : item);
-                                    nodesRef.current = next;
-                                    setNodes(next);
-                                    updateProject(projectId, { nodes: next, connections: connectionsRef.current, chatSessions: chatSessionsRef.current });
+                                    // 函数式只 patch videoTask，绝不覆盖本轮已清空 content/images 的函数式更新。
+                                    setNodes((prev) => {
+                                        const next = prev.map((item) => item.id === videoId
+                                            ? { ...item, metadata: { ...item.metadata, videoTask: { id: "", provider: "openai" as const, model: generationConfig.model, billingJobId } } }
+                                            : item);
+                                        nodesRef.current = next;
+                                        updateProject(projectId, { nodes: next, connections: connectionsRef.current, chatSessions: chatSessionsRef.current });
+                                        return next;
+                                    });
                                     await flushCanvasStorePersist({ urgent: true });
                                 },
                                 onTaskCreated: (task) => {
-                                    const stamp = {
-                                        id: task.id,
-                                        provider: task.provider,
-                                        model: task.model,
-                                        ...(task.apiKey ? { apiKey: task.apiKey } : {}),
-                                        ...(nodesRef.current.find((item) => item.id === videoId)?.metadata?.videoTask?.billingJobId
-                                            ? { billingJobId: nodesRef.current.find((item) => item.id === videoId)?.metadata?.videoTask?.billingJobId }
-                                            : {}),
-                                        createdAt: Date.now(),
-                                    };
-                                    const next = nodesRef.current.map((item) =>
-                                        item.id === videoId ? { ...item, metadata: { ...item.metadata, videoTask: stamp } } : item,
-                                    );
-                                    nodesRef.current = next;
-                                    setNodes(next);
-                                    // 立刻落盘：卡死刷新后还能凭 task id 重新取回成片。
-                                    // 顺带带上连线，避免只写 nodes 把 IndexedDB 里较新的 connections 冲回旧版。
-                                    updateProject(projectId, {
-                                        nodes: next,
-                                        connections: connectionsRef.current,
-                                        chatSessions: chatSessionsRef.current,
+                                    setNodes((prev) => {
+                                        const billingJobId = prev.find((item) => item.id === videoId)?.metadata?.videoTask?.billingJobId;
+                                        const stamp = {
+                                            id: task.id,
+                                            provider: task.provider,
+                                            model: task.model,
+                                            ...(task.apiKey ? { apiKey: task.apiKey } : {}),
+                                            ...(billingJobId ? { billingJobId } : {}),
+                                            createdAt: Date.now(),
+                                        };
+                                        const next = prev.map((item) =>
+                                            item.id === videoId ? { ...item, metadata: { ...item.metadata, videoTask: stamp } } : item,
+                                        );
+                                        nodesRef.current = next;
+                                        // 立刻落盘：卡死刷新后还能凭 task id 重新取回成片。
+                                        // 顺带带上连线，避免只写 nodes 把 IndexedDB 里较新的 connections 冲回旧版。
+                                        updateProject(projectId, {
+                                            nodes: next,
+                                            connections: connectionsRef.current,
+                                            chatSessions: chatSessionsRef.current,
+                                        });
+                                        return next;
                                     });
                                     void flushCanvasStorePersist({ urgent: true });
                                 },
@@ -8896,7 +8905,7 @@ function AtelierCanvasPage() {
             }
 
             setRunningNodeId(node.id);
-            setNodes((prev) =>
+            const applyRetryStart = (prev: CanvasNodeData[]) =>
                 prev.map((item) =>
                     item.id === node.id
                         ? {
@@ -8916,8 +8925,10 @@ function AtelierCanvasPage() {
                               },
                           }
                         : item,
-                ),
-            );
+                );
+            // 与同窗重生同口径：同步刷新 nodesRef，避免紧接着 onTaskCreated 读旧快照把旧成片/旧任务号写回。
+            nodesRef.current = applyRetryStart(nodesRef.current);
+            setNodes(applyRetryStart);
             const queuedVideoSerial = node.type === CanvasNodeType.Video && isQueuedVideoConfig(generationConfig);
             const controller = startGenerationRequest(node.id, sourceNode.id, node.id, new AbortController(), queuedVideoSerial ? { replaceTarget: false } : undefined);
 
@@ -8945,22 +8956,24 @@ function AtelierCanvasPage() {
                             referenceAudios: context?.referenceAudios || [],
                             referenceVideos: context?.referenceVideos || [],
                             onTaskCreated: (task) => {
-                                const stamp = {
-                                    id: task.id,
-                                    provider: task.provider,
-                                    model: task.model,
-                                    ...(task.apiKey ? { apiKey: task.apiKey } : {}),
-                                    createdAt: Date.now(),
-                                };
-                                const next = nodesRef.current.map((item) =>
-                                    item.id === node.id ? { ...item, metadata: { ...item.metadata, videoTask: stamp } } : item,
-                                );
-                                nodesRef.current = next;
-                                setNodes(next);
-                                updateProject(projectId, {
-                                    nodes: next,
-                                    connections: connectionsRef.current,
-                                    chatSessions: chatSessionsRef.current,
+                                setNodes((prev) => {
+                                    const stamp = {
+                                        id: task.id,
+                                        provider: task.provider,
+                                        model: task.model,
+                                        ...(task.apiKey ? { apiKey: task.apiKey } : {}),
+                                        createdAt: Date.now(),
+                                    };
+                                    const next = prev.map((item) =>
+                                        item.id === node.id ? { ...item, metadata: { ...item.metadata, videoTask: stamp } } : item,
+                                    );
+                                    nodesRef.current = next;
+                                    updateProject(projectId, {
+                                        nodes: next,
+                                        connections: connectionsRef.current,
+                                        chatSessions: chatSessionsRef.current,
+                                    });
+                                    return next;
                                 });
                                 void flushCanvasStorePersist({ urgent: true });
                             },
