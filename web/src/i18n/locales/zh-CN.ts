@@ -436,7 +436,7 @@ export default {
         toolReportNudge: "请用 3~5 行汇报你刚才用工具完成了什么、产物在哪个节点，以及还差什么。",
         toolRunSummary: "已完成 {{count}} 步画布操作：{{names}}。模型没有返回文字说明，改动已直接落在画布上。",
         modelReadFailed: "读取模型失败",
-        videoTimeout: "{{provider}}视频生成超时，请稍后重试",
+        videoTimeout: "{{provider}}视频生成等待超时：上游任务可能仍在运行，请点「重新取回成片」按原任务号继续查询（不重复扣费）；若确已失败再点「重试」。",
         pluginVideoExpired: "插件视频任务已失效，请重新生成",
         scriptNoVideo: "模型调用脚本没有返回视频",
         noPlayableVideo: "视频接口没有返回可播放的视频",

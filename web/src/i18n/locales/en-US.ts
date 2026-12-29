@@ -436,7 +436,7 @@ export default {
         toolReportNudge: "Report in 3-5 lines what you just did with the tools, which node holds the result, and what is still missing.",
         toolRunSummary: "Ran {{count}} canvas steps: {{names}}. The model returned no text, but the changes are already on the canvas.",
         modelReadFailed: "Failed to load models",
-        videoTimeout: "{{provider}}video generation timed out. Try again later.",
+        videoTimeout: "{{provider}}video generation timed out while waiting: the upstream task may still be running. Click \"Retrieve result\" to keep polling with the original task ID (no duplicate charge); only retry if it actually failed.",
         pluginVideoExpired: "The plugin video task has expired. Generate it again.",
         scriptNoVideo: "The model request script did not return a video",
         noPlayableVideo: "The video API did not return a playable video",
