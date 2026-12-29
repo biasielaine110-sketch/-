@@ -511,6 +511,28 @@ const HUIMIAO_CATALOG_VIDEO_SPECS: Record<string, HuimiaoVideoSpec> = {
         maxVideos: 5,
         maxPromptChars: 20000,
     },
+    /**
+     * `hm-video-magi-2.5-deal-n`（2026-12-30 用户接入）。
+     *
+     * 分辨率 **1080p**；时长 **4–30 秒**；
+     * 画幅 **21:9 / 16:9 / 4:3 / 1:1 / 3:4 / 9:16**。
+     * 参考上限按同族 `-deal-n`（无视频参考）兜底，真档位可由 `GET /v1/models` 实时覆盖。
+     */
+    "hm-video-magi-2.5-deal-n": {
+        submitModel: "hm-video-magi-2.5-deal-n",
+        resolution: "1080p",
+        resolutions: ["1080p"],
+        durationMin: 4,
+        durationMax: 30,
+        durations: durationRange(4, 30),
+        durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+        durationFallback: 5,
+        ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+        maxImages: 10,
+        maxAudios: 5,
+        maxVideos: 0,
+        maxPromptChars: 20000,
+    },
 };
 
 /** 中文展示名 → id（用户在渠道里往往直接选「特价N-wan3.0-480p-支持真人-最多20s」）。 */
@@ -549,6 +571,25 @@ function resolutionFromName(name: string): string {
 function huimiaoSpecFromModelName(model: string): HuimiaoVideoSpec {
     const id = huimiaoModelId(model);
     const name = id.toLowerCase();
+    // Magi 2.5 deal-n（`hm-video-magi-2.5-deal-n`）：1080p · 4–30s · 六档画幅（含 21:9）。
+    // 须先于通用名字推导：通用推导会把 `2.5` 误读成时长、默认 720p、且无 21:9。
+    if (/magi[-_]?2\.5[-_]?deal[-_]?n\b/i.test(name)) {
+        return {
+            submitModel: id,
+            resolution: "1080p",
+            resolutions: ["1080p"],
+            durationMin: 4,
+            durationMax: 30,
+            durations: durationRange(4, 30),
+            durationPills: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+            durationFallback: 5,
+            ratios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
+            maxImages: 10,
+            maxAudios: 5,
+            maxVideos: 0,
+            maxPromptChars: 20000,
+        };
+    }
     // HappyWan 720-deal-xx：720p · 4–39s · 六档画幅（含 21:9）。须先于无 720 的 deal-xx。
     if (/happywan[-_]?720[-_]?deal\b/i.test(name)) {
         return {
@@ -1041,6 +1082,10 @@ export function huimiaoSecondsMax(model: string): number {
  */
 export function resolveHuimiaoVideoSettingDefaults(model = ""): { size?: string; videoSeconds?: string; vquality?: string } {
     const id = huimiaoModelId(model).toLowerCase();
+    // Magi 2.5 deal-n（2026-12-30）：唯一 1080p · 4–30s · 六档画幅，默认 5 秒 · 9:16。
+    if (/magi[-_]?2\.5[-_]?deal[-_]?n\b/i.test(id)) {
+        return { size: "9:16", videoSeconds: "5", vquality: "1080p" };
+    }
     // HappyWan 720-deal-xx（2026-12-16）：默认 720p · 39 秒 · 9:16。
     if (/happywan[-_]?720[-_]?deal\b/i.test(id)) {
         return { size: "9:16", videoSeconds: "39", vquality: "720p" };
