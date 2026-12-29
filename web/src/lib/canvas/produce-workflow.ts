@@ -327,7 +327,7 @@ function readProduceShotBlocking(row: Record<string, unknown> | ProduceWorkflowS
     return String(record.blocking || record.blocking_detail || record.blockingDetail || record["人物站位描述"] || record["人物站位"] || "").trim();
 }
 
-const PRODUCE_SHOT_FIELD_MARK = /(镜头|主体|光线风格|光线|动作|时长|对白|角色音色|说话音色|旁白|现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效|切点)\s*[：:]/g;
+const PRODUCE_SHOT_FIELD_MARK = /(镜头|场景|主体|光线风格|光线|动作|时长|对白|角色音色|说话音色|旁白|现场环境声|现场音效|环境提示音|现场声|现场音|环境声|环境音|音效|切点)\s*[：:]/g;
 
 function splitProduceShotSentences(text: string) {
     return String(text || "")
@@ -398,8 +398,10 @@ export function completeProduceShotPrompt(prompt: string, assetTitles: readonly 
     const sound = stripProduceDurationClause(fields.get("现场声") || "");
     const cut = stripProduceDurationClause(fields.get("切点") || "");
     const duration = readProduceShotSeconds(source, seconds);
+    const scene = stripProduceDurationClause(fields.get("场景") || "");
     const lines = [
         `镜头：${lens || action || source}`,
+        ...(scene ? [`场景：${scene}`] : []),
         ...(duration ? [`时长：${duration}秒`] : []),
         `主体：${subject}`,
         `光线风格：${light || "沿用本镜已写出的光线，不另加光源。"}`,
@@ -1177,7 +1179,7 @@ const PRODUCE_ASSET_FORMAT_RULES = [
     "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
     "角色必须覆盖剧本里所有会露脸、开口或有动作的人物，不要只列主角和关键人物：凡是有名字、有台词、有互动、反复出场或推动情节的重要配角（亲属、搭档、对手、反派、长辈、手下等）都要各出一条角色资产。宁可多列一条有戏份的配角，也不要漏掉；只有无姓名、无台词、一闪而过的背景群演才不单列。",
     "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是左右并排的两个半身视图，左边是正面半身定妆（胸部以上，脸大且清楚），右边是同一人的半身剧照（带电影感构图、光影和情绪氛围）；下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，均从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
-    "场景各出一条，size 用 16:9。场景图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一个场景，不要拆成多条资产。",
+    "场景各出一条，size 用 16:9。title 只用「内/外·地点·时间」，不要带「场次 28-29」「第3场」这类场次编号。场景图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一个场景，同一处所只出一条，不要拆成多条资产。",
     "道具各出一条，size 用 9:16。道具图是一张竖版上下两视图：上半是纯正视图，平视看清正面外形；下半是透视图，看清体积和纵深。上下是同一件道具，材质、颜色、比例一致。不要四拼、不要四宫格、不要侧面俯视反打，不要三视图。画面中不要出现人物、人手或人脸。",
     "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
     "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
@@ -1236,7 +1238,9 @@ export function buildProduceShotMessages(input: { brief: string; script: string;
                 "你是画布出片工作流的分镜导演。只输出 JSON，不要解释。",
                 '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"视频提示词","blocking":"人物站位描述","seconds":"5","assetTitles":["资产名"]}]}',
                 "每镜写清表演、走位、场景、焦段、光影、运镜、时长和切点。",
-                "每镜 prompt 必须按行写全这些标签，缺一不可：镜头、时长、主体、光线风格、动作、对白、现场声、切点。",
+                "每镜 prompt 必须按行写全这些标签，缺一不可：镜头、场景、时长、主体、光线风格、动作、对白、现场声、切点。",
+                "场景一行写本镜所在处所，必须从已确认资产的场景名里原样挑一个（如「内·仓库内·深夜」），不要只写「仓库」「地下室」这类简称，也不要带场次编号。",
+                "每镜 blocking 开头的第一句也写明这个场景名（内/外·地点·时间），让场景图能准确对上本镜并连进视频链路。",
                 "每镜若有人开口说话，必须另写一行「角色音色：」，逐个写清每个说话角色说话时的年纪与音色，写成「角色名：年纪与音色描述」（如「胡景元：四十多岁男声，音色低沉温厚，语速偏慢」）；多个说话角色用「｜」分隔。没有人说话就不写这一行。",
                 "时长单独一行，放在主体上面，写成「时长：6秒」，秒数与这一镜的 seconds 一致。",
                 "镜头一行写景别、焦段和机位运镜，例如「镜头：近景，85mm，机位在案侧，固定」。焦段要写出具体毫米数。",

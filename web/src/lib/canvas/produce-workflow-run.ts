@@ -1427,20 +1427,35 @@ function assetKey(value: string) {
 }
 
 /** 场景标题里的内外/时间修饰词，不算地点主体。 */
-const PRODUCE_SCENE_MODIFIER = /^(?:内|外|室内|室外|内景|外景|日|夜|晨|昏|日景|夜景|白天|夜晚|夜间|清晨|黄昏|凌晨|中午|午后|上午|下午|傍晚|深夜)$/;
+const PRODUCE_SCENE_MODIFIER = /^(?:内|外|内外|室内|室外|内景|外景|日|夜|晨|昏|日景|夜景|白天|夜晚|夜间|深夜|黑夜|清晨|黄昏|凌晨|中午|午后|上午|下午|傍晚)$/;
 
-/** 从场景资产标题提取地点词，供逐镜正文识别（「内·老宅正厅·夜」→「老宅正厅」「老宅」）。 */
+/** 剧本场次编号前缀：「场次 28-29」「第3场」「3 」等，不算地点。 */
+const PRODUCE_SCENE_EPISODE_PREFIX = /^(?:第?\s*\d+(?:\s*[-—~至]\s*\d+)?\s*场(?:次)?|场次\s*\d+(?:\s*[-—~至]\s*\d+)?|\d+\s*)\s*/;
+
+/** 从场景资产标题提取地点词，供逐镜正文识别（「内·老宅正厅·夜」→「老宅正厅」「老宅」「正厅」）。 */
 function produceScenePlaceTerms(title: string) {
-    const parts = String(title || "")
+    const cleaned = String(title || "")
         .normalize("NFKC")
+        .trim()
+        .replace(PRODUCE_SCENE_EPISODE_PREFIX, "");
+    const parts = cleaned
         .split(/[·・./|｜\-—\s,，、]+/)
         .map((item) => item.trim())
         .filter(Boolean);
     const terms = new Set<string>();
+    const add = (word: string) => {
+        const flat = word.replace(/[\s「」【】“”]/g, "");
+        if (flat.length >= 2 && !PRODUCE_SCENE_MODIFIER.test(flat)) terms.add(flat);
+    };
     for (const place of parts.filter((item) => !PRODUCE_SCENE_MODIFIER.test(item))) {
-        if (place.length >= 2) terms.add(place);
-        // 「老宅正厅」同时允许分镜只写「老宅」，避免写法略变就匹配不到。
-        if (place.length >= 4) terms.add(place.slice(0, 2));
+        add(place);
+        // 「老宅正厅」「现代地下室」「仓库内外」同时允许分镜只写「老宅」「地下室」「仓库」，
+        // 避免剧本场次标题写得具体、分镜 blocking 写得概括就匹配不到导致场景图丢失。
+        if (place.length >= 3) {
+            add(place.slice(0, 2));
+            add(place.slice(-2));
+            if (place.length >= 5) add(place.slice(-3));
+        }
     }
     return [...terms];
 }
