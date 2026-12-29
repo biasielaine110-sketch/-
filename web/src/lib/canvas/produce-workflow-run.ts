@@ -32,6 +32,7 @@ import {
     parseProduceEpisodes,
     parseProduceShots,
     normalizeProduceSceneTitle,
+    produceSceneRoot,
     estimateProduceScriptSeconds,
     formatProduceEpisodeSplitStatus,
     PRODUCE_SINGLE_EPISODE_SECONDS,
@@ -1427,8 +1428,8 @@ function assetKey(value: string) {
     return produceAssetMatchKey(value);
 }
 
-/** 场景标题里的内外/时间修饰词，不算地点主体。 */
-const PRODUCE_SCENE_MODIFIER = /^(?:内|外|内外|室内|室外|内景|外景|日|夜|晨|昏|日景|夜景|白天|夜晚|夜间|深夜|黑夜|清晨|黄昏|凌晨|中午|午后|上午|下午|傍晚)$/;
+/** 场景标题里的内外/时间/天气修饰词，不算地点主体。 */
+const PRODUCE_SCENE_MODIFIER = /^(?:内|外|内外|室内|室外|内景|外景|白天|白昼|日间|日里|夜里|夜晚|晚间|深夜|半夜|午夜|子夜|凌晨|拂晓|破晓|黎明|清晨|早晨|早上|上午|中午|正午|午后|下午|傍晚|黄昏|日落|日出|夜色|雨夜|雨天|雪夜|雪天|晴天|阴天|日景|夜景|夜|日|晨|昏)(?:光线|光|时分|时刻|照明)?$/;
 
 /** 剧本场次编号前缀：「场次 28-29」「第3场」「3 」等，不算地点。 */
 const PRODUCE_SCENE_EPISODE_PREFIX = /^(?:第?\s*\d+(?:\s*[-—~至]\s*\d+)?\s*场(?:次)?|场次\s*\d+(?:\s*[-—~至]\s*\d+)?|\d+\s*)\s*/;
@@ -1497,9 +1498,17 @@ export function planShotAssets(shots: ProduceWorkflowShot[], assets: ProduceWork
             const exact = (cleanKey ? pool.filter((item) => item.key === cleanKey) : []).length
                 ? pool.filter((item) => item.key === cleanKey)
                 : pool.filter((item) => item.key === key);
+            // 场景名兜底：旧分镜写「内·老宅正厅·夜」，而资产已按处所根聚类成「老宅」，
+            // 归一后「老宅正厅」与「老宅」不逐字相等，用处所根再匹配一次。
+            const rootKey = produceSceneRoot(normalizeProduceSceneTitle(name));
+            const sceneRootMatch = exact.length
+                ? []
+                : pool.filter((item) => item.role === "scene" && produceSceneRoot(item.title) === rootKey);
             const candidates = exact.length
                 ? exact
-                : pool.filter((item) => item.role === "character" && keys.some((candidate) => produceAssetMatchKey(produceAssetOwnerKey(item.key)) === produceAssetMatchKey(produceAssetOwnerKey(candidate))));
+                : sceneRootMatch.length
+                  ? sceneRootMatch
+                  : pool.filter((item) => item.role === "character" && keys.some((candidate) => produceAssetMatchKey(produceAssetOwnerKey(item.key)) === produceAssetMatchKey(produceAssetOwnerKey(candidate))));
             if (candidates.length !== 1) throw new Error(`第${shot.no}镜资产「${name}」未唯一匹配，请核对已确认的资产名称。`);
             matches.add(candidates[0]);
         }
