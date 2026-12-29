@@ -279,7 +279,6 @@ export default {
         label: "图片{{index}}",
         separator: "、",
         promptPrefix: "参考图片编号：{{labels}}。请按这些编号理解提示词中的图片引用。\n\n{{prompt}}",
-        singleRefPromptPrefix: "参考图片编号：{{labels}}。本任务仅提供这一张参考图（图片1），请直接以图片1作为画面参照进行创作。\n\n{{prompt}}",
     },
     modelQuota: {
         locked: "{{model}} 今日额度已用完，已自动暂停使用；{{time}}（约 {{remaining}} 后）自动恢复。想现在就用：点模型选择器旁的「恢复使用」。",

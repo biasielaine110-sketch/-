@@ -279,7 +279,6 @@ export default {
         label: "Image {{index}}",
         separator: ", ",
         promptPrefix: "Reference image labels: {{labels}}. Use these labels to interpret image references in the prompt.\n\n{{prompt}}",
-        singleRefPromptPrefix: "Reference image labels: {{labels}}. Only one reference image (Image 1) is provided for this task; use Image 1 directly as the visual reference.\n\n{{prompt}}",
     },
     modelQuota: {
         locked: "{{model}} has used up today's quota, so it is paused automatically. It comes back at {{time}} (in about {{remaining}}). To use it now, click \"Resume\" next to the model picker.",
