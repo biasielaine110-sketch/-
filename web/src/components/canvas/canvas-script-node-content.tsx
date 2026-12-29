@@ -1520,6 +1520,30 @@ export function CanvasScriptNodeContent({
     );
 
     /**
+     * 「自动获取资产」：从整张画布识别资产图与音频节点，把分镜表里还缺的名字锁 / 分类 /
+     * 逐镜声音补上，并把命中的节点连成脚本节点的上游素材。只补缺失、不动已有。
+     * 🔴 与 `assetMountControl` 一样**三处共用同一份 JSX**（输入视图 / 收起面板 / 表体右下角）——
+     * 早期只挂在表体右下角，用户在收起态或还没出表时根本找不到这颗按钮（2026-12-30 用户反馈）。
+     */
+    const autoFetchAssetsControl = onAutoFetchAssets ? (
+        <button
+            type="button"
+            className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[0.923em] transition hover:opacity-100"
+            style={{ borderColor: theme.node.stroke, opacity: 0.85 }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+                event.stopPropagation();
+                onAutoFetchAssets(node.id);
+            }}
+            title={t("canvas.scriptNode.autoFetchHint")}
+        >
+            <Link2 className="size-3.5" />
+            {t("canvas.scriptNode.autoFetch")}
+        </button>
+    ) : null;
+
+    /**
      * 「转格式04提示词」：铺视频链路时是否按方案04排版直接写入。
      * 与资产挂载开关同形态，输入视图 / 表体 / 收起面板三处共用这份 JSX。
      */
@@ -3707,6 +3731,7 @@ export function CanvasScriptNodeContent({
                 <span className="min-w-0 flex-1 truncate opacity-70">
                     {t("canvas.scriptNode.tableCollapsedNotice", { count: rows.length })}
                 </span>
+                {autoFetchAssetsControl}
                 {tableDisplayControl}
             </div>
 
@@ -4512,23 +4537,7 @@ export function CanvasScriptNodeContent({
                  */}
                 <div className="ml-auto flex flex-col items-end gap-1">
                     <div className="flex items-center gap-1.5">
-                        {onAutoFetchAssets ? (
-                            <button
-                                type="button"
-                                className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 transition hover:opacity-100"
-                                style={{ borderColor: theme.node.stroke, opacity: 0.85 }}
-                                onMouseDown={(event) => event.stopPropagation()}
-                                onPointerDown={(event) => event.stopPropagation()}
-                                onClick={(event) => {
-                                    event.stopPropagation();
-                                    onAutoFetchAssets(node.id);
-                                }}
-                                title={t("canvas.scriptNode.autoFetchHint")}
-                            >
-                                <Link2 className="size-3.5" />
-                                {t("canvas.scriptNode.autoFetch")}
-                            </button>
-                        ) : null}
+                        {autoFetchAssetsControl}
                         {onRegenerateAll ? (
                             <button
                                 type="button"
