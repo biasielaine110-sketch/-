@@ -34,7 +34,8 @@ export const NODE_DEFAULT_SIZE = {
     // 否则标题栏 / 方案行按钮会在生成前后因换行位置乱跳（用户 2026-12-09）。
     [CanvasNodeType.Script]: { width: 2200, height: 520, get title() { return i18n.t("canvas.nodeTypes.script"); } },
     [CanvasNodeType.VideoMerge]: { width: 560, height: 600, get title() { return i18n.t("canvas.nodeTypes.videoMerge"); } },
-    [CanvasNodeType.ReverseVideo]: { width: 460, height: 560, get title() { return i18n.t("canvas.nodeTypes.reverseVideo"); } },
+    // 反推视频命令集合内容较多，宽高比按截图的 478:670（≈0.713）设，保持宽 460、高 645，让 01~04 分区完整露出。
+    [CanvasNodeType.ReverseVideo]: { width: 460, height: 645, get title() { return i18n.t("canvas.nodeTypes.reverseVideo"); } },
     [CanvasNodeType.Mochiani]: { width: 560, height: 820, get title() { return i18n.t("canvas.nodeTypes.mochiani"); } },
     [CanvasNodeType.ProduceWorkflow]: { width: 560, height: 740, get title() { return i18n.t("canvas.nodeTypes.produceWorkflow"); } },
     [CanvasNodeType.ProduceWorkflowHappywan]: { width: 560, height: 780, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowHappywan"); } },
@@ -107,7 +108,7 @@ export const NODE_SPECS = {
         metadata: { status: "idle", videoMergeAspect: null },
     },
     [CanvasNodeType.ReverseVideo]: {
-        width: 460, height: 560, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].title; },
+        width: 460, height: 645, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].title; },
         metadata: { status: "idle" },
     },
     [CanvasNodeType.Mochiani]: {

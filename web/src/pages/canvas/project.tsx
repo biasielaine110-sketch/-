@@ -13141,18 +13141,26 @@ function AtelierCanvasPage() {
                         tailSummary: summarizeStoryScriptTailRows(mergedRows),
                     });
                     /**
-                     * 续写只发这一条「续写指令」，不再重复拼 ${scriptTask} 与参考图 dataUrl：
-                     * 完整任务书 / 源剧本 / 参考图已经在前一条 user（userContent）里给过，
-                     * lastAnswer 又带了上一轮全文。再把 1.2 万字 scriptTask + 参考图重发一遍，
-                     * 会让每轮续写输入翻倍膨胀 —— 第4套八段标签块输出长、最易触发续写，慢上加慢。
-                     * 续写指令本身已写清「只输出续写部分 JSON、shot_no 从 N 起、接后半段剧情」。
+                     * 续写轮输入瘦身（第 1 / 4 / 7 套提速的关键）：
+                     * 第 4 套八段标签块、第 7 套时间码分段的输出极长，最易触顶触发续写（最多 3 轮），
+                     * 而旧实现每轮都把完整 `userContent`（1.2 万字 scriptTask + 全部参考图 dataUrl，动辄 1MB+）
+                     * 和上一轮 `lastAnswer` 全文再发一遍 —— 3 轮就是 3MB+ 重复上传 + 成倍膨胀的输入 token，
+                     * 这正是「脚本生成器出分镜表比出片工作流慢得多」的主因（出片工作流每步只发短 prompt、不带图）。
+                     *
+                     * 续写只需要四样东西，全都不含参考图 dataUrl：
+                     *  ① system：格式硬约束（保住第 1/4/7 套各自的列与视频段形态，纯文本）；
+                     *  ② user：源剧本 sourceText（接后半段剧情的依据，比完整 scriptTask 小一个量级）；
+                     *  ③ assistant：上一轮结尾约 4000 字（few-shot 锚定 JSON 结构 / 列名 / 资产名 / 风格，够接戏即可）；
+                     *  ④ user：continueTask（续写指令，自带镜号 / 累计秒数 / 目标秒数 / 末尾摘要）。
+                     * 参考图只在首轮给模型定形象，续写是文本接戏，去掉不影响格式与角色名一致性。
                      */
+                    const continueTail = lastAnswer.length > 4000 ? `…（前略）\n${lastAnswer.slice(-4000)}` : lastAnswer;
                     const continued = await requestImageQuestion(
                         textConfig,
                         [
                             { role: "system", content: scriptSystemPrompt },
-                            { role: "user", content: userContent },
-                            { role: "assistant", content: lastAnswer },
+                            { role: "user", content: sourceText.trim() || scriptTask },
+                            { role: "assistant", content: continueTail },
                             { role: "user", content: continueTask },
                         ],
                         (streamed) => patchScriptRaw(streamed, `${lastAnswer}\n\n/* continue ${continueRounds + 1} */\n\n`),
