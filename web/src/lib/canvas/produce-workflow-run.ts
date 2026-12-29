@@ -732,7 +732,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             if (!deps.ensureReady("text")) return;
             if (!requireSkills(assetSkillIds)) return;
-            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在筛查缺失的重要角色与道具，补充资产提示词…" });
+            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在筛查缺失的重要角色、场景与道具，补充资产提示词…" });
             const chat = upsertChatNode({
                 existingId: state.assetChatNodeId,
                 title: "出片资产对话",
@@ -799,7 +799,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 error: "",
                 statusText: added.length
                     ? `已补充 ${added.length} 条资产提示词（${added.map((asset) => asset.title).join("、")}）。请点「确认并生成资产图」补出新增资产图，再选择「补充资产提示词」或「资产已确认」。`
-                    : "已按剧本复核，未发现遗漏的重要角色或道具。资产提示词保持不变，可点「资产已确认」继续。",
+                    : "已按剧本复核，未发现遗漏的重要角色、场景或道具。资产提示词保持不变，可点「资产已确认」继续。",
             });
             return;
         }

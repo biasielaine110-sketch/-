@@ -110,6 +110,7 @@ export function produceChatRevisionHint(chatNodeId: string, nodes: CanvasNodeDat
             '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
             "必须输出修改后的全部资产，不要只输出改动的一条。",
             "角色要覆盖剧本里所有会露脸、开口或有动作的人物，除主角和关键人物外，有名字、有台词、有互动、反复出场或推动情节的重要配角也要各出一条，不要只保留关键角色；每个角色只出一条，不同角色分开写。",
+            "剧本里出现的具体处所/地点要各出一条场景（role 为 scene，标题「内/外·地点·时间」，size 用 16:9、2x2 四拼），同一处所只出一条，不要漏掉场景。",
             state.assets?.length ? `当前完整资产：\n${JSON.stringify({ assets: state.assets })}` : "",
         ]
             .filter(Boolean)

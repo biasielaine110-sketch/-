@@ -400,7 +400,7 @@ export function CanvasProduceWorkflowNodeContent({
                         size="small"
                         icon={<ImageIcon size={12} />}
                         disabled={running || !state.assets?.length}
-                        title="对照剧本筛查是否缺失重要或稍重要的角色与道具，只补充资产提示词；补充后须再次点「3 确认并生成资产图」补出新增资产图，再选择补充或资产已确认"
+                        title="对照剧本筛查是否缺失重要或稍重要的角色、场景与道具，只补充资产提示词；补充后须再次点「3 确认并生成资产图」补出新增资产图，再选择补充或资产已确认"
                         onClick={() => onRun(node.id, "supplementAssets")}
                     >
                         补充资产提示词
