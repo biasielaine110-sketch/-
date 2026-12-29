@@ -1323,6 +1323,9 @@ function upgradeProduceCharacterSheetPrompt(prompt: string) {
     return `${next.replace(/[。\s]*$/u, "。")}${additions.join("")}`;
 }
 
+/** 资产总数上限：场景优先保底，再按角色、道具填充（2026-12-30 从 16 提到 30）。 */
+export const PRODUCE_ASSET_MAX_COUNT = 30;
+
 export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWorkflowAsset[] {
     const scenes: ProduceWorkflowAsset[] = [];
     const props: ProduceWorkflowAsset[] = [];
@@ -1362,7 +1365,9 @@ export function collapseProduceAssets(assets: ProduceWorkflowAsset[]): ProduceWo
         };
     });
 
-    return [...collapsedCharacters, ...scenes, ...props].slice(0, 16);
+    // 场景优先保底（铺视频链路要靠场景图做空间参考），再按角色、道具依次填充到上限。
+    // 上限从 16 提到 30：人物多的短剧里，角色排在前会把排在后面的场景挤掉，导致场景图不生成也不连线。
+    return [...scenes, ...collapsedCharacters, ...props].slice(0, PRODUCE_ASSET_MAX_COUNT);
 }
 
 /**
