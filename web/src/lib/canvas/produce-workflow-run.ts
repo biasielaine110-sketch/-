@@ -13,12 +13,13 @@ import { buildNodeMentionReferences } from "@/lib/canvas/canvas-resource-referen
 import {
     buildMergedProducePrompt,
     buildProduceAssetMessages,
+    buildProduceSupplementAssetMessages,
     buildProduceEpisodeSplitMessages,
     buildProduceOptimizeScriptMessages,
     buildProduceScriptMessages,
     buildProduceShotMessages,
     collapseProduceAssets,
-    collectProduceVoices,
+    collectCanvasProduceVoices,
     collectProduceWorkflowInputs,
     formatProduceAssetPlan,
     formatProduceEpisodePlan,
@@ -84,6 +85,7 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Canvas
 export type ProduceWorkflowAction =
     | "script"
     | "assets"
+    | "supplementAssets"
     | "generateAssets"
     | "confirmAssets"
     | "shots"
@@ -664,6 +666,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             if (!deps.ensureReady("text")) return;
             if (!requireSkills(assetSkillIds)) return;
             deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: fullSkills ? "正在用资产对话整理提示词，并调用完整版短剧写作技能…" : "正在用资产对话整理提示词，并调用短剧写作技能…" });
+            // 资产整理只要按 buildProduceAssetMessages 输出完整 JSON；不挂「本步只写剧本」类技能，
+            // 否则技能 systemHint 与「只输出资产 JSON」冲突，模型易跑偏成正文导致解析不出资产、一键生图停在这一步。
             const chat = upsertChatNode({
                 existingId: state.assetChatNodeId,
                 title: "出片资产对话",
@@ -673,19 +677,21 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
                 textModel: deps.textModel,
                 imageModel: deps.imageModel,
-                skillIds: [...assetSkillIds],
+                skillIds: [],
             });
             deps.commitGraph(chat.nodes, chat.connections);
             deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
             deps.setActiveNode?.(chat.nodeId);
-            const answer = (await deps.sendChat(chat.nodeId, flattenMessages(buildProduceAssetMessages({ brief, script, imageModelLabel: deps.imageModelLabel })))).trim();
+            const answer = (
+                await deps.sendChat(chat.nodeId, flattenMessages(buildProduceAssetMessages({ brief, script, imageModelLabel: deps.imageModelLabel })), { isolateHistory: true })
+            ).trim();
             if (paused(deps)) {
                 markPaused(deps, nodeId, "script_ready", "已暂停整理资产提示词。可再次点击「整理资产提示词」继续。");
                 return;
             }
             if (!answer) {
                 const chatNode = nodeById(deps.getNodes(), chat.nodeId);
-                fail(String(chatNode?.metadata?.errorDetails || "").trim() || "资产对话没有返回提示词。");
+                fail(String(chatNode?.metadata?.errorDetails || "").trim() || "资产对话没有返回提示词。请检查资产对话节点后重试。");
                 return;
             }
             const assets = parseProduceAssets(answer);
@@ -717,6 +723,87 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             return;
         }
 
+        if (action === "supplementAssets") {
+            const script = produceWorkflowScript(state, nodeById(deps.getNodes(), state.scriptNodeId));
+            const existingAssets = state.assets || [];
+            if (!script || !existingAssets.length) {
+                fail("还没有剧本或资产提示词。请先写剧本并整理资产。");
+                return;
+            }
+            if (!deps.ensureReady("text")) return;
+            if (!requireSkills(assetSkillIds)) return;
+            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在筛查缺失的重要角色与道具，补充资产提示词…" });
+            const chat = upsertChatNode({
+                existingId: state.assetChatNodeId,
+                title: "出片资产对话",
+                anchor: nodeById(deps.getNodes(), state.scriptNodeId) || workflow,
+                nodes: deps.getNodes(),
+                connections: deps.getConnections(),
+                linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                textModel: deps.textModel,
+                imageModel: deps.imageModel,
+                skillIds: [],
+            });
+            deps.commitGraph(chat.nodes, chat.connections);
+            deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
+            deps.setActiveNode?.(chat.nodeId);
+            const answer = (
+                await deps.sendChat(
+                    chat.nodeId,
+                    flattenMessages(buildProduceSupplementAssetMessages({ brief, script, assets: existingAssets, imageModelLabel: deps.imageModelLabel })),
+                    { isolateHistory: true },
+                )
+            ).trim();
+            if (paused(deps)) {
+                markPaused(deps, nodeId, "assets_planned", "已暂停补充资产提示词。可再次点击「补充资产提示词」继续。");
+                return;
+            }
+            if (!answer) {
+                const chatNode = nodeById(deps.getNodes(), chat.nodeId);
+                fail(String(chatNode?.metadata?.errorDetails || "").trim() || "补充资产对话没有返回提示词。请检查资产对话节点后重试。");
+                return;
+            }
+            const parsed = parseProduceAssets(answer);
+            if (!parsed.length) {
+                fail("补充资产没有解析出可用条目。请看资产对话后重试。");
+                deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
+                return;
+            }
+            // 以现有资产为准保留原有条目，只追加新出现的重要角色 / 道具，避免改写用户已确认的资产。
+            const seen = new Set(existingAssets.map((asset) => assetKey(asset.title)));
+            const added = parsed.filter((asset) => {
+                const key = assetKey(asset.title);
+                if (!key || seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
+            const merged = collapseProduceAssets([...existingAssets, ...added]);
+            const written = upsertTextNode({
+                existingId: state.assetPlanNodeId,
+                title: "出片资产提示词",
+                content: formatProduceAssetPlan(merged),
+                anchor: nodeById(deps.getNodes(), chat.nodeId) || workflow,
+                nodes: deps.getNodes(),
+                connections: deps.getConnections(),
+                linkFromIds: [chat.nodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
+                textModel: deps.textModel,
+            });
+            deps.commitGraph(written.nodes, written.connections);
+            deps.patchWorkflow(nodeId, {
+                stage: "assets_planned",
+                assetChatNodeId: chat.nodeId,
+                assetPlanNodeId: written.nodeId,
+                assets: merged,
+                assetsConfirmed: false,
+                videoLayoutKey: "",
+                error: "",
+                statusText: added.length
+                    ? `已补充 ${added.length} 条资产提示词（${added.map((asset) => asset.title).join("、")}）。请点「确认并生成资产图」补出新增资产图，再选择「补充资产提示词」或「资产已确认」。`
+                    : "已按剧本复核，未发现遗漏的重要角色或道具。资产提示词保持不变，可点「资产已确认」继续。",
+            });
+            return;
+        }
+
         if (action === "generateAssets") {
             const previousAssets = state.assets || [];
             const assets = collapseProduceAssets(previousAssets);
@@ -724,7 +811,10 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 fail("还没有资产提示词。");
                 return;
             }
-            if (!deps.ensureReady("image")) return;
+            if (!deps.ensureReady("image")) {
+                deps.patchWorkflow(nodeId, { stage: "error", error: "生图模型未就绪，请先配置可用的图片模型后再「确认并生成资产图」。", statusText: "" });
+                return;
+            }
             const assetsChanged = !sameProduceAssets(assets, previousAssets);
             if (assetsChanged) deps.patchWorkflow(nodeId, { assets, assetsConfirmed: false });
             if (state.assetPlanNodeId) {
@@ -1082,7 +1172,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             const videoRatio = normalizeProduceVideoRatio(state.videoRatio);
             const assets = state.assets || [];
             const assetNodeIds = state.assetNodeIds || [];
-            const voices = collectProduceVoices(inputs.audios);
+            // 角色音色音频从整张画布收集（不只连进工作流节点的那批），按本段开口角色筛出并连线、锁定。
+            const voices = collectCanvasProduceVoices(deps.getNodes(), inputs.audios);
             const voiceNodeIds = voices.map((voice) => voice.id);
             const previousIds = state.videoNodeIds || [];
             const previousNodes = previousIds.map((id) => nodeById(deps.getNodes(), id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Video));
@@ -1214,7 +1305,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             const expectedPrompt = (index: number, video: CanvasNodeData) => boundVideoPrompt(
                 planShotAssets(groups[index].shots, state.assets || [], state.assetNodeIds || []),
-                planProduceGroupVoices(groups[index].shots, state.assets || [], collectProduceVoices(inputs.audios)),
+                planProduceGroupVoices(groups[index].shots, state.assets || [], collectCanvasProduceVoices(deps.getNodes(), inputs.audios)),
                 video,
                 deps.getNodes(),
                 deps.getConnections(),

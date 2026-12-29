@@ -813,6 +813,45 @@ export function collectProduceVoices(audios: ProduceWorkflowInputs["audios"]): P
 }
 
 /**
+ * 铺视频链路的角色音色候选：从**整张画布**收集有内容的音频节点，按标题认角色名，
+ * 而不只限直接连进出片工作流节点的那一批（角色音频常散落在画布上、连在资产图或角色旁）。
+ * 连进工作流的音频优先；同一角色只保留一条（不抛错，避免画布上多条同名音频打断整条铺链路）；
+ * 配乐标题不进音色列。
+ */
+export function collectCanvasProduceVoices(
+    nodes: CanvasNodeData[],
+    connectedAudios: ProduceWorkflowInputs["audios"] = [],
+): ProduceWorkflowVoice[] {
+    const candidates: ProduceWorkflowInputs["audios"] = [];
+    const seenIds = new Set<string>();
+    const add = (id: string, title: string) => {
+        if (seenIds.has(id)) return;
+        seenIds.add(id);
+        candidates.push({ id, title });
+    };
+    for (const audio of connectedAudios) add(audio.id, audio.title);
+    for (const node of nodes) {
+        if (node.type !== CanvasNodeType.Audio) continue;
+        const ready = String(node.metadata?.content || node.metadata?.storageKey || "").trim();
+        if (!ready) continue;
+        add(node.id, node.title || "音频");
+    }
+    const voices: ProduceWorkflowVoice[] = [];
+    const byOwner = new Map<string, ProduceWorkflowVoice>();
+    for (const audio of candidates) {
+        if (isScriptGlobalAudioTitle(audio.title)) continue;
+        const owner = produceVoiceOwner(audio.title);
+        if (!owner) continue;
+        const key = produceAssetMatchKey(owner) || owner.toLowerCase();
+        if (byOwner.has(key)) continue;
+        const voice: ProduceWorkflowVoice = { id: audio.id, title: audio.title, owner };
+        byOwner.set(key, voice);
+        voices.push(voice);
+    }
+    return voices;
+}
+
+/**
  * 这一段该挂哪些音色：只认本段分镜里开口的角色。
  * 说话人写成「角色名：」或「角色名说：」即可。音频标题可以是角色名、「角色名的音色」，或角色23 这类同一角色的序号。
  */
@@ -1061,6 +1100,16 @@ export function buildProduceScriptMessages(input: {
     ];
 }
 
+const PRODUCE_ASSET_FORMAT_RULES = [
+    "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
+    "角色必须覆盖剧本里所有会露脸、开口或有动作的人物，不要只列主角和关键人物：凡是有名字、有台词、有互动、反复出场或推动情节的重要配角（亲属、搭档、对手、反派、长辈、手下等）都要各出一条角色资产。宁可多列一条有戏份的配角，也不要漏掉；只有无姓名、无台词、一闪而过的背景群演才不单列。",
+    "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是左右并排的两个半身视图，左边是正面半身定妆（胸部以上，脸大且清楚），右边是同一人的半身剧照（带电影感构图、光影和情绪氛围）；下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，均从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
+    "场景各出一条，size 用 16:9。场景图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一个场景，不要拆成多条资产。",
+    "道具各出一条，size 用 9:16。道具图是一张竖版上下两视图：上半是纯正视图，平视看清正面外形；下半是透视图，看清体积和纵深。上下是同一件道具，材质、颜色、比例一致。不要四拼、不要四宫格、不要侧面俯视反打，不要三视图。画面中不要出现人物、人手或人脸。",
+    "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
+    "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
+].join("\n");
+
 export function buildProduceAssetMessages(input: { brief: string; script: string; imageModelLabel: string }) {
     return [
         {
@@ -1068,18 +1117,33 @@ export function buildProduceAssetMessages(input: { brief: string; script: string
             content: [
                 "你是画布出片工作流的资产提示词整理员。只输出 JSON，不要解释。",
                 '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
-                "每个角色只出一条资产，title 只用角色名。禁止把同一个角色拆成定妆、半身、全身、三视图等多条。",
-                "角色必须覆盖剧本里所有会露脸、开口或有动作的人物，不要只列主角和关键人物：凡是有名字、有台词、有互动、反复出场或推动情节的重要配角（亲属、搭档、对手、反派、长辈、手下等）都要各出一条角色资产。宁可多列一条有戏份的配角，也不要漏掉；只有无姓名、无台词、一闪而过的背景群演才不单列。",
-                "角色 prompt 必须写成一张 9:16 角色设定图：上半部分是左右并排的两个半身视图，左边是正面半身定妆（胸部以上，脸大且清楚），右边是同一人的半身剧照（带电影感构图、光影和情绪氛围）；下半部分是同一人的全身三视图，从左到右依次为正面全身、侧面全身、背面全身，均从头到脚完整入画。同一人、同一套服装、浅灰背景，无文字无边框。",
-                "场景各出一条，size 用 16:9。场景图必须写成一张 2x2 四拼图：左上正面，右上反打角度，左下俯视图，右下侧面。四格是同一个场景，不要拆成多条资产。",
-                "道具各出一条，size 用 9:16。道具图是一张竖版上下两视图：上半是纯正视图，平视看清正面外形；下半是透视图，看清体积和纵深。上下是同一件道具，材质、颜色、比例一致。不要四拼、不要四宫格、不要侧面俯视反打，不要三视图。画面中不要出现人物、人手或人脸。",
-                "每条资产只写这一条自己的画面。不同角色必须分开写，禁止把多个角色写进同一条 prompt。",
-                "提示词按当前画布默认生图模型来写，不要写死 Midjourney / Seedream / LibTV。",
+                PRODUCE_ASSET_FORMAT_RULES,
             ].join("\n"),
         },
         {
             role: "user" as const,
             content: `需求：\n${input.brief}\n\n剧本：\n${input.script}\n\n默认生图模型：${input.imageModelLabel}`,
+        },
+    ];
+}
+
+/** 补充资产提示词：对照剧本与现有资产，筛查遗漏的重要/稍重要角色和道具，输出「原有 + 新增」的完整 JSON。 */
+export function buildProduceSupplementAssetMessages(input: { brief: string; script: string; assets: ProduceWorkflowAsset[]; imageModelLabel: string }) {
+    return [
+        {
+            role: "system" as const,
+            content: [
+                "你是画布出片工作流的资产补全员，只做筛查和补充，不改写已有资产。只输出 JSON，不要解释。",
+                '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"9:16或16:9"}]}',
+                "把「现有资产」里的每一条原样保留在输出中，title、prompt、size、role 都不要改；在此基础上有遗漏才追加新条目。",
+                "逐句核对剧本，筛查现有资产里是否缺失重要或稍微重要的角色与道具：凡是有名字、有台词、有互动、反复出场、推动情节或剧情里明确需要出现的关键道具都要补上；只有无姓名、无台词、一闪而过的背景群演与纯装饰物件才不单列。宁可多补一条有戏份的，也不要漏。",
+                "已存在的资产不要重复输出，同一角色/场景/道具只保留一条。",
+                PRODUCE_ASSET_FORMAT_RULES,
+            ].join("\n"),
+        },
+        {
+            role: "user" as const,
+            content: `需求：\n${input.brief}\n\n剧本：\n${input.script}\n\n现有资产：\n${JSON.stringify({ assets: input.assets })}\n\n默认生图模型：${input.imageModelLabel}`,
         },
     ];
 }

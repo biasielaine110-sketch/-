@@ -392,9 +392,20 @@ export function CanvasProduceWorkflowNodeContent({
                 <Button size="small" icon={<ImageIcon size={12} />} disabled={running || !state.assets?.length} onClick={() => onRun(node.id, "generateAssets")}>
                     3 确认并生成资产图
                 </Button>
-                <Button size="small" disabled={running || stage !== "assets_ready"} onClick={() => onRun(node.id, "confirmAssets")}>
-                    4 资产已确认
-                </Button>
+                <div className="flex flex-wrap items-center gap-1">
+                    <Button size="small" disabled={running || stage !== "assets_ready"} onClick={() => onRun(node.id, "confirmAssets")}>
+                        4 资产已确认
+                    </Button>
+                    <Button
+                        size="small"
+                        icon={<ImageIcon size={12} />}
+                        disabled={running || !state.assets?.length}
+                        title="对照剧本筛查是否缺失重要或稍重要的角色与道具，只补充资产提示词；补充后须再次点「3 确认并生成资产图」补出新增资产图，再选择补充或资产已确认"
+                        onClick={() => onRun(node.id, "supplementAssets")}
+                    >
+                        补充资产提示词
+                    </Button>
+                </div>
                 <Button size="small" disabled={running || !state.assetsConfirmed} onClick={() => onRun(node.id, "shots")}>
                     5 写分镜
                 </Button>
@@ -416,7 +427,7 @@ export function CanvasProduceWorkflowNodeContent({
             </div>
 
             {state.statusText || state.error ? (
-                <div className="text-[11px] leading-relaxed" style={{ color: state.error ? "#f87171" : theme.node.text, opacity: state.error ? 1 : 0.7 }}>
+                <div className="text-[22px] leading-relaxed" style={{ color: state.error ? "#f87171" : theme.node.text, opacity: state.error ? 1 : 0.7 }}>
                     {state.error || state.statusText}
                 </div>
             ) : null}
