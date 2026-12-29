@@ -13029,6 +13029,12 @@ function AtelierCanvasPage() {
                 if (controller.signal.aborted) return { ok: false, cancelled: true };
                 let parsed = parseStoryScriptOutput(answer, presetId);
                 let lastAnswer = answer;
+                /**
+                 * 纠偏 / 续写轮的 few-shot 锚定尾部（≤4000 字）：
+                 * 拿上一轮回答的结尾锚定 JSON 结构 / 列名 / 资产名，够接戏或纠偏即可，
+                 * 避免把上万字整段反复再发。反问重试 / 格式重试 / 续写轮三处共用。
+                 */
+                const lastAnswerTail = () => (lastAnswer.length > 4000 ? `…（前略）\n${lastAnswer.slice(-4000)}` : lastAnswer);
                 /** 落库用的原始返回：含自动续写各轮，避免只留首轮半截。 */
                 let scriptRawCombined = answer;
                 /**
@@ -13063,15 +13069,20 @@ function AtelierCanvasPage() {
                  * 这里再加一层「压死反问」的保险：第二遍直接在末尾命令它按源稿出表。
                  */
                 if (!parsed.ok && parsed.needsClarification) {
-                    const retryTask = `${scriptTask}\n\n⚠️ 不要再反问、不要再要求确认：直接按源内容的实际镜头输出完整表格（JSON 的 \`rows\` 数组，\`shot_no\` 从 1 起连续递增），把这一句疑问写进 \`title\` 尾部。`;
-                    const retryContent: AiTextMessage["content"] = hydrated.referenceImages.length
-                        ? [{ type: "text" as const, text: retryTask }, ...hydrated.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } }))]
-                        : retryTask;
+                    /**
+                     * 反问重试输入瘦身（与续写轮同口径）：模型已经看过首轮完整 scriptTask 与参考图，
+                     * 再整份重传 1.2 万字任务书 + 1MB+ 参考图 dataUrl 纯属浪费（实测 ≈1228KB → ≈21KB）。
+                     * 这里只给「system 格式约束 + 源剧本 + 上一轮尾部 few-shot + 压死反问指令」，
+                     * 参考图只在首轮定形象，重试是纯文本纠偏，不影响格式与角色一致性。
+                     */
+                    const retryTask = "⚠️ 不要再反问、不要再要求确认：直接按源内容的实际镜头输出完整表格（JSON 的 `rows` 数组，`shot_no` 从 1 起连续递增），把这一句疑问写进 `title` 尾部。";
                     const retried = await requestImageQuestion(
                         textConfig,
                         [
                             { role: "system", content: scriptSystemPrompt },
-                            { role: "user", content: retryContent },
+                            { role: "user", content: sourceText.trim() || scriptTask },
+                            { role: "assistant", content: lastAnswerTail() },
+                            { role: "user", content: retryTask },
                         ],
                         patchScriptRaw,
                         { signal: controller.signal },
@@ -13087,15 +13098,19 @@ function AtelierCanvasPage() {
                  * 宽松修复仍失败时，别直接甩「既不是 JSON」给用户，再命令一次「只出合法 JSON」。
                  */
                 if (!parsed.ok && parsed.needsFormatRetry) {
-                    const retryTask = `${scriptTask}\n\n⚠️ 上一轮返回无法解析为分镜表（JSON 走形或被截断）。请**只**输出一个合法 JSON 对象，形状为 \`{"title":"…","rows":[{...},...]}\`：\`rows\` 是数组，每行含 \`shot_no\`（从 1 连续递增）及各列字段；字符串内换行必须写成 \`\\n\`，禁止 Markdown 表格、禁止 JSON 前后加说明文字、禁止代码围栏。`;
-                    const retryContent: AiTextMessage["content"] = hydrated.referenceImages.length
-                        ? [{ type: "text" as const, text: retryTask }, ...hydrated.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } }))]
-                        : retryTask;
+                    /**
+                     * 格式走形重试输入瘦身（同上）：只压「只出合法 JSON」，不再整份重发
+                     * 任务书 + 参考图 dataUrl。上一轮尾部已把列名 / 资产名锚定住，
+                     * 配合 system 格式约束足以纠偏，实测 ≈1228KB → ≈21KB。
+                     */
+                    const retryTask = "⚠️ 上一轮返回无法解析为分镜表（JSON 走形或被截断）。请**只**输出一个合法 JSON 对象，形状为 `{\"title\":\"…\",\"rows\":[{...},...]}`：`rows` 是数组，每行含 `shot_no`（从 1 连续递增）及各列字段；字符串内换行必须写成 `\\n`，禁止 Markdown 表格、禁止 JSON 前后加说明文字、禁止代码围栏。";
                     const retried = await requestImageQuestion(
                         textConfig,
                         [
                             { role: "system", content: scriptSystemPrompt },
-                            { role: "user", content: retryContent },
+                            { role: "user", content: sourceText.trim() || scriptTask },
+                            { role: "assistant", content: lastAnswerTail() },
+                            { role: "user", content: retryTask },
                         ],
                         patchScriptRaw,
                         { signal: controller.signal },
@@ -13164,7 +13179,7 @@ function AtelierCanvasPage() {
                      *  ④ user：continueTask（续写指令，自带镜号 / 累计秒数 / 目标秒数 / 末尾摘要）。
                      * 参考图只在首轮给模型定形象，续写是文本接戏，去掉不影响格式与角色名一致性。
                      */
-                    const continueTail = lastAnswer.length > 4000 ? `…（前略）\n${lastAnswer.slice(-4000)}` : lastAnswer;
+                    const continueTail = lastAnswerTail();
                     const continued = await requestImageQuestion(
                         textConfig,
                         [

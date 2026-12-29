@@ -3553,7 +3553,7 @@ export function CanvasScriptNodeContent({
         <button
             type="button"
             className="inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-semibold transition hover:opacity-100"
-            style={{ borderColor: "#0891b2", color: "#0e7490", background: "rgba(8,145,178,0.16)" }}
+            style={{ borderColor: "#22c55e", color: theme.node.fill === "#292524" ? "#4ade80" : "#16a34a", background: "rgba(34,197,94,0.18)" }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => {
