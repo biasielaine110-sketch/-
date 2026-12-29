@@ -91,11 +91,30 @@ const HAOJI_SPEC_PIXVERSE_V7: HaojiCatalogVideoSpec = {
     allowAudioOnly: true,
 };
 
+/** `muse2`（muse 分组按秒特惠）：仅 720P、6 种固定画幅、最多 16 图 / 3 视频、不支持独立参考音频。 */
+const HAOJI_SPEC_MUSE2: HaojiCatalogVideoSpec = {
+    submitModel: "muse2",
+    durationMin: 4,
+    durationMax: 30,
+    durationFallback: 10,
+    ratios: [...HAOJI_RATIOS],
+    resolutions: ["720p"],
+    maxImages: 16,
+    maxVideos: 3,
+    maxAudios: 0,
+    maxTotalRefs: 19,
+    maxPromptChars: 8000,
+    longPromptChars: 0,
+    maxImagesWhenLongPrompt: 16,
+    allowAudioOnly: false,
+};
+
 const HAOJI_CATALOG_VIDEO_SPECS: Record<string, HaojiCatalogVideoSpec> = {
     happywan: HAOJI_SPEC_HAPPYWAN,
     "happywan-seconds": HAOJI_SPEC_HAPPYWAN_SECONDS,
     "seedance-2.5": HAOJI_SPEC_SEEDANCE_25,
     "pixverse-v7": HAOJI_SPEC_PIXVERSE_V7,
+    muse2: HAOJI_SPEC_MUSE2,
 };
 
 function haojiHostname(baseUrl: string) {
@@ -123,7 +142,7 @@ export function haojiModelId(model: string) {
 /** 只在 Haoji 出现、不会和其他渠道撞名的型号。 */
 export function isHaojiUniqueModelName(model: string) {
     const name = haojiModelId(model).toLowerCase();
-    return name === "happywan" || name === "happywan-seconds" || name === "pixverse-v7";
+    return name === "happywan" || name === "happywan-seconds" || name === "pixverse-v7" || name === "muse2";
 }
 
 export function haojiCatalogVideoSpec(model: string): HaojiCatalogVideoSpec | null {
@@ -136,8 +155,8 @@ export function isHaojiCatalogVideoModel(model: string) {
 }
 
 /**
- * Haoji 主机上的四款目录模型走专用契约。
- * `happywan` / `happywan-seconds` / `pixverse-v7` 名字不会撞车，换自定义接入域名时也按 Haoji 发。
+ * Haoji 主机上的目录模型走专用契约。
+ * `happywan` / `happywan-seconds` / `pixverse-v7` / `muse2` 名字不会撞车，换自定义接入域名时也按 Haoji 发。
  * `seedance-2.5` 在映流等渠道已有另一套规格，必须带 Haoji 主机才走这里。
  */
 export function shouldUseHaojiVideoAdapter(baseUrl: string, model: string) {

@@ -341,7 +341,7 @@ export type VideoSettingFlags = {
     xingqiaoCatalog: boolean;
     /** 满血 manxueapi.com 目录（1ren-dance-2.5-2）：duration/ratio/mode + HTTPS 参考。 */
     manxueCatalog: boolean;
-    /** Haoji haoji.io 目录（happywan / happywan-seconds / seedance-2.5 / pixverse-v7）。 */
+    /** Haoji haoji.io 目录（happywan / happywan-seconds / seedance-2.5 / pixverse-v7 / muse2）。 */
     haojiCatalog: boolean;
     singularityRh: boolean;
     singularityLightRh: boolean;
@@ -462,7 +462,7 @@ export function resolveVideoSettingFlags(config: AiConfig): VideoSettingFlags {
         !xingqiaoCatalog &&
         isManxueVideoHost(requestConfig.baseUrl || "") &&
         isManxueCatalogVideoModel(model);
-    /** Haoji：时长 / 画幅 / 清晰度按四款目录白名单，别落到通用 4–15 或映流 seedance-2.5。 */
+    /** Haoji：时长 / 画幅 / 清晰度按目录白名单，别落到通用 4–15 或映流 seedance-2.5。 */
     const haojiCatalog =
         !h3Comfy &&
         !jusuanhubH3 &&
