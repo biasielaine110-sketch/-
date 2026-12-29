@@ -37,10 +37,10 @@ export const NODE_DEFAULT_SIZE = {
     // 反推视频命令集合内容较多，宽高比按截图的 478:670（≈0.713）设，保持宽 460、高 645，让 01~04 分区完整露出。
     [CanvasNodeType.ReverseVideo]: { width: 460, height: 645, get title() { return i18n.t("canvas.nodeTypes.reverseVideo"); } },
     [CanvasNodeType.Mochiani]: { width: 560, height: 820, get title() { return i18n.t("canvas.nodeTypes.mochiani"); } },
-    [CanvasNodeType.ProduceWorkflow]: { width: 560, height: 740, get title() { return i18n.t("canvas.nodeTypes.produceWorkflow"); } },
-    [CanvasNodeType.ProduceWorkflowHappywan]: { width: 560, height: 780, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowHappywan"); } },
-    [CanvasNodeType.ProduceWorkflowLaoli]: { width: 560, height: 920, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowLaoli"); } },
-    [CanvasNodeType.ProduceWorkflowFull]: { width: 560, height: 740, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowFull"); } },
+    [CanvasNodeType.ProduceWorkflow]: { width: 560, height: 1110, get title() { return i18n.t("canvas.nodeTypes.produceWorkflow"); } },
+    [CanvasNodeType.ProduceWorkflowHappywan]: { width: 560, height: 1170, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowHappywan"); } },
+    [CanvasNodeType.ProduceWorkflowLaoli]: { width: 560, height: 1380, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowLaoli"); } },
+    [CanvasNodeType.ProduceWorkflowFull]: { width: 560, height: 1110, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowFull"); } },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
 export const NODE_SPECS = {
@@ -117,19 +117,19 @@ export const NODE_SPECS = {
         metadata: { status: "idle" },
     },
     [CanvasNodeType.ProduceWorkflow]: {
-        width: 560, height: 740, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].title; },
+        width: 560, height: 1110, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].title; },
         metadata: { status: "idle", produceWorkflow: { stage: "idle", brief: "" } },
     },
     [CanvasNodeType.ProduceWorkflowHappywan]: {
-        width: 560, height: 780, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].title; },
+        width: 560, height: 1170, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].title; },
         metadata: { status: "idle", produceWorkflowHappywan: { stage: "idle", brief: "", happywanAspect: "9:16" } },
     },
     [CanvasNodeType.ProduceWorkflowLaoli]: {
-        width: 560, height: 920, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].title; },
+        width: 560, height: 1380, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].title; },
         metadata: { status: "idle", produceWorkflowLaoli: { stage: "idle", brief: "", laoliAspect: "9:16", laoliMarket: "domestic", laoliIntensity: "R2" } },
     },
     [CanvasNodeType.ProduceWorkflowFull]: {
-        width: 560, height: 740, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].title; },
+        width: 560, height: 1110, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].title; },
         metadata: { status: "idle", produceWorkflow: { stage: "idle", brief: "" } },
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;

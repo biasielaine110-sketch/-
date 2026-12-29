@@ -1351,9 +1351,16 @@ function AtelierCanvasPage() {
                             ? { ...node, width: 840, height: 1387 }
                             : node.type === CanvasNodeType.Text && node.height === 240
                               ? { ...node, height: 480 }
-                              : node.type === CanvasNodeType.ProduceWorkflow && ((node.width === 440 && node.height === 680) || (node.width === 560 && node.height === 682))
-                                ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].height }
-                                : node;
+                                : node.type === CanvasNodeType.ProduceWorkflow &&
+                                    (node.height === 740 || (node.width === 440 && node.height === 680) || (node.width === 560 && node.height === 682))
+                                  ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].height }
+                                  : node.type === CanvasNodeType.ProduceWorkflowFull && node.height === 740
+                                    ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].height }
+                                    : node.type === CanvasNodeType.ProduceWorkflowHappywan && node.height === 780
+                                    ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].height }
+                                    : node.type === CanvasNodeType.ProduceWorkflowLaoli && node.height === 920
+                                      ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].height }
+                                      : node;
                     if (sized.type !== CanvasNodeType.Video && sized.type !== CanvasNodeType.Mochiani) return sized;
                     const prompt = typeof sized.metadata?.prompt === "string" ? sized.metadata.prompt : "";
                     const composer = typeof sized.metadata?.composerContent === "string" ? sized.metadata.composerContent : "";
