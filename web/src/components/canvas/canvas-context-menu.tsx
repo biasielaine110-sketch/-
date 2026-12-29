@@ -77,6 +77,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可「AB镜格式转换」的视频节点数（提示词非空且还不是 AB 镜）。>=1 就出现。 */
     abShotFormatCount = 0,
     onAbShotFormatSelected,
+    /** 选区里可「转为 muse 格式」的节点数（图片 / 视频 / 文本，提示词非空且还不是 muse 脚本）。>=1 就出现。 */
+    museFormatCount = 0,
+    onMuseFormatSelected,
     /** 选区里可批量改图片参数的节点数（图片节点、且不在生成中）。>=2 才在菜单顶部出现。 */
     imageBatchCount = 0,
     onImageBatchSettings,
@@ -156,6 +159,9 @@ export function CanvasNodeContextMenu({
     /** 选区里可「AB镜格式转换」的视频节点数（提示词非空且还不是 AB 镜）。>=1 就出现。 */
     abShotFormatCount?: number;
     onAbShotFormatSelected?: () => void;
+    /** 选区里可「转为 muse 格式」的节点数（图片 / 视频 / 文本，提示词非空且还不是 muse 脚本）。>=1 就出现。 */
+    museFormatCount?: number;
+    onMuseFormatSelected?: () => void;
     /** 选区里可批量改视频参数的节点数（视频节点、且不在生成中）。>=2 才在菜单顶部出现。 */
     videoBatchCount?: number;
     onVideoBatchSettings?: () => void;
@@ -219,6 +225,8 @@ export function CanvasNodeContextMenu({
     const isAbShotNode = menu.type === "node" && Boolean(node) && (node!.type === CanvasNodeType.Video || node!.type === CanvasNodeType.Mochiani);
     const showAbShotFormat = isAbShotNode && Boolean(onAbShotFormatSelected);
     const abShotFormatEnabled = abShotFormatCount > 0;
+    // 「转为 muse 格式」：图片 / 视频 / 文本，纯函数直出不调模型，选区有正文即可（>=1）。
+    const showMuseFormat = menu.type === "node" && Boolean(node) && museFormatCount > 0 && Boolean(onMuseFormatSelected);
     // 批量改图片参数作用在选区里的**图片节点**上：>=2 才叫批量（1 个直接用节点自己的设置面板）。
     // 与视频批量同一条门槛：只认目标类型、跳过生成中的节点，数字由调用方算好传进来。
     const showImageBatch = menu.type === "node" && Boolean(node) && imageBatchCount > 1 && Boolean(onImageBatchSettings);
@@ -228,7 +236,7 @@ export function CanvasNodeContextMenu({
     const showScriptAssetShare = menu.type === "node" && Boolean(node) && (scriptAssetShareCount ?? 0) > 1 && Boolean(onScriptAssetShare);
     // 批量替换首图/视频：选区里至少 2 个节点各自有对应链接媒体才出现。
     const showBatchReplaceMedia = menu.type === "node" && Boolean(node) && batchReplaceMediaCount > 1 && Boolean(onBatchReplaceMedia);
-    const showSelectionActions = showBatchGenerate || showGroup || showOrganize || showSaveAsCanvas || showAddToCanvas || showH3Optimize || showChanganFormat || showScheme04Format || showAbShotFormat || showImageBatch || showVideoBatch || showScriptAssetShare || showBatchReplaceMedia;
+    const showSelectionActions = showBatchGenerate || showGroup || showOrganize || showSaveAsCanvas || showAddToCanvas || showH3Optimize || showChanganFormat || showScheme04Format || showAbShotFormat || showMuseFormat || showImageBatch || showVideoBatch || showScriptAssetShare || showBatchReplaceMedia;
 
     const quickImageToolIds = useMemo(() => {
         const normalized = normalizeImageQuickToolIds(imageQuickTools?.ids || []);
@@ -598,6 +606,21 @@ export function CanvasNodeContextMenu({
                             onClick={() => {
                                 onBeforeAction?.();
                                 onAbShotFormatSelected?.();
+                                onClose();
+                            }}
+                        />
+                    ) : null}
+                    {/* 转为 muse 格式（用户 2026-12-29）：与 AB 镜 / 长安 / 方案04 同款确定性直出，
+                        把提示词正文重排成第五套 muse 长视频脚本（### 视频N + 参考生视频 + 共享环境与光线 + 时间轴 + Negative prompt），
+                        不调模型、点完立即生效；【资产锁定】块不参与转换。 */}
+                    {showMuseFormat ? (
+                        <MenuButton
+                            icon={<Clapperboard className="size-4" />}
+                            label={museFormatCount > 1 ? t("canvas.contextMenu.museFormat", { count: museFormatCount }) : t("canvas.contextMenu.museFormatNoCount")}
+                            title={t("canvas.contextMenu.museFormatHint")}
+                            onClick={() => {
+                                onBeforeAction?.();
+                                onMuseFormatSelected?.();
                                 onClose();
                             }}
                         />

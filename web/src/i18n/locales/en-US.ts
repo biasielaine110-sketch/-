@@ -2199,6 +2199,10 @@ export default {
             empty: "No video node to convert (prompt is empty, or it already uses the AB-shot format)",
             done: "Converted {{count}} video node prompt(s) to the AB-shot six-section format (asset locks only state what is locked, no repeated look/costume descriptions)",
         },
+        museFormat: {
+            empty: "No node to convert (prompt is empty, or it already is a muse long-video script)",
+            done: "Converted {{count}} prompt(s) to the muse long-video script (reference-to-video + shared environment & light + timeline + Negative prompt)",
+        },
         storage: {
             pressure: "Browser storage is at {{used}} / {{quota}} ({{percent}}%). It is nearly full: if the browser clears storage, local images and videos are lost. Export a config backup and delete old projects you no longer need.",
             notPersisted: "{{count}} finished video(s) could not be saved into the local library and only keep a remote link: after a refresh, or once the link expires, they turn black and recovery will always find 0. Right-click and Download them to disk now.",
@@ -2377,6 +2381,9 @@ export default {
             abShotFormatNoCount: "Convert to AB-shot format",
             abShotFormatHint: "Convert this video node's prompt to the AB-shot six-section format (asset locks only say who + what to lock)",
             abShotFormatDisabled: "This video has no prompt, or already uses the AB-shot format",
+            museFormat: "Convert to muse format ({{count}})",
+            museFormatNoCount: "Convert to muse format",
+            museFormatHint: "Deterministically rearrange the prompt into the Scheme 05 muse long-video script (### 视频N + reference-to-video + shared environment & light + timeline + Negative prompt). No model call, takes effect instantly; the asset-lock block is not converted",
             imageBatch: "Batch image settings ({{count}})",
             videoBatch: "Batch video settings ({{count}})",
             replacePrimary: "Replace primary image ({{count}} linked)",

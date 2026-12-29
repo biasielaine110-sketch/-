@@ -260,7 +260,7 @@ import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GA
 import { listChatSkills } from "@/lib/chat-skills";
 import { startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
 import { splitChanganAssetLockBlock } from "@/lib/canvas/changan-prompt-format";
-import { convertPromptToChanganFormatDeterministic, convertPromptToScheme04FormatDeterministic } from "@/lib/canvas/prompt-format-rearrange";
+import { convertPromptToChanganFormatDeterministic, convertPromptToMuseFormatDeterministic, convertPromptToScheme04FormatDeterministic, isMuseFormattedPrompt } from "@/lib/canvas/prompt-format-rearrange";
 import { buildScriptAssetBindingPrompt, buildScriptAssetLockPrompt, buildScriptAssetNameLockPrompt, buildScriptCharacterLockMap, buildScriptInlineAssetLockMap, buildScriptSceneLockMap, withScriptAssetBinding, withScriptCharacterAssetLocks, withScriptSceneAssetLock, withVideoAssetLockBinding } from "@/lib/canvas/script-asset-binding";
 import { buildScriptBlockingPrompt, stripScriptBlockingAppearance, withScriptBlockingBlock } from "@/lib/canvas/script-blocking";
 import {
@@ -11926,6 +11926,39 @@ function AtelierCanvasPage() {
         message.success(t("canvas.abShotFormat.done", { count: done }));
     }, [abShotAssetLookup, abShotFormatTargets, handleConfigNodeChange, message, t]);
 
+    /**
+     * 右键「转为 muse 格式」（用户 2026-12-29）：对图片 / 视频 / 文本节点把现有提示词正文
+     * 确定性重排成第五套 muse 长视频脚本，不调模型、点完立即生效。
+     * 已经是 muse 脚本的节点不进列表（幂等，防手滑连转把骨架当正文再排一遍）。
+     */
+    const museFormatTargets = useMemo(() => {
+        if (!contextMenu || contextMenu.type !== "node") return [];
+        return collectScheme04FormatTargets(nodes, Array.from(selectedNodeIds))
+            .filter((target) => Boolean(splitChanganAssetLockBlock(target.text).rest.trim()) && !isMuseFormattedPrompt(splitChanganAssetLockBlock(target.text).rest));
+    }, [contextMenu, nodes, selectedNodeIds]);
+
+    const applyMuseFormat = useCallback(() => {
+        const targets = museFormatTargets;
+        if (!targets.length) {
+            message.warning(t("canvas.museFormat.empty"));
+            return;
+        }
+        let done = 0;
+        for (const target of targets) {
+            if (!nodesRef.current.some((item) => item.id === target.id)) continue;
+            const text = convertPromptToMuseFormatDeterministic(target.text);
+            if (!text || text === target.text) continue;
+            // 双写 prompt + composerContent：只写 prompt 会被旧 composer 盖回去（同 AB 镜 / 长安 / 方案04 的坑）。
+            handleConfigNodeChange(target.id, { prompt: text, composerContent: text, promptSyncAt: Date.now() });
+            done += 1;
+        }
+        if (!done) {
+            message.warning(t("canvas.museFormat.empty"));
+            return;
+        }
+        message.success(t("canvas.museFormat.done", { count: done }));
+    }, [handleConfigNodeChange, message, museFormatTargets, t]);
+
     /** 右键菜单顶部「一键生成」作用的节点：选区里至少 2 个图片 / 视频节点才算数。 */
     const batchGenerateNodeIds = useMemo(() => {
         if (!contextMenu || contextMenu.type !== "node" || selectedNodeIds.size < 2) return [];
@@ -12941,6 +12974,31 @@ function AtelierCanvasPage() {
                 return { ok: false, cancelled: true };
             }
             const controller = new AbortController();
+            /**
+             * 流式原文渲染节流：第4套八段标签块输出常上万字、SSE 每个 chunk 都全量 `setNodes` 遍历
+             * 所有节点并重渲染十几列的宽分镜表，上千次无谓渲染会明显拖慢生成过程。合并到 ~120ms 一次，
+             * 既保留「边流边看」，又不改最终落库（成功时 `scriptRaw` 会被 `storyScriptToMarkdown` 覆盖）。
+             */
+            let lastRawPatchAt = 0;
+            let pendingRaw: string | null = null;
+            let rawFlushTimer: ReturnType<typeof setTimeout> | null = null;
+            const flushScriptRaw = () => {
+                if (rawFlushTimer) {
+                    clearTimeout(rawFlushTimer);
+                    rawFlushTimer = null;
+                }
+                if (pendingRaw === null) return;
+                const text = pendingRaw;
+                pendingRaw = null;
+                lastRawPatchAt = Date.now();
+                setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptRaw: text } } : node)));
+            };
+            const patchScriptRaw = (streamed: string, prefix = "") => {
+                pendingRaw = prefix ? `${prefix}${streamed}` : streamed;
+                const elapsed = Date.now() - lastRawPatchAt;
+                if (elapsed >= 120) flushScriptRaw();
+                else if (!rawFlushTimer) rawFlushTimer = setTimeout(flushScriptRaw, 120 - elapsed);
+            };
             startGenerationRequest(nodeId, nodeId, nodeId, controller);
             setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptStatus: "loading", scriptRaw: "", errorDetails: undefined } } : node)));
             try {
@@ -12955,7 +13013,7 @@ function AtelierCanvasPage() {
                         { role: "system", content: scriptSystemPrompt },
                         { role: "user", content: userContent },
                     ],
-                    (streamed) => setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptRaw: streamed } } : node))),
+                    patchScriptRaw,
                     { signal: controller.signal },
                 );
                 if (controller.signal.aborted) return { ok: false, cancelled: true };
@@ -12980,7 +13038,7 @@ function AtelierCanvasPage() {
                             { role: "system", content: scriptSystemPrompt },
                             { role: "user", content: userContent },
                         ],
-                        (streamed) => setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptRaw: streamed } } : node))),
+                        patchScriptRaw,
                         { signal: controller.signal },
                     );
                     if (controller.signal.aborted) return { ok: false, cancelled: true };
@@ -13005,7 +13063,7 @@ function AtelierCanvasPage() {
                             { role: "system", content: scriptSystemPrompt },
                             { role: "user", content: retryContent },
                         ],
-                        (streamed) => setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptRaw: streamed } } : node))),
+                        patchScriptRaw,
                         { signal: controller.signal },
                     );
                     if (controller.signal.aborted) return { ok: false, cancelled: true };
@@ -13029,7 +13087,7 @@ function AtelierCanvasPage() {
                             { role: "system", content: scriptSystemPrompt },
                             { role: "user", content: retryContent },
                         ],
-                        (streamed) => setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptRaw: streamed } } : node))),
+                        patchScriptRaw,
                         { signal: controller.signal },
                     );
                     if (controller.signal.aborted) return { ok: false, cancelled: true };
@@ -13082,34 +13140,22 @@ function AtelierCanvasPage() {
                         targetSeconds: targetTotalSeconds,
                         tailSummary: summarizeStoryScriptTailRows(mergedRows),
                     });
-                    const continueContent: AiTextMessage["content"] = hydrated.referenceImages.length
-                        ? [
-                              { type: "text" as const, text: `${scriptTask}\n\n${continueTask}` },
-                              ...hydrated.referenceImages.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } })),
-                          ]
-                        : `${scriptTask}\n\n${continueTask}`;
+                    /**
+                     * 续写只发这一条「续写指令」，不再重复拼 ${scriptTask} 与参考图 dataUrl：
+                     * 完整任务书 / 源剧本 / 参考图已经在前一条 user（userContent）里给过，
+                     * lastAnswer 又带了上一轮全文。再把 1.2 万字 scriptTask + 参考图重发一遍，
+                     * 会让每轮续写输入翻倍膨胀 —— 第4套八段标签块输出长、最易触发续写，慢上加慢。
+                     * 续写指令本身已写清「只输出续写部分 JSON、shot_no 从 N 起、接后半段剧情」。
+                     */
                     const continued = await requestImageQuestion(
                         textConfig,
                         [
                             { role: "system", content: scriptSystemPrompt },
                             { role: "user", content: userContent },
                             { role: "assistant", content: lastAnswer },
-                            { role: "user", content: continueContent },
+                            { role: "user", content: continueTask },
                         ],
-                        (streamed) =>
-                            setNodes((prev) =>
-                                prev.map((node) =>
-                                    node.id === nodeId
-                                        ? {
-                                              ...node,
-                                              metadata: {
-                                                  ...node.metadata,
-                                                  scriptRaw: `${lastAnswer}\n\n/* continue ${continueRounds + 1} */\n\n${streamed}`,
-                                              },
-                                          }
-                                        : node,
-                                ),
-                            ),
+                        (streamed) => patchScriptRaw(streamed, `${lastAnswer}\n\n/* continue ${continueRounds + 1} */\n\n`),
                         { signal: controller.signal },
                     );
                     if (controller.signal.aborted) return { ok: false, cancelled: true };
@@ -13402,6 +13448,7 @@ function AtelierCanvasPage() {
                 message.error(detail);
                 return { ok: false, error: detail };
             } finally {
+                flushScriptRaw();
                 finishGenerationRequest(nodeId, controller);
             }
         },
@@ -19627,6 +19674,8 @@ function AtelierCanvasPage() {
                         onScheme04FormatSelected={applyScheme04Format}
                         abShotFormatCount={abShotFormatTargets.length}
                         onAbShotFormatSelected={applyAbShotFormat}
+                        museFormatCount={museFormatTargets.length}
+                        onMuseFormatSelected={applyMuseFormat}
                         imageBatchCount={imageBatchTargets.ids.length}
                         onImageBatchSettings={openImageBatch}
                         videoBatchCount={videoBatchTargets.ids.length}

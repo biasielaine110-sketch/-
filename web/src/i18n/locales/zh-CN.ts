@@ -2207,6 +2207,10 @@ export default {
             empty: "没有可转换的视频节点（提示词为空，或已经是 AB 镜格式）",
             done: "已把 {{count}} 个视频节点的提示词转成 AB 镜六段式（资产锁定只写锁定内容，不再描述长相穿搭）",
         },
+        museFormat: {
+            empty: "没有可转换的节点（提示词为空，或已经是 muse 长视频脚本）",
+            done: "已把 {{count}} 个节点的提示词转成 muse 长视频脚本（参考生视频＋共享环境与光线＋时间轴＋Negative prompt）",
+        },
         storage: {
             pressure: "浏览器存储已用 {{used}} / {{quota}}（{{percent}}%），快满了：存储被浏览器清理会导致本地图片 / 视频丢失。请尽快用「导出配置」备份，并把用不到的旧画布删掉。",
             notPersisted: "有 {{count}} 条成片没能存进本地库，只保留了远程链接：刷新页面或链接过期后会变成黑屏，找回必然是 0 个。请立刻右键「下载」把它存到本地。",
@@ -2385,6 +2389,9 @@ export default {
             abShotFormatNoCount: "AB镜格式转换",
             abShotFormatHint: "把这个视频节点的提示词转成 AB 镜六段式（资产锁定只写谁＋锁什么）",
             abShotFormatDisabled: "这条视频没有提示词，或已经是 AB 镜格式",
+            museFormat: "转为 muse 格式（{{count}} 个）",
+            museFormatNoCount: "转为 muse 格式",
+            museFormatHint: "把提示词正文确定性重排成第五套 muse 长视频脚本（### 视频N＋参考生视频＋共享环境与光线＋时间轴＋Negative prompt），不调模型、点完立即生效；【资产锁定】不参与转换",
             imageBatch: "批量设置图片参数（{{count}} 个）",
             videoBatch: "批量设置视频参数（{{count}} 个）",
             replacePrimary: "替换首图（链接图 {{count}} 张）",

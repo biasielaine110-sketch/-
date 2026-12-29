@@ -494,3 +494,144 @@ export function convertPromptToChanganFormatDeterministic(prompt: string): strin
 
     return lock ? `${lock}\n\n${text}` : text;
 }
+
+/* ------------------------------------------------------------------ */
+/* muse 长视频脚本：确定性重排（第五套，右键「转为 muse 格式」）         */
+/* ------------------------------------------------------------------ */
+
+/** 中文镜号：`1 → 一`、`12 → 十二`，与第五套用户实样 `### 视频一（10秒）` 同口径。 */
+function museShotNoLabel(no: number): string {
+    const digits = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    const n = Math.max(1, Math.round(Number(no) || 1));
+    if (n < 10) return digits[n] || String(n);
+    if (n < 20) return `十${n === 10 ? "" : digits[n - 10]}`;
+    if (n < 100) return `${digits[Math.floor(n / 10)]}十${n % 10 ? digits[n % 10] : ""}`;
+    return String(n);
+}
+
+/** 剥掉字段尾部标点，避免多个字段拼在一起出现 `。，` / `。。`。 */
+function cleanClause(value: string) {
+    return String(value ?? "").trim().replace(/[。．.；;，,、\s]+$/, "");
+}
+
+/** muse 缺省时长按 10 秒（第五套示例是 10 秒整段），不复用方案04 的 4 秒缺省。 */
+function parseMuseSeconds(raw: string | undefined) {
+    const match = String(raw ?? "").match(/(\d+(?:\.\d+)?)\s*(?:秒|s|S)/) || String(raw ?? "").match(/^\s*(\d+(?:\.\d+)?)\s*$/);
+    const value = match ? Number(match[1]) : 0;
+    return Number.isFinite(value) && value > 0 ? Math.max(1, Math.round(value)) : 10;
+}
+
+/** 判断提示词是否已是第五套 muse 长视频脚本（幂等，防连转两遍把骨架当正文再排一遍）。 */
+export function isMuseFormattedPrompt(text: string): boolean {
+    const s = String(text || "");
+    return /###\s*视频[一二三四五六七八九十\d]+[（(]\s*\d+\s*秒\s*[）)]/.test(s)
+        && /共享环境与光线\s*[：:]/.test(s)
+        && /时间轴\s*[：:]/.test(s)
+        && /Negative\s*prompt\s*[：:]/i.test(s);
+}
+
+/**
+ * 把提示词正文确定性重排成第五套「muse 长视频」脚本（右键「转为 muse 格式」）。
+ *
+ * 与 AB 镜 / 方案04 同口径：纯函数直出、不调模型、点完立即生效；【资产锁定】块不参与转换、
+ * 转完原样接回最前；原文几镜输出就几镜（认不出镜号整段算一镜）；认得的标签按同义词表落位，
+ * 认不得的散行进时间轴，绝不丢内容；已经是 muse 格式的原文原样返回。
+ *
+ * 每镜固定四段：`参考生视频…` / `共享环境与光线：` / `时间轴：` / `Negative prompt：`，
+ * 按 `STORY_SCRIPT_MUSE_VIDEO_FORMAT` 的硬约束拼装：不写 `角色设定：`、不写标签行，
+ * 景别/机位/光线/动作都写进首尾相接覆盖 0..X 秒的时间轴条目，台词标说话人。
+ */
+export function convertPromptToMuseFormatDeterministic(prompt: string): string {
+    const original = String(prompt ?? "");
+    const { lock, rest } = splitChanganAssetLockBlock(original);
+    if (!rest.trim()) return original;
+    if (isMuseFormattedPrompt(rest)) return original;
+
+    const parsed = parsePromptBody(rest);
+    const nameToLabel = parseAssetLockNameToImageLabel(lock);
+    const shots: ParsedShot[] = parsed.shots.length
+        ? parsed.shots
+        : [{ no: 1, fields: parsed.globalFields, dialogues: parsed.dialogues, prose: parsed.prose }];
+
+    const blocks = shots.map((shot, index) => {
+        const dur = parseMuseSeconds(firstField(shot.fields, "dur"));
+        const shotSize = firstField(shot.fields, "shotcam", "shot");
+        const cam = firstField(shot.fields, "cam", "lens");
+        const move = firstField(shot.fields, "move");
+        const scene = firstField(shot.fields, "scene");
+        const era = firstField(shot.fields, "era");
+        const light = firstField(shot.fields, "light", "keylight", "lightlevel");
+        const lightDir = firstField(shot.fields, "lightdir");
+        const material = firstField(shot.fields, "material");
+        const visual = firstField(shot.fields, "visual");
+        const action = firstField(shot.fields, "action");
+        const emotion = firstField(shot.fields, "emotion");
+        const sound = firstField(shot.fields, "sound");
+        const prop = firstField(shot.fields, "prop");
+        const costume = firstField(shot.fields, "costume");
+        const blocking = firstField(shot.fields, "blocking");
+        const prose = shot.prose.join("；");
+
+        // 画幅优先取原文自己写的，缺省 16:9 横屏（与 buildMuseScriptFromSlots 同口径）。
+        const ratioBlob = [cam, move, visual, shotSize, prose].join(" ");
+        const ratio = ratioBlob.match(/\b(16:9|9:16|4:3|3:4|21:9|1:1|2\.39:1)\b/)?.[1] || "16:9";
+        const orientation = /^(9:16|3:4|1:1)$/.test(ratio) ? "竖屏" : "横屏";
+
+        // 开场氛围句：时代 + 场景 + 画面首句 / 散行
+        const setting = [era, scene].map(cleanClause).filter(Boolean).join("，");
+        const openingDetail = withPeriod(setting || cleanClause(visual) || cleanClause(prose) || cleanClause(blocking) || "按设定图呈现场景与氛围");
+
+        // 共享环境与光线：光线 / 光源方向 / 环境明暗 / 材质，缺省用第五套默认句
+        const lightParts = [light, lightDir, material].map(cleanClause).filter(Boolean);
+        const lightLine = lightParts.length
+            ? `${lightParts.join("；")}，环境光方向保持稳定，背景不出现光线突变`
+            : "环境光方向保持不变，人物面部与手部细节清楚，背景不出现光线突变";
+
+        // 时间轴条目：把景别机位运镜 + 画面 / 动作 / 情绪 / 音效 / 对白 / 散行拼成 2~3 段，
+        // 按秒数均分（余数给末段），首尾相接覆盖 0..dur；对白写进对应秒数并标说话人。
+        const dialogueText = shot.dialogues
+            .map((item) => `${item.speaker}：“${item.text}”`)
+            .join(" ");
+        const cameraHead = [shotSize, cam, move].map(cleanClause).filter(Boolean).join("，");
+        const beats = [
+            cameraHead ? withPeriod(cameraHead) : "",
+            withPeriod([visual, action, prop].map(cleanClause).filter(Boolean).join("，")),
+            withPeriod([emotion, costume].map(cleanClause).filter(Boolean).join("，")),
+            withPeriod(cleanClause(prose)),
+            dialogueText ? `台词：${dialogueText}` : "",
+            sound ? `环境音：${withPeriod(cleanClause(sound))}` : "",
+        ].filter(Boolean);
+        // 匀成 2~3 条，避免只写一条概括（第五套硬约束要求时间轴首尾相接多条）
+        const segmentCount = beats.length >= 3 ? 3 : 2;
+        const groups: string[] = Array.from({ length: segmentCount }, () => "");
+        beats.forEach((beat, i) => {
+            groups[i % segmentCount] = [groups[i % segmentCount], beat].filter(Boolean).join(" ");
+        });
+        const timeline = groups.map((group, i) => {
+            const start = Math.round((dur * i) / segmentCount);
+            const end = i === segmentCount - 1 ? dur : Math.round((dur * (i + 1)) / segmentCount);
+            const clean = cleanClause(group);
+            // 台词以引号收尾时不补句号，避免 `台词：“…”。`
+            const body = clean ? (/[”"]$/.test(clean) ? clean : `${clean}。`) : "按本镜设定延续动作与表演";
+            return `- ${start}—${end} 秒：${body}`;
+        });
+
+        // Negative prompt：原文禁止项合并；缺省用第五套常见负面
+        const negative = parsed.bans.length ? parsed.bans.join("，") : "文字/UI/水印/Logo/字幕，多余人物，画面突变，角色换脸";
+
+        return [
+            `### 视频${museShotNoLabel(index + 1)}（${dur}秒）`,
+            `参考生视频，${ratio} ${orientation}，时长 ${dur} 秒，人物与场景以已给的设定图 / 首帧参考图为准。${openingDetail}`,
+            `共享环境与光线：${lightLine}。`,
+            "时间轴：",
+            ...timeline,
+            `镜头以固定机位为主，动作真实连贯，不快速跳切，不把多个动作压缩成夸张表演；人物身份、服装、道具数量与位置与参考图保持一致。`,
+            `Negative prompt：${negative}`,
+        ].join("\n");
+    });
+
+    let text = blocks.join("\n\n");
+    if (nameToLabel.size) text = rewriteInlineLocksToImageLabels(text, nameToLabel);
+
+    return lock ? `${lock}\n\n${text}` : text;
+}
