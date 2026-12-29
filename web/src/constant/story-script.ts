@@ -5545,12 +5545,44 @@ export function collapseImmediateRepeatedPhrases(value: unknown): string {
     const text = typeof value === "string" ? value : value == null ? "" : String(value);
     if (text.length < 8) return text;
     let current = text;
-    for (let guard = 0; guard < 6; guard += 1) {
+    // 分层折叠：先收内部短重复（「凯哥凯哥凯哥」「占画面右侧占画面右侧」），
+    // 再把压扁后的循环块当整体收一遍（「凯哥面部占画面右侧占画面」×N）。
+    // 每轮至少消掉一层，8 轮足够覆盖多代嵌套退化且保持幂等。
+    for (let guard = 0; guard < 8; guard += 1) {
         const next = collapseImmediateRepeatedPhrasesOnce(current);
-        if (next === current) return current;
+        if (next === current) break;
         current = next;
     }
-    return current;
+    // 退化波浪叠加：「木柜沉在暗部。木柜沉在左侧木柜沉在暗部。」——
+    // 后句只是把前句又重复了一遍并在前面多贴了半截。只合并紧邻且「较长句以较短句结尾」的一对，
+    // 不碰跨句全局去重，也不碰共享前缀的合法递进句。
+    return collapseAdjacentOverlappingSentences(current);
+}
+
+function collapseAdjacentOverlappingSentences(text: string): string {
+    const parts = text.match(/[^。！？；;\n]+[。！？；;]?|\n+/g);
+    if (!parts || parts.length < 2) return text;
+    const kept: string[] = [];
+    for (const part of parts) {
+        if (/^\n+$/.test(part) || !kept.length) {
+            kept.push(part);
+            continue;
+        }
+        const prev = kept[kept.length - 1];
+        if (/^\n+$/.test(prev)) {
+            kept.push(part);
+            continue;
+        }
+        const a = normalizeStoryScriptRepeatKey(prev);
+        const b = normalizeStoryScriptRepeatKey(part);
+        if (a.length >= 6 && b.length > a.length && b.endsWith(a)) {
+            kept[kept.length - 1] = part; // 前句是后句后缀 → 留较长句
+        } else if (!(b.length >= 6 && a.length > b.length && a.endsWith(b))) {
+            kept.push(part); // 后句是前句后缀 → 丢掉；否则都留
+        }
+    }
+    const result = kept.join("");
+    return result || text;
 }
 
 function collapseImmediateRepeatedPhrasesOnce(text: string): string {
@@ -5583,16 +5615,24 @@ export function collapseLaidOutVideoPrompt(value: unknown): string {
 }
 
 function findImmediatePhraseRepeat(text: string, index: number): { unit: string; count: number } | null {
-    const maxUnit = Math.min(36, Math.floor((text.length - index) / 2));
-    for (let unitLength = 4; unitLength <= maxUnit; unitLength += 1) {
+    // 2 字起（「凯哥」「木柜」「上。」这种 2 字核心正是重复退化的最小单元），
+    // 上限 48 以一次覆盖更长的整块循环。
+    const maxUnit = Math.min(48, Math.floor((text.length - index) / 2));
+    for (let unitLength = 2; unitLength <= maxUnit; unitLength += 1) {
         const unit = text.slice(index, index + unitLength);
-        if (!unit.trim() || /^\s+$/.test(unit)) continue;
+        if (!/[\p{L}\p{N}]/u.test(unit)) continue; // 纯标点 / 空白不做重复单元
         let count = 1;
         while (text.startsWith(unit, index + count * unitLength)) count += 1;
         if (count < 2) continue;
         const punctuated = /[。！？；;，,]$/.test(unit);
-        // 无标点的短语至少连写 3 遍才收，避免把「看看看」之外的正常叠词误伤；带句读的尾巴连写 2 遍就收。
-        if (count >= 3 || (punctuated && count >= 2 && unitLength >= 4)) return { unit, count };
+        // 2~3 字短单元连写 ≥3 遍才收，放过「一步一步」「慢慢地慢慢地」等合法叠词；
+        // 带句读的短尾巴（「上。上。」）连写 2 遍就收。
+        // ≥4 字短语中文里紧挨连写 2 遍几乎必是退化（「木柜沉在左侧木柜沉在左侧」），直接收。
+        if (unitLength <= 3) {
+            if (count >= 3 || (punctuated && count >= 2)) return { unit, count };
+        } else if (count >= 2) {
+            return { unit, count };
+        }
     }
     return null;
 }
