@@ -64,15 +64,73 @@ export function readImageMeta(dataUrl: string) {
     });
 }
 
+/**
+ * 按文件头魔数识别浏览器常见图片格式。
+ * 🔴 粘贴截图 / PNG 剪贴板常给空 MIME、`application/octet-stream`，甚至把 JPEG 误标成 `image/png`；
+ *    `blob.type` 和 `data:` 头都不可信，只有按字节认才能给上游一个它能解码的 Content-Type。
+ */
+export function sniffImageMimeType(bytes: Uint8Array): string {
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) {
+        return "image/png";
+    }
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+    if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+        return "image/webp";
+    }
+    if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
+        return "image/gif";
+    }
+    if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) return "image/bmp";
+    // ISO-BMFF（AVIF / HEIC），第 5~8 字节为 "ftyp"
+    if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+        const brand = String.fromCharCode(...bytes.slice(8, 12));
+        if (/^avif|avis/i.test(brand)) return "image/avif";
+        if (/^hei[cmx]|hevc|hevx|mif1|msf1/i.test(brand)) return "image/heic";
+    }
+    return "";
+}
+
+export async function sniffBlobImageMimeType(blob: Blob): Promise<string> {
+    if (!blob || blob.size < 2) return "";
+    try {
+        return sniffImageMimeType(new Uint8Array(await blob.slice(0, 64).arrayBuffer()));
+    } catch {
+        return "";
+    }
+}
+
+const IMAGE_MIME_EXTENSION: Record<string, string> = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/bmp": "bmp",
+    "image/avif": "avif",
+    "image/heic": "heic",
+    "image/svg+xml": "svg",
+};
+
 export function dataUrlToFile(image: ReferenceImage) {
     const [header, content] = image.dataUrl.split(",", 2);
-    const mimeType = header.match(/data:(.*?);base64/)?.[1] || image.type || "image/png";
-    const binary = atob(content || "");
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) {
-        bytes[index] = binary.charCodeAt(index);
+    const headerMime = header.match(/data:(.*?);base64/)?.[1] || "";
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+        const binary = atob(content || "");
+        bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) {
+            bytes[index] = binary.charCodeAt(index);
+        }
+    } catch {
+        bytes = new Uint8Array(0);
     }
-    return new File([bytes], image.name || "reference.png", { type: mimeType });
+    // 真实字节魔数 > data: 头 > image.type：粘贴截图的 type 可能是空 / octet-stream / 误标的 png
+    const sniffed = sniffImageMimeType(bytes);
+    const mimeType =
+        sniffed || (/^image\//i.test(headerMime) ? headerMime : "") || (/^image\//i.test(image.type || "") ? image.type : "image/png");
+    // 🔴 上游中转常按文件名扩展名判断图片格式；节点标题可能是 clipboard-xxx.image / .bin / 中文无后缀，
+    //    一律改成与真实 MIME 一致的规范 ASCII 文件名，避免「识别不到参考图」。
+    const ext = IMAGE_MIME_EXTENSION[mimeType.toLowerCase()] || "png";
+    return new File([bytes], `reference.${ext}`, { type: mimeType });
 }
 
 function loadImageElement(dataUrl: string) {

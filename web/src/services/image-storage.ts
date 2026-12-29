@@ -2,7 +2,7 @@ import localforage from "localforage";
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
-import { readImageMeta } from "@/lib/image-utils";
+import { readImageMeta, sniffBlobImageMimeType } from "@/lib/image-utils";
 import { forceProxyMediaUrl, proxyMediaUrl } from "@/lib/api-proxy";
 import { decodeDurableBlob, deleteOpfsBlob, readOpfsBlob, writeOpfsBlob } from "@/services/durable-blob-store";
 import { deleteDurableMediaBlob, getDurableMediaBlob, listDurableMediaKeys, putDurableMediaBlob, registerLegacyMediaStore } from "@/services/durable-idb";
@@ -84,7 +84,12 @@ async function isHeicBlob(blob: Blob): Promise<boolean> {
 
 export async function uploadImage(input: string | Blob): Promise<UploadedImage> {
     const remoteFallback = typeof input === "string" && /^https?:\/\//i.test(input.trim()) ? input.trim() : "";
-    const blob = typeof input === "string" ? await fetchImageBlob(input) : await durableBlobCopy(input);
+    const rawBlob = typeof input === "string" ? await fetchImageBlob(input) : await durableBlobCopy(input);
+    // 🔴 粘贴截图 / PNG 剪贴板常给空 MIME 或 application/octet-stream，甚至把 JPEG 误标成 image/png。
+    //    按字节魔数校正 blob.type，让 blobToDataUrl 的 data:image/* 头、落库 type 和节点 mimeType
+    //    全链路一致，否则这张图锁成参考图发给上游时会因 Content-Type / 扩展名不对被判「识别不到」。
+    const sniffedMime = await sniffBlobImageMimeType(rawBlob);
+    const blob = sniffedMime && sniffedMime !== rawBlob.type ? new Blob([rawBlob], { type: sniffedMime }) : rawBlob;
     // HEIC/HEIF：iPhone 默认格式，Chrome 解不了（截图里那种「读不出来」多半是它）。
     // 别让它在 8 秒超时后只丢一句笼统的「图片读取失败」——这格式在浏览器里就是解不开，直接说清怎么绕。
     if (await isHeicBlob(blob)) {
