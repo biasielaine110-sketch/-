@@ -3492,21 +3492,26 @@ function AtelierCanvasPage() {
             if (draftSavingRef.current) return false;
             draftSavingRef.current = true;
             setDraftSaving(true);
-            // 手动保存会打包本地媒体 + heal OPFS，超时要放宽；自动保存只 heal + JSON。
+            // 手动保存会打包本地媒体 + heal OPFS，超时要放宽；自动保存只 heal + JSON，但大画布要给足时间。
             const hide = quiet ? null : message.loading(t("canvas.draft.saving"), 0);
-            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 20_000 : 90_000;
+            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 60_000 : 90_000;
+            const abortController = new AbortController();
             let timer = 0;
             try {
                 const meta = await Promise.race([
-                    overwriteCanvasDraft(project, { quiet }),
+                    overwriteCanvasDraft(project, { quiet, signal: abortController.signal }),
                     new Promise<null>((_, reject) => {
-                        timer = window.setTimeout(() => reject(new Error("DRAFT_SAVE_TIMEOUT")), DRAFT_SAVE_TIMEOUT_MS);
+                        timer = window.setTimeout(() => {
+                            // race 超时后中止底层写入，避免后台继续改写已截断文件、与下一轮保存并发打架。
+                            abortController.abort();
+                            reject(new Error("DRAFT_SAVE_TIMEOUT"));
+                        }, DRAFT_SAVE_TIMEOUT_MS);
                     }),
                 ]);
                 if (!meta) {
                     // Autosave must never download a new file; ask the user to rebind when they save manually.
+                    // 自动保存未绑定句柄时保留原 hasHandle 状态，不因单次失败永久关掉自动保存。
                     if (!quiet) setDraftDialogOpen(true);
-                    else setDraftMeta((current) => (current ? { ...current, hasHandle: false } : current));
                     return false;
                 }
                 // zip 成功后再对齐一次（保存期间若又有改动，以当前 ref 为准）。
@@ -3528,8 +3533,11 @@ function AtelierCanvasPage() {
                 console.error(error);
                 const code = error instanceof Error ? error.message : "";
                 if (quiet) {
-                    // 超时 / 权限失效：只摘掉 hasHandle，别一直占着 saving 锁。
-                    setDraftMeta((current) => (current ? { ...current, hasHandle: false } : current));
+                    // 只有权限真失效才摘掉 hasHandle 提示重绑；超时 / zip 失败只是本轮慢，
+                    // 必须保留绑定让下一轮自动保存继续，否则「越往后越不保存」。
+                    if (code === "FILE_PERMISSION_DENIED") {
+                        setDraftMeta((current) => (current ? { ...current, hasHandle: false } : current));
+                    }
                     return false;
                 }
                 if (code === "DRAFT_SAVE_TIMEOUT") {

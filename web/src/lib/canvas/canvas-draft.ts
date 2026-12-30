@@ -19,7 +19,7 @@ const DRAFT_QUIET_ZIP = {
     promptLocalLibrary: false,
     fetchRemote: false,
     includeMedia: false,
-    zipTimeoutMs: 8_000,
+    zipTimeoutMs: 30_000,
 } as const;
 
 export type CanvasDraftMeta = {
@@ -141,15 +141,42 @@ export async function pickCanvasDraftFile(suggestedName: string) {
     });
 }
 
-export async function writeBlobToFileHandle(handle: FileSystemFileHandle, blob: Blob, options?: { promptPermission?: boolean }) {
+/**
+ * 原子覆盖写：createWritable({ keepExistingData:false }) 先写 swap 文件，只有 close() 才原子替换目标草稿。
+ * 关键：**写成功才 close()**；一旦写入异常或外部 signal 中止，必须 abort() 丢弃 swap，
+ * 否则 finally 里无条件 close() 会把零字节/半截 swap 提交覆盖原草稿（大画布越存越小/存空的根因）。
+ */
+export async function writeBlobToFileHandle(
+    handle: FileSystemFileHandle,
+    blob: Blob,
+    options?: { promptPermission?: boolean; signal?: AbortSignal },
+) {
     const allowed = await ensureWritePermission(handle, { prompt: options?.promptPermission !== false });
     if (!allowed) throw new Error("FILE_PERMISSION_DENIED");
-    // keepExistingData:false truncates first so each save fully replaces the previous draft.
+    if (options?.signal?.aborted) throw new Error("DRAFT_WRITE_ABORTED");
     const writable = await handle.createWritable({ keepExistingData: false });
+    let committed = false;
+    const onAbort = () => {
+        // 超时中止底层写：丢弃 swap，避免后台继续改写已截断文件、与下一轮保存并发打架。
+        void writable.abort().catch(() => undefined);
+    };
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
     try {
         await writable.write(blob);
-    } finally {
+        if (options?.signal?.aborted) throw new Error("DRAFT_WRITE_ABORTED");
         await writable.close();
+        committed = true;
+    } catch (error) {
+        if (!committed) {
+            try {
+                await writable.abort();
+            } catch {
+                // abort 失败不覆盖原始错误
+            }
+        }
+        throw error;
+    } finally {
+        options?.signal?.removeEventListener("abort", onAbort);
     }
 }
 
@@ -200,12 +227,13 @@ export async function saveCanvasDraftToHandle(
     project: CanvasProject,
     handle: FileSystemFileHandle,
     directory?: FileSystemDirectoryHandle | null,
-    options?: { promptPermission?: boolean; promptLocalLibrary?: boolean; quiet?: boolean },
+    options?: { promptPermission?: boolean; promptLocalLibrary?: boolean; quiet?: boolean; signal?: AbortSignal },
 ) {
     const quiet = Boolean(options?.quiet);
-    await healProjectMediaToDurableStore(project, { timeoutMs: quiet ? 4_000 : 8_000 });
+    // 自动保存给 heal 设总时间预算（8s），避免几百个媒体串行 heal 吃光整轮超时；手动保存不设上限。
+    await healProjectMediaToDurableStore(project, quiet ? { timeoutMs: 3_000, budgetMs: 8_000 } : { timeoutMs: 8_000 });
     const zip = await buildCanvasProjectsZip([project], quiet ? DRAFT_QUIET_ZIP : DRAFT_MANUAL_ZIP);
-    await writeBlobToFileHandle(handle, zip, { promptPermission: options?.promptPermission !== false });
+    await writeBlobToFileHandle(handle, zip, { promptPermission: options?.promptPermission !== false, signal: options?.signal });
     const directoryHandle = directory || undefined;
     const meta: StoredDraft = {
         projectId: project.id,
@@ -243,7 +271,10 @@ export async function saveCanvasDraftFallbackDownload(project: CanvasProject, fi
 }
 
 /** Overwrite the bound draft file in place. Never downloads a new file. */
-export async function overwriteCanvasDraft(project: CanvasProject, options?: { quiet?: boolean }) {
+export async function overwriteCanvasDraft(
+    project: CanvasProject,
+    options?: { quiet?: boolean; signal?: AbortSignal },
+) {
     const stored = await draftStore.getItem<StoredDraft>(draftKey(project.id));
     if (!stored?.handle) return null;
     const quiet = Boolean(options?.quiet);
@@ -253,16 +284,21 @@ export async function overwriteCanvasDraft(project: CanvasProject, options?: { q
             promptPermission: !quiet,
             promptLocalLibrary: false,
             quiet,
+            signal: options?.signal,
         });
     } catch (error) {
         if (error instanceof Error && error.message === "FILE_PERMISSION_DENIED") throw error;
-        // Handle may be stale after browser restart; drop it so the user must rebind the same file.
-        await draftStore.setItem(draftKey(project.id), {
-            projectId: project.id,
-            fileName: stored.fileName,
-            folderName: stored.folderName,
-            lastSavedAt: stored.lastSavedAt,
-        });
+        // 只有句柄本身失效（文件被删 / 浏览器重启后状态不可用）才摘掉绑定要求重绑；
+        // 超时、zip 超时、写入中止都只是本轮慢，必须保留 handle 让下一轮自动保存继续。
+        const code = error instanceof Error ? error.message : "";
+        if (code === "NotFoundError" || code === "InvalidStateError") {
+            await draftStore.setItem(draftKey(project.id), {
+                projectId: project.id,
+                fileName: stored.fileName,
+                folderName: stored.folderName,
+                lastSavedAt: stored.lastSavedAt,
+            });
+        }
         throw error;
     }
 }

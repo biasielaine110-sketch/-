@@ -88,21 +88,30 @@ export async function buildCanvasProjectsZip(projects: CanvasProject[], options?
  * 保存草稿 / 刷新前：把仍活着的 blob:/data: 与已入库字节重新写入 IndexedDB + OPFS。
  * 草稿 zip 以前不带媒体时，刷新只能靠浏览器存储；这里用「保存当下还活着的 object URL」把本地拖入救回来。
  */
-export async function healProjectMediaToDurableStore(project: CanvasProject, options?: { timeoutMs?: number }) {
+export async function healProjectMediaToDurableStore(
+    project: CanvasProject,
+    options?: { timeoutMs?: number; budgetMs?: number },
+) {
     const timeoutMs = options?.timeoutMs ?? 8_000;
+    const budgetMs = options?.budgetMs ?? Number.POSITIVE_INFINITY;
+    const deadline = Date.now() + budgetMs;
     const contentByKey = collectContentUrlsByStorageKey(project);
     const keys = collectStorageKeys(project);
     let healed = 0;
     for (const storageKey of keys) {
+        // 总预算耗尽就停止 heal：大画布媒体一多时，串行 heal 会把整轮自动保存超时吃光。
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const perOpTimeout = Math.max(200, Math.min(timeoutMs, remaining));
         try {
             const existing = await withTimeout(
                 storageKey.startsWith("image:") ? getImageBlob(storageKey) : getMediaBlob(storageKey),
-                timeoutMs,
+                perOpTimeout,
             );
             if (existing && existing.size > 0) {
                 await withTimeout(
                     storageKey.startsWith("image:") ? setImageBlob(storageKey, existing) : setMediaBlob(storageKey, existing),
-                    timeoutMs,
+                    perOpTimeout,
                 );
                 healed += 1;
                 continue;
@@ -110,11 +119,11 @@ export async function healProjectMediaToDurableStore(project: CanvasProject, opt
             const url = String(contentByKey.get(storageKey) || "").trim();
             if (!url || /^https?:\/\//i.test(url)) continue;
             if (!url.startsWith("blob:") && !url.startsWith("data:")) continue;
-            const fromLive = await withTimeout(fetch(url).then((response) => response.blob()), timeoutMs);
+            const fromLive = await withTimeout(fetch(url).then((response) => response.blob()), perOpTimeout);
             if (!fromLive || fromLive.size <= 0) continue;
             await withTimeout(
                 storageKey.startsWith("image:") ? setImageBlob(storageKey, fromLive) : setMediaBlob(storageKey, fromLive),
-                timeoutMs,
+                perOpTimeout,
             );
             healed += 1;
         } catch {
