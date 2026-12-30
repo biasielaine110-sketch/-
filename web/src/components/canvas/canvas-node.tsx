@@ -19,7 +19,7 @@ import {
 } from "@/lib/canvas/native-video-job-queue";
 import { describeVideoContainer, describeVideoMediaError, describeVideoSummary, explainRemoteVideoFetchError, readVideoContainer } from "@/lib/media-container";
 import { getMediaBlob, refreshMediaUrl, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
-import { forceProxyMediaUrl, isLocalNetworkUrl, proxyMediaUrl } from "@/lib/api-proxy";
+import { buildAuthVideoContentFetchTargets, forceProxyMediaUrl, isLocalNetworkUrl, proxyMediaUrl } from "@/lib/api-proxy";
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { awaitLoopbackReachability, canUseLocalNetworkDirectly, localNetworkIsRelayed, subscribeLoopbackReachability } from "@/lib/local-network-access";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
@@ -1797,7 +1797,16 @@ export type CanvasVideoStorageHealedDetail = {
     mimeType: string;
 };
 
-type CanvasNodeVideoPlayerProps = { src: string; posterSrc?: string; storageKey?: string; mimeType?: string; model?: string; memoryKey?: string };
+type CanvasNodeVideoPlayerProps = {
+    src: string;
+    posterSrc?: string;
+    storageKey?: string;
+    mimeType?: string;
+    model?: string;
+    memoryKey?: string;
+    /** 生成任务的计费 job id：鉴权取片口（/videos/{id}/content）靠它让代理复用任务钉住的 Key。 */
+    billingJobId?: string;
+};
 
 function videoPlayerPropsEqual(prev: CanvasNodeVideoPlayerProps, next: CanvasNodeVideoPlayerProps) {
     return (
@@ -1806,11 +1815,12 @@ function videoPlayerPropsEqual(prev: CanvasNodeVideoPlayerProps, next: CanvasNod
         prev.storageKey === next.storageKey &&
         prev.mimeType === next.mimeType &&
         prev.model === next.model &&
-        prev.memoryKey === next.memoryKey
+        prev.memoryKey === next.memoryKey &&
+        prev.billingJobId === next.billingJobId
     );
 }
 
-const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, memoryKey: memoryKeyProp }: CanvasNodeVideoPlayerProps) {
+const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, posterSrc, storageKey, mimeType, model, memoryKey: memoryKeyProp, billingJobId }: CanvasNodeVideoPlayerProps) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const videoRef = useRef<HTMLVideoElement>(null);
@@ -1944,7 +1954,25 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
         if (!/^https?:\/\//i.test(remote) || /^blob:/i.test(remote)) return;
         let cancelled = false;
         const timer = window.setTimeout(() => {
-            void uploadMediaFile(remote, "video")
+            // 🔴 鉴权取片口（coze.mqnuo.com /videos/{id}/content 等）：裸直连必 401，先经同源代理
+            // 带 X-Nww-Job 让服务端复用任务钉住的 Key 取到字节，再交给 uploadMediaFile(blob) 落库；
+            // 否则这一条永远只有裸 URL、没有本地副本，播放就是裸 code 4。
+            const fetchBlob = async (): Promise<Blob | string> => {
+                const targets = buildAuthVideoContentFetchTargets(remote, billingJobId);
+                for (const target of targets) {
+                    try {
+                        const response = await fetch(target.url, { headers: target.headers });
+                        if (!response.ok) continue;
+                        const blob = await response.blob();
+                        if (blob.size) return blob;
+                    } catch {
+                        // 换下一条候选取字节
+                    }
+                }
+                return remote;
+            };
+            void fetchBlob()
+                .then((input) => uploadMediaFile(input, "video"))
                 .then((uploaded) => {
                     if (cancelled || !uploaded.storageKey) return;
                     setHealedStorageKey(uploaded.storageKey);
@@ -1971,7 +1999,7 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
             cancelled = true;
             window.clearTimeout(timer);
         };
-    }, [src, storageKey, memoryKey, mimeType]);
+    }, [src, storageKey, memoryKey, mimeType, billingJobId]);
 
     /**
      * 🔴 首帧别急着掉进中继（2026-11-28 第五次报障「以前一点就放，现在要读秒」）。
@@ -2079,13 +2107,18 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
         const probeRemote = async (): Promise<string> => {
             const remote = String(playableSrc || src || "").trim();
             if (!/^https?:\/\//i.test(remote)) return "";
-            const targets = [...new Set([proxyMediaUrl(remote), forceProxyMediaUrl(remote), remote].filter(Boolean))];
+            // 鉴权取片口带 X-Nww-Job 走同源代理排最前，让服务端复用任务钉住的 Key；其余候选裸取。
+            const authed = buildAuthVideoContentFetchTargets(remote, billingJobId);
+            const plain = [...new Set([proxyMediaUrl(remote), forceProxyMediaUrl(remote), remote].filter(Boolean))]
+                .filter((url) => !authed.some((item) => item.url === url))
+                .map((url) => ({ url, headers: {} as Record<string, string> }));
+            const targets = [...authed, ...plain];
             let lastError = "";
             for (const target of targets) {
                 const controller = new AbortController();
                 const timer = window.setTimeout(() => controller.abort(), 12_000);
                 try {
-                    const response = await fetch(target, { signal: controller.signal });
+                    const response = await fetch(target.url, { signal: controller.signal, headers: target.headers });
                     if (!response.ok) {
                         lastError = `HTTP ${response.status}`;
                         continue;
@@ -2819,7 +2852,7 @@ function VideoNodeContent({ node, theme, onDeleteBatchImage, onTranscodeVideoNod
     return (
         <div className="relative h-full w-full overflow-hidden rounded-[inherit]">
             <CanvasLazyMedia>
-                <CanvasNodeVideoPlayer src={content} posterSrc={node.metadata?.thumbnailContent} storageKey={storageKey || undefined} mimeType={node.metadata?.mimeType} model={node.metadata?.model} memoryKey={node.id} />
+                <CanvasNodeVideoPlayer src={content} posterSrc={node.metadata?.thumbnailContent} storageKey={storageKey || undefined} mimeType={node.metadata?.mimeType} model={node.metadata?.model} memoryKey={node.id} billingJobId={node.metadata?.videoTask?.billingJobId} />
             </CanvasLazyMedia>
             {transcodeBanner}
             <button
@@ -3183,7 +3216,7 @@ function ImageContent({
                         </div>
                     ) : isVideo ? (
                         <CanvasLazyMedia>
-                            <CanvasNodeVideoPlayer src={displaySrc} posterSrc={primaryThumb} storageKey={primaryStorageKey || undefined} mimeType={primaryImage?.mimeType || node.metadata?.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${primaryImageId || "primary"}`} />
+                            <CanvasNodeVideoPlayer src={displaySrc} posterSrc={primaryThumb} storageKey={primaryStorageKey || undefined} mimeType={primaryImage?.mimeType || node.metadata?.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${primaryImageId || "primary"}`} billingJobId={node.metadata?.videoTask?.billingJobId} />
                         </CanvasLazyMedia>
                     ) : (
                         <>
@@ -3415,7 +3448,7 @@ function ExpandedImageCard({
                     </div>
                 ) : isVideo ? (
                     <CanvasLazyMedia className="h-full w-full">
-                        <CanvasNodeVideoPlayer src={image.content || image.thumbnailContent || ""} posterSrc={image.thumbnailContent} storageKey={image.storageKey} mimeType={image.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${image.id}`} />
+                        <CanvasNodeVideoPlayer src={image.content || image.thumbnailContent || ""} posterSrc={image.thumbnailContent} storageKey={image.storageKey} mimeType={image.mimeType} model={node.metadata?.model} memoryKey={`${node.id}:${image.id}`} billingJobId={node.metadata?.videoTask?.billingJobId} />
                     </CanvasLazyMedia>
                 ) : (
                     <CanvasLazyMedia className="h-full w-full">

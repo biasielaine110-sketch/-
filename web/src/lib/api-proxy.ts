@@ -308,6 +308,29 @@ export function forceProxyApiUrl(directUrl: string): string {
     }
 }
 
+/**
+ * 鉴权取片端点（`GET /v1/videos/{id}/content`）：New API / 灰苗 / scenora / 星桥等站点把成片
+ * 放在需要 Bearer 的 content 口，且任务绑定创建它的那把 Key。浏览器 `<video>` 带不了头，
+ * 只能在取字节阶段经同源代理带 `X-Nww-Job` 让服务端复用任务钉住的 Key（见 billing-api.js
+ * `authorizeProxyRequestInner`）：`loadBillingJob` 拿到 `requestedJob.apiKey`，`/content` 才不回
+ * 401 / 124 字节 JSON。导出给探针用。
+ */
+export function isAuthVideoContentUrl(url: string): boolean {
+    const raw = String(url || "").trim();
+    return /^https?:\/\//i.test(raw) && /\/videos\/[^/?#]+\/content(?:\?|#|$)/i.test(raw);
+}
+
+/** 构造带 `X-Nww-Job` 的鉴权取片候选（同源代理优先，裸直连兜底）；无 job 或非鉴权口返回空。 */
+export function buildAuthVideoContentFetchTargets(
+    remote: string,
+    billingJobId?: string,
+): { url: string; headers: Record<string, string> }[] {
+    const job = String(billingJobId || "").trim();
+    if (!job || !isAuthVideoContentUrl(remote)) return [];
+    const proxied = forceProxyMediaUrl(remote);
+    return [{ url: proxied, headers: { "X-Nww-Job": job } }];
+}
+
 /** Loopback / RFC1918 主机：Cloudflare 边缘永远访问不到，走代理等于换个报错。 */
 function isEdgeUnreachableHost(hostname: string): boolean {
     const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();

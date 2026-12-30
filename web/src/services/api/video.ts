@@ -7726,14 +7726,31 @@ async function videoResultFromUrl(url: string, options?: RequestOptions, config?
     // 什么候选都没剩（本机地址又没授权、也映射不出公开入口）→ 只能原样试一次。
     if (!seeds.length) seeds.push(direct);
     const targets = buildVideoFetchTargets(seeds);
-    // 灰苗 / scenora 完成态常给 `/videos/{id}/content`：这是鉴权取片口，不带 Bearer 只会 401，
-    // 然后被误判成「响应里没有直链」。有渠道配置时优先带 Key 拉。
-    const authContent = Boolean(config?.apiKey?.trim()) && /\/videos\/[^/?#]+\/content(?:\?|#|$)/i.test(direct);
+    // 🔴 `/videos/{id}/content`（灰苗 / scenora / 星桥 / coze.mqnuo.com New API 等）是**鉴权取片口**：
+    // 必须带「创建任务那把 Key」才能拿到 MP4，否则只回约 124 字节 JSON（New API 文档 §5.3/§7）→
+    // 落库成「裸 URL + 空 storageKey」→ 播放 <video> 直连 401 → code 4。
+    // 计费模式（普通用户）config.apiKey 为空、由服务端按 X-Nww-Job 复用任务钉住的那把 Key，
+    // 所以这里**不能只认 config.apiKey**，有 billingJobId 也必须带 aiHeaders(config) 走代理取片。
+    const isAuthContentPath = /\/videos\/[^/?#]+\/content(?:\?|#|$)/i.test(direct);
+    const authContent =
+        Boolean(config) &&
+        isAuthContentPath &&
+        (Boolean(config?.apiKey?.trim()) || Boolean(config?.billingJobId?.trim()));
     for (const target of targets) {
         try {
             const localTarget = isLocalNetworkUrl(target);
+            // 代理跳带 X-Nww-Job / X-Nww-Channel（apiKey 为空时服务端据此复用任务钉住的 Key）；
+            // 裸直连只带真实 Bearer，绝不塞自定义头凭空触发 CORS 预检。
+            const headers =
+                authContent && config
+                    ? isProxiedApiUrl(target)
+                        ? aiHeaders(config)
+                        : config.apiKey.trim()
+                          ? { Authorization: `Bearer ${config.apiKey}` }
+                          : undefined
+                    : undefined;
             const response = await axios.get<Blob>(target, {
-                ...(authContent && config ? { headers: aiHeaders(config) } : {}),
+                ...(headers ? { headers } : {}),
                 responseType: "blob",
                 signal: options?.signal,
                 // 本机直连要么 10 ms 回来，要么永远不会回来；给 15 s 上限把决定权交给下一条。
