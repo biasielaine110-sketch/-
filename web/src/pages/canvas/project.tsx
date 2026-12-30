@@ -17676,7 +17676,7 @@ function AtelierCanvasPage() {
             /**
              * 「每几镜合一个视频」+ 风格：按反推节点生效值**恒写**进脚本节点。
              * 取 `input.*` 优先：开关刚点完 metadata 还没提交时也能生效。
-             * 反推默认 6 镜 / 国产都市；脚本单独新建也默认同风格 —— 这里仍要写死反推侧生效档，
+             * 反推默认 12 镜 / 国产都市；脚本单独新建也默认同风格 —— 这里仍要写死反推侧生效档，
              * 用户在反推窗改过 2/3/4 时不能被 NODE_SPECS 的默认盖回去。
              */
             const targetShotsPerClip = resolveReverseVideoShotsPerClip({

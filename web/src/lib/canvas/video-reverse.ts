@@ -235,7 +235,7 @@ export function resolveReverseVideoStyleTemplateId(target: Partial<CanvasReverse
 }
 
 /**
- * 有效「每几镜合一个视频」：窗口里点过就用它，没选过 → 默认 6 镜。
+ * 有效「每几镜合一个视频」：窗口里点过 / 手填过就用它，没选过 → 默认 12 镜。
  * 建脚本节点时必须把这个值**写进** `scriptShotsPerClip`，否则会落到脚本自己的默认档。
  */
 export function resolveReverseVideoShotsPerClip(target: Partial<CanvasReverseVideoTarget> | null | undefined): number {

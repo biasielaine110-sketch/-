@@ -2912,23 +2912,23 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_TWELVE = 12;
 /**
  * 脚本生成器开关**默认档**（单独新建 / 没写过 `scriptShotsPerClip`）：每 12 镜。
  *
- * 反推侧仍用 `REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT`（6）；从反推创建脚本时仍应
- * **显式写入**反推侧生效档（用户在反推窗改过别的档时不能被脚本默认盖回去）。
+ * 反推侧 `REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT` 也已是 12（2026-12-30 起与脚本默认对齐）；
+ * 从反推创建脚本时仍应**显式写入**反推侧生效档（用户在反推窗改过别的档时不能被默认盖回去）。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_TWELVE;
 
 /**
- * 反推视频节点「每几镜合一个视频」默认档：每 6 镜。
- * 没写过 `reverseVideoTarget.shotsPerClip` = 按这一档亮灯 / 创建脚本时带过去。
+ * 反推视频节点「每几镜合一个视频」默认档：每 12 镜（2026-12-30 从 6 提到 12，与脚本生成器默认对齐）。
+ * 没写过 `reverseVideoTarget.shotsPerClip` = 按这一档亮灯 / 手填框默认填 12 / 创建脚本时带过去。
  */
-export const REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX;
+export const REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT = SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_TWELVE;
 
 /**
  * 「每 2 镜合一个视频」开关打开时的镜数（用户 2026-11-14）。
  *
  * 与 `..._COMPACT`（3）、`..._SHOTS_PER_CLIP`（4）、`..._SIX`（6）、`..._TWELVE`（12）**完全同级**：同一个
  * `scriptShotsPerClip` / `reverseVideoTarget.shotsPerClip` 键，点了哪颗就是那颗；
- * 都没点 = 脚本默认 12 / 反推默认 6；显式关闭存 `..._OFF`（1）。
+ * 都没点 = 脚本默认 12 / 反推默认 12；显式关闭存 `..._OFF`（1）。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR = 2;
 
