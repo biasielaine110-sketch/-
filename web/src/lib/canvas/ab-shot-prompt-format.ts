@@ -844,11 +844,34 @@ export function buildAbShotPromptFromVideoNode(input: AbShotNodeConvertInput): s
     });
 }
 
+/**
+ * 剥掉正文里被上游反复堆叠的「参考资产：图片N（名字）」资产枚举块（2026-12-30）。
+ *
+ * AB 镜自己用 `subject_definitions` 声明全部资产，正文里再列一遍纯属冗余；
+ * 且这段常被 LLM / 合并节点叠成一行、顺序打乱（如用户截图里
+ * `[原提示词]: 参考资产：图片1…；参考资产：图片2…` 反复 5~6 遍），一旦落进 prose，
+ * 就会被 `firstLineOf` / `buildAbShotSummary` / `buildAbShotDetailedDescription` 搬进
+ * 开场静态 / summary / retention_analysis / detailed_description 四段 → 「每个段落大量重复」。
+ *
+ * 只吃「参考资产：」引导的枚举串里的 `图片N（...）` 引用（含 `（@图片N）` 嵌套），
+ * 不碰正文里的「资产名（@图片N）」内联锁，也不碰真正的镜头描述。
+ */
+function stripAbShotReferenceAssetEnumeration(text: string): string {
+    const refToken = String(text ?? "").replace(/^\s*\[原提示词\][：:]\s*/i, "");
+    const assetRef = /图片\s*\d+\s*(?:（[^（）]*(?:（[^（）]*）)?[^（）]*）|\([^()]*\))?/;
+    const sep = /[\s、；;,，]*/;
+    const enumeration = new RegExp(
+        `(?:参考资产\\s*[：:]\\s*(?:${assetRef.source}${sep.source}(?:${assetRef.source}${sep.source})*))+`,
+        "gi",
+    );
+    return refToken.replace(enumeration, "").replace(/^[\s、；;,，]+|[\s、；;,，]+$/g, "").trim();
+}
+
 /** 剥掉旧提示词里「不属于 AB 镜正文」的壳：资产锁定块、合规尾巴、分隔线、合并抬头。 */
 function extractAbShotBodyText(text: string): string {
     // 1) 旧【资产锁定】块整段摘掉（`splitChanganAssetLockBlock` 已能认出标题 + 条目行）。
     const { rest } = splitChanganAssetLockBlock(String(text || ""));
-    let value = rest;
+    let value = stripAbShotReferenceAssetEnumeration(rest);
     // 2) 砍尾巴：禁止项 / 强制声明 / 人物站位与构图 —— AB 镜会自己重写前两者，站位由镜头块承载。
     const tail = value.search(/^\s*【\s*(?:禁止项|强制声明|人物站位与构图)\s*】/m);
     if (tail >= 0) value = value.slice(0, tail);

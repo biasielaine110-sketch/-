@@ -588,7 +588,9 @@ function extractMuseSubjectDefinitions(text: string): { subjectBlock: string; bo
 
     const entries = collected
         .join("\n")
-        .split(/;\s*(?=<(?:Subject\s*\d+|环境|Audio\s*\d+)\b)/i)
+        // 🔴 2026-12-30：既收半角 `;` 也收全角 `；`——AB 镜/粘贴过来的 subject_definitions
+        // 常被全角分号压成一行（`<Subject 1>…。；<Subject 2>…`），只认半角会整坨拆不开。
+        .split(/[；;]\s*(?=<(?:Subject\s*\d+|环境|Audio\s*\d+)\b)/i)
         .map((s) => s.trim().replace(/[;；\s]+$/, ""))
         .filter(Boolean);
     if (!entries.length) return { subjectBlock: "", body: text };
