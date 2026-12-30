@@ -1034,6 +1034,13 @@ async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, 
     if (!script && isVolcEnhanceUpscaleModel(selectedModel) && isAicostJsonVideoHost(requestConfig.baseUrl || "")) {
         throw new Error(`${modelOptionName(selectedModel)} 是视频超分模型：请在视频节点用「超分」功能并指定一条源视频，不能当文生视频用。`);
     }
+    // coze.mqnuo.com（New API「金蚂蚁」）：严格按 /api-docs.html 的 openai-video 契约提交
+    // POST /v1/videos JSON（参考素材 images/audios/videos data URI 字符串数组，不是 multipart input_reference）。
+    // 轮询复用 pollOpenAIVideoTask（GET /videos/{id} + /content 带 Bearer，与文档一致）。
+    if (isCozeMqnuoVideoHost(requestConfig.baseUrl || "") && !script) {
+        assertVideoConfig(requestConfig, requestConfig.model);
+        return createCozeMqnuoVideoTask(requestConfig, selectedModel, prompt, safeReferences, options);
+    }
     // 通联平台（*.apipath.top）的 MiniMax-H3 系列：平台异步视频任务契约（POST /v1/video/generations
     // 提交回 { task_no }，轮询 GET /v1/tasks/{task_no}）。`MiniMax-H3-…` 名字会被
     // isRelayMiniMaxH3Video 命中套上 CometAPI 形状（WxH size / metadata.content），字段全不对，
@@ -3398,6 +3405,87 @@ async function createJsonReferenceVideoTask(
     }
 }
 
+/** coze.mqnuo.com 720P 档画幅 → 像素尺寸（/api-docs.html §5.4，aspect_ratio 与 size 必须一致）。 */
+const COZE_MQNUO_720P_SIZE: Record<string, string> = {
+    "16:9": "1280x720",
+    "9:16": "720x1280",
+    "1:1": "720x720",
+    "4:3": "1024x768",
+    "3:4": "768x1024",
+    "21:9": "1680x720",
+};
+
+/**
+ * 纯函数：coze.mqnuo.com `/v1/videos` 请求体（/api-docs.html §5.1）。
+ * 只发文档声明的字段，参考素材走 `images`/`audios`/`videos` 字符串数组
+ * （不是 multipart `input_reference`，也不夹 `duration`/`ratio`/`generate_audio`/`watermark`）。
+ * 导出给探针直接打。
+ */
+export function buildCozeMqnuoVideoRequestBody(
+    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds">,
+    model: string,
+    prompt: string,
+    images: string[] = [],
+    videos: string[] = [],
+    audios: string[] = [],
+): Record<string, unknown> {
+    const name = modelOptionName(model);
+    const spec = cozeMqnuoVideoSpec(name);
+    const durationMin = spec?.durationMin ?? 5;
+    const durationMax = spec?.durationMax ?? 45;
+    const rawSeconds = Math.floor(Number(config.videoSeconds) || spec?.durationFallback || 5);
+    const seconds = String(Math.max(durationMin, Math.min(durationMax, rawSeconds)));
+    const ratio = normalizeVideoRatio(config.size);
+    const size = COZE_MQNUO_720P_SIZE[ratio] || "1280x720";
+    const body: Record<string, unknown> = {
+        model: name,
+        prompt,
+        seconds,
+        aspect_ratio: ratio,
+        size,
+        resolution: "720P",
+    };
+    if (images.length) body.images = images.slice(0, spec?.maxImages ?? 10);
+    if (videos.length) body.videos = videos.slice(0, spec?.maxVideos ?? 5);
+    if (audios.length) body.audios = audios.slice(0, spec?.maxAudios ?? 5);
+    return body;
+}
+
+async function createCozeMqnuoVideoTask(
+    config: AiConfig,
+    model: string,
+    prompt: string,
+    references: ReferenceImage[],
+    options?: RequestOptions,
+): Promise<VideoGenerationTask> {
+    if (!prompt.trim()) throw new Error(apiText("videoTaskCreateFailed"));
+    const modelName = modelOptionName(model);
+    const spec = cozeMqnuoVideoSpec(modelName);
+    const images = await buildJsonReferenceImages(references, spec?.maxImages ?? 10);
+    const videos =
+        spec && spec.maxVideos > 0
+            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceVideos || [], "video", spec.maxVideos, options)
+            : [];
+    const audios =
+        spec && spec.maxAudios > 0
+            ? await resolveAicostJsonReferenceMediaUrls(config, options?.referenceAudios || [], "audio", spec.maxAudios, options)
+            : [];
+    const payload = buildCozeMqnuoVideoRequestBody(config, model, prompt, images, videos, audios);
+    // 管理员手填时长是唯一约束来源；未配置时沿用模型规格 clamp 后的秒数。
+    payload.seconds = String(providerVideoSeconds(config, String(payload.seconds)));
+    const { url: postUrl, bypass } = aiUrlForBody(config, "/videos", payload);
+    try {
+        const created = unwrapVideoResponse(
+            (await retryAlternateTransport(config, "/videos", postUrl, payload, (url) => axios.post<ApiVideoResponse>(url, payload, { headers: aiHeaders(config, "application/json"), signal: options?.signal }))).data,
+        );
+        const id = created.id || (created as ApiVideoResponse & { task_id?: string }).task_id;
+        if (!id) throw new Error(apiText("noVideoTaskId"));
+        return { id, provider: "openai", model };
+    } catch (error) {
+        throw new Error(readAxiosError(mapOversizeUploadError(error, bypass), apiText("videoTaskCreateFailed")));
+    }
+}
+
 /**
  * 参考图 → `images[]`：公网 URL 原样用，本地图转 data URL（aicost 明确接受
  * `data:image/...;base64,...`）并按张数压体积，别把 body 顶到对方 413 线上。
@@ -4635,6 +4723,54 @@ function videoHostname(value: string) {
 export function isAicostJsonVideoHost(baseUrl: string) {
     const hostname = videoHostname(baseUrl);
     return hostname === "aicost.me" || hostname.endsWith(".aicost.me");
+}
+
+/**
+ * coze.mqnuo.com（New API 站「金蚂蚁」，2026-12-30）：视频走官方 `/api-docs.html` 的
+ * `openai-video` 契约 —— `POST /v1/videos` JSON（`{model, prompt, seconds, aspect_ratio,
+ * size, resolution, images?, audios?, videos?}`），参考素材用 **data URI / 公网 URL 字符串数组**，
+ * 字段名 `images`/`audios`/`videos`（**不是**通用 multipart 的 `input_reference`）；
+ * 轮询 `GET /v1/videos/{id}`，完成态读 `url`/`video_url`/`download_url`，
+ * 无直链时 `GET /v1/videos/{id}/content` 带 Bearer 下载。
+ *
+ * 🔴 之前落到通用 `createOpenAIVideoTask`：有参考图时发 multipart + `input_reference` 字段，
+ * 还夹带 `duration`/`ratio`/`resolution_name`/`generate_audio`/`watermark` 等未声明字段；
+ * 站点侧报 `unsupported model for this channel: <empty>`（被 htmlError 正则误判成 HTML 页面）。
+ * 导出给探针用。
+ */
+export function isCozeMqnuoVideoHost(baseUrl: string) {
+    const hostname = videoHostname(baseUrl);
+    return hostname === "coze.mqnuo.com" || hostname.endsWith(".coze.mqnuo.com");
+}
+
+/** coze.mqnuo.com 视频规格（`/api/pricing` description + `/api-docs.html` §5.4/§5.6）。 */
+export type CozeMqnuoVideoSpec = {
+    durationMin: number;
+    durationMax: number;
+    durationFallback: number;
+    resolutions: string[];
+    ratios: string[];
+    maxImages: number;
+    maxVideos: number;
+    maxAudios: number;
+};
+
+const COZE_MQNUO_720P_SPEC: CozeMqnuoVideoSpec = {
+    durationMin: 5,
+    durationMax: 45,
+    durationFallback: 5,
+    resolutions: ["720p"],
+    ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxImages: 50,
+    maxVideos: 10,
+    maxAudios: 10,
+};
+
+/** 精确表优先；未登记的同站型号返回 null（不臆测规格，payload 用保守默认）。 */
+export function cozeMqnuoVideoSpec(model: string): CozeMqnuoVideoSpec | null {
+    const name = modelOptionName(model).toLowerCase();
+    if (name === "happywan-prime-720-3.0" || name === "happywan-prime-chao720-2.5") return COZE_MQNUO_720P_SPEC;
+    return null;
 }
 
 /**
@@ -7857,7 +7993,10 @@ function readApiErrorMessage(value: unknown): string {
             if (inner === value && typeof parsed === "object" && Object.keys(parsed).length === 0) return "";
             return inner;
         } catch {
-            if (/<[a-z][\s\S]*>/i.test(value)) return apiText("htmlError", { preview: `${value.slice(0, 80)}...` });
+            // 🔴 只把「真正的 HTML 文档/标签」当 HTML 错误页；`<empty>` / `<nil>` / `<none>` 这类
+            // 服务端占位符是纯文本错误原文（如 new-api 的 `unsupported model for this channel: <empty>`），
+            // 旧正则 `/<[a-z][\s\S]*>/i` 会把它们误判成 HTML，把真实报错盖成「HTML 错误页面」。
+            if (/<!doctype\s+html|<\/?(?:html|head|body|title|div|span|p|br|h[1-6]|table|tr|td|ul|li|pre|code|meta|link|style|script|form|input|button|section|main|header|footer|nav|article|aside|img|a|strong|em|b|i|hr)\b/i.test(value)) return apiText("htmlError", { preview: `${value.slice(0, 80)}...` });
             return value;
         }
     }

@@ -8,6 +8,7 @@ import { aimaskerVideoSpec, isAimaskerModelName } from "@/services/api/aimasker-
 import { huimiaoVideoSpec, isHuimiaoModelName } from "@/services/api/huimiaovip-media";
 import {
     aicostSeedance25VideoSpec,
+    cozeMqnuoVideoSpec,
     manxueCatalogVideoSpec,
     scenoraCatalogVideoSpec,
     xingqiaoCatalogVideoSpec,
@@ -130,6 +131,10 @@ export function inferVideoModelInfo(modelName: string, baseUrl = ""): ChannelMod
         const haoji = haojiCatalogVideoSpec(name);
         if (haoji) return fromCatalogSpec(haoji);
     }
+
+    // coze.mqnuo.com 的 happywan-prime-720-3.0 / happywan-prime-chao720-2.5（720P · 5–45s · 6 画幅）
+    const cozeMqnuo = cozeMqnuoVideoSpec(name);
+    if (cozeMqnuo) return fromCatalogSpec(cozeMqnuo);
 
     const aicost = aicostSeedance25VideoSpec(name);
     if (aicost) return fromCatalogSpec(aicost);

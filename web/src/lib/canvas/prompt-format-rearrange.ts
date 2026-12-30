@@ -619,13 +619,20 @@ export function convertPromptToMuseFormatDeterministic(prompt: string): string {
         // Negative prompt：原文禁止项合并；缺省用第五套常见负面
         const negative = parsed.bans.length ? parsed.bans.join("，") : "文字/UI/水印/Logo/字幕，多余人物，画面突变，角色换脸";
 
+        // 2026-12-30：用户报「转 muse 格式提示词全堆在一起」，段间加空行分段（标题 /
+        // 参考生视频 / 共享环境与光线 / 时间轴列表 / 收尾句 / Negative prompt 各成一段），
+        // 时间轴标题与条目仍紧挨成一块。空行不影响 isMuseFormattedPrompt 幂等判据与下游 reflow。
         return [
             `### 视频${museShotNoLabel(index + 1)}（${dur}秒）`,
+            "",
             `参考生视频，${ratio} ${orientation}，时长 ${dur} 秒，人物与场景以已给的设定图 / 首帧参考图为准。${openingDetail}`,
+            "",
             `共享环境与光线：${lightLine}。`,
-            "时间轴：",
-            ...timeline,
+            "",
+            ["时间轴：", ...timeline].join("\n"),
+            "",
             `镜头以固定机位为主，动作真实连贯，不快速跳切，不把多个动作压缩成夸张表演；人物身份、服装、道具数量与位置与参考图保持一致。`,
+            "",
             `Negative prompt：${negative}`,
         ].join("\n");
     });

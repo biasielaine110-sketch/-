@@ -1314,7 +1314,8 @@ function readApiErrorMessage(value: unknown): string {
             if (inner === value && typeof parsed === "object" && Object.keys(parsed).length === 0) return "";
             return inner;
         } catch {
-            if (/<[a-z][\s\S]*>/i.test(value)) return apiText("htmlError", { preview: `${value.slice(0, 80)}...` });
+            // Only real HTML documents/tags are HTML error pages; `<empty>` / `<nil>` are plain text errors.
+            if (/<!doctype\s+html|<\/?(?:html|head|body|title|div|span|p|br|h[1-6]|table|tr|td|ul|li|pre|code|meta|link|style|script|form|input|button|section|main|header|footer|nav|article|aside|img|a|strong|em|b|i|hr)\b/i.test(value)) return apiText("htmlError", { preview: `${value.slice(0, 80)}...` });
             return value;
         }
     }
