@@ -1221,7 +1221,15 @@ async function authorizeProxyRequestInner(request, targetUrl, headers, body, sto
     const healthProbe = Boolean(parsedBody && (parsedBody.prompt === "" || parsedBody.input === ""));
     const billed = !healthProbe && ["POST", "PUT", "PATCH"].includes(method) && isBilledUpstreamPath(targetUrl.pathname) && !isPollUpstreamPath(targetUrl.pathname);
     // 代理转发前会从出站头里去掉 x-nww-job，校验必须读原始请求，否则普通账户的生图/对话/视频都会被判成没做积分校验。
-    const requestedJobId = String(request.headers.get("x-nww-job") || headers.get("x-nww-job") || "").trim();
+    // `<video src>` 只能发不带自定义头的普通 GET，鉴权取片口把 job id 放在 URL 的 `nww_job` 查询参数
+    // （见 api-proxy.ts buildAuthVideoContentPlaybackSrc），这里一并认，代理才能复用任务钉住的那把 Key。
+    let nwwJobFromQuery = "";
+    try {
+        nwwJobFromQuery = new URL(request.url).searchParams.get("nww_job") || "";
+    } catch {
+        // 非标准 request.url 时忽略，回退到请求头。
+    }
+    const requestedJobId = String(request.headers.get("x-nww-job") || headers.get("x-nww-job") || nwwJobFromQuery || "").trim();
     const requestedChannelId = String(request.headers.get("x-nww-channel") || headers.get("x-nww-channel") || "").trim();
     let loadedJob = requestedJobId ? await loadBillingJob(store, state, requestedJobId, user.id) : null;
     // 管理员不走积分预扣，但仍用任务号记住这次生成分到的 Key，避免轮询换到另一把。

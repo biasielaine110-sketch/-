@@ -331,6 +331,26 @@ export function buildAuthVideoContentFetchTargets(
     return [{ url: proxied, headers: { "X-Nww-Job": job } }];
 }
 
+/**
+ * 鉴权取片口给 `<video>` 直接播放用的同源代理地址。
+ *
+ * 🔴 `fetch` 能带 `X-Nww-Job` 头，但浏览器 `<video src>` 只会发一个不带自定义头的普通 GET，
+ * 裸连 `https://coze.mqnuo.com/v1/videos/{id}/content` 必 401（且无 ACAO → Failed to fetch）。
+ * 之前只能靠后台补落库碰运气：一旦取字节这一跳失败，节点就退化成「裸 URL + 空 storageKey」，
+ * 播放就是裸 code 4。这里把 job id 放进同源代理 URL 的 `nww_job` 查询参数，
+ * 代理侧 `authorizeProxyRequestInner` 读到后复用任务钉住的那把 Key，于是 `<video>` 首帧就能
+ * 经同源代理拿到真实 MP4，不再依赖本地副本是否存在。并对服务端 key 注入完全透明。
+ */
+export function buildAuthVideoContentPlaybackSrc(remote: string, billingJobId?: string): string {
+    if (!isAuthVideoContentUrl(remote)) return "";
+    const proxied = forceProxyMediaUrl(remote);
+    if (!proxied) return "";
+    const job = String(billingJobId || "").trim();
+    if (!job) return proxied;
+    const sep = proxied.includes("?") ? "&" : "?";
+    return `${proxied}${sep}nww_job=${encodeURIComponent(job)}`;
+}
+
 /** Loopback / RFC1918 主机：Cloudflare 边缘永远访问不到，走代理等于换个报错。 */
 function isEdgeUnreachableHost(hostname: string): boolean {
     const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();

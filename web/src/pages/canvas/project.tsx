@@ -8429,7 +8429,15 @@ function AtelierCanvasPage() {
                                         status: NODE_STATUS_SUCCESS,
                                         mediaRestoring: undefined,
                                         errorDetails: undefined,
-                                        videoTask: undefined,
+                                        // 🔴 成功落盘（有本地副本）才清 videoTask；取字节失败只留远程 URL 的成片
+                                        // （尤其 coze.mqnuo.com 的鉴权 /videos/{id}/content）必须留住 billingJobId，
+                                        // 播放器首帧才能经同源代理带 nww_job 复用任务钉住的 Key，后台补落库也能自愈。
+                                        // 只留 billingJobId、id 置空：避免带 id 的旧任务被当成「未完成」重复续查。
+                                        videoTask: video.storageKey
+                                            ? undefined
+                                            : node.metadata?.videoTask?.billingJobId
+                                              ? { id: "", provider: "openai" as const, model: generationConfig.model, billingJobId: node.metadata.videoTask.billingJobId }
+                                              : undefined,
                                     },
                                 };
                             });

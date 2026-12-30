@@ -19,7 +19,7 @@ import {
 } from "@/lib/canvas/native-video-job-queue";
 import { describeVideoContainer, describeVideoMediaError, describeVideoSummary, explainRemoteVideoFetchError, readVideoContainer } from "@/lib/media-container";
 import { getMediaBlob, refreshMediaUrl, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
-import { buildAuthVideoContentFetchTargets, forceProxyMediaUrl, isLocalNetworkUrl, proxyMediaUrl } from "@/lib/api-proxy";
+import { buildAuthVideoContentFetchTargets, buildAuthVideoContentPlaybackSrc, forceProxyMediaUrl, isLocalNetworkUrl, proxyMediaUrl } from "@/lib/api-proxy";
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { awaitLoopbackReachability, canUseLocalNetworkDirectly, localNetworkIsRelayed, subscribeLoopbackReachability } from "@/lib/local-network-access";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
@@ -1843,7 +1843,10 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
      * 用户已经看见了。这里直接把能推出的公开地址拿来当初始 src（`preferPublicMediaUrl`，
      * 推不出来就原样返回，绝不猜）。
      */
-    const [playableSrc, setPlayableSrc] = useState(() => preferPublicMediaUrl(src));
+    // 🔴 鉴权取片口（coze.mqnuo.com /videos/{id}/content 等）首帧就走同源代理 + `nww_job`，
+    // 让 `<video>` 直接复用任务钉住的 Key 拿到 MP4；否则裸连必 401/无 ACAO → code 4，
+    // 只能等后台补落库碰运气。有本地副本时下面的 useEffect 会立刻换成 blob:。
+    const [playableSrc, setPlayableSrc] = useState(() => buildAuthVideoContentPlaybackSrc(src, billingJobId) || preferPublicMediaUrl(src));
     const retriesRef = useRef(0);
     /**
      * 存量节点里的**本机网关成片地址**（`http://127.0.0.1:17800/v1/files/<id>.mp4`）。
@@ -1880,11 +1883,12 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
     // A real source switch (different video in this slot) resets the player — but a playableSrc
     // swap for the SAME video (blob URL refreshed after a load error) must not, or it would
     // reset the player every time a video retries its URL.
-    const [prevSource, setPrevSource] = useState({ src, storageKey });
-    if (prevSource.src !== src || prevSource.storageKey !== storageKey) {
-        setPrevSource({ src, storageKey });
-        // 换视频也要走「该用哪条地址」的判定：新视频若还是本机网关地址，首帧就该是公开地址。
-        const preferred = preferPublicMediaUrl(src);
+    const [prevSource, setPrevSource] = useState({ src, storageKey, billingJobId });
+    if (prevSource.src !== src || prevSource.storageKey !== storageKey || prevSource.billingJobId !== billingJobId) {
+        setPrevSource({ src, storageKey, billingJobId });
+        // 换视频也要走「该用哪条地址」的判定：鉴权取片口首帧走同源代理带 nww_job，
+        // 本机网关地址首帧走公开地址。
+        const preferred = buildAuthVideoContentPlaybackSrc(src, billingJobId) || preferPublicMediaUrl(src);
         setPlayableSrc(preferred);
         triedRef.current = new Set(preferred ? [preferred] : []);
         retriesRef.current = 0;
@@ -2105,7 +2109,9 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
          * 连字节都取不到（401/403/404/CORS/超时）就把底层报错翻成人话。
          */
         const probeRemote = async (): Promise<string> => {
-            const remote = String(playableSrc || src || "").trim();
+            // 优先原始 `src`：鉴权取片口已经被 playableSrc 改写成同源代理（相对路径），
+            // 只有原始绝对 URL 才能命中 isAuthVideoContentUrl 并构造带 X-Nww-Job 的代理候选。
+            const remote = String(src || playableSrc || "").trim();
             if (!/^https?:\/\//i.test(remote)) return "";
             // 鉴权取片口带 X-Nww-Job 走同源代理排最前，让服务端复用任务钉住的 Key；其余候选裸取。
             const authed = buildAuthVideoContentFetchTargets(remote, billingJobId);
@@ -2114,6 +2120,7 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                 .map((url) => ({ url, headers: {} as Record<string, string> }));
             const targets = [...authed, ...plain];
             let lastError = "";
+            let httpError = "";
             for (const target of targets) {
                 const controller = new AbortController();
                 const timer = window.setTimeout(() => controller.abort(), 12_000);
@@ -2121,6 +2128,7 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                     const response = await fetch(target.url, { signal: controller.signal, headers: target.headers });
                     if (!response.ok) {
                         lastError = `HTTP ${response.status}`;
+                        if (!httpError) httpError = lastError;
                         continue;
                     }
                     const blob = await response.blob();
@@ -2149,7 +2157,9 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                     window.clearTimeout(timer);
                 }
             }
-            return explainRemoteVideoFetchError(lastError);
+            // 裸直连无 ACAO 的 `Failed to fetch` 会盖掉真正有信息量的 HTTP 401/403，
+            // 优先报代理跳拿到的 HTTP 状态，用户才知道是鉴权而不是「网关没启动」。
+            return explainRemoteVideoFetchError(httpError || lastError);
         };
         if (!storageKey) return probeRemote();
         try {
