@@ -97,8 +97,16 @@ export function isLocalNetworkUrl(url: string): boolean {
     }
 }
 
-function isDirectCorsHost(origin: string): boolean {
-    const host = origin.replace(/:\d+$/, "").toLowerCase();
+function isDirectCorsHost(target: URL): boolean {
+    const host = target.host.replace(/:\d+$/, "").toLowerCase();
+    // 🔴 haoji.io 只有 /v1/ 前缀的 API 回 ACAO:*（OPTIONS /v1/videos → 204，Allow-Headers 含
+    // Authorization）；/dl/*.mp4 公开下载直链**不回 ACAO**（OPTIONS → 404，GET → 206 但无
+    // Access-Control-Allow-Origin 头），浏览器直连必撞 CORS（2026-12-30 muse2 成片取不回画布）。
+    // 这类 plain GET 媒体必须走同源代理（/api/proxy 转发实测 206 + video/mp4 + ACAO:*）。
+    // 所以白名单对 haoji.io 只认 /v1/，其余路径一律交回代理。
+    if (host === "haoji.io" || host.endsWith(".haoji.io")) {
+        return target.pathname.startsWith("/v1/");
+    }
     return DIRECT_CORS_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
 }
 
@@ -113,7 +121,7 @@ export function isKnownDirectCorsUrl(url: string): boolean {
         if (!url) return false;
         const target = new URL(normalizeProxyTarget(url), typeof window !== "undefined" ? window.location.origin : "http://localhost");
         if (target.protocol !== "http:" && target.protocol !== "https:") return false;
-        return isDirectCorsHost(target.host);
+        return isDirectCorsHost(target);
     } catch {
         return false;
     }
@@ -181,7 +189,7 @@ export function proxyApiUrl(directUrl: string, transport?: ApiTransport | null):
         if (shouldForceBillingProxy()) return buildProxyUrl(normalized);
         if (resolveApiTransport(transport) === "direct") return normalized;
         // CORS-open CN hosts are unreachable from the serverless edge — go direct.
-        if (isDirectCorsHost(target.host)) return normalized;
+        if (isDirectCorsHost(target)) return normalized;
         return buildProxyUrl(normalized);
     } catch {
         return normalized;
@@ -203,7 +211,7 @@ export function proxyMediaUrl(directUrl: string): string {
         if (isTunnelCorsUrl(normalized)) return normalized;
         if (shouldForceBillingProxy()) return buildProxyUrl(normalized);
         // CORS-open CN hosts are unreachable from the serverless edge — go direct.
-        if (isDirectCorsHost(target.host)) return normalized;
+        if (isDirectCorsHost(target)) return normalized;
         return buildProxyUrl(normalized);
     } catch {
         return normalized;

@@ -7530,6 +7530,20 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
     }
 }
 
+/**
+ * 取视频字节的候选 URL 顺序。
+ * 若 proxyMediaUrl(seed) 判定该直链必须走同源代理（如 haoji.io/dl/*.mp4、无 ACAO 的 COS/TOS），
+ * 就把代理排到裸直连之前：先试裸直连会稳定撞 CORS 红字再重试，既慢又吓人；代理跳带 ACAO
+ * 且实测能拿到完整字节，应作为第一候选，裸直连只留作代理失败后的兜底。
+ */
+export function buildVideoFetchTargets(seeds: readonly string[]): string[] {
+    return [...new Set(seeds.flatMap((seed) => {
+        const proxied = proxyMediaUrl(seed);
+        const alternates = [forceProxyMediaUrl(seed), forceProxyApiUrl(seed)].filter(Boolean);
+        return proxied !== seed ? [proxied, ...alternates, seed] : [seed, ...alternates];
+    }))];
+}
+
 async function videoResultFromUrl(url: string, options?: RequestOptions, config?: AiConfig): Promise<VideoGenerationResult> {
     const direct = String(url || "").trim();
     /**
@@ -7575,7 +7589,7 @@ async function videoResultFromUrl(url: string, options?: RequestOptions, config?
     for (const item of remoteSeeds) if (!seeds.includes(item)) seeds.push(item);
     // 什么候选都没剩（本机地址又没授权、也映射不出公开入口）→ 只能原样试一次。
     if (!seeds.length) seeds.push(direct);
-    const targets = [...new Set(seeds.flatMap((seed) => [seed, proxyMediaUrl(seed), forceProxyMediaUrl(seed), forceProxyApiUrl(seed)].filter(Boolean)))];
+    const targets = buildVideoFetchTargets(seeds);
     // 灰苗 / scenora 完成态常给 `/videos/{id}/content`：这是鉴权取片口，不带 Bearer 只会 401，
     // 然后被误判成「响应里没有直链」。有渠道配置时优先带 Key 拉。
     const authContent = Boolean(config?.apiKey?.trim()) && /\/videos\/[^/?#]+\/content(?:\?|#|$)/i.test(direct);
