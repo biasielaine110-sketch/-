@@ -990,7 +990,7 @@ export function CanvasChatContent({
                                 capability="text"
                                 onMissingConfig={() => openConfigDialog(true)}
                                 className="w-full min-w-0"
-                                buttonClassName="!h-11 !w-full !max-w-full !rounded-full !border !px-3.5 !text-[20px] !font-medium"
+                                buttonClassName="!min-h-11 !h-auto !py-1.5 !w-full !max-w-full !rounded-full !border !px-3.5 !text-[20px] !font-medium"
                                 buttonStyle={{ borderColor: theme.node.stroke, background: withAlpha(theme.toolbar.panel, 0.87) }}
                                 placement="bottomLeft"
                                 size="comfortable"

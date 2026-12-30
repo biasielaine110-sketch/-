@@ -369,9 +369,11 @@
         display: none;
     }
 
-    /* Chat window: closed model box matches the 20px UI, dropdown list stays default. */
+    /* Chat window: closed model box matches the 20px UI, dropdown list stays default.
+       min-height 而非固定 height：完整模型名过长时允许按钮换行增高，不被裁切（2026-12-30）。 */
     .canvas-chat-shell .canvas-model-channel-trigger.ant-btn {
-        height: 44px !important;
+        min-height: 44px !important;
+        height: auto !important;
         font-size: 20px !important;
         font-weight: 500 !important;
     }

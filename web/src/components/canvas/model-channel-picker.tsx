@@ -127,7 +127,7 @@ type ModelChannelPickerSize = "compact" | "comfortable";
 const PICKER_UI = {
     compact: {
         panelWidth: 880,
-        triggerButton: "!h-8",
+        triggerButton: "!min-h-8 !h-auto !py-1",
         triggerText: "",
         triggerMeta: "text-[10px]",
         searchSize: "small" as const,
@@ -148,7 +148,7 @@ const PICKER_UI = {
     },
     comfortable: {
         panelWidth: 1080,
-        triggerButton: "!h-11 !text-[20px] !font-medium",
+        triggerButton: "!min-h-11 !h-auto !py-1.5 !text-[20px] !font-medium",
         triggerText: "text-[20px] font-medium leading-[1.2]",
         triggerMeta: "text-[16px]",
         searchSize: "middle" as const,
@@ -359,7 +359,13 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
     const routeCount = located?.family.routes.length || 0;
     /** 特殊引擎（MochiAni 等）：不参与族 / 线路，只作为一个直接可选的入口。 */
     const extraOption = (extraOptions || []).find((option) => option.value === value);
-    const triggerText = extraOption?.label || (located ? located.family.label : placeholder || t("settingsPanels.model.select"));
+    /**
+     * 触发按钮显示**当前选中的完整模型名**（`route.modelName`），而不是族简称（2026-12-30 用户：
+     * 「按钮只显示族名简称，想看到当前选中的完整模型名，如 gpt-4o / deepseek-v3 / wan3.0-720p」）。
+     * 一个模型族常含多条不同版本 / 渠道的线路，只显示 `family.label` 根本看不出实际选了哪一条。
+     * 特殊引擎仍用 `extraOption.label`；无定位时退回占位符。
+     */
+    const triggerText = extraOption?.label || (located ? located.route.modelName || located.route.label || located.family.label : placeholder || t("settingsPanels.model.select"));
     /**
      * 标过色的模型，按钮上的模型名也跟着变色 —— 不打开选择器也能一眼认出「这条是我标注过的」。
      * 🔴 走 `resolveModelColor`：**单条线路色优先于族色**，否则给某一家渠道单独标的色会被族色盖掉。
@@ -412,7 +418,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                     type="text"
                     className={cn("canvas-model-channel-trigger", ui.triggerButton, "min-w-0 max-w-full !justify-start !rounded-full !border !px-2.5", buttonClassName)}
                     style={{ background: triggerFill, color: theme.node.text, borderColor: theme.node.stroke, ...buttonStyle }}
-                    title={`${t("canvas.modelPicker.triggerHint")}${triggerChannel ? `：${triggerChannel}` : ""}`}
+                    title={`${triggerText}${triggerChannel ? ` · ${triggerChannel}` : ""}${currentPrice ? ` · ${currentPrice}` : ""}（${t("canvas.modelPicker.triggerHint")}）`}
                     disabled={disabled}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
@@ -420,10 +426,11 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                 >
                     <span className="flex min-w-0 items-center gap-1.5">
                         <HealthDot status={located ? getModelHealth(modelHealthKey(config, located.route.value, capability)).status : "idle"} />
-                        <span className={cn("canvas-model-channel-trigger-name truncate", ui.triggerText)} style={{ color: triggerColor || undefined }}>
+                        {/* 🔴 完整模型名可换行显示，不再 `truncate` 截成省略号（2026-12-30 用户）。 */}
+                        <span className={cn("canvas-model-channel-trigger-name whitespace-normal break-words [overflow-wrap:anywhere]", ui.triggerText)} style={{ color: triggerColor || undefined }}>
                             {triggerText}
                         </span>
-                        {triggerChannel ? <span className={cn("max-w-[5rem] truncate opacity-55", ui.triggerMeta)}>· {triggerChannel}</span> : null}
+                        {triggerChannel ? <span className={cn("max-w-[5rem] shrink-0 truncate opacity-55", ui.triggerMeta)}>· {triggerChannel}</span> : null}
                         {currentPrice ? <span className={cn("shrink-0 opacity-65", ui.triggerMeta)}>{currentPrice}</span> : null}
                     </span>
                 </Button>
