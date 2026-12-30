@@ -540,14 +540,74 @@ export function isMuseFormattedPrompt(text: string): boolean {
  * 每镜固定四段：`参考生视频…` / `共享环境与光线：` / `时间轴：` / `Negative prompt：`，
  * 按 `STORY_SCRIPT_MUSE_VIDEO_FORMAT` 的硬约束拼装：不写 `角色设定：`、不写标签行，
  * 景别/机位/光线/动作都写进首尾相接覆盖 0..X 秒的时间轴条目，台词标说话人。
+ *
+ * 🔴 2026-12-30：AB 镜六段式的 `subject_definitions:` 资产定义块单独摘出、按每个
+ * `<Subject N>` 拆行并前置成段，绝不粘进「参考生视频」行或时间轴（用户截图「全堆在一起」）。
  */
+
+/** 已知段落头：收集 subject_definitions 块时遇到这些即止。 */
+const MUSE_KNOWN_SECTION_HEAD =
+    /^(?:subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music|opening|开场静态)\s*[：:]|^(?:【(?:资产锁定|禁止项|强制声明)】|第\s*\d+\s*镜|镜头\s*\d+|G\d+-S\d+)/;
+
+/** 一条资产定义行：`<Subject N>` / `<环境>` / `<Audio N>` 开头。 */
+const MUSE_SUBJECT_ENTRY = /^\s*<(?:Subject\s*\d+|环境|Audio\s*\d+)\b/i;
+
+/**
+ * 把 `subject_definitions:` 资产定义块从正文摘出，规范化成「每个 `<Subject N>` 一行」，
+ * 作为前置块单独成段，绝不粘进「参考生视频」行或时间轴。
+ *
+ * AB 镜六段式的 `subject_definitions` 常被压成单行
+ * `<Subject 1>…; <Subject 2>…; …`（`; ` 连成一条），此前整行落进 prose →
+ * 粘在「参考生视频…为准。」后面又进时间轴，正是「全堆在一起」的根因。
+ */
+function extractMuseSubjectDefinitions(text: string): { subjectBlock: string; body: string } {
+    const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+    const headerIdx = lines.findIndex((line) => /^\s*subject_definitions\s*[：:]/i.test(line));
+    if (headerIdx < 0) return { subjectBlock: "", body: text };
+
+    const inline = lines[headerIdx].replace(/^\s*subject_definitions\s*[：:]\s*/i, "").trim();
+    const collected: string[] = inline ? [inline] : [];
+
+    let i = headerIdx + 1;
+    while (i < lines.length) {
+        const line = lines[i].trim();
+        if (!line) {
+            let look = i + 1;
+            while (look < lines.length && !lines[look].trim()) look += 1;
+            const next = look < lines.length ? lines[look].trim() : "";
+            if (next && MUSE_SUBJECT_ENTRY.test(next) && !MUSE_KNOWN_SECTION_HEAD.test(next)) {
+                i = look;
+                continue;
+            }
+            break;
+        }
+        if (MUSE_KNOWN_SECTION_HEAD.test(line) || !MUSE_SUBJECT_ENTRY.test(line)) break;
+        collected.push(line);
+        i += 1;
+    }
+
+    const entries = collected
+        .join("\n")
+        .split(/;\s*(?=<(?:Subject\s*\d+|环境|Audio\s*\d+)\b)/i)
+        .map((s) => s.trim().replace(/[;；\s]+$/, ""))
+        .filter(Boolean);
+    if (!entries.length) return { subjectBlock: "", body: text };
+
+    const subjectBlock = ["subject_definitions:", ...entries].join("\n");
+    const body = [...lines.slice(0, headerIdx), ...lines.slice(i)].join("\n");
+    return { subjectBlock, body };
+}
+
 export function convertPromptToMuseFormatDeterministic(prompt: string): string {
     const original = String(prompt ?? "");
     const { lock, rest } = splitChanganAssetLockBlock(original);
     if (!rest.trim()) return original;
     if (isMuseFormattedPrompt(rest)) return original;
 
-    const parsed = parsePromptBody(rest);
+    // 🔴 2026-12-30：先把 AB 镜 `subject_definitions:` 资产定义块摘出并逐 `<Subject N>` 拆行，
+    // 不让它落进 prose → 粘在「参考生视频」行或重复进时间轴。
+    const { subjectBlock, body } = extractMuseSubjectDefinitions(rest);
+    const parsed = parsePromptBody(body);
     const nameToLabel = parseAssetLockNameToImageLabel(lock);
     const shots: ParsedShot[] = parsed.shots.length
         ? parsed.shots
@@ -570,16 +630,22 @@ export function convertPromptToMuseFormatDeterministic(prompt: string): string {
         const prop = firstField(shot.fields, "prop");
         const costume = firstField(shot.fields, "costume");
         const blocking = firstField(shot.fields, "blocking");
-        const prose = shot.prose.join("；");
+        // 🔴 2026-12-30：散行逐行保留，不再用 `；` 连成一条长龙；开场行只借首行氛围，
+        // 其余逐行铺进时间轴，避免同一坨正文既粘在「参考生视频」行又重复进时间轴。
+        // 纯 AB 镜段落标签行（如 `detailed_description:` 后无内容）只是标题，不进正文。
+        const proseLines = shot.prose
+            .map(cleanClause)
+            .filter((line) => line && !/^(?:subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music|开场静态)\s*[：:]\s*$/i.test(line));
+        const prose = proseLines.join("；");
 
         // 画幅优先取原文自己写的，缺省 16:9 横屏（与 buildMuseScriptFromSlots 同口径）。
         const ratioBlob = [cam, move, visual, shotSize, prose].join(" ");
         const ratio = ratioBlob.match(/\b(16:9|9:16|4:3|3:4|21:9|1:1|2\.39:1)\b/)?.[1] || "16:9";
         const orientation = /^(9:16|3:4|1:1)$/.test(ratio) ? "竖屏" : "横屏";
 
-        // 开场氛围句：时代 + 场景 + 画面首句 / 散行
+        // 开场氛围句：时代 + 场景 + 画面首句 / 散行首行（不吞整坨散行）
         const setting = [era, scene].map(cleanClause).filter(Boolean).join("，");
-        const openingDetail = withPeriod(setting || cleanClause(visual) || cleanClause(prose) || cleanClause(blocking) || "按设定图呈现场景与氛围");
+        const openingDetail = withPeriod(setting || cleanClause(visual) || (proseLines[0] || "") || cleanClause(blocking) || "按设定图呈现场景与氛围");
 
         // 共享环境与光线：光线 / 光源方向 / 环境明暗 / 材质，缺省用第五套默认句
         const lightParts = [light, lightDir, material].map(cleanClause).filter(Boolean);
@@ -597,7 +663,7 @@ export function convertPromptToMuseFormatDeterministic(prompt: string): string {
             cameraHead ? withPeriod(cameraHead) : "",
             withPeriod([visual, action, prop].map(cleanClause).filter(Boolean).join("，")),
             withPeriod([emotion, costume].map(cleanClause).filter(Boolean).join("，")),
-            withPeriod(cleanClause(prose)),
+            ...proseLines.map(withPeriod),
             dialogueText ? `台词：${dialogueText}` : "",
             sound ? `环境音：${withPeriod(cleanClause(sound))}` : "",
         ].filter(Boolean);
@@ -640,5 +706,5 @@ export function convertPromptToMuseFormatDeterministic(prompt: string): string {
     let text = blocks.join("\n\n");
     if (nameToLabel.size) text = rewriteInlineLocksToImageLabels(text, nameToLabel);
 
-    return lock ? `${lock}\n\n${text}` : text;
+    return [lock, subjectBlock, text].filter(Boolean).join("\n\n");
 }
