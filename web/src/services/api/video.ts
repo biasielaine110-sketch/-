@@ -4692,6 +4692,8 @@ const SCENORA_SEEDANCE25_MAX_DURATIONS = (() => {
     for (let value = 4; value <= 30; value += 1) out.push(value);
     return out;
 })();
+/** MAGI-2.5（magi-2.5-1080p）：4–30 逐秒，与 Seedance 2.5 Max 同区间。 */
+const SCENORA_MAGI25_DURATIONS = SCENORA_SEEDANCE25_MAX_DURATIONS;
 
 const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
     /**
@@ -4853,6 +4855,31 @@ const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
         maxAudios: 5,
         submitModel: "magi-2.0-1080p",
     },
+    /**
+     * `magi-2.5-1080p`（2026-12-30 用户要求接入；口径取自 `https://scenora.ink/public/api-catalog`
+     * 的 `magi-2.5-1080p` 条目与 `openapi.json` 原文，非猜测）：
+     *   · 原生 **1080p** 高码率超清，一口价 15 积分/条，图/视频/音频参考全免费
+     *   · 时长 **4–30 秒任意整数秒**，目录 `duration_by_resolution["1080p"].default = 15`
+     *   · 画幅 **7 种**：`16:9 / 9:16 / 4:3 / 3:4 / 1:1 / 21:9 / adaptive`（比 magi-2.0 多 `adaptive`）
+     *   · 参考素材 **50 图 + 10 视频 + 10 音频（单次总参考 ≤ 70）**，提示词上限 20,000 字符
+     *   · 支持文生、首帧、2 图首尾帧过渡及满参全模态主体参考
+     *
+     * 🔴 必须显式登记，不能靠名字推导：`scenoraSpecFromModelName` 的 `isMagi` 分支给的是
+     *    6 画幅（无 adaptive）、10 图 5 视 5 音、默认 12 秒 —— 画幅/参考上限/默认秒数全错。
+     */
+    "magi-2.5-1080p": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 15,
+        durations: SCENORA_MAGI25_DURATIONS,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"],
+        resolution: "1080p",
+        resolutions: ["1080p"],
+        maxImages: 50,
+        maxVideos: 10,
+        maxAudios: 10,
+        submitModel: "magi-2.5-1080p",
+    },
     // 兼容只填基座名的情况：落到对应分档 SKU。
     "wan3-a": {
         durationMin: 2,
@@ -4875,6 +4902,20 @@ const SCENORA_CATALOG_VIDEO_SPECS: Record<string, ScenoraCatalogVideoSpec> = {
         maxVideos: 5,
         maxAudios: 5,
         submitModel: "magi-2.0-1080p",
+    },
+    // 只填基座名 `magi-2.5` 时落到原生 1080p 分档 SKU。
+    "magi-2.5": {
+        durationMin: 4,
+        durationMax: 30,
+        durationFallback: 15,
+        durations: SCENORA_MAGI25_DURATIONS,
+        ratios: ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"],
+        resolution: "1080p",
+        resolutions: ["1080p"],
+        maxImages: 50,
+        maxVideos: 10,
+        maxAudios: 10,
+        submitModel: "magi-2.5-1080p",
     },
     /**
      * `happywan-720p`（2026-12-11 用户：修复适配 scenora.ink）。
@@ -4961,6 +5002,7 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
     const isSeedance20 = !isSeedance25 && /seedance[-_ ]?2\.0/.test(name);
     const isHappyWan = /happywan/.test(name);
     const isMagi = /magi/.test(name);
+    const isMagi25 = /magi[-_ ]?2\.5/.test(name);
     // wan3-B 全系：目录原文「16:9 / 9:16 / 4:3 / 3:4 共 4 种标准画幅（不支持 1:1、21:9 与 adaptive）」。
     const isWan3B = /wan3[-_ ]?b/.test(name);
     /**
@@ -4973,11 +5015,13 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
         ? ["16:9", "9:16", "4:3", "3:4"]
         : isSeedance20
           ? ["9:16"]
-          : isWan3PrimePro
-            ? SCENORA_ADAPTIVE_RATIOS
-            : isSeedance25 && /(^|[-_ ])a($|[-_ ])/.test(name)
+          : isMagi25
+            ? ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9", "adaptive"]
+            : isWan3PrimePro
               ? SCENORA_ADAPTIVE_RATIOS
-              : SCENORA_WIDE_RATIOS;
+              : isSeedance25 && /(^|[-_ ])a($|[-_ ])/.test(name)
+                ? SCENORA_ADAPTIVE_RATIOS
+                : SCENORA_WIDE_RATIOS;
     let durationMin = 2;
     let durationMax = 30;
     let durationFallback = 5;
@@ -5002,6 +5046,13 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
     } else if (isSeedance25) {
         durationMin = 4;
         durationMax = resolution === "1080p" ? 6 : resolution === "720p" ? 15 : 30;
+    } else if (isMagi25) {
+        // MAGI-2.5（magi-2.5-1080p）：原生 1080p · 4–30s · 默认 15s · 50图10视10音。
+        durationMin = 4;
+        durationMax = 30;
+        durationFallback = 15;
+        durations = SCENORA_MAGI25_DURATIONS;
+        resolutions = ["1080p"];
     } else if (isMagi) {
         durationMin = 4;
         durationFallback = 12;
@@ -5016,7 +5067,7 @@ function scenoraSpecFromModelName(raw: string, name: string): ScenoraCatalogVide
         ...(durations ? { durations } : {}),
         ratios,
         resolution: resolutions.includes(resolution) ? resolution : resolutions[0],
-        ...SCENORA_REF_LIMITS,
+        ...(isMagi25 ? { maxImages: 50, maxVideos: 10, maxAudios: 10 } : SCENORA_REF_LIMITS),
         submitModel: raw,
         resolutions,
     };
