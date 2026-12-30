@@ -126,7 +126,7 @@ type ModelChannelPickerSize = "compact" | "comfortable";
 
 const PICKER_UI = {
     compact: {
-        panelWidth: 640,
+        panelWidth: 880,
         triggerButton: "!h-8",
         triggerText: "",
         triggerMeta: "text-[10px]",
@@ -143,11 +143,11 @@ const PICKER_UI = {
         palette: "size-5",
         rowPad: "px-1.5 py-1.5",
         routePad: "px-2 py-1.5",
-        leftCol: "w-[40%]",
+        leftCol: "w-[34%]",
         metaWrap: "truncate",
     },
     comfortable: {
-        panelWidth: 800,
+        panelWidth: 1080,
         triggerButton: "!h-11 !text-[20px] !font-medium",
         triggerText: "text-[20px] font-medium leading-[1.2]",
         triggerMeta: "text-[16px]",
@@ -164,20 +164,21 @@ const PICKER_UI = {
         palette: "size-6",
         rowPad: "px-2 py-2",
         routePad: "px-2.5 py-2",
-        leftCol: "w-[46%]",
+        leftCol: "w-[38%]",
         metaWrap: "whitespace-normal break-words",
     },
 } as const;
 
 /**
- * 面板总宽（2026-12-07 用户：「模型选择的时候显示不全，稍微宽一些」）。
+ * 面板总宽（2026-12-07 用户：「模型选择的时候显示不全，稍微宽一些」；
+ * 2026-12-30 再加宽并让模型名换行，彻底消除长名字截断）。
  *
- * 🔴 原来 468：左栏 46% 吃掉 215px，右栏扣掉健康点 + 价格 + 色板 + 勾选只剩约 100px，
- *    `minimax-h3-comfyi-turbo` / `minimax_h3_zm_*` 这类长名字全被截成 `...`，看不出选的是哪条。
- *    改 600（+132）并把左栏收到 40%，右栏能给模型名留到约 190px（≈27 个字符）。
+ * 演进：468 → 600 → 640/800 → 880/1080；左栏 46% → 40% → 34%/38%。
+ * 🔴 长模型名（如 `happywan-prime-chao720-2.5` / `minimax-h3-comfyi-turbo`）在右栏
+ *    扣掉健康点 + 价格 + 色板 + 勾选后必须能完整显示：加宽面板 + 收窄左栏 +
+ *    模型名改用 `whitespace-normal break-words [overflow-wrap:anywhere]` 换行不截断。
  *    小屏仍受下面 `Math.min(panelWidth, window.innerWidth - 24)` 保护，不会撑出视口。
  */
-/** 比原先再宽一点：右栏要放下「720p · 4–45s · 约3分钟」摘要，别再截成省略号。紧凑档 640，对话舒适档 740。 */
 
 /** 登录后的积分价优先：管理员本地渠道可能还留着渠道标价，对话选择器也要按后台配置显示。 */
 function pickerChargeResolution(capability: ModelCapability, config: AiConfig, resolution?: string) {
@@ -422,7 +423,7 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                         <span className={cn("canvas-model-channel-trigger-name truncate", ui.triggerText)} style={{ color: triggerColor || undefined }}>
                             {triggerText}
                         </span>
-                        {triggerChannel ? <span className={cn("max-w-[7rem] truncate opacity-55", ui.triggerMeta)}>· {triggerChannel}</span> : null}
+                        {triggerChannel ? <span className={cn("max-w-[5rem] truncate opacity-55", ui.triggerMeta)}>· {triggerChannel}</span> : null}
                         {currentPrice ? <span className={cn("shrink-0 opacity-65", ui.triggerMeta)}>{currentPrice}</span> : null}
                     </span>
                 </Button>
@@ -685,7 +686,7 @@ function ModelChannelPickerPortal({
                                         <GripVertical className={cn(ui.icon, "opacity-45")} />
                                     </span>
                                     <span className="min-w-0 flex-1">
-                                        <span className={cn("block truncate", ui.name)} style={{ color: familyColor || undefined }}>
+                                        <span className={cn("block whitespace-normal break-words [overflow-wrap:anywhere]", ui.name)} style={{ color: familyColor || undefined }}>
                                             {family.label}
                                         </span>
                                         <span className={cn("block opacity-55", ui.meta, ui.metaWrap)}>
@@ -748,7 +749,7 @@ function ModelChannelPickerPortal({
                     <div className="thin-scrollbar min-w-0 flex-1 overflow-y-auto border-l border-stone-500/20 pl-2">
                         {active ? (
                             <>
-                                <div className={cn("mb-0.5 truncate px-1 opacity-70", ui.section)} style={{ color: readFamilyColor(familyColors, active.key) || undefined }}>{active.label}</div>
+                                <div className={cn("mb-0.5 whitespace-normal break-words [overflow-wrap:anywhere] px-1 opacity-70", ui.section)} style={{ color: readFamilyColor(familyColors, active.key) || undefined }}>{active.label}</div>
                                 <div className="mb-1 flex flex-wrap items-center gap-1 px-1">
                                     <span className={cn("opacity-45", ui.hint)}>{t("canvas.modelPicker.pickRouteHint")}</span>
                                     <span className="ml-auto inline-flex flex-wrap justify-end gap-0.5">
@@ -818,7 +819,7 @@ function ModelChannelPickerPortal({
                                                 <span className="min-w-0 flex-1">
                                                     {/* 🔴 模型名大、渠道名小（2026-12-07 用户：以前是反的，
                                                         渠道名 13px 抢了主视线，看不出自己选的是哪个模型）。 */}
-                                                    <span className={cn("block truncate", ui.name)} style={{ color: rowColor || undefined }}>{route.label}</span>
+                                                    <span className={cn("block whitespace-normal break-words [overflow-wrap:anywhere]", ui.name)} style={{ color: rowColor || undefined }}>{route.label}</span>
                                                     <span className={cn("block truncate opacity-55", ui.meta)}>{maskChannelName(route.channelName)}</span>
                                                     {videoInfo.line ? (
                                                         <span className={cn("block truncate opacity-70", ui.meta)}>{videoInfo.line}</span>

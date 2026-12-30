@@ -564,7 +564,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                         <>
                             {/* 生图 / 视频节点改用「先选模型、再选渠道」两级选择器：
                                 同一模型挂在多条渠道上时不再显示成好几行。写回值仍是 `channelId::modelName`。 */}
-                            <ModelChannelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[200px]" />
+                            <ModelChannelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[280px]" />
                             <CanvasImageSettingsPopover
                                 config={config}
                                 placement="topLeft"
@@ -609,7 +609,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                         }}
                                         capability="video"
                                         onMissingConfig={() => openConfigDialog(true)}
-                                        className="max-w-[160px]"
+                                        className="max-w-[260px]"
                                     />
                                     <CanvasVideoSettingsPopover config={config} buttonClassName="!h-10 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-3" onConfigChange={(key, value, extra) => onConfigChange(node.id, videoConfigPatch(key, value, extra))} />
                                 </>
