@@ -5604,17 +5604,56 @@ function collapseImmediateRepeatedPhrasesOnce(text: string): string {
 }
 
 /**
- * 铺出来的视频提示词：收掉句内连写，并去掉机位里紧挨着重复的视角。
+ * 铺出来的视频提示词：收掉句内连写 / 单字结巴，再收掉整段里逐字重复的正文长句，
+ * 最后去掉机位里紧挨着重复的视角。
  * `特写／平视，平视，固定镜头` → `特写／平视，固定镜头`。
+ *
+ * 🔴 2026-12-30：第 4 套（director）铺出的视频提示词里，模型常把整句「律师双右手把照片
+ * 甩在案面上。」隔几句又原样贴一遍，且「轴线仍为…」多次复述。紧邻折叠只管挨在一起
+ * 的重复，管不到隔句复现，所以这里对**正文长句**做一次全局去重；结构行（资产锁定、
+ * 合规后缀、镜标题、人物站位、时长/景别标签等）一律原样保留、不参与去重，避免破坏多镜块。
  */
 export function collapseLaidOutVideoPrompt(value: unknown): string {
-    const text = collapseImmediateRepeatedPhrases(value);
+    const text = collapseRepeatedLaidOutSentences(collapseImmediateRepeatedPhrases(value));
     return text
         .replaceAll("文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/帽子/僧帽/斗笠/头巾", "文字/UI/水印/Logo/角标/可读文字/真实UI/字幕/")
         .replace(/(微俯|微仰|平视|仰视|俯视|仰拍|俯拍|平拍|过肩|航拍|贴地|顶拍|侧拍)，\1/g, "$1");
 }
 
+/** 结构行不参与铺视频提示词的逐句去重（这些行在多镜里语义独立，删掉会破坏块结构）。 */
+const LAID_OUT_PROTECTED_LINE = /^\s*(【|\[|@图片|@参考音频|人物站位|多镜头连续片段|- \*\*|第\s*\d+\s*镜|\d+\.\s)/;
+
+function collapseRepeatedLaidOutSentences(text: string): string {
+    const parts = splitStoryScriptRepeatSentences(text);
+    if (!parts || parts.length < 2) return text;
+    const seen = new Set<string>();
+    const kept: string[] = [];
+    for (const part of parts) {
+        if (/^\n+$/.test(part) || LAID_OUT_PROTECTED_LINE.test(part) || /@图片\d+/.test(part)) {
+            kept.push(part);
+            continue;
+        }
+        const key = normalizeStoryScriptRepeatKey(part);
+        // 只收 >=10 字的正文长句：短句可能是合法的分镜术语，去重风险大于收益。
+        if (key.length >= 10 && seen.has(key)) continue;
+        if (key.length >= 10) seen.add(key);
+        kept.push(part);
+    }
+    return kept.join("") || text;
+}
+
+/** 合法的单字 3+ 连拟声 / 笑声字（「哈哈哈哈哈」「咚咚咚」），不能当结巴收。 */
+const LEGIT_REPEAT_CHAR = /[哈呵嘿嘻啧呜哇咚嗡嘀哗啦噜嘟砰啪嗒锵沙唰咯嗯唉哎呀哦呃]/u;
+
 function findImmediatePhraseRepeat(text: string, index: number): { unit: string; count: number } | null {
+    // 单字连续 ≥4 遍几乎必是模型采样卡住的结巴（「右右右右」「抬抬抬抬」「双双双双双手」），
+    // 收成 1 遍。放过 2 连合法叠词（「慢慢」「轻轻」「一步一步」）与 3 连拟声（「哈哈哈」）。
+    const firstChar = text.charAt(index);
+    if (/[\p{L}\p{N}]/u.test(firstChar) && !LEGIT_REPEAT_CHAR.test(firstChar)) {
+        let charCount = 1;
+        while (text.charAt(index + charCount) === firstChar) charCount += 1;
+        if (charCount >= 4) return { unit: firstChar, count: charCount };
+    }
     // 2 字起（「凯哥」「木柜」「上。」这种 2 字核心正是重复退化的最小单元），
     // 上限 48 以一次覆盖更长的整块循环。
     const maxUnit = Math.min(48, Math.floor((text.length - index) / 2));
