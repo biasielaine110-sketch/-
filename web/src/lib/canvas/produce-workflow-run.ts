@@ -6,7 +6,7 @@ import { nanoid } from "nanoid";
 
 import { DEFAULT_CANVAS_FONT_SIZE, DEFAULT_CHAT_FONT_SIZE, NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { applyNodeConfigPatch, createCanvasNode } from "@/lib/canvas/canvas-node-factory";
-import { collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots } from "@/lib/canvas/canvas-free-space";
+import { canvasRectsOverlap, collectCanvasOccupied, findFreeColumnX, planRightwardChainSlots, type CanvasFreeRect } from "@/lib/canvas/canvas-free-space";
 import { resolveConnectionPairs } from "@/lib/canvas/canvas-node-geometry";
 import { nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { buildNodeMentionReferences } from "@/lib/canvas/canvas-resource-references";
@@ -57,6 +57,7 @@ import {
     produceAssetOwnerKey,
     produceVideoLayoutKey,
     produceVideoLayoutSignature,
+    produceVideoGroupKey,
     normalizeProduceVideoRatio,
     readProduceWorkflow,
     withProduceVideoComplianceSuffix,
@@ -92,6 +93,7 @@ export type ProduceWorkflowAction =
     | "confirmAssets"
     | "shots"
     | "layoutVideos"
+    | "generateSelectedVideos"
     | "generateVideos"
     | "merge"
     | "oneClickImages"
@@ -163,6 +165,50 @@ function placeRight(anchor: CanvasNodeData, sizes: Array<{ width: number; height
         occupied: collectCanvasOccupied(nodes),
         gap: GAP,
     });
+}
+
+/**
+ * 重铺视频链路时，把已有成片的旧视频节点复制一份存档到新节点的左侧。
+ * 完整复制视频内容、存储键、缩略图、视频提示词与模型参数，并一同复制所有指向旧节点的
+ * 上游连线（资产图 / 角色音频），让存档节点也能独立回放与核对提示词。
+ * 仅当旧节点确实有视频（mediaReady）时调用；无视频不复制。
+ */
+function cloneVideoArchive(
+    source: CanvasNodeData,
+    preferredLeftX: number,
+    occupied: readonly CanvasFreeRect[],
+    connections: CanvasConnection[],
+): { archive: CanvasNodeData; archiveConnections: CanvasConnection[] } {
+    const width = source.width || NODE_DEFAULT_SIZE[CanvasNodeType.Video].width;
+    const height = source.height || NODE_DEFAULT_SIZE[CanvasNodeType.Video].height;
+    const top = source.position.y;
+    // 从新节点左侧往左找第一个不压任何占位节点的 x（与 findFreeColumnX 对称，方向相反）。
+    let left = preferredLeftX;
+    for (let guard = 0; guard < 64; guard += 1) {
+        const rect: CanvasFreeRect = { x: left, y: top, width, height };
+        const hits = occupied.filter((other) => canvasRectsOverlap(other, rect));
+        if (!hits.length) break;
+        left = Math.min(...hits.map((other) => other.x)) - GAP - width;
+    }
+    const archive = {
+        ...createCanvasNode(
+            CanvasNodeType.Video,
+            { x: left + width / 2, y: top + height / 2 },
+            {
+                ...source.metadata,
+                produceArchivedVideoOf: source.id,
+                produceArchivedVideoContent: String(source.metadata?.content || source.metadata?.storageKey || ""),
+            },
+        ),
+        title: `${source.title || "视频"} · 存档`,
+        width,
+        height,
+        position: { x: left, y: top },
+    };
+    const archiveConnections = connections
+        .filter((item) => item.toNodeId === source.id)
+        .map((item) => ({ id: nanoid(), fromNodeId: item.fromNodeId, toNodeId: archive.id }));
+    return { archive, archiveConnections };
 }
 
 function flattenMessages(messages: AiTextMessage[]) {
@@ -533,6 +579,8 @@ function dropNodes(ids: string[], nodes: CanvasNodeData[], connections: CanvasCo
 export async function runProduceWorkflowAction(nodeId: string, action: ProduceWorkflowAction, deps: ProduceWorkflowRunDeps) {
     const comboSteps = ONE_CLICK_STEPS[action as keyof typeof ONE_CLICK_STEPS];
     if (comboSteps) {
+        // 一键是全流程重跑，清掉上一次可能残留的「只更新某几段」勾选，确保全量铺链路。
+        deps.patchWorkflow(nodeId, { selectedVideoGroupKeys: [] });
         for (const step of comboSteps) {
             if (paused(deps)) return;
             await runProduceWorkflowAction(nodeId, step, deps);
@@ -1188,6 +1236,12 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             // 角色音色音频从整张画布收集（不只连进工作流节点的那批），按本段开口角色筛出并连线、锁定。
             const voices = collectCanvasProduceVoices(deps.getNodes(), inputs.audios);
             const voiceNodeIds = voices.map((voice) => voice.id);
+            // 方案二：勾选了部分段时，只重算勾选段的提示词/连线；其余段原样保留（不动提示词、连线与视频）。
+            // 先按当前段 key 过滤，避免改分镜后段数变化残留旧 key 导致所有段都被跳过。
+            const validGroupKeys = new Set(groups.map(produceVideoGroupKey));
+            const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
+            const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
+            const selectedSet = new Set(selectedKeys);
             const previousIds = state.videoNodeIds || [];
             const previousNodes = previousIds.map((id) => nodeById(deps.getNodes(), id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Video));
             const usedPrevious = new Set<string>();
@@ -1210,29 +1264,65 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 for (const voiceId of matchedVoiceIds) next = connect(voiceId, targetId, nodes, next);
                 return next;
             };
+            let archivedCount = 0;
             for (let index = 0; index < groups.length; index += 1) {
                 if (paused(deps)) {
                     markPaused(deps, nodeId, "shots_ready", "已暂停铺视频链路。可再次点击「铺视频链路」继续。");
                     return;
                 }
                 const group = groups[index];
-                const seconds = deps.clampVideoSeconds ? deps.clampVideoSeconds(group.seconds) : group.seconds;
+                const groupKey = produceVideoGroupKey(group);
                 const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.title === group.title || node.metadata?.prompt === group.prompt));
+                // 局部模式：未勾选的段完全跳过，保留原来的提示词、连线与已生成视频。
+                if (partialMode && !selectedSet.has(groupKey)) {
+                    if (existing) {
+                        usedPrevious.add(existing.id);
+                        videoNodeIds.push(existing.id);
+                        continue;
+                    }
+                }
+                const seconds = deps.clampVideoSeconds ? deps.clampVideoSeconds(group.seconds) : group.seconds;
                 const plan = planShotAssets(group.shots, assets, assetNodeIds);
                 const matchedAssetIds = [...new Set(plan.flatMap(({ refs }) => refs.map((item) => item.id)))];
                 const matchedVoices = planProduceGroupVoices(group.shots, assets, voices);
                 const position = { x: baseSlot.x, y: baseSlot.y + index * (videoSpec.height + 36) };
                 const target = existing ?? createCanvasNode(CanvasNodeType.Video, position, { status: "idle" });
+                const reuseWidth = existing?.width || videoSpec.width;
+                const reuseHeight = existing?.height || videoSpec.height;
                 // Resolve edge endpoints against the complete graph, including this new video node.
                 const graph = existing ? nodes : [...nodes, target];
                 if (!existing) nodes = graph;
+                const incomingBefore = connections.filter((item) => item.toNodeId === target.id);
                 connections = assetConnections(target.id, matchedAssetIds, matchedVoices.map((voice) => voice.id), connections, graph);
                 const prompt = boundVideoPrompt(plan, matchedVoices, target, graph, connections, produceIncludesBlockingPrompt(state));
+                const newConnections = connections.filter((item) => item.toNodeId === target.id);
+                const effectiveWidth = existing?.width || videoSpec.width;
+                const slotLeft = position.x - effectiveWidth / 2;
+                const layoutChanged = existing
+                    ? existing.title !== group.title || existing.metadata?.prompt !== prompt || existing.metadata?.seconds !== seconds || existing.metadata?.size !== videoRatio || (deps.videoModel && existing.metadata?.model !== deps.videoModel)
+                    : false;
+                const connectionsChanged = existing
+                    ? incomingBefore.length !== newConnections.length || incomingBefore.some((item) => !newConnections.some((next) => next.fromNodeId === item.fromNodeId))
+                    : false;
+                // 重铺时若旧节点已有成片，先复制一份存档到新节点左侧（连同旧视频提示词与上游连线）；无视频不复制。
+                // 幂等：同一源节点 + 同一份旧视频内容已存过档就不重复复制（不能用 prompt 比对，改写后 prompt 会变）。
+                const willRewrite = Boolean(existing) && (layoutChanged || connectionsChanged);
+                if (existing && willRewrite && mediaReady(existing)) {
+                    const archivedContent = String(existing.metadata?.content || existing.metadata?.storageKey || "");
+                    const alreadyArchived = nodes.some((node) => node.metadata?.produceArchivedVideoOf === existing.id && node.metadata?.produceArchivedVideoContent === archivedContent);
+                    if (!alreadyArchived) {
+                        const occupied = collectCanvasOccupied(nodes);
+                        const { archive, archiveConnections } = cloneVideoArchive(existing, slotLeft - GAP - effectiveWidth, occupied, incomingBefore);
+                        nodes = [...nodes, archive];
+                        connections = [...connections, ...archiveConnections];
+                        archivedCount += 1;
+                    }
+                }
                 if (existing) {
                     usedPrevious.add(existing.id);
-                    const layoutChanged = existing.title !== group.title || existing.metadata?.prompt !== prompt || existing.metadata?.seconds !== seconds || existing.metadata?.size !== videoRatio || (deps.videoModel && existing.metadata?.model !== deps.videoModel);
-                    const reuseWidth = existing.width || videoSpec.width;
-                    const reuseHeight = existing.height || videoSpec.height;
+                    // 局部勾选段：只更新提示词与连线，**不清除已生成的视频**（方案二）。
+                    // 全量重铺：layoutChanged 时按原逻辑清空视频待重新生成，旧成片已由左侧存档保留。
+                    const clearVideo = layoutChanged && !partialMode;
                     nodes = nodes.map((node) =>
                         node.id === existing.id
                             ? {
@@ -1248,7 +1338,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                                       size: videoRatio,
                                       styleTemplateId: styleTemplateId || undefined,
                                       ...(deps.videoModel ? { model: deps.videoModel } : {}),
-                                      ...(layoutChanged
+                                      ...(clearVideo
                                           ? {
                                                 content: "",
                                                 storageKey: undefined,
@@ -1275,6 +1365,19 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 }
             }
             const leftoverIds = previousIds.filter((id) => !usedPrevious.has(id));
+            // 被挤掉的旧视频节点若已有成片，同样存档到左侧后再移除，避免直接丢失。
+            for (const id of leftoverIds) {
+                const old = nodeById(nodes, id);
+                if (!old || !mediaReady(old)) continue;
+                const archivedContent = String(old.metadata?.content || old.metadata?.storageKey || "");
+                const alreadyArchived = nodes.some((node) => node.metadata?.produceArchivedVideoOf === old.id && node.metadata?.produceArchivedVideoContent === archivedContent);
+                if (alreadyArchived) continue;
+                const occupied = collectCanvasOccupied(nodes);
+                const { archive, archiveConnections } = cloneVideoArchive(old, old.position.x - GAP - (old.width || videoSpec.width), occupied, connections);
+                nodes = [...nodes, archive];
+                connections = [...connections, ...archiveConnections];
+                archivedCount += 1;
+            }
             const cleaned = dropNodes(leftoverIds, nodes, connections);
             nodes = cleaned.nodes;
             connections = cleaned.connections;
@@ -1286,8 +1389,77 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 videoLayoutKey: produceVideoLayoutKey(groups, videoRatio),
                 error: "",
                 statusText: (() => {
-                    return `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）。请检查提示词与时长，确认后再生成视频。`;
+                    const base = `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）`;
+                    const archiveHint = archivedCount ? `，已将 ${archivedCount} 个旧成片连同提示词与连线存档到左侧` : "";
+                    return `${base}${archiveHint}。请检查提示词与时长，确认后再生成视频。`;
                 })(),
+            });
+            return;
+        }
+
+        if (action === "generateSelectedVideos") {
+            if (!state.assetsConfirmed) {
+                fail("请先确认资产图。");
+                return;
+            }
+            const shots = state.shots || [];
+            if (!shots.length) {
+                fail("还没有分镜。");
+                return;
+            }
+            const missingBlocking = produceIncludesBlockingPrompt(state) ? produceShotsMissingBlocking(shots) : [];
+            if (missingBlocking.length) {
+                fail(`第${missingBlocking.join("、")}镜没有人物站位。请重新点「写分镜」，再铺视频链路。`);
+                return;
+            }
+            if (!deps.ensureReady("video")) return;
+            const groups = groupProduceShotsForVideo(state);
+            const selectedKeys = state.selectedVideoGroupKeys || [];
+            if (!selectedKeys.length) {
+                fail("请先勾选要重新生成的视频段。");
+                return;
+            }
+            const selectedSet = new Set(selectedKeys);
+            const plannedIds = state.videoNodeIds || [];
+            const targets = groups
+                .map((group, index) => ({ group, index, id: plannedIds[index] }))
+                .filter(({ group, id }) => Boolean(id) && selectedSet.has(produceVideoGroupKey(group)));
+            if (!targets.length) {
+                fail("勾选的段还没有铺出视频链路，请先点「6 铺视频链路」。");
+                return;
+            }
+            deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `正在重新生成勾选的 ${targets.length} 段视频…` });
+            for (const { group, index, id } of targets) {
+                if (paused(deps)) {
+                    markPaused(deps, nodeId, "generating_videos", `已暂停重出勾选段，可再次点击继续。`);
+                    return;
+                }
+                const existing = nodeById(deps.getNodes(), id);
+                if (!existing || existing.type !== CanvasNodeType.Video) throw new Error("视频节点已被移除，请重新铺视频链路。");
+                const prompt = String(existing.metadata?.composerContent || existing.metadata?.prompt || "").trim();
+                if (!prompt) throw new Error("勾选段缺少视频提示词，请先重新铺视频链路。");
+                if (deps.videoModel && existing.metadata?.model !== deps.videoModel) {
+                    const stamped = deps.getNodes().map((node) => (node.id === id ? { ...node, metadata: { ...node.metadata, model: deps.videoModel } } : node));
+                    deps.commitGraph(stamped, deps.getConnections());
+                }
+                deps.setActiveNode?.(id);
+                deps.patchWorkflow(nodeId, { statusText: `正在重新生成勾选段 ${index + 1}/${groups.length}：${group.title}` });
+                await deps.generateNode(id, "video", prompt);
+                if (paused(deps)) {
+                    markPaused(deps, nodeId, "generating_videos", `已暂停重出勾选段，可再次点击继续。`);
+                    return;
+                }
+                const done = await waitSettled(deps.getNodes, id);
+                if (!mediaReady(done)) {
+                    fail(`镜头「${group.title}」生成失败。`);
+                    return;
+                }
+            }
+            deps.patchWorkflow(nodeId, {
+                stage: "videos_ready",
+                videoNodeIds: plannedIds,
+                error: "",
+                statusText: `已重新生成勾选的 ${targets.length} 段视频，其余段保持不变。`,
             });
             return;
         }

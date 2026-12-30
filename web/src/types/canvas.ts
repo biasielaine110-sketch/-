@@ -949,6 +949,8 @@ export type CanvasNodeMetadata = {
         /** 铺视频链路时视频节点的画幅比例（默认 9:16，只影响视频节点，不影响生资产图）。 */
         videoRatio?: string;
         videoLayoutKey?: string;
+        /** 方案二：勾选要更新的视频段稳定标识（produceVideoGroupKey）；空 = 全量重铺。 */
+        selectedVideoGroupKeys?: string[];
         /**
          * 风格模板 id（用户 2026-12-20 第 02 条：出片工作流要能选风格）。
          * 空 = 不指定；生图 / 生视频节点会自动落各自的 `metadata.styleTemplateId`。
@@ -1070,6 +1072,13 @@ export type CanvasNodeMetadata = {
     midjourneyIndex?: number;
     /** Media + knobs parked by a node type conversion, keyed by the type they belong to. */
     convertedMedia?: Partial<Record<CanvasNodeType, CanvasNodeConvertedSnapshot>>;
+    /**
+     * 出片工作流重铺视频链路时，为保留旧成片而复制到左侧的存档节点：
+     * 记下它来自哪个原视频节点 id，便于识别与避免重复存档。
+     */
+    produceArchivedVideoOf?: string;
+    /** 存档时所保留的旧视频内容标识（content/storageKey），与 produceArchivedVideoOf 一起做幂等键。 */
+    produceArchivedVideoContent?: string;
 };
 
 /**

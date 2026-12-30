@@ -138,6 +138,11 @@ export type CanvasProduceWorkflowState = {
     /** 最近一次铺视频链路时的分组签名：改了合镜设置但还没重新铺链路时，阻止直接生成。 */
     videoLayoutKey?: string;
     /**
+     * 方案二：勾选要更新的视频段稳定标识（见 produceVideoGroupKey）列表。
+     * 空 = 全量重铺（向后兼容）；非空 = 只更新这些段，其余段的提示词、连线、视频完全不动。
+     */
+    selectedVideoGroupKeys?: string[];
+    /**
      * 风格模板 id（用户 2026-12-20 第 02 条：出片工作流要能选风格）。
      *
      * 空 = 不指定；生图 / 生视频节点会自动落到各自的 `metadata.styleTemplateId`。
@@ -257,6 +262,7 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         secondsPerVideo: normalizeProduceMergeSeconds(raw.secondsPerVideo),
         videoRatio: normalizeProduceVideoRatio(raw.videoRatio),
         videoLayoutKey: typeof raw.videoLayoutKey === "string" ? raw.videoLayoutKey : "",
+        selectedVideoGroupKeys: Array.isArray(raw.selectedVideoGroupKeys) ? raw.selectedVideoGroupKeys.filter((key): key is string => typeof key === "string") : [],
         styleTemplateId: typeof raw.styleTemplateId === "string" ? raw.styleTemplateId : "",
         textModel: typeof raw.textModel === "string" ? raw.textModel : "",
         imageModel: typeof raw.imageModel === "string" ? raw.imageModel : "",
@@ -1666,6 +1672,14 @@ export function groupProduceShotsForVideo(state: Pick<CanvasProduceWorkflowState
 
 export function produceVideoLayoutSignature(groups: readonly ProduceWorkflowVideoGroup[]) {
     return JSON.stringify(groups.map((group) => [group.title, group.seconds, group.prompt]));
+}
+
+/**
+ * 视频段稳定标识：取该段首镜镜号（同一合镜设置下每段首镜镜号唯一且稳定）。
+ * 勾选「只更新某几段」时用它锚定段落，避免用下标因分镜增删而错位。
+ */
+export function produceVideoGroupKey(group: ProduceWorkflowVideoGroup) {
+    return String(group.shots[0]?.no ?? "");
 }
 
 export function lastAssistantText(node: CanvasNodeData | undefined) {

@@ -16,6 +16,7 @@ import {
     normalizeProduceScriptSeconds,
     normalizeProduceVideoRatio,
     produceVideoLayoutKey,
+    produceVideoGroupKey,
     PRODUCE_VIDEO_RATIOS,
     produceWorkflowStageLabel,
     readProduceWorkflow,
@@ -97,6 +98,12 @@ export function CanvasProduceWorkflowNodeContent({
     const videoGroupCount = videoGroups.length;
     const videoRatio = normalizeProduceVideoRatio(state.videoRatio);
     const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === produceVideoLayoutKey(videoGroups, videoRatio);
+    const videoGroupKeys = videoGroups.map((group, index) => ({ key: produceVideoGroupKey(group), index, title: group.title, seconds: group.seconds }));
+    const selectedKeys = state.selectedVideoGroupKeys || [];
+    const toggleGroupKey = (key: string) => {
+        const next = selectedKeys.includes(key) ? selectedKeys.filter((item) => item !== key) : [...selectedKeys, key];
+        patchWorkflowConfig({ selectedVideoGroupKeys: next.length === videoGroups.length ? [] : next });
+    };
     const includeBlockingPrompt = produceIncludesBlockingPrompt(state);
     const optimizeScript = produceOptimizesScript(state);
     const commitScriptSecondsDraft = () => {
@@ -409,8 +416,53 @@ export function CanvasProduceWorkflowNodeContent({
                 <Button size="small" disabled={running || !state.assetsConfirmed} onClick={() => onRun(node.id, "shots")}>
                     5 写分镜
                 </Button>
+                {videoGroupKeys.length > 1 ? (
+                    <div className="rounded-md border px-2 py-1.5" style={{ borderColor: theme.node.stroke }}>
+                        <div className="mb-1 flex items-center justify-between text-[11px]" style={{ color: theme.node.text }}>
+                            <span className="opacity-75">勾选要单独更新的段（不选 = 全部重铺）</span>
+                            <button
+                                type="button"
+                                className="cursor-pointer underline opacity-70 hover:opacity-100"
+                                style={{ color: theme.node.text }}
+                                onMouseDown={stopDragOnInteractive}
+                                onPointerDown={stopDragOnInteractive}
+                                onClick={() => patchWorkflowConfig({ selectedVideoGroupKeys: [] })}
+                            >
+                                全选重铺
+                            </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                            {videoGroupKeys.map((item) => {
+                                const checked = selectedKeys.includes(item.key);
+                                return (
+                                    <label
+                                        key={`${item.key}-${item.index}`}
+                                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]"
+                                        style={{
+                                            borderColor: checked ? "#22c55e" : theme.node.stroke,
+                                            color: theme.node.text,
+                                            background: checked ? "rgba(34,197,94,0.14)" : "transparent",
+                                        }}
+                                        onMouseDown={stopDragOnInteractive}
+                                        onPointerDown={stopDragOnInteractive}
+                                        title={`第${item.index + 1}段（首镜 ${item.key}）· ${item.seconds}秒`}
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            disabled={running}
+                                            onChange={() => toggleGroupKey(item.key)}
+                                            className="size-3 accent-emerald-500"
+                                        />
+                                        <span>第{item.index + 1}段</span>
+                                    </label>
+                                );
+                            })}
+                        </div>
+                    </div>
+                ) : null}
                 <Button size="small" icon={<Link2 size={12} />} disabled={running || !state.shots?.length || !state.assetsConfirmed} onClick={() => onRun(node.id, "layoutVideos")}>
-                    6 铺视频链路（{state.shots?.length ? videoGroupCount : 0} 段）
+                    6 铺视频链路（{state.shots?.length ? videoGroupCount : 0} 段）{selectedKeys.length ? ` · 仅更新 ${selectedKeys.length} 段` : ""}
                 </Button>
                 <Button
                     size="small"
@@ -421,6 +473,17 @@ export function CanvasProduceWorkflowNodeContent({
                 >
                     7 确认生成视频
                 </Button>
+                {selectedKeys.length ? (
+                    <Button
+                        size="small"
+                        icon={<Film size={12} />}
+                        disabled={running || !state.videoNodeIds?.length || !state.assetsConfirmed}
+                        title="只重新生成勾选的段，其余段的提示词、连线与已出视频保持不变"
+                        onClick={() => onRun(node.id, "generateSelectedVideos")}
+                    >
+                        只重出勾选段（{selectedKeys.length}）
+                    </Button>
+                ) : null}
                 <Button size="small" disabled={running || !state.videoNodeIds?.length} onClick={() => onRun(node.id, "merge")}>
                     8 创建视频合并
                 </Button>
