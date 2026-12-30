@@ -17,9 +17,9 @@ import {
     pickNativeVideoQueueEntryForNode,
     subscribeNativeVideoQueue,
 } from "@/lib/canvas/native-video-job-queue";
-import { describeVideoContainer, describeVideoSummary, readVideoContainer } from "@/lib/media-container";
+import { describeVideoContainer, describeVideoMediaError, describeVideoSummary, explainRemoteVideoFetchError, readVideoContainer } from "@/lib/media-container";
 import { getMediaBlob, refreshMediaUrl, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
-import { isLocalNetworkUrl } from "@/lib/api-proxy";
+import { forceProxyMediaUrl, isLocalNetworkUrl, proxyMediaUrl } from "@/lib/api-proxy";
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { awaitLoopbackReachability, canUseLocalNetworkDirectly, localNetworkIsRelayed, subscribeLoopbackReachability } from "@/lib/local-network-access";
 import { portableMediaUrls, preferPublicMediaUrl } from "@/lib/media-portable";
@@ -2070,17 +2070,65 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                     : `这条成片只存在本机网关（${host}），没有存进画布 —— 先启动该网关再试；网关里的文件被清理了就只能重新生成`;
             }
         }
-        if (!storageKey) return "";
+        /**
+         * 🔴 没有本地副本时（生成取字节失败、只留远程 URL 的成片）别再 `return ""` ——
+         * 这正是用户看到 `视频无法播放，具体原因见括号里的成片诊断 (code 4)` 却没有任何诊断的根源。
+         * 用同源代理尝试取一次字节认容器：拿到 HTML/JSON 错误页、截断 MP4、HEVC 编码都能说清；
+         * 连字节都取不到（401/403/404/CORS/超时）就把底层报错翻成人话。
+         */
+        const probeRemote = async (): Promise<string> => {
+            const remote = String(playableSrc || src || "").trim();
+            if (!/^https?:\/\//i.test(remote)) return "";
+            const targets = [...new Set([proxyMediaUrl(remote), forceProxyMediaUrl(remote), remote].filter(Boolean))];
+            let lastError = "";
+            for (const target of targets) {
+                const controller = new AbortController();
+                const timer = window.setTimeout(() => controller.abort(), 12_000);
+                try {
+                    const response = await fetch(target, { signal: controller.signal });
+                    if (!response.ok) {
+                        lastError = `HTTP ${response.status}`;
+                        continue;
+                    }
+                    const blob = await response.blob();
+                    if (!blob.size) {
+                        lastError = "返回 0 字节";
+                        continue;
+                    }
+                    const info = await readVideoContainer(blob);
+                    const problem = describeVideoContainer(info);
+                    const summary = describeVideoSummary(info);
+                    return problem
+                        ? summary
+                            ? `${problem}（实际拿到 ${summary}）`
+                            : problem
+                        : summary
+                          ? `实际拿到 ${summary}，但浏览器仍无法解码播放`
+                          : "";
+                } catch (error) {
+                    lastError =
+                        error instanceof Error && error.name === "AbortError"
+                            ? "读取超时"
+                            : error instanceof Error
+                              ? error.message
+                              : String(error);
+                } finally {
+                    window.clearTimeout(timer);
+                }
+            }
+            return explainRemoteVideoFetchError(lastError);
+        };
+        if (!storageKey) return probeRemote();
         try {
             const blob = await getMediaBlob(storageKey);
-            if (!blob) return "";
+            if (!blob) return probeRemote();
             const info = await readVideoContainer(blob);
             const problem = describeVideoContainer(info);
             const summary = describeVideoSummary(info);
             if (problem) return summary ? `${problem}（实际拿到 ${summary}）` : problem;
             return summary ? `实际拿到 ${summary}` : "";
         } catch {
-            return "";
+            return probeRemote();
         }
     };
 
@@ -2145,8 +2193,7 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
          */
         if (tryPortableCandidate()) return;
         void (async () => {
-            const mediaErr = videoRef.current?.error;
-            const base = mediaErr?.message || (mediaErr ? `code ${mediaErr.code}` : "");
+            const base = describeVideoMediaError(videoRef.current?.error);
             const reason = await describeStoredVideoProblem();
             const detail = [base, reason].filter(Boolean).join(" · ");
             message.error(detail ? `${t("canvas.video.playbackFailed")} (${detail})` : t("canvas.video.playbackFailed"));
@@ -2170,8 +2217,7 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
         void (async () => {
             const container = await describeStoredVideoProblem();
             const detail =
-                mediaErr?.message ||
-                (mediaErr ? `code ${mediaErr.code}` : "") ||
+                describeVideoMediaError(mediaErr) ||
                 (dom && dom !== "AbortError" ? dom : "") ||
                 container;
             const combined = [detail, detail === container ? "" : container].filter(Boolean).join(" · ");

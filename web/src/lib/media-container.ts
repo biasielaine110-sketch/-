@@ -483,6 +483,53 @@ export function describeVideoSummary(info: VideoContainerInfo): string {
     return parts.join(" · ");
 }
 
+/**
+ * 把「远程成片取字节失败」的底层报错翻成人话（2026-12-30 用户报
+ * `视频无法播放，具体原因见括号里的成片诊断 (code 4)` 却没有任何诊断）。
+ *
+ * `code 4` = `MEDIA_ERR_SRC_NOT_SUPPORTED`，Chrome 对这条错的 `mediaError.message` 常为空；
+ * 当节点因取字节失败只留远程 URL、没有本地副本时，唯一线索就是后台 `fetchRemoteMediaBlob`
+ * 撞到的真实报错（HTTP 401 / HTML 错误页 / JSON 报错体 / 超时 / CORS）。这里把那句报错
+ * 收成可操作的结论，让用户知道该「重新取成片」还是「修渠道鉴权 / 启动网关」。
+ */
+export function explainRemoteVideoFetchError(text: string): string {
+    const value = String(text || "").trim();
+    if (!value) return "远程成片地址取不到可播字节，本地也没有副本 —— 请重新生成或检查渠道配置";
+    if (/401|403|unauthorized|forbidden|鉴权/i.test(value)) {
+        return `远程成片地址需要鉴权或签名已过期（${value}），本地也没有副本 —— 请重新生成或检查渠道密钥`;
+    }
+    if (/404|not found|不存在/i.test(value)) {
+        return `远程成片地址已失效（${value}），本地也没有副本 —— 请重新生成`;
+    }
+    if (/html|<|网页|doctype/i.test(value)) {
+        return `远程地址返回的是网页错误页，不是视频文件（${value}）—— 多半是代理或鉴权被拦`;
+    }
+    if (/json|\{|<empty>|unsupported|不是视频|文本/i.test(value)) {
+        return `远程地址返回了报错文本，不是视频文件（${value}）`;
+    }
+    if (/timeout|超时|abort|network|failed|CORS|跨域|网络|readable|reset/i.test(value)) {
+        return `远程成片取不到字节（${value}）—— 可能是跨域被拦 / 网关未启动 / 上游已清理，本地也没有副本`;
+    }
+    return `远程成片取不到可播字节（${value}），本地也没有副本 —— 请重新生成或检查渠道配置`;
+}
+
+const VIDEO_MEDIA_ERROR_TEXT: Record<number, string> = {
+    1: "加载被中止",
+    2: "下载视频时网络中断",
+    3: "浏览器解码视频失败（编码不支持或文件损坏）",
+    4: "浏览器无法加载该视频源（格式不支持 / 地址失效 / 跨域或鉴权被拦）",
+};
+
+/** 把 `<video>` 的 `MediaError.code` 翻成中文，避免只给用户一句裸 `code 4`。 */
+export function describeVideoMediaError(mediaError: { code?: number; message?: string } | null | undefined): string {
+    const code = typeof mediaError?.code === "number" ? mediaError.code : 0;
+    const explain = VIDEO_MEDIA_ERROR_TEXT[code] || "";
+    const raw = String(mediaError?.message || "").trim();
+    if (raw && explain) return `${raw}（code ${code}：${explain}）`;
+    if (explain) return `code ${code}：${explain}`;
+    return raw;
+}
+
 export function isBrowserPlayableVideo(info: VideoContainerInfo): boolean {
     return describeVideoContainer(info) === "";
 }
