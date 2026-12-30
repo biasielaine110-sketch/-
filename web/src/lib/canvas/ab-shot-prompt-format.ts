@@ -116,13 +116,25 @@ export function buildAbShotPipelineVideoPrompt(
      * 生成骨架（summary / retention / detailed 怎么拼）不动，只做事后改名 + 锁定。
      */
     const inlineLocks = buildAbShotInlineAssetLocks(subjects, subjectBlock);
+    /**
+     * 六段式所有正文段共用同一收口：先改名 → 折叠短语级重复退化 → 再内联锁图。
+     * 🔴 2026-12-30：以前只给 detailed 一段套 collapseImmediateRepeatedPhrases，
+     * opening / summary / retention_analysis / overall_soundscape 直接把带 LLM 重复退化的
+     * 源文本搬进去 → 「每个段落都会随机出现重复的文字」。
+     * 折叠必须放在 withScriptCharacterAssetLocks **之前**：锁图会在名字后插 `（@图片N）`，
+     * 把「林晚林晚林晚」这类连续重复单元打断成「林晚（@图片1）林晚林晚」，反而收不掉。
+     * 与 728a9e6 铺视频末端同一套共享去重，幂等、不误伤合法叠词 / 合规短句。
+     */
     const lockProse = (text: string) =>
-        withScriptCharacterAssetLocks(rewriteAbShotProseToAssetNames(text, subjects), inlineLocks);
+        withScriptCharacterAssetLocks(
+            collapseImmediateRepeatedPhrases(rewriteAbShotProseToAssetNames(text, subjects)),
+            inlineLocks,
+        );
 
     const opening = lockProse(buildAbShotOpeningStatic(kept[0], characterCount));
     const summary = lockProse(buildAbShotSummary(kept));
     const retention = lockProse(buildAbShotRetentionAnalysis(kept));
-    const detailed = collapseImmediateRepeatedPhrases(lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition })));
+    const detailed = lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition }));
     const bans = buildAbShotCompliance(characterCount, audios.length);
     const soundscape = lockProse(buildAbShotSoundscape(kept));
 

@@ -290,7 +290,8 @@ export async function overwriteCanvasDraft(
         if (error instanceof Error && error.message === "FILE_PERMISSION_DENIED") throw error;
         // 只有句柄本身失效（文件被删 / 浏览器重启后状态不可用）才摘掉绑定要求重绑；
         // 超时、zip 超时、写入中止都只是本轮慢，必须保留 handle 让下一轮自动保存继续。
-        const code = error instanceof Error ? error.message : "";
+        // DOMException 的 NotFoundError / InvalidStateError 在 .name 上，.message 是描述文本，不能读 message。
+        const code = error instanceof Error ? error.name : "";
         if (code === "NotFoundError" || code === "InvalidStateError") {
             await draftStore.setItem(draftKey(project.id), {
                 projectId: project.id,

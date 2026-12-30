@@ -3494,20 +3494,16 @@ function AtelierCanvasPage() {
             setDraftSaving(true);
             // 手动保存会打包本地媒体 + heal OPFS，超时要放宽；自动保存只 heal + JSON，但大画布要给足时间。
             const hide = quiet ? null : message.loading(t("canvas.draft.saving"), 0);
-            const DRAFT_SAVE_TIMEOUT_MS = quiet ? 60_000 : 90_000;
-            const abortController = new AbortController();
-            let timer = 0;
             try {
-                const meta = await Promise.race([
-                    overwriteCanvasDraft(project, { quiet, signal: abortController.signal }),
-                    new Promise<null>((_, reject) => {
-                        timer = window.setTimeout(() => {
-                            // race 超时后中止底层写入，避免后台继续改写已截断文件、与下一轮保存并发打架。
-                            abortController.abort();
-                            reject(new Error("DRAFT_SAVE_TIMEOUT"));
-                        }, DRAFT_SAVE_TIMEOUT_MS);
-                    }),
-                ]);
+                /**
+                 * 🔴 2026-12-30：不要用 race 超时 + abortController.abort() 掐断底层原子写。
+                 * createWritable({ keepExistingData:false }) 写的是 swap，只有 close() 才原子替换原草稿；
+                 * 超时 abort 只是把这一轮本来能写完的完整 zip 丢弃 → 大画布每 10 分钟自动保存都被掐断、
+                 * 文件始终不更新（「10 分钟存不上」）。原子写本身已保证「成功才 close、失败才 abort」，
+                 * 不会提交半截文件；heal(budgetMs) / zip(zipTimeoutMs) / permission 也各有超时兜底。
+                 * 直接 await 到底层写 settle 才释放 saving 锁，既不会丢完整 zip，也不会与下一轮并发打架。
+                 */
+                const meta = await overwriteCanvasDraft(project, { quiet });
                 if (!meta) {
                     // Autosave must never download a new file; ask the user to rebind when they save manually.
                     // 自动保存未绑定句柄时保留原 hasHandle 状态，不因单次失败永久关掉自动保存。
@@ -3552,7 +3548,6 @@ function AtelierCanvasPage() {
                 }
                 return false;
             } finally {
-                if (timer) window.clearTimeout(timer);
                 hide?.();
                 draftSavingRef.current = false;
                 setDraftSaving(false);
