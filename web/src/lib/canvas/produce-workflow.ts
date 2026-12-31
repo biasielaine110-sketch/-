@@ -7,6 +7,7 @@
  *  - 人工确认闸门：资产图出来后必须用户点确认，才写分镜、才出视频。
  */
 import { dialogueMentionsSpeakerName, isSameScriptVoiceByName, isScriptGlobalAudioTitle, parseScriptDialogueSpeakers, scriptVoiceBaseName } from "@/lib/canvas/script-voice-align";
+import { readProduceReviewNotes, readProduceReviewPlan, type ProduceReviewNotes, type ProduceReviewPlan } from "@/lib/canvas/produce-workflow-review";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
 export const PRODUCE_WORKFLOW_NODE_TYPE = "produce-workflow";
@@ -158,6 +159,10 @@ export type CanvasProduceWorkflowState = {
     optimizeScript?: boolean;
     /** 写剧本或优化剧本时的目标总时长，单位秒。空 = 不指定，沿用默认时长。 */
     scriptSeconds?: number;
+    /** 出片后的审片批注。overall 是整集意见，shots 的 key 是镜号。 */
+    reviewNotes?: ProduceReviewNotes;
+    /** 审片分层改动清单。确认前只展示；资产未确认时停在 awaiting_assets。 */
+    reviewPlan?: ProduceReviewPlan;
 };
 
 /** 出片工作流铺视频时是否带人物站位。没写过这个开关时默认带上。 */
@@ -270,6 +275,8 @@ export function readProduceWorkflow(metadata?: CanvasNodeMetadata | null): Canva
         includeBlockingPrompt: raw.includeBlockingPrompt !== false,
         optimizeScript: raw.optimizeScript !== false,
         scriptSeconds: normalizeProduceScriptSeconds(raw.scriptSeconds),
+        reviewNotes: readProduceReviewNotes(raw.reviewNotes),
+        reviewPlan: readProduceReviewPlan(raw.reviewPlan),
     };
 }
 

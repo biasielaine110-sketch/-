@@ -39,6 +39,12 @@ import {
     type CanvasProduceWorkflowHappywanState,
     type HappywanSegment,
 } from "@/lib/canvas/produce-workflow-happywan";
+import {
+    applyHappywanReviewSegmentPatches,
+    buildHappywanReviewMessages,
+    parseHappywanReviewPlan,
+    produceReviewNotesFilled,
+} from "@/lib/canvas/produce-workflow-review";
 import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
@@ -59,9 +65,21 @@ export async function runProduceWorkflowHappywanAction(nodeId: string, action: P
         if (action === "script") {
             deps.patchWorkflow(nodeId, { segments: [], videoNodeIds: [], videoLayoutKey: "", shotPlanNodeId: "" });
         }
+        if (action === "confirmAssets") {
+            const latest = readProduceWorkflowHappywan(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+            if (latest.assetsConfirmed && latest.reviewPlan?.status === "awaiting_assets") await finishHappywanReviewVideos(nodeId, deps);
+        }
         return;
     }
 
+    if (action === "analyzeReview") {
+        await analyzeHappywanReview(nodeId, deps);
+        return;
+    }
+    if (action === "applyReview") {
+        await applyHappywanReview(nodeId, deps);
+        return;
+    }
     if (action === "shots") {
         await writeHappywanShots(nodeId, deps);
         return;
@@ -113,6 +131,162 @@ function bridgeOriginalDeps(nodeId: string, deps: ProduceWorkflowHappywanRunDeps
         commitGraph: (nodes, connections) => deps.commitGraph(realize(nodes), connections),
         patchWorkflow: (id, patch) => deps.patchWorkflow(id, patch),
     };
+}
+
+async function analyzeHappywanReview(nodeId: string, deps: ProduceWorkflowHappywanRunDeps) {
+    const workflow = deps.getNodes().find((node) => node.id === nodeId);
+    if (!workflow) return;
+    const state = readProduceWorkflowHappywan(workflow.metadata);
+    const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
+    const segments = state.segments || [];
+    if (!segments.length || !state.videoNodeIds?.length) {
+        fail("请先出完分段视频，再写审片意见。");
+        return;
+    }
+    if (!produceReviewNotesFilled(state.reviewNotes)) {
+        fail("请先写下要改的分段问题，或整体意见。");
+        return;
+    }
+    if (!deps.ensureReady("text")) return;
+    deps.patchWorkflow(nodeId, { error: "", statusText: "正在按审片意见整理分层改动清单…" });
+    const scriptNode = deps.getNodes().find((node) => node.id === state.scriptNodeId);
+    const reply = (await deps.askText(nodeId, buildHappywanReviewMessages({
+        script: produceWorkflowScript(state, scriptNode),
+        assets: state.assets || [],
+        segments,
+        notes: state.reviewNotes || {},
+    }), undefined, deps.signal)).trim();
+    if (paused(deps)) {
+        deps.patchWorkflow(nodeId, { stage: state.stage || "videos_ready", error: "", statusText: "已暂停整理审片清单。可再次点击「整理改动清单」继续。" });
+        return;
+    }
+    const plan = parseHappywanReviewPlan(reply, state, scriptNode);
+    if ("error" in plan) {
+        fail(plan.error);
+        return;
+    }
+    deps.patchWorkflow(nodeId, { reviewPlan: plan, error: "", statusText: `${plan.summary} 请核对改动清单后点「确认并执行改动」。` });
+}
+
+async function applyHappywanReview(nodeId: string, deps: ProduceWorkflowHappywanRunDeps) {
+    const workflow = deps.getNodes().find((node) => node.id === nodeId);
+    if (!workflow) return;
+    const state = readProduceWorkflowHappywan(workflow.metadata);
+    const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
+    const plan = state.reviewPlan;
+    if (!plan || plan.status === "applied") {
+        fail("还没有待执行的审片改动清单。请先整理改动清单。");
+        return;
+    }
+    if (plan.status === "awaiting_assets") {
+        fail("审片改动还在等资产确认。请先检查资产图，再点「资产已确认」。");
+        return;
+    }
+    if (plan.scriptText) {
+        deps.patchWorkflow(nodeId, { scriptText: plan.scriptText, videoLayoutKey: "" });
+        const scriptNode = deps.getNodes().find((node) => node.id === state.episodeNodeId);
+        if (scriptNode?.type === CanvasNodeType.Text) {
+            const written = upsertTextNode({
+                existingId: state.episodeNodeId,
+                title: scriptNode.title || "出片剧本",
+                content: plan.scriptText,
+                anchor: deps.getNodes().find((node) => node.id === state.scriptNodeId) || workflow,
+                nodes: deps.getNodes(),
+                connections: deps.getConnections(),
+                linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                textModel: deps.textModel,
+            });
+            deps.commitGraph(written.nodes, written.connections);
+        }
+    }
+    if (plan.needsAssetConfirm) {
+        const assets = plan.assets?.length ? plan.assets : state.assets || [];
+        if (state.assetPlanNodeId) {
+            const written = upsertTextNode({
+                existingId: state.assetPlanNodeId,
+                title: "出片资产提示词",
+                content: assets.map((asset, index) => `${index + 1}. ${asset.title}\n${asset.prompt}`).join("\n\n"),
+                anchor: deps.getNodes().find((node) => node.id === state.scriptNodeId) || workflow,
+                nodes: deps.getNodes(),
+                connections: deps.getConnections(),
+                linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                textModel: deps.textModel,
+            });
+            deps.commitGraph(written.nodes, written.connections);
+        }
+        deps.patchWorkflow(nodeId, {
+            assets,
+            assetsConfirmed: false,
+            reviewPlan: { ...plan, status: "awaiting_assets" },
+            stage: "assets_ready",
+            error: "",
+            statusText: "审片改动涉及资产、场景或剧情。正在更新需要重出的资产图，完成后请点「资产已确认」。",
+        });
+        await runProduceWorkflowAction(nodeId, "generateAssets", bridgeOriginalDeps(nodeId, deps));
+        return;
+    }
+    await finishHappywanReviewVideos(nodeId, deps);
+}
+
+async function finishHappywanReviewVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDeps) {
+    const state = readProduceWorkflowHappywan(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+    const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
+    const plan = state.reviewPlan;
+    if (!plan) {
+        fail("还没有待执行的审片改动清单。");
+        return;
+    }
+    if (!state.assetsConfirmed) {
+        fail("请先确认资产图。");
+        return;
+    }
+    const segments = applyHappywanReviewSegmentPatches(state.segments || [], plan.segmentPatches || []);
+    let segmentNos = plan.affectedShotNos.length ? plan.affectedShotNos : (plan.segmentPatches || []).map((segment) => segment.no);
+    if (!segmentNos.length && plan.regenAssetTitles.length) {
+        const keys = new Set(plan.regenAssetTitles.map((title) => title.trim()));
+        segmentNos = segments.filter((segment) => segment.assetTitles.some((title) => keys.has(title.trim()))).map((segment) => segment.no);
+    }
+    if (!segmentNos.length) {
+        fail("审片清单没有标出要重出的分段。");
+        return;
+    }
+    const workflow = deps.getNodes().find((node) => node.id === nodeId);
+    if (state.shotPlanNodeId && workflow) {
+        const written = upsertTextNode({
+            existingId: state.shotPlanNodeId,
+            title: "HappyWan 分镜",
+            content: formatHappywanSegmentPlan(segments),
+            anchor: deps.getNodes().find((node) => node.id === state.shotChatNodeId) || workflow,
+            nodes: deps.getNodes(),
+            connections: deps.getConnections(),
+            linkFromIds: [state.shotChatNodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
+            textModel: deps.textModel,
+        });
+        deps.commitGraph(written.nodes, written.connections);
+    }
+    const keys = segmentNos.map(String);
+    const partial = keys.length > 0 && keys.length < segments.length;
+    deps.patchWorkflow(nodeId, {
+        segments,
+        videoLayoutKey: "",
+        selectedVideoGroupKeys: partial ? keys : [],
+        error: "",
+        statusText: `正在只更新受影响的 ${partial ? keys.length : segments.length} 段视频提示词…`,
+    });
+    layoutHappywanVideos(nodeId, deps);
+    const afterLayout = readProduceWorkflowHappywan(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+    if (afterLayout.stage === "error" || paused(deps)) return;
+    await generateHappywanVideos(nodeId, deps);
+    const afterVideo = readProduceWorkflowHappywan(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+    if (afterVideo.stage === "error" || paused(deps)) return;
+    const mergeAlive = Boolean(deps.getNodes().find((node) => node.id === afterVideo.mergeNodeId));
+    deps.patchWorkflow(nodeId, {
+        reviewPlan: { ...plan, status: "applied" },
+        selectedVideoGroupKeys: [],
+        stage: mergeAlive ? "merged" : "videos_ready",
+        error: "",
+        statusText: `已按审片清单只改第${segmentNos.join("、")}段，并重出对应视频。未点名的分段保持不变。`,
+    });
 }
 
 async function writeHappywanShots(nodeId: string, deps: ProduceWorkflowHappywanRunDeps) {
@@ -276,10 +450,21 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
     });
     const videoNodeIds: string[] = [];
     const styleTemplateId = (state.styleTemplateId || "").trim();
+    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => segments.some((segment) => String(segment.no) === key));
+    const partialMode = selectedKeys.length > 0 && selectedKeys.length < segments.length;
+    const selectedSet = new Set(selectedKeys);
 
     try {
         for (let index = 0; index < segments.length; index += 1) {
             const segment = segments[index];
+            if (partialMode && !selectedSet.has(String(segment.no))) {
+                const kept = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.id === previousIds[index] || node.title === segment.title));
+                if (kept) {
+                    usedPrevious.add(kept.id);
+                    videoNodeIds.push(kept.id);
+                    continue;
+                }
+            }
             const matchedAssetIds = assetNodeIds;
             const matchedVoices = voicesForSegment(segment, assets, voices);
             const seconds = deps.clampVideoSeconds
@@ -316,7 +501,7 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
                                   seconds,
                                   styleTemplateId: styleTemplateId || undefined,
                                   ...(deps.videoModel ? { model: deps.videoModel } : {}),
-                                  ...(layoutChanged
+                                  ...(layoutChanged && !partialMode
                                       ? { content: "", storageKey: undefined, thumbnailContent: "", thumbnailStorageKey: undefined, status: "idle" as const, errorDetails: undefined }
                                       : {}),
                               },
@@ -400,14 +585,18 @@ async function generateHappywanVideos(nodeId: string, deps: ProduceWorkflowHappy
 
     deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: "正在用当前视频模型出片…" });
     const resumeVideos = state.stage === "generating_videos";
+    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => segments.some((segment) => String(segment.no) === key));
+    const partialMode = selectedKeys.length > 0 && selectedKeys.length < segments.length;
+    const selectedSet = new Set(selectedKeys);
     try {
         for (let index = 0; index < segments.length; index += 1) {
+            const segment = segments[index];
+            if (partialMode && !selectedSet.has(String(segment.no))) continue;
             if (paused(deps)) {
                 const done = plannedIds.filter((id) => produceAssetMediaReady(deps.getNodes().find((node) => node.id === id))).length;
                 deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${segments.length}，可再次点击「确认生成视频」继续。` });
                 return;
             }
-            const segment = segments[index];
             const video = deps.getNodes().find((node) => node.id === plannedIds[index]);
             if (!video || video.type !== CanvasNodeType.Video) throw new Error("视频节点已被移除，请重新铺视频链路。");
             const prompt = buildHappywanVideoPrompt(segment, state.assets || [], state.assetNodeIds || [], voicesForSegment(segment, state.assets || [], voices), video, deps.getNodes(), deps.getConnections());
@@ -418,7 +607,7 @@ async function generateHappywanVideos(nodeId: string, deps: ProduceWorkflowHappy
                     deps.getConnections(),
                 );
             }
-            if (resumeVideos && produceAssetMediaReady(deps.getNodes().find((node) => node.id === video.id))) continue;
+            if (!partialMode && resumeVideos && produceAssetMediaReady(deps.getNodes().find((node) => node.id === video.id))) continue;
             deps.setActiveNode?.(video.id);
             deps.patchWorkflow(nodeId, { statusText: `正在生成视频 ${index + 1}/${segments.length}：${segment.title}` });
             await deps.generateNode(video.id, "video", prompt);

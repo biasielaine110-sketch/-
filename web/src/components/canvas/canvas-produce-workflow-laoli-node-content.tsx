@@ -4,6 +4,7 @@ import { Clapperboard, Film, Image as ImageIcon, Link2, Pause, ScrollText } from
 
 import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
+import { CanvasProduceWorkflowReviewPanel } from "@/components/canvas/canvas-produce-workflow-review-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
     groupProduceShotsForVideo,
@@ -211,6 +212,17 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                 <Button size="small" icon={<Link2 size={12} />} disabled={running || !state.shots?.length || !state.assetsConfirmed} onClick={() => onRun(node.id, "layoutVideos")}>6 铺视频链路（{state.shots?.length ? videoGroups.length : 0} 段）</Button>
                 <Button size="small" icon={<Film size={12} />} disabled={running || !state.videoNodeIds?.length || !state.assetsConfirmed || !layoutFresh} title={state.videoNodeIds?.length && !layoutFresh ? "分镜、画幅或合镜设置已变化，请先重新点「铺视频链路」" : undefined} onClick={() => onRun(node.id, "generateVideos")}>7 确认生成视频</Button>
                 <Button size="small" disabled={running || !state.videoNodeIds?.length} onClick={() => onRun(node.id, "merge")}>8 创建视频合并</Button>
+                {state.shots?.length && state.videoNodeIds?.length ? (
+                    <CanvasProduceWorkflowReviewPanel
+                        nodeId={node.id}
+                        state={state}
+                        shots={state.shots}
+                        running={running}
+                        theme={theme}
+                        onPatch={patchWorkflowConfig}
+                        onRun={onRun}
+                    />
+                ) : null}
             </div>
 
             {state.statusText || state.error ? (

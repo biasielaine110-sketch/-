@@ -4,6 +4,7 @@ import { Clapperboard, Film, Image as ImageIcon, Link2, Pause, ScrollText } from
 
 import { ModelChannelPicker } from "@/components/canvas/model-channel-picker";
 import { CanvasStylePicker } from "@/components/canvas/canvas-style-picker";
+import { CanvasProduceWorkflowReviewPanel } from "@/components/canvas/canvas-produce-workflow-review-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
     groupProduceShotsForVideo,
@@ -487,6 +488,17 @@ export function CanvasProduceWorkflowNodeContent({
                 <Button size="small" disabled={running || !state.videoNodeIds?.length} onClick={() => onRun(node.id, "merge")}>
                     8 创建视频合并
                 </Button>
+                {state.shots?.length && state.videoNodeIds?.length ? (
+                    <CanvasProduceWorkflowReviewPanel
+                        nodeId={node.id}
+                        state={state}
+                        shots={state.shots}
+                        running={running}
+                        theme={theme}
+                        onPatch={patchWorkflowConfig}
+                        onRun={onRun}
+                    />
+                ) : null}
             </div>
 
             {state.statusText || state.error ? (

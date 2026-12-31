@@ -966,6 +966,21 @@ export type CanvasNodeMetadata = {
         optimizeScript?: boolean;
         /** 写剧本或优化剧本时的目标总时长，单位秒。空 = 不指定，沿用默认时长。 */
         scriptSeconds?: number;
+        /** 出片后的审片批注。 */
+        reviewNotes?: { overall?: string; shots?: Record<string, string> };
+        /** 审片分层改动清单。 */
+        reviewPlan?: {
+            status: "listed" | "awaiting_assets" | "applied";
+            summary: string;
+            items: Array<{ layer: "prompt" | "asset" | "scene" | "plot"; shotNos: number[]; assetTitles: string[]; reason: string }>;
+            needsAssetConfirm: boolean;
+            scriptText?: string;
+            assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
+            regenAssetTitles: string[];
+            shotPatches: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; blocking?: string; episode?: number }>;
+            segmentPatches?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; episode?: number }>;
+            affectedShotNos: number[];
+        };
     };
     /** 出片工作流-happywan 的进度。只给这个新节点用，原出片工作流不读。 */
     produceWorkflowHappywan?: {
@@ -1005,6 +1020,23 @@ export type CanvasNodeMetadata = {
         optimizeScript?: boolean;
         /** 写剧本或优化剧本时的目标总时长，单位秒。空 = 不指定，沿用默认时长。 */
         scriptSeconds?: number;
+        /** 方案二：勾选要更新的视频段。HappyWan 用段号。空 = 全量。 */
+        selectedVideoGroupKeys?: string[];
+        /** 出片后的审片批注。 */
+        reviewNotes?: { overall?: string; shots?: Record<string, string> };
+        /** 审片分层改动清单。 */
+        reviewPlan?: {
+            status: "listed" | "awaiting_assets" | "applied";
+            summary: string;
+            items: Array<{ layer: "prompt" | "asset" | "scene" | "plot"; shotNos: number[]; assetTitles: string[]; reason: string }>;
+            needsAssetConfirm: boolean;
+            scriptText?: string;
+            assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
+            regenAssetTitles: string[];
+            shotPatches: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; blocking?: string; episode?: number }>;
+            segmentPatches?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; episode?: number }>;
+            affectedShotNos: number[];
+        };
         /** HappyWan 全片画幅。写分镜前锁定。 */
         happywanAspect?: "9:16" | "16:9";
         /** HappyWan 分段提示词。一段就是一条视频。 */
@@ -1045,6 +1077,22 @@ export type CanvasNodeMetadata = {
         laoliAspect?: "9:16" | "16:9" | "21:9";
         laoliMarket?: "domestic" | "overseas";
         laoliIntensity?: "R1" | "R2" | "R3";
+        /** 方案二：勾选要更新的视频段稳定标识。空 = 全量。 */
+        selectedVideoGroupKeys?: string[];
+        /** 出片后的审片批注。 */
+        reviewNotes?: { overall?: string; shots?: Record<string, string> };
+        /** 审片分层改动清单。 */
+        reviewPlan?: {
+            status: "listed" | "awaiting_assets" | "applied";
+            summary: string;
+            items: Array<{ layer: "prompt" | "asset" | "scene" | "plot"; shotNos: number[]; assetTitles: string[]; reason: string }>;
+            needsAssetConfirm: boolean;
+            scriptText?: string;
+            assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
+            regenAssetTitles: string[];
+            shotPatches: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; blocking?: string; episode?: number }>;
+            affectedShotNos: number[];
+        };
     };
     mochianiConfig?: {
         modelKey?: string;

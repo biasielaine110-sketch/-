@@ -1352,13 +1352,13 @@ function AtelierCanvasPage() {
                             : node.type === CanvasNodeType.Text && node.height === 240
                               ? { ...node, height: 480 }
                                 : node.type === CanvasNodeType.ProduceWorkflow &&
-                                    (node.height === 740 || (node.width === 440 && node.height === 680) || (node.width === 560 && node.height === 682))
+                                    (node.height === 740 || node.height === 1110 || (node.width === 440 && node.height === 680) || (node.width === 560 && node.height === 682))
                                   ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].height }
-                                  : node.type === CanvasNodeType.ProduceWorkflowFull && node.height === 740
+                                  : node.type === CanvasNodeType.ProduceWorkflowFull && (node.height === 740 || node.height === 1110)
                                     ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].height }
-                                    : node.type === CanvasNodeType.ProduceWorkflowHappywan && node.height === 780
+                                    : node.type === CanvasNodeType.ProduceWorkflowHappywan && (node.height === 780 || node.height === 1170)
                                     ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].height }
-                                    : node.type === CanvasNodeType.ProduceWorkflowLaoli && node.height === 920
+                                    : node.type === CanvasNodeType.ProduceWorkflowLaoli && (node.height === 920 || node.height === 1380)
                                       ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].height }
                                       : node.type === CanvasNodeType.ReverseVideo && (node.height === 645 || node.height === 560)
                                         ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].height }
@@ -18896,7 +18896,7 @@ function AtelierCanvasPage() {
                             stage: "assets_ready",
                             assetsConfirmed: false,
                             error: "",
-                            statusText: "资产图已出。请检查后点「资产已确认」。",
+                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响分段并重出对应视频。" : "资产图已出。请检查后点「资产已确认」。",
                         },
                     },
                 };
@@ -19010,7 +19010,7 @@ function AtelierCanvasPage() {
                             stage: "assets_ready",
                             assetsConfirmed: false,
                             error: "",
-                            statusText: "资产图已出。请检查后点「资产已确认」。",
+                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响镜头并重出对应视频段。" : "资产图已出。请检查后点「资产已确认」。",
                         },
                     },
                 };

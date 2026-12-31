@@ -38,6 +38,7 @@ import {
     produceEpisodeCount,
     produceEpisodesCoverScript,
     produceScriptNeedsEpisodeSplit,
+    produceVideoGroupKey,
     produceVideoLayoutSignature,
     produceWorkflowScript,
     readProduceWorkflow,
@@ -65,6 +66,14 @@ import {
     type CanvasProduceWorkflowLaoliState,
     type ProduceWorkflowLaoliAction,
 } from "@/lib/canvas/produce-workflow-laoli";
+import {
+    applyProduceReviewShotPatches,
+    buildLaoliReviewMessages,
+    parseLaoliReviewPlan,
+    produceReviewAffectedGroupKeys,
+    produceReviewForceRegenKeys,
+    produceReviewNotesFilled,
+} from "@/lib/canvas/produce-workflow-review";
 import { PRODUCE_ASSET_GENERATE_BATCH, produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
 import type { AiTextMessage } from "@/services/api/image";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
@@ -83,6 +92,18 @@ export async function runProduceWorkflowLaoliAction(nodeId: string, action: Prod
         const shots = readProduceWorkflowLaoli(workflow.metadata).shots || [];
         await runProduceWorkflowAction(nodeId, action, bridgeOriginalDeps(nodeId, deps));
         deps.patchWorkflow(nodeId, { shots });
+        if (action === "confirmAssets") {
+            const latest = readProduceWorkflowLaoli(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+            if (latest.assetsConfirmed && latest.reviewPlan?.status === "awaiting_assets") await finishLaoliReviewVideos(nodeId, deps);
+        }
+        return;
+    }
+    if (action === "analyzeReview") {
+        await analyzeLaoliReview(nodeId, deps);
+        return;
+    }
+    if (action === "applyReview") {
+        await applyLaoliReview(nodeId, deps);
         return;
     }
     if (action === "script") {
@@ -477,15 +498,27 @@ async function generateLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRun
     }
     deps.commitGraph(nodes, connections);
     deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], foreignAssetIds: [...foreignIds], assets });
+    const reviewForceKeys = produceReviewForceRegenKeys(readProduceWorkflowLaoli(deps.getNodes().find((item) => item.id === nodeId)?.metadata));
+    const reviewForceBefore = new Map<string, string>();
     const missingAssets = assets
         .map((asset, assetIndex) => ({ asset, imageId: assetNodeIds[assetIndex] }))
-        .filter((item) => item.imageId && !produceAssetMediaReady(deps.getNodes().find((node) => node.id === item.imageId)));
+        .filter((item) => {
+            if (!item.imageId) return false;
+            const current = deps.getNodes().find((node) => node.id === item.imageId);
+            const force = reviewForceKeys.has(produceAssetMatchKey(item.asset.title)) && !foreignIds.has(item.imageId);
+            if (force) {
+                reviewForceBefore.set(item.imageId, mediaFingerprint(current));
+                return true;
+            }
+            return !produceAssetMediaReady(current);
+        });
     if (!missingAssets.length) {
+        const reviewWaiting = readProduceWorkflowLaoli(deps.getNodes().find((item) => item.id === nodeId)?.metadata).reviewPlan?.status === "awaiting_assets";
         deps.patchWorkflow(nodeId, {
             stage: "assets_ready",
             assetsConfirmed: false,
             error: "",
-            statusText: "已有资产图都留在原节点里，没有重新出图。请检查后点「资产已确认」。",
+            statusText: reviewWaiting ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响镜头并重出对应视频段。" : "已有资产图都留在原节点里，没有重新出图。请检查后点「资产已确认」。",
         });
         return;
     }
@@ -497,10 +530,10 @@ async function generateLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRun
             deps.patchWorkflow(nodeId, { stage: "generating_assets", error: "", statusText: "已暂停出资产图。可再次点击「确认并生成资产图」继续。" });
             return;
         }
-        const batch = missingAssets.slice(index, index + PRODUCE_ASSET_GENERATE_BATCH);
+        const batch = missingAssets.slice(index, index + PRODUCE_ASSET_GENERATE_BATCH).filter((item) => item.imageId && !reviewAssetAlreadyFresh(deps.getNodes(), item.imageId, reviewForceBefore));
         await Promise.all(
             batch.map(async (item) => {
-                if (produceAssetMediaReady(deps.getNodes().find((node) => node.id === item.imageId))) return;
+                if (reviewAssetAlreadyFresh(deps.getNodes(), item.imageId, reviewForceBefore)) return;
                 deps.setActiveNode?.(item.imageId);
                 await deps.generateNode(item.imageId, "image", item.asset.prompt);
                 await waitSettled(deps.getNodes, item.imageId, 30_000);
@@ -511,7 +544,11 @@ async function generateLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRun
         deps.patchWorkflow(nodeId, { stage: "generating_assets", error: "", statusText: "已暂停出资产图。可再次点击「确认并生成资产图」继续。" });
         return;
     }
-    const missing = assets.filter((_, assetIndex) => !produceAssetMediaReady(deps.getNodes().find((node) => node.id === assetNodeIds[assetIndex])));
+    const missing = assets.filter((asset, assetIndex) => {
+        const imageId = assetNodeIds[assetIndex];
+        if (!produceAssetMediaReady(deps.getNodes().find((node) => node.id === imageId))) return true;
+        return Boolean(imageId) && reviewForceBefore.has(imageId) && !reviewAssetAlreadyFresh(deps.getNodes(), imageId, reviewForceBefore);
+    });
     if (missing.length) {
         deps.patchWorkflow(nodeId, {
             stage: "error",
@@ -521,11 +558,184 @@ async function generateLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRun
         });
         return;
     }
+    const reviewWaiting = readProduceWorkflowLaoli(deps.getNodes().find((item) => item.id === nodeId)?.metadata).reviewPlan?.status === "awaiting_assets";
     deps.patchWorkflow(nodeId, {
         stage: "assets_ready",
         assetsConfirmed: false,
         error: "",
-        statusText: "资产图已出。请检查后点「资产已确认」。",
+        statusText: reviewWaiting ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响镜头并重出对应视频段。" : "资产图已出。请检查后点「资产已确认」。",
+    });
+}
+
+async function analyzeLaoliReview(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
+    const workflow = deps.getNodes().find((node) => node.id === nodeId);
+    if (!workflow) return;
+    const state = readProduceWorkflowLaoli(workflow.metadata);
+    const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
+    const shots = state.shots || [];
+    if (!shots.length || !state.videoNodeIds?.length) {
+        fail("请先出完分段视频，再写审片意见。");
+        return;
+    }
+    if (!produceReviewNotesFilled(state.reviewNotes)) {
+        fail("请先写下要改的镜头问题，或整体意见。");
+        return;
+    }
+    if (!deps.ensureReady("text")) return;
+    deps.patchWorkflow(nodeId, { error: "", statusText: "正在按审片意见整理分层改动清单…" });
+    const scriptNode = deps.getNodes().find((node) => node.id === state.scriptNodeId);
+    const reply = (await deps.askText(nodeId, buildLaoliReviewMessages({
+        script: produceWorkflowScript(state, scriptNode),
+        assets: state.assets || [],
+        shots,
+        notes: state.reviewNotes || {},
+    }), undefined, deps.signal)).trim();
+    if (paused(deps)) {
+        deps.patchWorkflow(nodeId, { stage: state.stage || "videos_ready", error: "", statusText: "已暂停整理审片清单。可再次点击「整理改动清单」继续。" });
+        return;
+    }
+    const plan = parseLaoliReviewPlan(reply, state, scriptNode, parseLaoliShots, parseLaoliAssets);
+    if ("error" in plan) {
+        fail(plan.error);
+        return;
+    }
+    deps.patchWorkflow(nodeId, { reviewPlan: plan, error: "", statusText: `${plan.summary} 请核对改动清单后点「确认并执行改动」。` });
+}
+
+async function applyLaoliReview(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
+    const workflow = deps.getNodes().find((node) => node.id === nodeId);
+    if (!workflow) return;
+    const state = readProduceWorkflowLaoli(workflow.metadata);
+    const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
+    const plan = state.reviewPlan;
+    if (!plan || plan.status === "applied") {
+        fail("还没有待执行的审片改动清单。请先整理改动清单。");
+        return;
+    }
+    if (plan.status === "awaiting_assets") {
+        fail("审片改动还在等资产确认。请先检查资产图，再点「资产已确认」。");
+        return;
+    }
+    if (plan.scriptText) {
+        deps.patchWorkflow(nodeId, { scriptText: plan.scriptText, episodes: [], episodeSource: "", videoLayoutKey: "" });
+        const scriptNode = deps.getNodes().find((node) => node.id === state.episodeNodeId);
+        if (scriptNode?.type === CanvasNodeType.Text) {
+            const written = upsertTextNode({
+                existingId: state.episodeNodeId,
+                title: scriptNode.title || "漫剧老李分集",
+                content: plan.scriptText,
+                anchor: deps.getNodes().find((node) => node.id === state.scriptNodeId) || workflow,
+                nodes: deps.getNodes(),
+                connections: deps.getConnections(),
+                linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                textModel: deps.textModel,
+            });
+            deps.commitGraph(written.nodes, written.connections);
+        }
+        const split = await ensureLaoliEpisodes(nodeId, plan.scriptText, state.scriptNodeId, deps);
+        if (split === null) {
+            if (paused(deps)) deps.patchWorkflow(nodeId, { stage: state.stage || "videos_ready", error: "", statusText: "已暂停拆集。可再次点击「确认并执行改动」继续。" });
+            return;
+        }
+    }
+    if (plan.needsAssetConfirm) {
+        const assets = plan.assets?.length ? plan.assets : state.assets || [];
+        if (state.assetPlanNodeId) {
+            const written = upsertTextNode({
+                existingId: state.assetPlanNodeId,
+                title: "漫剧老李资产提示词",
+                content: formatProduceAssetPlan(assets),
+                anchor: deps.getNodes().find((node) => node.id === state.scriptNodeId) || workflow,
+                nodes: deps.getNodes(),
+                connections: deps.getConnections(),
+                linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+                textModel: deps.textModel,
+            });
+            deps.commitGraph(written.nodes, written.connections);
+        }
+        deps.patchWorkflow(nodeId, {
+            assets,
+            assetsConfirmed: false,
+            reviewPlan: { ...plan, status: "awaiting_assets" },
+            stage: "assets_ready",
+            error: "",
+            statusText: "审片改动涉及资产、场景或剧情。正在更新需要重出的资产图，完成后请点「资产已确认」。",
+        });
+        await generateLaoliAssets(nodeId, deps);
+        return;
+    }
+    await finishLaoliReviewVideos(nodeId, deps);
+}
+
+async function finishLaoliReviewVideos(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
+    const state = readProduceWorkflowLaoli(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+    const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
+    const plan = state.reviewPlan;
+    if (!plan) {
+        fail("还没有待执行的审片改动清单。");
+        return;
+    }
+    if (!state.assetsConfirmed) {
+        fail("请先确认资产图。");
+        return;
+    }
+    const shots = applyProduceReviewShotPatches(state.shots || [], plan.shotPatches);
+    if (!shots.length) {
+        fail("还没有分镜。");
+        return;
+    }
+    const missingBlocking = shots.filter((shot) => !String(shot.blocking || "").trim()).map((shot) => shot.no);
+    if (missingBlocking.length) {
+        fail(`第${missingBlocking.join("、")}镜没有人物站位，审片改动没有写回。`);
+        return;
+    }
+    let shotNos = plan.affectedShotNos.length ? plan.affectedShotNos : plan.shotPatches.map((shot) => shot.no);
+    if (!shotNos.length && plan.regenAssetTitles.length) {
+        const keys = new Set(plan.regenAssetTitles.map((title) => produceAssetMatchKey(title)));
+        shotNos = shots.filter((shot) => shot.assetTitles.some((title) => keys.has(produceAssetMatchKey(title)))).map((shot) => shot.no);
+    }
+    if (!shotNos.length) {
+        fail("审片清单没有标出要重出的镜头。");
+        return;
+    }
+    const workflow = deps.getNodes().find((node) => node.id === nodeId);
+    if (state.shotPlanNodeId && workflow) {
+        const written = upsertTextNode({
+            existingId: state.shotPlanNodeId,
+            title: "漫剧老李分镜",
+            content: formatLaoliShotPlan(shots),
+            anchor: workflow,
+            nodes: deps.getNodes(),
+            connections: deps.getConnections(),
+            linkFromIds: [state.scriptNodeId].filter((id): id is string => Boolean(id)),
+            textModel: deps.textModel,
+        });
+        deps.commitGraph(written.nodes, written.connections);
+    }
+    const nextState = { ...state, shots };
+    const groups = groupProduceShotsForVideo(nextState);
+    const keys = produceReviewAffectedGroupKeys(nextState, shotNos);
+    const partial = keys.length > 0 && keys.length < groups.length;
+    deps.patchWorkflow(nodeId, {
+        shots,
+        videoLayoutKey: "",
+        selectedVideoGroupKeys: partial ? keys : [],
+        error: "",
+        statusText: `正在只更新受影响的 ${keys.length || groups.length} 段视频提示词…`,
+    });
+    layoutLaoliVideos(nodeId, deps);
+    const afterLayout = readProduceWorkflowLaoli(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+    if (afterLayout.stage === "error" || paused(deps)) return;
+    await generateLaoliVideos(nodeId, deps);
+    const afterVideo = readProduceWorkflowLaoli(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+    if (afterVideo.stage === "error" || paused(deps)) return;
+    const mergeAlive = Boolean(deps.getNodes().find((node) => node.id === afterVideo.mergeNodeId));
+    deps.patchWorkflow(nodeId, {
+        reviewPlan: { ...plan, status: "applied" },
+        selectedVideoGroupKeys: [],
+        stage: mergeAlive ? "merged" : "videos_ready",
+        error: "",
+        statusText: `已按审片清单只改第${shotNos.join("、")}镜，并重出 ${keys.length || groups.length} 段视频。未点名的镜头和视频段保持不变。`,
     });
 }
 
@@ -691,11 +901,23 @@ function layoutLaoliVideos(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
     });
     const videoNodeIds: string[] = [];
     const styleTemplateId = (state.styleTemplateId || "").trim();
+    const validGroupKeys = new Set(groups.map(produceVideoGroupKey));
+    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
+    const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
+    const selectedSet = new Set(selectedKeys);
     try {
         for (let index = 0; index < groups.length; index += 1) {
             const group = groups[index];
+            const groupKey = produceVideoGroupKey(group);
+            const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.id === previousIds[index] || node.title === group.title));
+            if (partialMode && !selectedSet.has(groupKey)) {
+                if (existing) {
+                    usedPrevious.add(existing.id);
+                    videoNodeIds.push(existing.id);
+                    continue;
+                }
+            }
             const seconds = deps.clampVideoSeconds ? deps.clampVideoSeconds(group.seconds) : group.seconds;
-            const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && node.title === group.title);
             const position = { x: baseSlot.x, y: baseSlot.y + index * (videoSpec.height + 36) };
             const target = existing ?? createCanvasNode(CanvasNodeType.Video, position, { status: "idle" });
             const graph = existing ? nodes : [...nodes, target];
@@ -721,7 +943,7 @@ function layoutLaoliVideos(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
                                   seconds,
                                   styleTemplateId: styleTemplateId || undefined,
                                   ...(deps.videoModel ? { model: deps.videoModel } : {}),
-                                  ...(layoutChanged ? { content: "", storageKey: undefined, thumbnailContent: "", thumbnailStorageKey: undefined, status: "idle" as const, errorDetails: undefined } : {}),
+                                  ...(layoutChanged && !partialMode ? { content: "", storageKey: undefined, thumbnailContent: "", thumbnailStorageKey: undefined, status: "idle" as const, errorDetails: undefined } : {}),
                               },
                           }
                         : node,
@@ -796,8 +1018,14 @@ async function generateLaoliVideos(nodeId: string, deps: ProduceWorkflowLaoliRun
     }
     deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: "正在用当前视频模型出片…" });
     const resumeVideos = state.stage === "generating_videos";
+    const validGroupKeys = new Set(groups.map(produceVideoGroupKey));
+    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
+    const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
+    const selectedSet = new Set(selectedKeys);
     try {
         for (let index = 0; index < groups.length; index += 1) {
+            const groupKey = produceVideoGroupKey(groups[index]);
+            if (partialMode && !selectedSet.has(groupKey)) continue;
             if (paused(deps)) {
                 const done = plannedIds.filter((id) => produceAssetMediaReady(deps.getNodes().find((node) => node.id === id))).length;
                 deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${groups.length}，可再次点击「确认生成视频」继续。` });
@@ -808,7 +1036,7 @@ async function generateLaoliVideos(nodeId: string, deps: ProduceWorkflowLaoliRun
             const matched = matchGroupAssets(groups[index].shots, state.assets || [], state.assetNodeIds || []);
             const prompt = buildLaoliVideoPrompt(groups[index].shots, matched, voicesForShots(groups[index].shots, state.assets || [], voices), video, deps.getNodes(), deps.getConnections(), state);
             if (prompt !== video.metadata?.composerContent) throw new Error("资产连线或提示词已变化，请重新铺视频链路。");
-            if (resumeVideos && produceAssetMediaReady(deps.getNodes().find((node) => node.id === video.id))) continue;
+            if (!partialMode && resumeVideos && produceAssetMediaReady(deps.getNodes().find((node) => node.id === video.id))) continue;
             deps.setActiveNode?.(video.id);
             deps.patchWorkflow(nodeId, { statusText: `正在生成视频 ${index + 1}/${groups.length}：${groups[index].title}` });
             await deps.generateNode(video.id, "video", prompt);
@@ -957,6 +1185,18 @@ function bindReferences(targetId: string, matchedAssetIds: string[], matchedVoic
     for (const assetId of matchedAssetIds) next = connect(assetId, targetId, nodes, next);
     for (const voiceId of matchedVoiceIds) next = connect(voiceId, targetId, nodes, next);
     return next;
+}
+
+function mediaFingerprint(node: CanvasNodeData | undefined) {
+    return `${node?.metadata?.primaryImageId || ""}|${node?.metadata?.storageKey || ""}|${String(node?.metadata?.content || "").slice(0, 96)}`;
+}
+
+function reviewAssetAlreadyFresh(nodes: CanvasNodeData[], imageId: string, forceBefore: Map<string, string>) {
+    const node = nodes.find((item) => item.id === imageId);
+    if (!produceAssetMediaReady(node)) return false;
+    const before = forceBefore.get(imageId);
+    if (before == null) return true;
+    return mediaFingerprint(node) !== before;
 }
 
 function nodeHasMedia(node: CanvasNodeData | undefined) {
