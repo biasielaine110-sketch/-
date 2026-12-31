@@ -419,7 +419,7 @@ export function buildLaoliReviewMessages(input: {
                 "shotPatches 里每一镜必须是修改后的完整镜头，no 必须是原始分镜镜号，不是段号。",
                 "affectedShotNos 和 items.shotNos 都写原始分镜镜号。",
                 "每镜 prompt 按漫剧老李投喂顺序写：【画幅】【站位】【画面】【对白】【声音】【结束】。blocking 单独写人物站位。",
-                "对白写成「角色：台词」。没有人说话写「对白：无」。声音只留现场声，禁止配乐、BGM、旁白。不要写字幕。",
+                "对白写成「角色：台词」。没有人说话写「对白：无」。台词不要再套【】。声音只留现场声，禁止配乐、BGM、旁白。不要写字幕。换机位硬切时演满到最后一帧，不写末尾定格。",
                 "分层只能是 prompt、asset、scene、plot。",
                 "只要有资产提示词改动、新增资产，或需要重出资产图，needsAssetConfirm 必须为 true。",
                 "只改提示词时 needsAssetConfirm 为 false，assets 给空数组，scriptText 给空字符串。改了资产时 assets 必须输出全部资产。plot 时 scriptText 必须是完整剧本。",

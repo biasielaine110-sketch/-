@@ -111,9 +111,9 @@ export function buildLaoliAssetMessages(input: { brief: string; script: string; 
                 '格式：{"assets":[{"role":"character|scene|prop","title":"资产名","prompt":"生图提示词","size":"比例"}]}',
                 "每个角色、每个场景、每件关键道具各出一条。角色 title 只用角色名。",
                 "角色要覆盖剧本里所有会露脸、开口或有动作的人物，不要只列主角和关键人物：有名字、有台词、有互动、反复出场或推动情节的重要配角也要各出一条；只有无姓名、无台词、一闪而过的背景群演才不单列。",
-                "角色 prompt 写成一张 16:9 四格设定板：正面半身、侧面半身、正面全身、背面全身。同一人同一套服装，无文字无边框。size 用 16:9。",
-                `场景 size：室外或竖屏用 16:9；当前成片画幅是 ${input.aspect}。横屏大中型室内可用 21:9。`,
-                "道具 size 用 16:9，画面里只有这一件道具。",
+                "角色 prompt 写成一张 16:9 四格横排设定板：正面半身、侧面半身、正面全身、背面全身。同一人同一套服装，无文字无边框。不要写成 2×2。size 用 16:9。",
+                `场景 size：室外大场景、街景、大远景或竖屏用 16:9；当前成片画幅是 ${input.aspect}。横屏大中型室内可用 21:9。场景图里不出现人物。`,
+                "道具 size 用 16:9，画面里只有这一件道具，不出现人手和人脸。",
                 "提示词按当前画布生图模型来写。",
                 input.locks,
             ].join("\n"),
@@ -146,7 +146,8 @@ export function buildLaoliShotMessages(input: {
                 '格式：{"shots":[{"no":1,"title":"镜头1","prompt":"投喂提示词","blocking":"人物站位","seconds":"6","assetTitles":["资产名"]}]}',
                 "每镜 prompt 按漫剧老李投喂顺序写：【画幅】【站位】【画面】【对白】【声音】【结束】。",
                 "blocking 单独写这一镜 00:00 的人物站位。同场后续镜承接上一镜，左右不要对调。",
-                "对白写成「角色：台词」。没有人说话写「对白：无」。声音只留现场声，禁止配乐、BGM、旁白。",
+                "全景、远景逐个点名在场角色和方位。动作写成看得见的部位变化。换机位硬切时演满到最后一帧，不写末尾定格。",
+                "对白写成「角色：台词」。没有人说话写「对白：无」。台词不要再套【】。超过 1.2 秒的镜头，台词不超过每秒 6 个字。声音只留现场声，禁止配乐、BGM、旁白。",
                 "若某角色开口说话，必须在 prompt 里另写一行「角色音色：角色名：年纪与音色描述」（如「胡景元：四十多岁男声，音色低沉温厚，语速偏慢」），多个说话角色用「｜」分隔；没有说话就不写这行。",
                 "assetTitles 只写已确认资产名。单镜 4 到 8 秒，最多 24 镜。",
                 "不要写视频模型名，不要写字幕。",
@@ -183,7 +184,7 @@ export function parseLaoliAssets(raw: string): ProduceWorkflowAsset[] {
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
-    }).slice(0, 16);
+    });
 }
 
 export function parseLaoliShots(raw: string): ProduceWorkflowShot[] {

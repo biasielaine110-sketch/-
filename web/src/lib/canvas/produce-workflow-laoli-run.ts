@@ -206,17 +206,14 @@ async function writeLaoliScript(nodeId: string, deps: ProduceWorkflowLaoliRunDep
     deps.patchWorkflow(nodeId, { scriptNodeId: placed.nodeId });
     deps.setActiveNode?.(placed.nodeId);
     const prompt = flattenMessages(
-        withSkillHint(
-            LAOLI_SCRIPT_SKILL_IDS,
-            buildLaoliScriptMessages({
-                brief,
-                texts: inputs.texts,
-                imageCount: inputs.images.length,
-                videoTitles: inputs.videos.map((item) => item.title),
-                textModelLabel: deps.textModelLabel,
-                locks: laoliLockLine(state),
-            }),
-        ),
+        buildLaoliScriptMessages({
+            brief,
+            texts: inputs.texts,
+            imageCount: inputs.images.length,
+            videoTitles: inputs.videos.map((item) => item.title),
+            textModelLabel: deps.textModelLabel,
+            locks: laoliLockLine(state),
+        }),
     );
     const answer = (await deps.sendChat(placed.nodeId, prompt)).trim();
     if (paused(deps)) {
@@ -284,15 +281,12 @@ async function optimizeLaoliScript(nodeId: string, deps: ProduceWorkflowLaoliRun
     deps.patchWorkflow(nodeId, { scriptNodeId: placed.nodeId });
     deps.setActiveNode?.(placed.nodeId);
     const prompt = flattenMessages(
-        withSkillHint(
-            LAOLI_SCRIPT_SKILL_IDS,
-            buildLaoliOptimizeScriptMessages({
-                script: source,
-                brief: state.brief || "",
-                locks: laoliLockLine(state),
-                textModelLabel: deps.textModelLabel,
-            }),
-        ),
+        buildLaoliOptimizeScriptMessages({
+            script: source,
+            brief: state.brief || "",
+            locks: laoliLockLine(state),
+            textModelLabel: deps.textModelLabel,
+        }),
     );
     const answer = (await deps.sendChat(placed.nodeId, prompt)).trim();
     if (paused(deps)) {
