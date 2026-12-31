@@ -131,7 +131,8 @@ const VERSION_20 = /(?:^|[^0-9.])2[.\-_]0(?![0-9])/;
  * | 视频 `2.0` | seedance 2.0 fast |
  * | 视频 `超分` | 超分 |
  * | 视频 `muse` | muse |
- * | 文本名含 `gemini` | gemini |
+ * | 文本名含 `6.3` | gpt-6.3-astra |
+ * | 文本名含 `gem` | gemini |
  * | 文本名含 `deepseek` | deepseek |
  * | 生图 `gpt` | gpt |
  * | 生图 `gemini` | gemini |
@@ -182,8 +183,12 @@ export const MODEL_FAMILY_ALIAS_RULES: ModelFamilyAliasRule[] = [
     { capabilities: ["video"], patterns: [/muse/], familyKey: "muse", label: "muse" },
 
     // ---------------------------------- 文本 ----------------------------------
-    // 窗口里选对话模型时：名字里带 gemini 的都进 gemini 组，带 deepseek 的都进 deepseek 组。
-    { capabilities: ["text"], patterns: [/gemini/], familyKey: "gemini", label: "gemini" },
+    // 窗口里选对话模型时：名字里带 `6.3` 的都进 gpt-6.3-astra 组（含 `zhenzhen/g6.3-astra-lowprice` 这类别名）。
+    // 🔴 必须排在 `gem` 之前：名字同时含 `6.3` 和 `gem` 时走更具体的 6.3 规则。
+    { capabilities: ["text"], patterns: [/6\.3/], familyKey: "gpt63astra", label: "gpt-6.3-astra" },
+    // 名字里带 `gem` 的都进 gemini 组（gemini / Gemma / gem…，大小写不敏感）；只限文本，
+    // 视频里的 `aim-gemini-omni` 不会被拉进文本族。带 deepseek 的进 deepseek 组。
+    { capabilities: ["text"], patterns: [/gem/i], familyKey: "gemini", label: "gemini" },
     { capabilities: ["text"], patterns: [/deepseek/], familyKey: "deepseek", label: "deepseek" },
 
     // ---------------------------------- 生图 ----------------------------------

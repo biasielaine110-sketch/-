@@ -368,7 +368,7 @@ export type CanvasNodeMetadata = {
     styleTemplateId?: string;
     /** 生图摄像机参数（见 constant/camera-options.ts）；设定后会覆盖风格模板里自带的相机描述。 */
     cameraSelection?: import("@/constant/camera-options").CanvasCameraSelection;
-    /** 视频运镜 id（见 constant/camera-moves.ts）；选中后追加进生视频提示词。 */
+    /** 运镜 id（见 constant/camera-moves.ts）；图片节点和视频节点选中后都追加进生成提示词。 */
     cameraMoveId?: string;
     /** 脚本生成器：源剧本内容。 */
     scriptSource?: string;

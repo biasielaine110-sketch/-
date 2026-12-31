@@ -369,11 +369,23 @@
         display: none;
     }
 
+    /* 关闭态模型按钮：antd 内部 span 默认不收缩，不补这条时长名字会把价格挤出按钮。 */
+    .canvas-model-channel-trigger.ant-btn {
+        overflow: hidden;
+    }
+
+    .canvas-model-channel-trigger.ant-btn > span {
+        display: flex;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+    }
+
     /* Chat window: closed model box matches the 20px UI, dropdown list stays default.
-       min-height 而非固定 height：完整模型名过长时允许按钮换行增高，不被裁切（2026-12-30）。 */
+       保持单行 44px，过长模型名省略，完整名字看 title。 */
     .canvas-chat-shell .canvas-model-channel-trigger.ant-btn {
         min-height: 44px !important;
-        height: auto !important;
+        height: 44px !important;
         font-size: 20px !important;
         font-weight: 500 !important;
     }

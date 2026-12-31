@@ -579,6 +579,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                                 buttonClassName="!h-10 !max-w-[140px] !shrink-0 !justify-start !rounded-full !px-3"
                                 placement="topLeft"
                             />
+                            {/* 图片节点与视频节点共用同一套运镜目录；选中后写入 cameraMoveId，生图时追加到提示词尾部。 */}
+                            <CanvasCameraMovePicker
+                                value={node.metadata?.cameraMoveId}
+                                onChange={(cameraMoveId) => onConfigChange(node.id, { cameraMoveId })}
+                                buttonClassName="!h-10 !max-w-[140px] !shrink-0 !justify-start !rounded-full !px-3"
+                                placement="topLeft"
+                            />
                             <CanvasCameraPicker
                                 value={node.metadata?.cameraSelection}
                                 onChange={(cameraSelection) => onConfigChange(node.id, { cameraSelection })}
@@ -633,7 +640,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
                         <>
                             {/* 音频节点与生图 / 生视频同一套两级选择器：按模型族分组、显示积分价、支持排序与标色
                                 （用户 2026-12-21：「生音频节点，现在选择模型还是没有按照生图和生视频的价格分类」）。 */}
-                            <ModelChannelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[160px]" />
+                            <ModelChannelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[280px]" buttonClassName="!h-10" />
                             <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[180px] !shrink-0 !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
                         </>
                     ) : (

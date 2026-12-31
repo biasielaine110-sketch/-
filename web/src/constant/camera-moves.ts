@@ -1,5 +1,5 @@
 /**
- * 视频生成窗口的运镜选项。
+ * 图片 / 视频生成窗口共用的运镜选项。
  * 现有 20 项 id 保持不变，避免已保存节点失效；
  * 飞书「各种运镜提示词」里与现有项同义的条目合并进原 id，其余按文档补齐。
  */
@@ -119,7 +119,7 @@ export function getCanvasCameraMove(id: unknown): CanvasCameraMove | undefined {
     return key ? CAMERA_MOVE_BY_ID.get(key) : undefined;
 }
 
-/** 生视频时追加的运镜段。未选择时返回空串，调用方不要改原提示词。 */
+/** 生图 / 生视频时追加的运镜段。未选择时返回空串，调用方不要改原提示词。 */
 export function buildCameraMovePrompt(id: unknown): string {
     return getCanvasCameraMove(id)?.prompt || "";
 }

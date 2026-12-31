@@ -14,7 +14,7 @@ import { MOCHIANI_ASPECT_RATIO_OPTIONS, resolveMochianiPreference, type Mochiani
 import { defaultTextPrompts, isTextPromptEnabled } from "@/constant/text-prompt-library";
 import { useOrderDrag } from "@/hooks/use-order-drag";
 import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
-import { useConfigStore, type ApiTransport, type ModelCapability, type TextPromptEntry } from "@/stores/use-config-store";
+import { resolveModelForCapability, useConfigStore, type ApiTransport, type ModelCapability, type TextPromptEntry } from "@/stores/use-config-store";
 import { usePersonalPromptLibraryStore } from "@/stores/use-personal-prompt-library-store";
 
 type ModelGroup = {
@@ -48,20 +48,20 @@ export function ModelPreferencesFields() {
         <Form layout="vertical" requiredMark={false}>
             <div className="mb-2 text-sm font-semibold">{t("config.preferences.defaultModels")}</div>
             {readOnly ? <div className="mb-3 text-xs text-stone-500">{t("config.preferences.defaultModelsSynced")}</div> : null}
-            <div className="mb-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            {/* 两列宽字段：四列会把模型名、渠道和单价挤成竖排。字号跟表单控件对齐，不再用 20px 舒适档。 */}
+            <div className="mb-4 grid gap-4 md:grid-cols-2">
                 {modelGroups.map((group) => (
                     <Form.Item key={group.modelKey} label={t(group.labelKey)} className="mb-0">
                         <ModelChannelPicker
                             config={config}
-                            value={config[group.modelKey]}
+                            value={resolveModelForCapability(config, config[group.modelKey], group.capability)}
                             onChange={(model) => {
                                 if (readOnly) return;
                                 updateConfig(group.modelKey, model);
                             }}
                             capability={group.capability}
                             className="w-full min-w-0"
-                            buttonClassName="w-full"
-                            size="comfortable"
+                            buttonClassName="!h-10 w-full !rounded-xl !px-3"
                             placement="bottomLeft"
                             disabled={readOnly}
                         />

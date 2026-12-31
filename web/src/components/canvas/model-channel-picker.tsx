@@ -127,7 +127,7 @@ type ModelChannelPickerSize = "compact" | "comfortable";
 const PICKER_UI = {
     compact: {
         panelWidth: 880,
-        triggerButton: "!min-h-8 !h-auto !py-1",
+        triggerButton: "h-8 min-h-8 !py-0",
         triggerText: "",
         triggerMeta: "text-[10px]",
         searchSize: "small" as const,
@@ -148,8 +148,8 @@ const PICKER_UI = {
     },
     comfortable: {
         panelWidth: 1080,
-        triggerButton: "!min-h-11 !h-auto !py-1.5 !text-[20px] !font-medium",
-        triggerText: "text-[20px] font-medium leading-[1.2]",
+        triggerButton: "!h-11 !min-h-11 !py-0 !text-[20px] !font-medium",
+        triggerText: "text-[20px] font-medium leading-none",
         triggerMeta: "text-[16px]",
         searchSize: "middle" as const,
         extra: "px-3 py-1.5 text-[16px] leading-6",
@@ -424,14 +424,15 @@ export function ModelChannelPicker({ config, value, onChange, capability, classN
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={() => updateOpen(!open)}
                 >
-                    <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="flex w-full min-w-0 items-center gap-1.5">
                         <HealthDot status={located ? getModelHealth(modelHealthKey(config, located.route.value, capability)).status : "idle"} />
-                        {/* 🔴 完整模型名可换行显示，不再 `truncate` 截成省略号（2026-12-30 用户）。 */}
-                        <span className={cn("canvas-model-channel-trigger-name whitespace-normal break-words [overflow-wrap:anywhere]", ui.triggerText)} style={{ color: triggerColor || undefined }}>
+                        {/* 关闭态只占一行：模型名单行省略，完整名字放在 title / 下拉里看。
+                            以前 `overflow-wrap:anywhere` 会在窄按钮里把 gpt-image-2 拆成三行，偏好页和音频节点尤其难看。 */}
+                        <span className={cn("canvas-model-channel-trigger-name min-w-0 flex-1 truncate text-left", ui.triggerText)} style={{ color: triggerColor || undefined }}>
                             {triggerText}
                         </span>
-                        {triggerChannel ? <span className={cn("max-w-[5rem] shrink-0 truncate opacity-55", ui.triggerMeta)}>· {triggerChannel}</span> : null}
-                        {currentPrice ? <span className={cn("shrink-0 opacity-65", ui.triggerMeta)}>{currentPrice}</span> : null}
+                        {triggerChannel ? <span className={cn("max-w-[4.5rem] shrink-0 truncate opacity-55", ui.triggerMeta)}>· {triggerChannel}</span> : null}
+                        {currentPrice ? <span className={cn("shrink-0 whitespace-nowrap opacity-65", ui.triggerMeta)}>{currentPrice}</span> : null}
                     </span>
                 </Button>
             </span>

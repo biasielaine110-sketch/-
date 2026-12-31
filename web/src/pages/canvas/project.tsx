@@ -7677,13 +7677,14 @@ function AtelierCanvasPage() {
             );
             const effectivePrompt = generationContext.prompt.trim();
             // 风格模板：图片 + 视频都生效（用户 2026-11-08 第 04 条「视频窗口添加图片节点的风格模板」）。
-            // 摄像机只有图片节点有这个控件，视频传空串。
+            // 摄像机只有图片节点有这个控件，视频传空串。运镜图片和视频都有。
             // 合成方式见 `composeStyledPrompt`：本体在前、修饰在后（只设了修饰时也不能把本体丢掉）。
             const styleTemplateApplies = mode === "image" || mode === "video";
             const styleTemplate = styleTemplateApplies ? getStyleTemplate(sourceNode?.metadata?.styleTemplateId) : undefined;
             const stylePromptText = styleTemplate ? buildStylePromptText(styleTemplate) : "";
             const cameraPrompt = mode === "image" ? buildCameraSelectionPrompt(sourceNode?.metadata?.cameraSelection) : "";
-            const cameraMovePrompt = mode === "video" ? buildCameraMovePrompt(sourceNode?.metadata?.cameraMoveId) : "";
+            // 运镜对图片和视频都生效：图片节点选了运镜后，同样把运镜说明追加进生图提示词。
+            const cameraMovePrompt = mode === "image" || mode === "video" ? buildCameraMovePrompt(sourceNode?.metadata?.cameraMoveId) : "";
             const modelPrompt = composeStyledPrompt(effectivePrompt, stylePromptText, [cameraPrompt, cameraMovePrompt].filter(Boolean).join("\n"));
             if (runController.signal.aborted) {
                 finishGenerationRequest(nodeId, runController);
@@ -8920,7 +8921,12 @@ function AtelierCanvasPage() {
                           prompt,
                           retryStyleTemplate ? buildStylePromptText(retryStyleTemplate) : "",
                           node.type === CanvasNodeType.Image
-                              ? buildCameraSelectionPrompt(node.metadata?.cameraSelection || sourceNode.metadata?.cameraSelection)
+                              ? [
+                                    buildCameraSelectionPrompt(node.metadata?.cameraSelection || sourceNode.metadata?.cameraSelection),
+                                    buildCameraMovePrompt(node.metadata?.cameraMoveId || sourceNode.metadata?.cameraMoveId),
+                                ]
+                                    .filter(Boolean)
+                                    .join("\n")
                               : node.type === CanvasNodeType.Video
                                 ? buildCameraMovePrompt(node.metadata?.cameraMoveId || sourceNode.metadata?.cameraMoveId)
                                 : "",
