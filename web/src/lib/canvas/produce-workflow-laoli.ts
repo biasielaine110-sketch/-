@@ -2,7 +2,7 @@
  * 出片工作流-漫剧老李的状态与提示词。
  * 原出片工作流和 HappyWan 工作流不读这份状态。
  */
-import { extractJsonObject, produceWorkflowStageLabel, readProduceWorkflow, type CanvasProduceWorkflowState, type ProduceWorkflowAsset, type ProduceWorkflowInputs, type ProduceWorkflowShot, type ProduceWorkflowStage } from "@/lib/canvas/produce-workflow";
+import { extractJsonObject, groupProduceShotsForVideo, produceWorkflowStageLabel, readProduceWorkflow, type CanvasProduceWorkflowState, type ProduceWorkflowAsset, type ProduceWorkflowInputs, type ProduceWorkflowShot, type ProduceWorkflowStage, type ProduceWorkflowVideoGroup } from "@/lib/canvas/produce-workflow";
 import type { ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import type { CanvasNodeMetadata } from "@/types/canvas";
 
@@ -219,6 +219,22 @@ export function formatLaoliShotPlan(shots: readonly ProduceWorkflowShot[]) {
 
 export function laoliLayoutSignature(state: Pick<CanvasProduceWorkflowLaoliState, "shots" | "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo" | "laoliAspect" | "laoliIntensity">, groupKey: string) {
     return [state.laoliAspect || "9:16", state.laoliIntensity || "R2", groupKey].join("|");
+}
+
+/** 审片按铺出来的视频链路节点计，不按原始单镜。 */
+export function laoliReviewVideoRows(state: Pick<CanvasProduceWorkflowLaoliState, "shots" | "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo">) {
+    return groupProduceShotsForVideo(state).map((group, index) => ({
+        no: index + 1,
+        title: group.title,
+        shots: group.shots,
+        prompt: group.prompt,
+        seconds: group.seconds,
+    }));
+}
+
+export function laoliShotNosToVideoNos(groups: readonly ProduceWorkflowVideoGroup[], shotNos: readonly number[]) {
+    const wanted = new Set(shotNos);
+    return groups.flatMap((group, index) => (group.shots.some((shot) => wanted.has(shot.no)) ? [index + 1] : []));
 }
 
 function isLaoliShot(value: unknown): value is ProduceWorkflowShot {

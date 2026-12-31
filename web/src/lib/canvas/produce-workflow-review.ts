@@ -354,17 +354,19 @@ export function parseHappywanReviewPlan(
 export function buildLaoliReviewMessages(input: {
     script: string;
     assets: ProduceWorkflowAsset[];
-    shots: ProduceWorkflowShot[];
+    videos: Array<{ no: number; title: string; prompt: string; seconds: string; shots: ProduceWorkflowShot[] }>;
     notes: ProduceReviewNotes;
 }): AiTextMessage[] {
     return [
         {
             role: "system",
             content: [
-                "你是漫剧老李出片审片修改助手。用户已经看过成片，并按镜头写下问题。",
+                "你是漫剧老李出片审片修改助手。用户已经看过成片，并按视频链路节点写下问题。",
+                "第N段就是画布上铺出来的第N个视频节点，不是原始分镜里的第N镜。不要按原始单镜编号理解用户意见。",
                 "你只输出一个 JSON 对象，不要解释，不要 Markdown。",
-                "没被点名、也没被剧情牵连的镜头不要改，不要放进 shotPatches。",
-                "shotPatches 里每一镜必须是修改后的完整镜头，no 必须是现有镜号。",
+                "没被点名、也没被剧情牵连的视频段不要改。改某一段时，把该段包含的原始镜头全部放进 shotPatches。",
+                "shotPatches 里每一镜必须是修改后的完整镜头，no 必须是原始分镜镜号，不是段号。",
+                "affectedShotNos 和 items.shotNos 都写原始分镜镜号。",
                 "每镜 prompt 按漫剧老李投喂顺序写：【画幅】【站位】【画面】【对白】【声音】【结束】。blocking 单独写人物站位。",
                 "对白写成「角色：台词」。没有人说话写「对白：无」。声音只留现场声，禁止配乐、BGM、旁白。不要写字幕。",
                 "分层只能是 prompt、asset、scene、plot。",
@@ -376,10 +378,19 @@ export function buildLaoliReviewMessages(input: {
         {
             role: "user",
             content: [
-                `审片意见：\n${formatProduceReviewNotes(input.notes, input.shots)}`,
+                `审片意见：\n${formatProduceReviewNotes(input.notes, input.videos, "段")}`,
                 input.script ? `当前剧本：\n${input.script}` : "",
                 `当前资产：\n${JSON.stringify({ assets: input.assets })}`,
-                `当前分镜：\n${JSON.stringify({ shots: input.shots })}`,
+                `当前视频链路：\n${JSON.stringify({
+                    videos: input.videos.map((video) => ({
+                        no: video.no,
+                        title: video.title,
+                        seconds: video.seconds,
+                        prompt: video.prompt,
+                        shotNos: video.shots.map((shot) => shot.no),
+                        shots: video.shots,
+                    })),
+                })}`,
             ]
                 .filter(Boolean)
                 .join("\n\n"),
@@ -407,15 +418,36 @@ export function parseLaoliReviewPlan(reply: string, state: CanvasProduceWorkflow
         });
     const missing = shotPatches.filter((shot) => !String(shot.blocking || "").trim()).map((shot) => shot.no);
     if (missing.length) return { error: `审片改动的第${missing.join("、")}镜没有人物站位，改动清单没有写入。` };
-    return finishReviewPlan(data, state, scriptNode, {
+    const plan = finishReviewPlan(data, state, scriptNode, {
         patchesEmpty: !shotPatches.length,
         affectedNos: shotPatches.map((shot) => shot.no),
         knownNos: shotNos,
         shotPatches,
         segmentPatches: [],
-        unit: "镜头",
+        unit: "段",
         parseAssets,
     });
+    if ("error" in plan) return plan;
+    const groups = groupProduceShotsForVideo(state);
+    const toVideoNos = (nos: number[]) => {
+        const mapped = groups.flatMap((group, index) => (group.shots.some((shot) => nos.includes(shot.no)) ? [index + 1] : []));
+        return mapped.length ? mapped : nos.filter((no) => no >= 1 && no <= groups.length);
+    };
+    const videoNos = toVideoNos(plan.affectedShotNos.length ? plan.affectedShotNos : shotPatches.map((shot) => shot.no));
+    return {
+        ...plan,
+        items: plan.items.map((item) => ({ ...item, shotNos: toVideoNos(item.shotNos) })),
+        segmentPatches: videoNos.map((no) => {
+            const group = groups[no - 1];
+            return {
+                no,
+                title: group?.title || `第${no}段`,
+                prompt: group?.prompt || `第${no}段`,
+                seconds: group?.seconds || "8",
+                assetTitles: Array.from(new Set((group?.shots || []).flatMap((shot) => shot.assetTitles))),
+            };
+        }),
+    };
 }
 
 function finishReviewPlan(

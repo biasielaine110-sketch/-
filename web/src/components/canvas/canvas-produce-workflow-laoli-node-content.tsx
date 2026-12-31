@@ -218,7 +218,8 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                     <CanvasProduceWorkflowReviewPanel
                         nodeId={node.id}
                         state={state}
-                        shots={state.shots}
+                        shots={videoGroups.map((group, index) => ({ no: index + 1, title: group.title }))}
+                        unit="段"
                         running={running}
                         theme={theme}
                         onPatch={patchWorkflowConfig}

@@ -58,7 +58,7 @@ const MAX_DOC_HINT_CHARS = 8_000;
 /** 出片工作流-完整版的技能 id 以 -full 结尾，正文按原文保留，不走 8000 字截断。 */
 const MAX_FULL_DOC_HINT_CHARS = 200_000;
 /** 志怪、船长、番茄、电影级导演的原文也按全文保留。 */
-const BUNDLED_FULL_DOC_PREFIXES = ["zhiguai-", "captain-", "fanqie-", "cinematic-"];
+const BUNDLED_FULL_DOC_PREFIXES = ["zhiguai-", "captain-", "fanqie-", "cinematic-", "laoli-"];
 
 function docHintLimit(id: string) {
     if (id.endsWith("-full") || BUNDLED_FULL_DOC_PREFIXES.some((prefix) => id.startsWith(prefix))) return MAX_FULL_DOC_HINT_CHARS;

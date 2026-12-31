@@ -59,7 +59,9 @@ import {
     formatLaoliShotPlan,
     laoliLayoutSignature,
     laoliLockLine,
+    laoliReviewVideoRows,
     laoliShotIssues,
+    laoliShotNosToVideoNos,
     parseLaoliAssets,
     parseLaoliShots,
     readProduceWorkflowLaoli,
@@ -573,12 +575,13 @@ async function analyzeLaoliReview(nodeId: string, deps: ProduceWorkflowLaoliRunD
     const state = readProduceWorkflowLaoli(workflow.metadata);
     const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
     const shots = state.shots || [];
-    if (!shots.length || !state.videoNodeIds?.length) {
+    const videos = laoliReviewVideoRows(state);
+    if (!shots.length || !videos.length || !state.videoNodeIds?.length) {
         fail("请先出完分段视频，再写审片意见。");
         return;
     }
     if (!produceReviewNotesFilled(state.reviewNotes)) {
-        fail("请先写下要改的镜头问题，或整体意见。");
+        fail("请先写下要改的视频段问题，或整体意见。");
         return;
     }
     if (!deps.ensureReady("text")) return;
@@ -587,7 +590,7 @@ async function analyzeLaoliReview(nodeId: string, deps: ProduceWorkflowLaoliRunD
     const reply = (await deps.askText(nodeId, buildLaoliReviewMessages({
         script: produceWorkflowScript(state, scriptNode),
         assets: state.assets || [],
-        shots,
+        videos,
         notes: state.reviewNotes || {},
     }), undefined, deps.signal)).trim();
     if (paused(deps)) {
@@ -735,7 +738,7 @@ async function finishLaoliReviewVideos(nodeId: string, deps: ProduceWorkflowLaol
         selectedVideoGroupKeys: [],
         stage: mergeAlive ? "merged" : "videos_ready",
         error: "",
-        statusText: `已按审片清单只改第${shotNos.join("、")}镜，并重出 ${keys.length || groups.length} 段视频。未点名的镜头和视频段保持不变。`,
+        statusText: `已按审片清单只改第${laoliShotNosToVideoNos(groups, shotNos).join("、")}段，并重出 ${keys.length || groups.length} 段视频。未点名的视频段保持不变。`,
     });
 }
 
