@@ -30,12 +30,18 @@ import {
     type CanvasProduceWorkflowHappywanState,
 } from "@/lib/canvas/produce-workflow-happywan";
 import { readProduceWorkflowLaoli, type CanvasProduceWorkflowLaoliState } from "@/lib/canvas/produce-workflow-laoli";
+import {
+    formatZhiguaiSegmentPlan,
+    parseZhiguaiSegments,
+    readProduceWorkflowZhiguai,
+    type CanvasProduceWorkflowZhiguaiState,
+} from "@/lib/canvas/produce-workflow-zhiguai";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 const GAP = 96;
 const PRODUCE_SHOT_REVISION_LIMIT = 240;
 
-type PlanChatKind = "script" | "assets" | "shots" | "happywan-shots";
+type PlanChatKind = "script" | "assets" | "shots" | "happywan-shots" | "zhiguai-shots";
 
 type PlanChatOwner = {
     workflow: CanvasNodeData;
@@ -80,11 +86,13 @@ export function produceChatOwnerBusy(
     produceBusy: ReadonlySet<string>,
     happywanBusy: ReadonlySet<string>,
     laoliBusy: ReadonlySet<string> = new Set(),
+    zhiguaiBusy: ReadonlySet<string> = new Set(),
 ) {
     const owner = findPlanChatOwner(chatNodeId, nodes);
     if (!owner) return false;
     if (owner.workflow.type === CanvasNodeType.ProduceWorkflowHappywan) return happywanBusy.has(owner.workflow.id);
     if (owner.workflow.type === CanvasNodeType.ProduceWorkflowLaoli) return laoliBusy.has(owner.workflow.id);
+    if (owner.workflow.type === CanvasNodeType.ProduceWorkflowZhiguai) return zhiguaiBusy.has(owner.workflow.id);
     return produceBusy.has(owner.workflow.id);
 }
 
@@ -129,6 +137,17 @@ export function produceChatRevisionHint(chatNodeId: string, nodes: CanvasNodeDat
             .filter(Boolean)
             .join("\n");
     }
+    if (owner.kind === "zhiguai-shots") {
+        const state = readProduceWorkflowZhiguai(owner.workflow.metadata);
+        return [
+            "你正在修改这一步的志怪分镜。只输出完整 JSON，不要解释。",
+            '格式：{"segments":[{"title":"第1段","seconds":"15","prompt":"志怪视频提示词全文","assetTitles":["资产名"],"episode":1}]}',
+            "必须输出修改后的全部分段，不要只输出改动的一段。多集时每段保留 episode。prompt 保持志怪 JAC 格式。",
+            state.segments?.length ? `当前完整分段：\n${JSON.stringify({ segments: state.segments })}` : "",
+        ]
+            .filter(Boolean)
+            .join("\n");
+    }
     const state = readProduceWorkflowHappywan(owner.workflow.metadata);
     return [
         "你正在修改这一步的 HappyWan 分镜。只输出完整 JSON，不要解释。",
@@ -153,12 +172,13 @@ export function applyProduceChatReply(input: {
     if (owner.kind === "script") return applyScriptReply(owner, reply, input.nodes, input.connections);
     if (owner.kind === "assets") return applyAssetReply(owner, reply, input.nodes, input.connections);
     if (owner.kind === "shots") return applyShotReply(owner, reply, input.nodes, input.connections);
+    if (owner.kind === "zhiguai-shots") return applyZhiguaiShotReply(owner, reply, input.nodes, input.connections);
     return applyHappywanShotReply(owner, reply, input.nodes, input.connections);
 }
 
 function findPlanChatOwner(chatNodeId: string, nodes: CanvasNodeData[]): PlanChatOwner | null {
     for (const node of nodes) {
-        if (node.type === CanvasNodeType.ProduceWorkflow || node.type === CanvasNodeType.ProduceWorkflowFull) {
+        if (node.type === CanvasNodeType.ProduceWorkflow || node.type === CanvasNodeType.ProduceWorkflowFull || node.type === CanvasNodeType.ProduceWorkflowCaptain) {
             const state = readProduceWorkflow(node.metadata);
             if (state.scriptNodeId === chatNodeId) return { workflow: node, kind: "script" };
             if (state.assetChatNodeId === chatNodeId) return { workflow: node, kind: "assets" };
@@ -174,6 +194,12 @@ function findPlanChatOwner(chatNodeId: string, nodes: CanvasNodeData[]): PlanCha
             const state = readProduceWorkflowLaoli(node.metadata);
             if (state.scriptNodeId === chatNodeId) return { workflow: node, kind: "script" };
         }
+        if (node.type === CanvasNodeType.ProduceWorkflowZhiguai) {
+            const state = readProduceWorkflowZhiguai(node.metadata);
+            if (state.scriptNodeId === chatNodeId) return { workflow: node, kind: "script" };
+            if (state.assetChatNodeId === chatNodeId) return { workflow: node, kind: "assets" };
+            if (state.shotChatNodeId === chatNodeId) return { workflow: node, kind: "zhiguai-shots" };
+        }
     }
     return null;
 }
@@ -181,6 +207,7 @@ function findPlanChatOwner(chatNodeId: string, nodes: CanvasNodeData[]): PlanCha
 function readOwnerState(node: CanvasNodeData) {
     if (node.type === CanvasNodeType.ProduceWorkflowHappywan) return readProduceWorkflowHappywan(node.metadata);
     if (node.type === CanvasNodeType.ProduceWorkflowLaoli) return readProduceWorkflowLaoli(node.metadata);
+    if (node.type === CanvasNodeType.ProduceWorkflowZhiguai) return readProduceWorkflowZhiguai(node.metadata);
     return readProduceWorkflow(node.metadata);
 }
 
@@ -328,6 +355,36 @@ function writeShotPlan(owner: PlanChatOwner, nodes: CanvasNodeData[], connection
     });
 }
 
+function applyZhiguaiShotReply(owner: PlanChatOwner, reply: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const data = extractJsonObject(reply) as { segments?: unknown } | null;
+    const segments = Array.isArray(data?.segments) ? parseZhiguaiSegments(reply) : [];
+    if (!segments.length) {
+        return patchOwner(owner.workflow, nodes, connections, {
+            statusText: "这次修改没有解析出完整志怪分段，文本节点和内部数据都没有改。",
+        });
+    }
+    const state = readProduceWorkflowZhiguai(owner.workflow.metadata);
+    const chat = nodes.find((node) => node.id === state.shotChatNodeId) || owner.workflow;
+    const written = writePlanText({
+        existingId: state.shotPlanNodeId,
+        title: "志怪分镜",
+        content: formatZhiguaiSegmentPlan(segments),
+        anchor: chat,
+        nodes,
+        connections,
+        linkFromIds: [state.shotChatNodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
+        textModel: state.textModel,
+    });
+    return patchOwner(owner.workflow, written.nodes, written.connections, {
+        stage: "shots_ready",
+        shotPlanNodeId: written.nodeId,
+        segments,
+        videoLayoutKey: "",
+        error: "",
+        statusText: `已按对话更新 ${segments.length} 段志怪分镜。视频链路没有自动重铺，需要时再点「铺视频链路」。`,
+    });
+}
+
 function applyHappywanShotReply(owner: PlanChatOwner, reply: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     const data = extractJsonObject(reply) as { segments?: unknown } | null;
     const segments = Array.isArray(data?.segments) ? parseHappywanSegments(reply) : [];
@@ -362,7 +419,7 @@ function patchOwner(
     workflow: CanvasNodeData,
     nodes: CanvasNodeData[],
     connections: CanvasConnection[],
-    patch: Partial<CanvasProduceWorkflowState> & Partial<CanvasProduceWorkflowHappywanState> & Partial<CanvasProduceWorkflowLaoliState>,
+    patch: Partial<CanvasProduceWorkflowState> & Partial<CanvasProduceWorkflowHappywanState> & Partial<CanvasProduceWorkflowLaoliState> & Partial<CanvasProduceWorkflowZhiguaiState>,
 ) {
     return {
         nodes: nodes.map((node) => {
@@ -372,6 +429,9 @@ function patchOwner(
             }
             if (node.type === CanvasNodeType.ProduceWorkflowLaoli) {
                 return { ...node, metadata: { ...node.metadata, produceWorkflowLaoli: { ...readProduceWorkflowLaoli(node.metadata), ...patch } } };
+            }
+            if (node.type === CanvasNodeType.ProduceWorkflowZhiguai) {
+                return { ...node, metadata: { ...node.metadata, produceWorkflowZhiguai: { ...readProduceWorkflowZhiguai(node.metadata), ...patch } } };
             }
             return { ...node, metadata: { ...node.metadata, produceWorkflow: { ...readProduceWorkflow(node.metadata), ...patch } } };
         }),

@@ -229,6 +229,7 @@ import { CanvasReverseVideoNodeContent, type ReverseVideoLinkedText } from "@/co
 import { CanvasProduceWorkflowNodeContent } from "@/components/canvas/canvas-produce-workflow-node-content";
 import { CanvasProduceWorkflowHappywanNodeContent } from "@/components/canvas/canvas-produce-workflow-happywan-node-content";
 import { CanvasProduceWorkflowLaoliNodeContent } from "@/components/canvas/canvas-produce-workflow-laoli-node-content";
+import { CanvasProduceWorkflowZhiguaiNodeContent } from "@/components/canvas/canvas-produce-workflow-zhiguai-node-content";
 import { collectProduceWorkflowInputs, readProduceWorkflow, type CanvasProduceWorkflowState } from "@/lib/canvas/produce-workflow";
 import { applyProduceChatReply, keepLiveChatNodes, produceChatRevisionHint } from "@/lib/canvas/produce-workflow-chat-sync";
 import { readProduceWorkflowHappywan, type CanvasProduceWorkflowHappywanState } from "@/lib/canvas/produce-workflow-happywan";
@@ -236,6 +237,8 @@ import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowA
 import { runProduceWorkflowHappywanAction } from "@/lib/canvas/produce-workflow-happywan-run";
 import { readProduceWorkflowLaoli, type CanvasProduceWorkflowLaoliState, type ProduceWorkflowLaoliAction } from "@/lib/canvas/produce-workflow-laoli";
 import { runProduceWorkflowLaoliAction } from "@/lib/canvas/produce-workflow-laoli-run";
+import { readProduceWorkflowZhiguai, type CanvasProduceWorkflowZhiguaiState } from "@/lib/canvas/produce-workflow-zhiguai";
+import { runProduceWorkflowZhiguaiAction } from "@/lib/canvas/produce-workflow-zhiguai-run";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
@@ -911,6 +914,10 @@ function AtelierCanvasPage() {
     const [laoliWorkflowBusyIds, setLaoliWorkflowBusyIds] = useState<Set<string>>(new Set());
     const laoliWorkflowAbortRef = useRef(new Map<string, AbortController>());
     const laoliWorkflowActiveNodeRef = useRef(new Map<string, string>());
+    const zhiguaiWorkflowBusyRef = useRef(new Set<string>());
+    const [zhiguaiWorkflowBusyIds, setZhiguaiWorkflowBusyIds] = useState<Set<string>>(new Set());
+    const zhiguaiWorkflowAbortRef = useRef(new Map<string, AbortController>());
+    const zhiguaiWorkflowActiveNodeRef = useRef(new Map<string, string>());
     const produceWorkflowAbortRef = useRef(new Map<string, AbortController>());
     const produceWorkflowActiveNodeRef = useRef(new Map<string, string>());
     const [connectingParams, setConnectingParams] = useState<ConnectionHandle | null>(null);
@@ -1360,6 +1367,10 @@ function AtelierCanvasPage() {
                                     ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].height }
                                     : node.type === CanvasNodeType.ProduceWorkflowLaoli && (node.height === 920 || node.height === 1380)
                                       ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].height }
+                                    : node.type === CanvasNodeType.ProduceWorkflowZhiguai && (node.height === 780 || node.height === 1170)
+                                      ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowZhiguai].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowZhiguai].height }
+                                    : node.type === CanvasNodeType.ProduceWorkflowCaptain && (node.height === 740 || node.height === 1110)
+                                      ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowCaptain].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowCaptain].height }
                                       : node.type === CanvasNodeType.ReverseVideo && (node.height === 645 || node.height === 560)
                                         ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].height }
                                         : node;
@@ -5292,6 +5303,20 @@ function AtelierCanvasPage() {
             if (!isModifierShortcut && !event.altKey && !event.shiftKey && key === "s") {
                 event.preventDefault();
                 createNode(CanvasNodeType.ProduceWorkflowFull);
+                return;
+            }
+
+            // Shift+Z = 出片工作流-志怪。Z 仍是脚本生成器。
+            if (!isModifierShortcut && !event.altKey && event.shiftKey && key.toLowerCase() === "z") {
+                event.preventDefault();
+                createNode(CanvasNodeType.ProduceWorkflowZhiguai);
+                return;
+            }
+
+            // Shift+C = 出片工作流-船长。C 仍是复制选中媒体。
+            if (!isModifierShortcut && !event.altKey && event.shiftKey && key.toLowerCase() === "c") {
+                event.preventDefault();
+                createNode(CanvasNodeType.ProduceWorkflowCaptain);
                 return;
             }
 
@@ -18758,7 +18783,7 @@ function AtelierCanvasPage() {
     useEffect(() => {
         if (produceWorkflowBusyIds.size) return;
         const readyWorkflows = nodes.filter((node) => {
-            if (node.type !== CanvasNodeType.ProduceWorkflow && node.type !== CanvasNodeType.ProduceWorkflowFull) return false;
+            if (node.type !== CanvasNodeType.ProduceWorkflow && node.type !== CanvasNodeType.ProduceWorkflowFull && node.type !== CanvasNodeType.ProduceWorkflowCaptain) return false;
             const state = readProduceWorkflow(node.metadata);
             if (state.assetsConfirmed || !state.assetNodeIds?.length) return false;
             if (state.stage !== "error" && state.stage !== "generating_assets") return false;
@@ -19099,6 +19124,120 @@ function AtelierCanvasPage() {
         [effectiveConfig, handleGenerateNode, isAiConfigReady, openConfigDialog, sendChatMessage],
     );
 
+    useEffect(() => {
+        if (zhiguaiWorkflowBusyIds.size) return;
+        const readyWorkflows = nodes.filter((node) => {
+            if (node.type !== CanvasNodeType.ProduceWorkflowZhiguai) return false;
+            const state = readProduceWorkflowZhiguai(node.metadata);
+            if (state.assetsConfirmed || !state.assetNodeIds?.length) return false;
+            if (state.stage !== "error" && state.stage !== "generating_assets") return false;
+            return state.assetNodeIds.every((id) => produceAssetMediaReady(nodes.find((item) => item.id === id)));
+        });
+        if (!readyWorkflows.length) return;
+        const readyIds = new Set(readyWorkflows.map((node) => node.id));
+        setNodes((prev) =>
+            prev.map((node) => {
+                if (!readyIds.has(node.id)) return node;
+                const state = readProduceWorkflowZhiguai(node.metadata);
+                if (state.assetsConfirmed || state.stage === "assets_ready") return node;
+                return {
+                    ...node,
+                    metadata: {
+                        ...node.metadata,
+                        produceWorkflowZhiguai: {
+                            ...state,
+                            stage: "assets_ready",
+                            assetsConfirmed: false,
+                            error: "",
+                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响分段并重出对应视频。" : "资产图已出。请检查后点「资产已确认」。",
+                        },
+                    },
+                };
+            }),
+        );
+    }, [nodes, zhiguaiWorkflowBusyIds, setNodes]);
+
+    const handleZhiguaiWorkflowPause = useCallback(
+        (nodeId: string) => {
+            zhiguaiWorkflowAbortRef.current.get(nodeId)?.abort();
+            const activeId = zhiguaiWorkflowActiveNodeRef.current.get(nodeId);
+            if (activeId) stopGenerationForNode(activeId);
+        },
+        [stopGenerationForNode],
+    );
+
+    const handleZhiguaiWorkflowRun = useCallback(
+        (nodeId: string, action: ProduceWorkflowAction) => {
+            if (zhiguaiWorkflowBusyRef.current.has(nodeId)) return;
+            zhiguaiWorkflowBusyRef.current.add(nodeId);
+            setZhiguaiWorkflowBusyIds(new Set(zhiguaiWorkflowBusyRef.current));
+            const controller = new AbortController();
+            zhiguaiWorkflowAbortRef.current.set(nodeId, controller);
+            const workflowState = readProduceWorkflowZhiguai(nodesRef.current.find((node) => node.id === nodeId)?.metadata);
+            const textModel = resolveModelForCapability(effectiveConfig, workflowState.textModel || effectiveConfig.textModel, "text");
+            const imageModel = resolveModelForCapability(effectiveConfig, workflowState.imageModel || effectiveConfig.imageModel, "image");
+            const videoModel = resolveModelForCapability(effectiveConfig, workflowState.videoModel || effectiveConfig.videoModel, "video");
+            const videoConfig = { ...effectiveConfig, model: videoModel, videoModel };
+            void runProduceWorkflowZhiguaiAction(nodeId, action, {
+                getNodes: () => nodesRef.current,
+                getConnections: () => connectionsRef.current,
+                commitGraph: (nextNodes, nextConnections) => {
+                    const merged = keepLiveChatNodes(nextNodes, nodesRef.current);
+                    nodesRef.current = merged;
+                    connectionsRef.current = nextConnections;
+                    setNodes((prev) => keepLiveChatNodes(nextNodes, prev));
+                    setConnections(nextConnections);
+                },
+                patchWorkflow: (id, patch: Partial<CanvasProduceWorkflowZhiguaiState>) => {
+                    const apply = (node: CanvasNodeData): CanvasNodeData =>
+                        node.id === id ? { ...node, metadata: { ...node.metadata, produceWorkflowZhiguai: { ...readProduceWorkflowZhiguai(node.metadata), ...patch } } } : node;
+                    nodesRef.current = nodesRef.current.map(apply);
+                    setNodes((prev) => prev.map(apply));
+                },
+                generateNode: (id, mode, prompt) => handleGenerateNode(id, mode, prompt),
+                sendChat: (id, text, options) => sendChatMessage(id, text, { text: true, image: false }, { workflowOwned: true, isolateHistory: options?.isolateHistory }),
+                askText: async (id, messages, onDelta, signal) => {
+                    const source = nodesRef.current.find((node) => node.id === id);
+                    const textSource = source ? { ...source, metadata: { ...source.metadata, model: textModel } } : source;
+                    const textConfig = buildGenerationConfig(effectiveConfig, textSource, "text");
+                    if (!isAiConfigReady(textConfig, textConfig.model)) {
+                        openConfigDialog(true);
+                        throw new Error("请先配置可用的文本模型");
+                    }
+                    return requestImageQuestion(textConfig, messages, onDelta || (() => undefined), { signal: signal || controller.signal });
+                },
+                ensureReady: (mode) => {
+                    const model = mode === "text" ? textModel : mode === "image" ? imageModel : videoModel;
+                    const probe = { metadata: { model, generationMode: mode } } as CanvasNodeData;
+                    const config = buildGenerationConfig(effectiveConfig, probe, mode);
+                    if (!isAiConfigReady(config, config.model)) {
+                        openConfigDialog(true);
+                        return false;
+                    }
+                    return true;
+                },
+                shouldPause: () => controller.signal.aborted,
+                signal: controller.signal,
+                setActiveNode: (id) => {
+                    zhiguaiWorkflowActiveNodeRef.current.set(nodeId, id);
+                },
+                textModel,
+                imageModel,
+                videoModel,
+                textModelLabel: textModel ? modelOptionLabel(effectiveConfig, textModel) : "",
+                imageModelLabel: imageModel ? modelOptionLabel(effectiveConfig, imageModel) : "",
+                videoModelLabel: videoModel ? modelOptionLabel(effectiveConfig, videoModel) : "",
+                clampVideoSeconds: (seconds) => String(clampVideoSecondsForModel(seconds, videoConfig, seconds)),
+            }).finally(() => {
+                zhiguaiWorkflowBusyRef.current.delete(nodeId);
+                zhiguaiWorkflowAbortRef.current.delete(nodeId);
+                zhiguaiWorkflowActiveNodeRef.current.delete(nodeId);
+                setZhiguaiWorkflowBusyIds(new Set(zhiguaiWorkflowBusyRef.current));
+            });
+        },
+        [effectiveConfig, handleGenerateNode, isAiConfigReady, openConfigDialog, sendChatMessage],
+    );
+
     const handleDirectorExport = useCallback(
         (directorNodeId: string) => async (kind: "image" | "video", blob: Blob) => {
             const director = nodesRef.current.find((node) => node.id === directorNodeId);
@@ -19248,7 +19387,7 @@ function AtelierCanvasPage() {
                     />
                 );
             }
-            if (contentNode.type === CanvasNodeType.ProduceWorkflow || contentNode.type === CanvasNodeType.ProduceWorkflowFull) {
+            if (contentNode.type === CanvasNodeType.ProduceWorkflow || contentNode.type === CanvasNodeType.ProduceWorkflowFull || contentNode.type === CanvasNodeType.ProduceWorkflowCaptain) {
                 return (
                     <CanvasProduceWorkflowNodeContent
                         node={contentNode}
@@ -19257,7 +19396,7 @@ function AtelierCanvasPage() {
                         onConfigChange={handleConfigNodeChange}
                         onRun={handleProduceWorkflowRun}
                         onPause={handleProduceWorkflowPause}
-                        panelTitle={contentNode.type === CanvasNodeType.ProduceWorkflowFull ? "出片工作流-完整版" : "出片工作流"}
+                        panelTitle={contentNode.type === CanvasNodeType.ProduceWorkflowCaptain ? "出片工作流-船长" : contentNode.type === CanvasNodeType.ProduceWorkflowFull ? "出片工作流-完整版" : "出片工作流"}
                     />
                 );
             }
@@ -19282,6 +19421,18 @@ function AtelierCanvasPage() {
                         onConfigChange={handleConfigNodeChange}
                         onRun={handleLaoliWorkflowRun}
                         onPause={handleLaoliWorkflowPause}
+                    />
+                );
+            }
+            if (contentNode.type === CanvasNodeType.ProduceWorkflowZhiguai) {
+                return (
+                    <CanvasProduceWorkflowZhiguaiNodeContent
+                        node={contentNode}
+                        inputs={collectProduceWorkflowInputs(contentNode.id, nodes, connections)}
+                        busy={zhiguaiWorkflowBusyIds.has(contentNode.id)}
+                        onConfigChange={handleConfigNodeChange}
+                        onRun={handleZhiguaiWorkflowRun}
+                        onPause={handleZhiguaiWorkflowPause}
                     />
                 );
             }
@@ -19410,6 +19561,7 @@ function AtelierCanvasPage() {
             produceWorkflowBusyIds,
             happywanWorkflowBusyIds,
             laoliWorkflowBusyIds,
+            zhiguaiWorkflowBusyIds,
             connections,
             effectiveConfig,
             handleConfigNodeChange,
@@ -19419,6 +19571,8 @@ function AtelierCanvasPage() {
             handleHappywanWorkflowRun,
             handleLaoliWorkflowPause,
             handleLaoliWorkflowRun,
+            handleZhiguaiWorkflowPause,
+            handleZhiguaiWorkflowRun,
             handleReverseScriptPromptFlagsChange,
             handleReverseVideoRun,
             runMergeNode,

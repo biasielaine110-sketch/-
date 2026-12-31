@@ -158,6 +158,8 @@ export function CanvasTopBar({
                     <Shortcut keys={["Shift", "D"]} value={t("canvas.shortcut.createProduceWorkflowHappywan")} />
                     <Shortcut keys={["Shift", "L"]} value={t("canvas.shortcut.createProduceWorkflowLaoli")} />
                     <Shortcut keys={["S"]} value={t("canvas.shortcut.createProduceWorkflowFull")} />
+                    <Shortcut keys={["Shift", "Z"]} value={t("canvas.shortcut.createProduceWorkflowZhiguai")} />
+                    <Shortcut keys={["Shift", "C"]} value={t("canvas.shortcut.createProduceWorkflowCaptain")} />
                     <Shortcut keys={["F"]} value={t("canvas.shortcut.focusNode")} />
                     <Shortcut keys={["G"]} value={t("canvas.shortcut.resetNodeSize")} />
                     <Shortcut keys={["`"]} value={t("canvas.shortcut.resetNodeWindow")} />

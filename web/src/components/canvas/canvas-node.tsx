@@ -783,7 +783,7 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Script && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.ReverseVideo && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Mochiani && props.renderNodeContent) return props.renderNodeContent(props.node);
-    if ((props.node.type === CanvasNodeType.ProduceWorkflow || props.node.type === CanvasNodeType.ProduceWorkflowHappywan || props.node.type === CanvasNodeType.ProduceWorkflowLaoli || props.node.type === CanvasNodeType.ProduceWorkflowFull) && props.renderNodeContent) return props.renderNodeContent(props.node);
+    if ((props.node.type === CanvasNodeType.ProduceWorkflow || props.node.type === CanvasNodeType.ProduceWorkflowHappywan || props.node.type === CanvasNodeType.ProduceWorkflowLaoli || props.node.type === CanvasNodeType.ProduceWorkflowFull || props.node.type === CanvasNodeType.ProduceWorkflowZhiguai || props.node.type === CanvasNodeType.ProduceWorkflowCaptain) && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Chat) return <ChatNodeContent {...props} />;
     if (
         props.isBatchRoot ||
@@ -879,6 +879,8 @@ const nodeContentRenderers = {
     [CanvasNodeType.ProduceWorkflowHappywan]: EmptyProduceWorkflowHappywanContent,
     [CanvasNodeType.ProduceWorkflowLaoli]: EmptyProduceWorkflowLaoliContent,
     [CanvasNodeType.ProduceWorkflowFull]: EmptyProduceWorkflowFullContent,
+    [CanvasNodeType.ProduceWorkflowZhiguai]: EmptyProduceWorkflowZhiguaiContent,
+    [CanvasNodeType.ProduceWorkflowCaptain]: EmptyProduceWorkflowCaptainContent,
 } satisfies Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>;
 
 function EmptyMochianiContent({ theme }: NodeContentRendererProps) {
@@ -927,6 +929,26 @@ function EmptyProduceWorkflowFullContent({ theme }: NodeContentRendererProps) {
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
             <Workflow className="size-7 opacity-35" />
             <span className="text-sm">{t("canvas.nodeTypes.produceWorkflowFull")}</span>
+        </div>
+    );
+}
+
+function EmptyProduceWorkflowZhiguaiContent({ theme }: NodeContentRendererProps) {
+    const { t } = useTranslation();
+    return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
+            <Workflow className="size-7 opacity-35" />
+            <span className="text-sm">{t("canvas.nodeTypes.produceWorkflowZhiguai")}</span>
+        </div>
+    );
+}
+
+function EmptyProduceWorkflowCaptainContent({ theme }: NodeContentRendererProps) {
+    const { t } = useTranslation();
+    return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
+            <Workflow className="size-7 opacity-35" />
+            <span className="text-sm">{t("canvas.nodeTypes.produceWorkflowCaptain")}</span>
         </div>
     );
 }

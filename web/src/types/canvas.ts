@@ -29,6 +29,8 @@ export enum CanvasNodeType {
     ProduceWorkflowHappywan = "produce-workflow-happywan",
     ProduceWorkflowLaoli = "produce-workflow-laoli",
     ProduceWorkflowFull = "produce-workflow-full",
+    ProduceWorkflowZhiguai = "produce-workflow-zhiguai",
+    ProduceWorkflowCaptain = "produce-workflow-captain",
 }
 
 // Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".
@@ -920,7 +922,7 @@ export type CanvasNodeMetadata = {
      * `cast` 存的是**名字**不是 ID —— 名字是用户写的，ID 只在桥那边按作品素材库现解析，
      * 换个作品还能用同一份节点。`voiceover` 就是「角色名：台词」的原文。
      */
-    /** 独立出片工作流节点的进度与产物 id。ProduceWorkflow 和 ProduceWorkflowFull 都读这一份，别的节点不读。 */
+    /** 独立出片工作流节点的进度与产物 id。ProduceWorkflow、ProduceWorkflowFull 和 ProduceWorkflowCaptain 都读这一份，别的节点不读。 */
     produceWorkflow?: {
         brief?: string;
         stage?: string;
@@ -1093,6 +1095,57 @@ export type CanvasNodeMetadata = {
             shotPatches: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; blocking?: string; episode?: number }>;
             affectedShotNos: number[];
         };
+    };
+    /** 出片工作流-志怪的进度。只给这个新节点用。 */
+    produceWorkflowZhiguai?: {
+        brief?: string;
+        stage?: string;
+        statusText?: string;
+        error?: string;
+        scriptNodeId?: string;
+        scriptText?: string;
+        assetChatNodeId?: string;
+        shotChatNodeId?: string;
+        assetPlanNodeId?: string;
+        shotPlanNodeId?: string;
+        assetNodeIds?: string[];
+        foreignAssetIds?: string[];
+        videoNodeIds?: string[];
+        mergeNodeId?: string;
+        assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
+        shots?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; blocking?: string; episode?: number }>;
+        episodes?: Array<{ no: number; title: string; script: string }>;
+        episodeSource?: string;
+        episodeNodeId?: string;
+        assetsConfirmed?: boolean;
+        videoMergeMode?: "shots" | "seconds";
+        shotsPerVideo?: number;
+        secondsPerVideo?: number;
+        videoRatio?: string;
+        videoLayoutKey?: string;
+        styleTemplateId?: string;
+        textModel?: string;
+        imageModel?: string;
+        videoModel?: string;
+        includeBlockingPrompt?: boolean;
+        optimizeScript?: boolean;
+        scriptSeconds?: number;
+        selectedVideoGroupKeys?: string[];
+        reviewNotes?: { overall?: string; shots?: Record<string, string> };
+        reviewPlan?: {
+            status: "listed" | "awaiting_assets" | "applied";
+            summary: string;
+            items: Array<{ layer: "prompt" | "asset" | "scene" | "plot"; shotNos: number[]; assetTitles: string[]; reason: string }>;
+            needsAssetConfirm: boolean;
+            scriptText?: string;
+            assets?: Array<{ role: "character" | "scene" | "prop"; title: string; prompt: string; size: string }>;
+            regenAssetTitles: string[];
+            shotPatches: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; blocking?: string; episode?: number }>;
+            segmentPatches?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; episode?: number }>;
+            affectedShotNos: number[];
+        };
+        zhiguaiAspect?: "9:16" | "16:9";
+        segments?: Array<{ no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; episode?: number }>;
     };
     mochianiConfig?: {
         modelKey?: string;

@@ -164,6 +164,8 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
                     <Shortcut label="Shift + D" value={t("canvas.shortcut.createProduceWorkflowHappywan")} />
                     <Shortcut label="Shift + L" value={t("canvas.shortcut.createProduceWorkflowLaoli")} />
                     <Shortcut label="S" value={t("canvas.shortcut.createProduceWorkflowFull")} />
+                    <Shortcut label="Shift + Z" value={t("canvas.shortcut.createProduceWorkflowZhiguai")} />
+                    <Shortcut label="Shift + C" value={t("canvas.shortcut.createProduceWorkflowCaptain")} />
                     <Shortcut label="F" value={t("canvas.shortcut.focusNode")} />
                     <Shortcut label="G" value={t("canvas.shortcut.resetNodeSize")} />
                     <Shortcut label="`" value={t("canvas.shortcut.resetNodeWindow")} />

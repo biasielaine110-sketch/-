@@ -18,5 +18,10 @@
         }
     },
     "include": ["vite.config.ts", "src/**/*.ts", "src/**/*.tsx"],
-    "exclude": ["node_modules", "src/**/*.test.ts", "src/**/*.test.tsx"]
+    "exclude": [
+        "node_modules",
+        "src/**/*.test.ts",
+        "src/**/*.test.tsx",
+        "src/skills/captain-drama/**/assets/remotion/**"
+    ]
 }

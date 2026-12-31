@@ -7,6 +7,8 @@ import { HAPPYWAN_COMBAT_SKILL_IDS, HAPPYWAN_CORE_SKILL_IDS } from "@/lib/canvas
 import { PRODUCE_FULL_SCRIPT_SKILL_IDS, PRODUCE_FULL_SHOT_SKILL_IDS } from "@/lib/canvas/produce-workflow-full-skills";
 import { PRODUCE_SCRIPT_SKILL_IDS, PRODUCE_SHOT_SKILL_IDS } from "@/lib/canvas/produce-workflow-skills";
 import { LAOLI_ASSET_SKILL_IDS, LAOLI_COMBAT_SKILL_IDS, LAOLI_SCRIPT_SKILL_IDS, LAOLI_SHOT_SKILL_IDS } from "@/lib/canvas/manju-laoli-skills";
+import { CAPTAIN_ASSET_SKILL_IDS, CAPTAIN_REVIEW_SKILL_IDS, CAPTAIN_SCRIPT_SKILL_IDS, CAPTAIN_SHOT_SKILL_IDS } from "@/lib/canvas/captain-drama-skills";
+import { ZHIGUAI_ASSET_SKILL_IDS, ZHIGUAI_REVIEW_SKILL_IDS, ZHIGUAI_SCRIPT_SKILL_IDS, ZHIGUAI_SHOT_SKILL_IDS } from "@/lib/canvas/zhiguai-drama-skills";
 
 const PRODUCE_SKILL_GROUPS: readonly (readonly string[])[] = [
     PRODUCE_SCRIPT_SKILL_IDS,
@@ -19,6 +21,14 @@ const PRODUCE_SKILL_GROUPS: readonly (readonly string[])[] = [
     LAOLI_ASSET_SKILL_IDS,
     LAOLI_SHOT_SKILL_IDS,
     LAOLI_COMBAT_SKILL_IDS,
+    ZHIGUAI_SCRIPT_SKILL_IDS,
+    ZHIGUAI_ASSET_SKILL_IDS,
+    ZHIGUAI_SHOT_SKILL_IDS,
+    ZHIGUAI_REVIEW_SKILL_IDS,
+    CAPTAIN_SCRIPT_SKILL_IDS,
+    CAPTAIN_ASSET_SKILL_IDS,
+    CAPTAIN_SHOT_SKILL_IDS,
+    CAPTAIN_REVIEW_SKILL_IDS,
 ];
 
 /** 漫剧老李总控同时属于剧本、资产和分镜。点它时，这三组一起开关。 */

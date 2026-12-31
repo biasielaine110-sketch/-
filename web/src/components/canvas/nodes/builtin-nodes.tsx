@@ -53,6 +53,8 @@ const BUILTIN_DEFINITIONS: CanvasNodeDefinition[] = [
     { type: CanvasNodeType.ProduceWorkflowHappywan, title: i18n.t("canvas.nodeTypes.produceWorkflowHappywan"), icon: <Workflow className={iconClass} />, minimapColor: "#f59e0b", hasSourceHandle: false, hidePanel: true },
     { type: CanvasNodeType.ProduceWorkflowLaoli, title: i18n.t("canvas.nodeTypes.produceWorkflowLaoli"), icon: <Workflow className={iconClass} />, minimapColor: "#e11d48", hasSourceHandle: false, hidePanel: true },
     { type: CanvasNodeType.ProduceWorkflowFull, title: i18n.t("canvas.nodeTypes.produceWorkflowFull"), icon: <Workflow className={iconClass} />, minimapColor: "#a78bfa", hasSourceHandle: false, hidePanel: true },
+    { type: CanvasNodeType.ProduceWorkflowZhiguai, title: i18n.t("canvas.nodeTypes.produceWorkflowZhiguai"), icon: <Workflow className={iconClass} />, minimapColor: "#84cc16", hasSourceHandle: false, hidePanel: true },
+    { type: CanvasNodeType.ProduceWorkflowCaptain, title: i18n.t("canvas.nodeTypes.produceWorkflowCaptain"), icon: <Workflow className={iconClass} />, minimapColor: "#0ea5e9", hasSourceHandle: false, hidePanel: true },
 ].map((def) => {
     const spec = NODE_SPECS[def.type];
     return { ...def, title: spec.title, defaultSize: { width: spec.width, height: spec.height }, defaultMetadata: spec.metadata };

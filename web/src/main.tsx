@@ -14,9 +14,12 @@ import { installLoopbackNetworkPatches } from "@/lib/install-loopback-network-pa
 import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
 import { installHappyWanDirectorSkillsWhenReady } from "@/lib/canvas/happywan-director-skills";
+import { installCaptainDramaSkillsWhenReady } from "@/lib/canvas/captain-drama-skills";
 import { installManjuLaoliSkillsWhenReady } from "@/lib/canvas/manju-laoli-skills";
 import { installProduceWorkflowFullSkillsWhenReady } from "@/lib/canvas/produce-workflow-full-skills";
 import { installProduceWorkflowSkillsWhenReady } from "@/lib/canvas/produce-workflow-skills";
+import { installStandaloneDirectorSkillsWhenReady } from "@/lib/canvas/standalone-director-skills";
+import { installZhiguaiDramaSkillsWhenReady } from "@/lib/canvas/zhiguai-drama-skills";
 import { ensurePersistentStorage } from "@/services/storage-persistence";
 import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
 
@@ -40,6 +43,9 @@ installProduceWorkflowSkillsWhenReady();
 installProduceWorkflowFullSkillsWhenReady();
 installHappyWanDirectorSkillsWhenReady();
 installManjuLaoliSkillsWhenReady();
+installZhiguaiDramaSkillsWhenReady();
+installCaptainDramaSkillsWhenReady();
+installStandaloneDirectorSkillsWhenReady();
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
