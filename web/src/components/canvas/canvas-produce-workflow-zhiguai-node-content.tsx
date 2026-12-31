@@ -103,7 +103,7 @@ export function CanvasProduceWorkflowZhiguaiNodeContent({ node, inputs, busy, on
                 ))}
             </div>
 
-            <div className="flex items-center gap-2 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
                 <span className="shrink-0 text-[11px] opacity-60">风格</span>
                 <CanvasStylePicker
                     value={state.styleTemplateId || undefined}
@@ -111,27 +111,26 @@ export function CanvasProduceWorkflowZhiguaiNodeContent({ node, inputs, busy, on
                     buttonClassName="!h-7 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-2.5 !text-[11px]"
                     placement="topLeft"
                 />
-            </div>
-
-            <div className="flex items-center gap-2 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
-                <span className="shrink-0 text-[11px] opacity-60">画幅</span>
-                {(["9:16", "16:9"] as const).map((value) => (
-                    <button
-                        key={value}
-                        type="button"
-                        className={chipBase}
-                        style={chipStyle(aspect === value)}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onClick={(event) => {
-                            event.stopPropagation();
-                            patchWorkflowConfig({ zhiguaiAspect: value, videoLayoutKey: "" });
-                        }}
-                    >
-                        {value === "9:16" ? "9:16 竖屏" : "16:9 横屏"}
-                    </button>
-                ))}
-                <span className="ml-auto text-[11px] opacity-55">{segments.length ? `${segments.length} 段` : "分镜写出后按段铺视频"}</span>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="shrink-0 text-[11px] opacity-60">画幅</span>
+                    {(["9:16", "16:9"] as const).map((value) => (
+                        <button
+                            key={value}
+                            type="button"
+                            className={`${chipBase} shrink-0`}
+                            style={chipStyle(aspect === value)}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                patchWorkflowConfig({ zhiguaiAspect: value, videoLayoutKey: "" });
+                            }}
+                        >
+                            {value === "9:16" ? "9:16 竖屏" : "16:9 横屏"}
+                        </button>
+                    ))}
+                    <span className="text-[11px] opacity-55">{segments.length ? `${segments.length} 段` : "分镜写出后按段铺视频"}</span>
+                </div>
             </div>
 
             <div className="rounded-md px-2.5 py-2" style={{ border: softBorder }}>

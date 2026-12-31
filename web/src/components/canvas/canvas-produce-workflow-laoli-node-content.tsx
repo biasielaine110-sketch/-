@@ -111,14 +111,26 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                 ))}
             </div>
 
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
+                <span className="shrink-0 text-[11px] opacity-60">风格</span>
+                <CanvasStylePicker
+                    value={state.styleTemplateId || undefined}
+                    onChange={(styleTemplateId) => patchWorkflowConfig({ styleTemplateId: styleTemplateId || "" })}
+                    buttonClassName="!h-7 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-2.5 !text-[11px]"
+                    placement="topLeft"
+                />
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="shrink-0 text-[11px] opacity-60">画幅</span>
+                    {(["9:16", "16:9", "21:9"] as const).map((value) => (
+                        <button key={value} type="button" className={`${chipBase} shrink-0`} style={chipStyle(aspect === value)} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ laoliAspect: value, videoLayoutKey: "" }); }}>
+                            {value}
+                        </button>
+                    ))}
+                </div>
+            </div>
+
             <div className="flex flex-wrap items-center gap-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
-                <span className="shrink-0 text-[11px] opacity-60">画幅</span>
-                {(["9:16", "16:9", "21:9"] as const).map((value) => (
-                    <button key={value} type="button" className={chipBase} style={chipStyle(aspect === value)} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ laoliAspect: value, videoLayoutKey: "" }); }}>
-                        {value}
-                    </button>
-                ))}
-                <span className="ml-1 shrink-0 text-[11px] opacity-60">发行</span>
+                <span className="shrink-0 text-[11px] opacity-60">发行</span>
                 <button type="button" className={chipBase} style={chipStyle(market === "domestic")} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ laoliMarket: "domestic" }); }}>国内</button>
                 <button type="button" className={chipBase} style={chipStyle(market === "overseas")} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ laoliMarket: "overseas" }); }}>海外</button>
                 <span className="ml-1 shrink-0 text-[11px] opacity-60">动作</span>
@@ -127,16 +139,6 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                         {value}
                     </button>
                 ))}
-            </div>
-
-            <div className="flex items-center gap-2 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
-                <span className="shrink-0 text-[11px] opacity-60">风格</span>
-                <CanvasStylePicker
-                    value={state.styleTemplateId || undefined}
-                    onChange={(styleTemplateId) => patchWorkflowConfig({ styleTemplateId: styleTemplateId || "" })}
-                    buttonClassName="!h-7 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-2.5 !text-[11px]"
-                    placement="topLeft"
-                />
             </div>
 
             <div className="flex flex-col gap-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>

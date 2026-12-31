@@ -157,19 +157,6 @@ export function CanvasProduceWorkflowNodeContent({
                             placeholder="选择模型"
                             buttonStyle={{ border: `1px solid ${color}` }}
                         />
-                        {field === "videoModel" ? (
-                            <Select
-                                size="small"
-                                value={videoRatio}
-                                onChange={(next) => {
-                                    patchWorkflowConfig({ videoRatio: next, videoLayoutKey: "" });
-                                }}
-                                options={PRODUCE_VIDEO_RATIOS.map((ratio) => ({ value: ratio, label: ratio }))}
-                                popupMatchSelectWidth={false}
-                                title="铺视频链路时视频节点的画幅比例（默认 9:16），不影响生资产图比例"
-                                className="!w-[74px] shrink-0 !text-[11px]"
-                            />
-                        ) : null}
                     </div>
                 ))}
             </div>
@@ -178,14 +165,26 @@ export function CanvasProduceWorkflowNodeContent({
              * 风格选择（用户 2026-12-20 第 02 条）。
              * 选中的风格会落到资产图 / 视频节点的 `metadata.styleTemplateId`，
              * 生成时由 `composeStyledPrompt` 追加到提示词尾部。
+             * 画幅比紧挨风格右侧（用户 2027-01-01）；窄宽允许换行，默认仍是风格在左、画幅在右。
              */}
-            <div className="flex items-center gap-2 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
                 <span className="shrink-0 text-[11px] opacity-60">风格</span>
                 <CanvasStylePicker
                     value={state.styleTemplateId || undefined}
                     onChange={(styleTemplateId) => onConfigChange(node.id, { produceWorkflow: { ...readProduceWorkflow(node.metadata), styleTemplateId: styleTemplateId || "" } })}
                     buttonClassName="!h-7 !max-w-[150px] !shrink-0 !justify-start !rounded-full !px-2.5 !text-[11px]"
                     placement="topLeft"
+                />
+                <Select
+                    size="small"
+                    value={videoRatio}
+                    onChange={(next) => {
+                        patchWorkflowConfig({ videoRatio: next, videoLayoutKey: "" });
+                    }}
+                    options={PRODUCE_VIDEO_RATIOS.map((ratio) => ({ value: ratio, label: ratio }))}
+                    popupMatchSelectWidth={false}
+                    title="铺视频链路时视频节点的画幅比例（默认 9:16），不影响生资产图比例"
+                    className="!w-[74px] shrink-0 !text-[11px]"
                 />
             </div>
 
