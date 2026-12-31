@@ -1,9 +1,11 @@
 import { Button, Input } from "antd";
+import { useTranslation } from "react-i18next";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import type { CanvasProduceWorkflowState } from "@/lib/canvas/produce-workflow";
 import { PRODUCE_REVIEW_LAYER_LABEL, type ProduceReviewNotes } from "@/lib/canvas/produce-workflow-review";
 import type { ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
+import { useCanvasTextEditDialog } from "./use-canvas-text-edit-dialog";
 
 type ReviewRow = { no: number; title?: string };
 
@@ -17,6 +19,53 @@ type CanvasProduceWorkflowReviewPanelProps = {
     onRun: (nodeId: string, action: ProduceWorkflowAction) => void;
     unit?: "镜头" | "段";
 };
+
+function ReviewNoteTextArea({
+    value,
+    disabled,
+    placeholder,
+    title,
+    minRows,
+    maxRows,
+    onChange,
+}: {
+    value: string;
+    disabled: boolean;
+    placeholder: string;
+    title: string;
+    minRows: number;
+    maxRows: number;
+    onChange: (value: string) => void;
+}) {
+    const { t } = useTranslation();
+    const textEdit = useCanvasTextEditDialog({
+        value,
+        onChange: disabled ? undefined : onChange,
+        title: title || t("canvas.nodeToolbar.editTextTitle"),
+        placeholder,
+        readOnly: disabled,
+    });
+
+    return (
+        <div
+            onMouseDown={(event) => event.stopPropagation()}
+            onDoubleClick={textEdit.handleDoubleClick}
+        >
+            <Input.TextArea
+                value={value}
+                disabled={disabled}
+                placeholder={placeholder}
+                autoSize={{ minRows, maxRows }}
+                title={t("canvas.chat.doubleClickMaximize")}
+                data-canvas-text-input
+                data-canvas-shortcuts-ignore
+                onChange={(event) => onChange(event.target.value)}
+                onDoubleClick={textEdit.handleDoubleClick}
+            />
+            {textEdit.dialog}
+        </div>
+    );
+}
 
 export function CanvasProduceWorkflowReviewPanel({ nodeId, state, shots, running, theme, onPatch, onRun, unit = "镜头" }: CanvasProduceWorkflowReviewPanelProps) {
     const notes = state.reviewNotes || {};
@@ -36,35 +85,38 @@ export function CanvasProduceWorkflowReviewPanel({ nodeId, state, shots, running
                 <span className="font-semibold opacity-80">审片批注</span>
                 <span className="opacity-55">出片后按{unit}写问题</span>
             </div>
-            <Input.TextArea
+            <ReviewNoteTextArea
                 value={notes.overall || ""}
                 disabled={running}
-                onChange={(event) => patchNotes({ ...notes, overall: event.target.value })}
                 placeholder="整体意见，例如：第3场不要进仓库，改在走廊说完就走。"
-                autoSize={{ minRows: 2, maxRows: 4 }}
+                title="审片整体意见"
+                minRows={2}
+                maxRows={4}
+                onChange={(overall) => patchNotes({ ...notes, overall })}
             />
             <div className="flex max-h-44 flex-col gap-1 overflow-y-auto pr-0.5">
-                {shots.map((shot) => (
-                    <label key={shot.no} className="flex flex-col gap-0.5">
-                        <span className="text-[11px] opacity-70">
-                            {unit}
-                            {shot.no}
-                            {shot.title ? ` · ${shot.title}` : ""}
-                        </span>
-                        <Input.TextArea
-                            value={notes.shots?.[String(shot.no)] || ""}
-                            disabled={running}
-                            onChange={(event) =>
-                                patchNotes({
-                                    ...notes,
-                                    shots: { ...(notes.shots || {}), [String(shot.no)]: event.target.value },
-                                })
-                            }
-                            placeholder={`这一${unit}有什么问题`}
-                            autoSize={{ minRows: 1, maxRows: 3 }}
-                        />
-                    </label>
-                ))}
+                {shots.map((shot) => {
+                    const label = `${unit}${shot.no}${shot.title ? ` · ${shot.title}` : ""}`;
+                    return (
+                        <label key={shot.no} className="flex flex-col gap-0.5">
+                            <span className="text-[11px] opacity-70">{label}</span>
+                            <ReviewNoteTextArea
+                                value={notes.shots?.[String(shot.no)] || ""}
+                                disabled={running}
+                                placeholder={`这一${unit}有什么问题`}
+                                title={`审片批注 · ${label}`}
+                                minRows={1}
+                                maxRows={3}
+                                onChange={(text) =>
+                                    patchNotes({
+                                        ...notes,
+                                        shots: { ...(notes.shots || {}), [String(shot.no)]: text },
+                                    })
+                                }
+                            />
+                        </label>
+                    );
+                })}
             </div>
             <div className="flex flex-wrap items-center gap-1">
                 <Button size="small" disabled={!canAnalyze} onClick={() => onRun(nodeId, "analyzeReview")}>
