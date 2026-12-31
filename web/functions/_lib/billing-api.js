@@ -440,7 +440,8 @@ function catalogFingerprint(state) {
                 .map((resolution) => `${resolution}:${String(billingVideoInfo.durationByResolution[resolution] || "").trim()}`)
                 .join(",");
             const videoSpec = `${String(billingVideoInfo.resolution || "").trim()}|${String(billingVideoInfo.duration || "").trim()}|${durationByResolution}`;
-            return `${model.name}/${model.capability || ""}/${model.enabled === false ? 0 : 1}/${price}/${model.canvasName || ""}/${model.family || ""}/${videoSpec}`;
+            const imageSpec = String(model.billingImageInfo && typeof model.billingImageInfo === "object" ? model.billingImageInfo.resolution || "" : "").trim();
+            return `${model.name}/${model.capability || ""}/${model.enabled === false ? 0 : 1}/${price}/${model.canvasName || ""}/${model.family || ""}/${videoSpec}/${imageSpec}`;
         });
         return `${channel.id}/${channel.enabled === false ? 0 : 1}/${models.join(",")}`;
     });

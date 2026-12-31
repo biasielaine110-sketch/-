@@ -730,15 +730,17 @@ function videoInfoForConfig(config: AiConfig) {
     const entry = channelModelEntry(config, value);
     const displayInfo = resolveVideoModelInfo(entry || modelOptionName(value), resolveModelRequestConfig(config, value).baseUrl || "");
     const billingInfo = entry?.billingVideoInfo;
+    const billingResolution = String(billingInfo?.resolution || "").trim();
     const duration = String(billingInfo?.duration || "").trim();
     const durationByResolution = billingInfo?.durationByResolution || {};
     const hasBillingDuration = Boolean(duration || Object.keys(durationByResolution).length);
     return {
         ...displayInfo,
+        resolution: billingResolution || displayInfo.resolution,
         duration: hasBillingDuration ? duration : "",
         durationByResolution: hasBillingDuration ? durationByResolution : {},
-        hasAuthoritativeVideoSpec: Boolean(billingInfo?.resolution || hasBillingDuration),
-        billingResolutionConfigured: Boolean(billingInfo?.resolution),
+        hasAuthoritativeVideoSpec: Boolean(billingResolution || hasBillingDuration),
+        billingResolutionConfigured: Boolean(billingResolution),
         billingDurationConfigured: hasBillingDuration,
     };
 }
@@ -757,6 +759,12 @@ function resolutionKey(value: string) {
 function constrainResolutionChoices(config: AiConfig, choices: Array<{ value: string; label: string }>) {
     const info = videoInfoForConfig(config);
     const allowed = splitVideoResolutions(info.resolution);
+    if (info.billingResolutionConfigured && allowed.length) {
+        return allowed.map((value) => {
+            const match = choices.find((item) => resolutionKey(item.value) === resolutionKey(value) || resolutionKey(item.label) === resolutionKey(value));
+            return match || { value, label: value };
+        });
+    }
     if (info.hasAuthoritativeVideoSpec && allowed.length) {
         return allowed.map((value) => {
             const match = choices.find((item) => resolutionKey(item.value) === resolutionKey(value) || resolutionKey(item.label) === resolutionKey(value));

@@ -6,6 +6,7 @@ import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { isKrea2MjStyleWorkflowId, isMinimaxH3FourViewWorkflowId, isMinimaxH3RefTopWorkflowId, isMinimaxH3SelfLiftWorkflowId, isMinimaxH3StoryWorkflowId, isMinimaxH3VibeShortWorkflowId, krea2MjFlavorWeights } from "@/lib/runninghub-workflow";
 import { isMidjourneyModel, isZhenzhenMuseImageModel } from "@/services/api/image";
+import { imageQualityChoicesForAdmin } from "@/lib/admin-model-params";
 import { modelOptionName, type AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
@@ -80,7 +81,11 @@ const mjFlavorOptions = [
 export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10 }: ImageSettingsPanelProps) {
     const { t } = useTranslation();
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
-    const quality = config.quality || "auto";
+    const qualityChoices = imageQualityChoicesForAdmin(
+        config,
+        qualityOptions.map((item) => ({ value: item.value, label: item.labelKey })),
+    );
+    const quality = qualityChoices.some((item) => item.value === (config.quality || "auto")) ? config.quality || "auto" : qualityChoices[0]?.value || "auto";
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
     const transparentBackground = config.background === "transparent";
@@ -169,9 +174,9 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.quality")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
-                        {qualityOptions.map((item) => (
+                        {qualityChoices.map((item) => (
                             <OptionPill key={item.value} selected={quality === item.value} theme={theme} onClick={() => onConfigChange("quality", item.value)}>
-                                {t(`settingsPanels.common.${item.labelKey}`)}
+                                {qualityOptions.find((option) => option.value === item.value) ? t(`settingsPanels.common.${qualityOptions.find((option) => option.value === item.value)!.labelKey}`) : item.label}
                             </OptionPill>
                         ))}
                     </div>

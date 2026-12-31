@@ -18,6 +18,7 @@ import { isMioraQueueBaseUrl, mediaUrlToDataUrl, runMioraGeneration } from "@/li
 import { withModelQuotaGuard } from "@/lib/model-quota-lockout";
 import { withChargedChat, withChargedGeneration } from "@/lib/billing-client";
 import { imageChargeResolution } from "@/lib/billing-price";
+import { applyAdminImageParams } from "@/lib/admin-model-params";
 import { noteChatUsageFromPayload, noteEstimatedChatTurn } from "@/lib/billing-usage";
 import { isMioraImageFamilyModel, isUnsupportedImageSizeError, resolveMioraImageSize } from "@/constant/image-size-presets";
 import { uploadTemporaryPublicImage, uploadTemporaryPublicImageFromDataUrl } from "@/lib/temp-public-image";
@@ -4318,12 +4319,13 @@ async function requestJusuanhubImages(
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
     // 今日额度已用完的模型：提交前就拦住（省一次白跑，也不必让上游再拒一遍）。
     // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
-    const model = config.model || config.imageModel;
-    const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const billedConfig = applyAdminImageParams(config);
+    const model = billedConfig.model || billedConfig.imageModel;
+    const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(billedConfig.count)) || 1)));
     return withChargedGeneration(model, "image", units, (jobId) => {
-        const requestConfig = jobId ? { ...config, billingJobId: jobId } : config;
+        const requestConfig = jobId ? { ...billedConfig, billingJobId: jobId } : billedConfig;
         return withModelQuotaGuard(requestConfig, requestConfig.model || requestConfig.imageModel, () => requestGenerationInner(requestConfig, prompt, options));
-    }, { resolution: imageChargeResolution(config) });
+    }, { resolution: imageChargeResolution(billedConfig) });
 }
 
 async function requestGenerationInner(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
@@ -4507,12 +4509,13 @@ async function requestGenerationInner(config: AiConfig, prompt: string, options?
 
 export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage, options?: RequestOptions): Promise<GeneratedImageResult[]> {
     // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
-    const model = config.model || config.imageModel;
-    const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const billedConfig = applyAdminImageParams(config);
+    const model = billedConfig.model || billedConfig.imageModel;
+    const units = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(billedConfig.count)) || 1)));
     return withChargedGeneration(model, "image", units, (jobId) => {
-        const requestConfig = jobId ? { ...config, billingJobId: jobId } : config;
+        const requestConfig = jobId ? { ...billedConfig, billingJobId: jobId } : billedConfig;
         return withModelQuotaGuard(requestConfig, requestConfig.model || requestConfig.imageModel, () => requestEditInner(requestConfig, prompt, references, mask, options));
-    }, { resolution: imageChargeResolution(config) });
+    }, { resolution: imageChargeResolution(billedConfig) });
 }
 
 async function requestEditInner(config: AiConfig, prompt: string, references: ReferenceImage[], mask?: ReferenceImage, options?: RequestOptions): Promise<GeneratedImageResult[]> {

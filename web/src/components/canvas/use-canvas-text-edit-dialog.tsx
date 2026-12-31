@@ -20,6 +20,8 @@ type UseCanvasTextEditDialogOptions = {
     changanFormat?: CanvasTextEditDialogChanganFormat | null;
     /** 「转为方案04格式」配置（仅视频节点提示词弹窗）。 */
     scheme04Format?: CanvasTextEditDialogScheme04Format | null;
+    /** 图片 / 视频提示词放大窗允许 @ 运镜。 */
+    cameraMoveMentions?: boolean;
 };
 
 /** Shared double-click → popup text editor for any text field. */
@@ -36,6 +38,7 @@ export function useCanvasTextEditDialog({
     promptEdit = null,
     changanFormat = null,
     scheme04Format = null,
+    cameraMoveMentions = false,
 }: UseCanvasTextEditDialogOptions): {
     open: boolean;
     openEditor: () => void;
@@ -67,6 +70,7 @@ export function useCanvasTextEditDialog({
             promptEdit={promptEdit}
             changanFormat={changanFormat}
             scheme04Format={scheme04Format}
+            cameraMoveMentions={cameraMoveMentions}
             onClose={closeEditor}
             onSave={readOnly ? undefined : onChange}
         />

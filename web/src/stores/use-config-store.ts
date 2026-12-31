@@ -70,6 +70,11 @@ export type BillingVideoInfo = {
     durationByResolution?: Record<string, string>;
 };
 
+export type BillingImageInfo = {
+    /** 管理员模型积分价界面配置的权威图片分辨率，如 `1k·2k`。 */
+    resolution?: string;
+};
+
 export type ChannelModel = {
     name: string;
     /** Name shown on the canvas. Empty means the external model name. Never sent as the API model. */
@@ -105,6 +110,8 @@ export type ChannelModel = {
     videoInfo?: ChannelModelVideoInfo;
     /** 管理员模型积分价界面发布的权威视频规格，普通用户节点和请求校验只读此字段。 */
     billingVideoInfo?: BillingVideoInfo;
+    /** 管理员模型积分价界面发布的权威图片分辨率，普通用户节点和请求校验只读此字段。 */
+    billingImageInfo?: BillingImageInfo;
     /** When false the model stays in the channel but is hidden from pickers. Defaults to true. */
     enabled?: boolean;
 };
@@ -901,6 +908,11 @@ export function normalizeChannelModelVideoInfo(info: Partial<ChannelModelVideoIn
     return Object.keys(next).length ? next : undefined;
 }
 
+export function normalizeBillingImageInfo(info: Partial<BillingImageInfo> | null | undefined): BillingImageInfo | undefined {
+    const resolution = String(info?.resolution || "").trim();
+    return resolution ? { resolution } : undefined;
+}
+
 export function normalizeBillingVideoInfo(info: Partial<BillingVideoInfo> | null | undefined): BillingVideoInfo | undefined {
     if (!info) return undefined;
     const resolution = String(info.resolution || "").trim();
@@ -933,6 +945,7 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         const price = typeof item === "string" ? undefined : normalizeModelPrice(item.price);
         const videoInfo = typeof item === "string" ? undefined : normalizeChannelModelVideoInfo(item.videoInfo);
         const billingVideoInfo = typeof item === "string" ? undefined : normalizeBillingVideoInfo(item.billingVideoInfo);
+        const billingImageInfo = typeof item === "string" ? undefined : normalizeBillingImageInfo(item.billingImageInfo);
         const apiFormat = typeof item === "string" || item.apiFormat == null ? undefined : normalizeApiFormat(item.apiFormat);
         const enabled = typeof item === "string" || item.enabled == null ? undefined : Boolean(item.enabled);
         // Per-model independent API: only persisted when actually set, so models without an
@@ -946,6 +959,7 @@ export function normalizeChannelModels(models: Array<string | ChannelModel> | un
         if (price) entry.price = price;
         if (videoInfo) entry.videoInfo = videoInfo;
         if (billingVideoInfo) entry.billingVideoInfo = billingVideoInfo;
+        if (billingImageInfo) entry.billingImageInfo = billingImageInfo;
         if (apiFormat) entry.apiFormat = apiFormat;
         if (enabled === false) entry.enabled = false;
         if (modelBaseUrl) entry.baseUrl = normalizeProviderBaseUrl(modelBaseUrl);

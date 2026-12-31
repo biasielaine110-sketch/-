@@ -7,7 +7,7 @@ import { imageToDataUrl } from "@/services/image-storage";
 import { resolvePrimaryMediaSlot } from "@/lib/canvas/canvas-primary-media";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
-export type CanvasResourceKind = "image" | "video" | "audio" | "text";
+export type CanvasResourceKind = "image" | "video" | "audio" | "text" | "camera";
 
 export type CanvasResourceReference = {
     id: string;
@@ -219,7 +219,7 @@ function pickResourcePreviewStorageKey(node: CanvasNodeData): string | undefined
 }
 
 function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
-    const counts: Record<CanvasResourceKind, number> = { image: 0, video: 0, audio: 0, text: 0 };
+    const counts: Record<CanvasResourceKind, number> = { image: 0, video: 0, audio: 0, text: 0, camera: 0 };
     return nodes.flatMap((node): CanvasResourceReference[] => {
         const kind = resourceKind(node);
         if (!kind) return [];

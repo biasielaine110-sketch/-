@@ -60,6 +60,7 @@ import { App, Button, Checkbox, Input, Modal } from "antd";
 import { DEFAULT_CANVAS_FONT_SIZE, NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
 import { buildStylePromptText, composeStyledPrompt, getStyleTemplate } from "@/constant/style-templates";
 import { buildCameraMovePrompt } from "@/constant/camera-moves";
+import { cameraMovePromptUnlessInlined } from "@/lib/canvas/camera-move-mentions";
 import { buildCameraSelectionPrompt } from "@/constant/camera-options";
 import {
     addScriptNameLockForCell,
@@ -7684,7 +7685,7 @@ function AtelierCanvasPage() {
             const stylePromptText = styleTemplate ? buildStylePromptText(styleTemplate) : "";
             const cameraPrompt = mode === "image" ? buildCameraSelectionPrompt(sourceNode?.metadata?.cameraSelection) : "";
             // 运镜对图片和视频都生效：图片节点选了运镜后，同样把运镜说明追加进生图提示词。
-            const cameraMovePrompt = mode === "image" || mode === "video" ? buildCameraMovePrompt(sourceNode?.metadata?.cameraMoveId) : "";
+            const cameraMovePrompt = mode === "image" || mode === "video" ? cameraMovePromptUnlessInlined(effectivePrompt, sourceNode?.metadata?.cameraMoveId, buildCameraMovePrompt) : "";
             const modelPrompt = composeStyledPrompt(effectivePrompt, stylePromptText, [cameraPrompt, cameraMovePrompt].filter(Boolean).join("\n"));
             if (runController.signal.aborted) {
                 finishGenerationRequest(nodeId, runController);
@@ -8923,12 +8924,12 @@ function AtelierCanvasPage() {
                           node.type === CanvasNodeType.Image
                               ? [
                                     buildCameraSelectionPrompt(node.metadata?.cameraSelection || sourceNode.metadata?.cameraSelection),
-                                    buildCameraMovePrompt(node.metadata?.cameraMoveId || sourceNode.metadata?.cameraMoveId),
+                                    cameraMovePromptUnlessInlined(prompt, node.metadata?.cameraMoveId || sourceNode.metadata?.cameraMoveId, buildCameraMovePrompt),
                                 ]
                                     .filter(Boolean)
                                     .join("\n")
                               : node.type === CanvasNodeType.Video
-                                ? buildCameraMovePrompt(node.metadata?.cameraMoveId || sourceNode.metadata?.cameraMoveId)
+                                ? cameraMovePromptUnlessInlined(prompt, node.metadata?.cameraMoveId || sourceNode.metadata?.cameraMoveId, buildCameraMovePrompt)
                                 : "",
                       )
                     : prompt;

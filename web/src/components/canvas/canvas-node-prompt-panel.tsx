@@ -202,6 +202,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
         promptEdit: optimizeOptions.promptEdit,
         changanFormat: optimizeOptions.changanFormat,
         scheme04Format: optimizeOptions.scheme04Format,
+        cameraMoveMentions: mode === "image" || mode === "video",
     });
 
     const activeReferences = mentionReferences.filter((reference) => reference.active && reference.nodeId !== node.id);
@@ -547,6 +548,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange: _onProm
             <CanvasPromptChipInput
                 value={prompt}
                 references={activeReferences}
+                enableCameraMoveMentions={mode === "image" || mode === "video"}
                 onChange={updatePrompt}
                 onSubmit={submit}
                 onDoubleClick={textEdit.handleDoubleClick}

@@ -240,9 +240,17 @@ export function priceForResolution(price: ChannelModelPrice | undefined, resolut
     return next;
 }
 
-export function adminPriceResolutions(model: Pick<ChannelModel, "name" | "capability" | "videoInfo" | "baseUrl">, baseUrl = "") {
-    if (model.capability === "image") return ["1k", "2k", "4k"];
+export function adminPriceResolutions(model: Pick<ChannelModel, "name" | "capability" | "videoInfo" | "baseUrl" | "billingVideoInfo" | "billingImageInfo">, baseUrl = "") {
+    if (model.capability === "image") {
+        const imageList = String(model.billingImageInfo?.resolution || "")
+            .split(/[·,，/|]/)
+            .map((item) => normalizeResolutionKey(item) || String(item || "").trim().toLowerCase())
+            .filter(Boolean);
+        return imageList.length ? Array.from(new Set(imageList)) : ["1k", "2k", "4k"];
+    }
     if (model.capability !== "video") return [];
+    const adminList = splitVideoResolutions(model.billingVideoInfo?.resolution);
+    if (adminList.length) return adminList;
     const list = splitVideoResolutions(resolveVideoModelInfo(model, baseUrl).resolution);
     return list.length ? list : ["480p", "720p", "1080p", "2k", "4k"];
 }

@@ -14,7 +14,8 @@ import { createAdminRedeemCodes, deleteAdminRedeemCodes, fetchAdminRedeem, saveA
 import { defaultDurationByResolution, resolveVideoModelInfo, splitVideoResolutions } from "@/lib/canvas/video-model-info";
 import { groupByCapability, readCollapsedGroups, reorderIds, writeCollapsedGroups } from "@/lib/model-capability-groups";
 import { useAccountStore } from "@/stores/use-account-store";
-import { isChannelEnabled, isChannelModelEnabled, modelOptionsFromChannels, normalizeBillingVideoInfo, useConfigStore, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
+import { adminImageResolutionDraft } from "@/lib/admin-model-params";
+import { isChannelEnabled, isChannelModelEnabled, modelOptionsFromChannels, normalizeBillingImageInfo, normalizeBillingVideoInfo, useConfigStore, type ChannelModel, type ModelCapability, type ModelChannel } from "@/stores/use-config-store";
 
 type AdminVideoSpecDraft = {
     resolution: string;
@@ -55,6 +56,17 @@ function buildVideoSpecDrafts(channels: ModelChannel[]) {
     return next;
 }
 
+function buildImageSpecDrafts(channels: ModelChannel[]) {
+    const next: Record<string, string> = {};
+    for (const channel of channels) {
+        for (const model of channel.models) {
+            if (model.capability !== "image" || !model.name.trim()) continue;
+            next[`${channel.id}::${model.name.trim()}`] = adminImageResolutionDraft(model);
+        }
+    }
+    return next;
+}
+
 export default function AdminPage() {
     const { t } = useTranslation();
     const { message } = App.useApp();
@@ -65,6 +77,7 @@ export default function AdminPage() {
     const pricesRef = useRef<BillingPriceMap>({});
     const [splitPriceIds, setSplitPriceIds] = useState<Record<string, boolean>>({});
     const [videoSpecs, setVideoSpecs] = useState<Record<string, AdminVideoSpecDraft>>({});
+    const [imageSpecs, setImageSpecs] = useState<Record<string, string>>({});
     const [published, setPublished] = useState<string[]>([]);
     const [grantUserId, setGrantUserId] = useState("");
     const [grantAmount, setGrantAmount] = useState<number>(100);
@@ -249,6 +262,7 @@ export default function AdminPage() {
         }
         setSplitPriceIds(Object.fromEntries(rows.map((row) => [row.id, priceHasResolutionSplit(readRowPrice(row))])));
         setVideoSpecs(buildVideoSpecDrafts(useConfigStore.getState().config.channels));
+        setImageSpecs(buildImageSpecDrafts(useConfigStore.getState().config.channels));
         setPublished(channelPayload.publishedModels || []);
         const nextSubAccounts = userPayload.users.filter((item) => item.role !== "admin");
         setGrantUserId((current) => (nextSubAccounts.some((item) => item.id === current) ? current : nextSubAccounts[0]?.id || ""));
@@ -469,6 +483,15 @@ export default function AdminPage() {
         channels.map((channel) => ({
             ...channel,
             models: channel.models.map((model) => {
+                if (model.capability === "image") {
+                    const resolution = imageSpecs[`${channel.id}::${model.name}`];
+                    if (resolution == null) return model;
+                    const billingImageInfo = normalizeBillingImageInfo({ resolution });
+                    const next = { ...model };
+                    if (billingImageInfo) next.billingImageInfo = billingImageInfo;
+                    else delete next.billingImageInfo;
+                    return next;
+                }
                 if (model.capability !== "video") return model;
                 const draft = videoSpecs[`${channel.id}::${model.name}`];
                 if (!draft) return model;
@@ -507,6 +530,7 @@ export default function AdminPage() {
         setPrices(pricesRef.current);
         setSplitPriceIds(Object.fromEntries(rows.map((row) => [row.id, priceHasResolutionSplit(readRowPrice(row))])));
         setVideoSpecs(buildVideoSpecDrafts(nextChannels));
+        setImageSpecs(buildImageSpecDrafts(nextChannels));
     };
 
     const saveAndSyncPublished = () => {
@@ -1156,7 +1180,8 @@ export default function AdminPage() {
 const parsed = readPriceEntry(readRowPrice(row));
                                                 const tokenPrice = readTokenPrice(readRowPrice(row));
                                                 const spec = videoSpecs[row.id] || (model ? videoSpecDraftFromModel(model, channel?.baseUrl || "") : undefined);
-                                                const resolutions = spec ? splitVideoResolutions(spec.resolution) : model ? adminPriceResolutions(model, channel?.baseUrl || "") : [];
+                                                const imageResolution = row.capability === "image" ? imageSpecs[row.id] ?? adminImageResolutionDraft(model) : "";
+                                                const resolutions = spec ? splitVideoResolutions(spec.resolution) : row.capability === "image" && imageResolution ? splitVideoResolutions(imageResolution) : model ? adminPriceResolutions(model, channel?.baseUrl || "") : [];
                                                 const split = Boolean(splitPriceIds[row.id]);
                                 const unitLabel = parsed.unit === "per_second" ? t("admin.creditsPerSecond") : t("admin.creditsPerCall");
                                 const dragging = priceDrag.draggingId === row.id;
@@ -1230,6 +1255,21 @@ const parsed = readPriceEntry(readRowPrice(row));
                                                 </>
                                             )}
                                         </div>
+                                        {row.capability === "image" ? (
+                                            <div className="mt-2 space-y-2">
+                                                <div className="text-xs text-stone-500">{t("admin.priceImageSpecs")}</div>
+                                                <p className="text-[11px] text-stone-400">{t("admin.priceImageSpecsHint")}</p>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="w-16 shrink-0 text-xs text-stone-500">{t("admin.priceVideoResolution")}</span>
+                                                    <Input
+                                                        className="max-w-md"
+                                                        value={imageResolution}
+                                                        placeholder="1k·2k·4k"
+                                                        onChange={(event) => setImageSpecs((current) => ({ ...current, [row.id]: event.target.value }))}
+                                                    />
+                                                </div>
+                                            </div>
+                                        ) : null}
                                         {row.capability === "video" && spec ? (
                                             <div className="mt-2 space-y-2">
                                                 <div className="text-xs text-stone-500">{t("admin.priceVideoSpecs")}</div>

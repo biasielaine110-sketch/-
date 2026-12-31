@@ -15,6 +15,9 @@ import { ModelPicker } from "@/components/model-picker";
 import { useTextFindReplace } from "./canvas-text-find-replace";
 import { CanvasTextPromptPicker } from "./canvas-text-prompt-picker";
 import { DEFAULT_CANVAS_FONT_SIZE } from "@/constant/canvas";
+import { cameraMoveMentionReferences } from "@/lib/canvas/camera-move-mentions";
+import { canvasThemes } from "@/lib/canvas-theme";
+import { useThemeStore } from "@/stores/use-theme-store";
 
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 48;
@@ -116,11 +119,24 @@ type CanvasTextEditDialogProps = {
     changanFormat?: CanvasTextEditDialogChanganFormat | null;
     /** 传了才显示「转为方案04格式」（视频节点；【资产锁定】不参与转换）。 */
     scheme04Format?: CanvasTextEditDialogScheme04Format | null;
+    /** 图片 / 视频提示词放大窗：输入 @ 可把运镜说明插到光标处。 */
+    cameraMoveMentions?: boolean;
     onClose: () => void;
     onSave?: (content: string) => void;
 };
 
-export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize, readOnly = false, onFontSizeChange, h3Optimize = null, violationOptimize = null, promptEdit = null, changanFormat = null, scheme04Format = null, onClose, onSave }: CanvasTextEditDialogProps) {
+export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize, readOnly = false, onFontSizeChange, h3Optimize = null, violationOptimize = null, promptEdit = null, changanFormat = null, scheme04Format = null, cameraMoveMentions = false, onClose, onSave }: CanvasTextEditDialogProps) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const [cameraMention, setCameraMention] = useState<{ start: number; query: string } | null>(null);
+    const [cameraMentionIndex, setCameraMentionIndex] = useState(0);
+    const cameraMoves = cameraMoveMentionReferences();
+    const cameraMentionCandidates = cameraMention
+        ? cameraMoves.filter((item) => {
+              const query = cameraMention.query.trim().toLowerCase();
+              if (!query) return true;
+              return `${item.label} ${item.title} ${item.text || ""}`.toLowerCase().includes(query);
+          })
+        : [];
     const { t } = useTranslation();
     const { message } = App.useApp();
     const textAreaRef = useRef<TextAreaRef>(null);
@@ -336,6 +352,25 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
         readOnly,
         resetKey: open,
     });
+
+    const insertCameraMove = (promptText: string) => {
+        if (!cameraMention) return;
+        const area = textAreaRef.current?.resizableTextArea?.textArea;
+        const end = area?.selectionStart ?? draft.length;
+        const insertText = `${promptText} `;
+        const next = `${draft.slice(0, cameraMention.start)}${insertText}${draft.slice(end)}`;
+        draftRef.current = next;
+        setDraft(next);
+        setCameraMention(null);
+        requestAnimationFrame(() => {
+            area?.focus();
+            try {
+                area?.setSelectionRange(cameraMention.start + insertText.length, cameraMention.start + insertText.length);
+            } catch {
+                // ignore
+            }
+        });
+    };
 
     const handleSave = () => {
         onSave?.(draft);
@@ -671,7 +706,45 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                     autoFocus
                     readOnly={readOnly}
                     placeholder={placeholder || t("canvas.node.editTextPlaceholder")}
-                    onChange={readOnly ? undefined : (event) => setDraft(event.target.value)}
+                    onChange={
+                        readOnly
+                            ? undefined
+                            : (event) => {
+                                  const next = event.target.value;
+                                  setDraft(next);
+                                  if (!cameraMoveMentions) return;
+                                  const cursor = event.target.selectionStart || 0;
+                                  const match = /(^|\s)@([^\s@]*)$/.exec(next.slice(0, cursor));
+                                  if (!match) {
+                                      setCameraMention(null);
+                                      return;
+                                  }
+                                  setCameraMention({ start: cursor - match[2].length - 1, query: match[2] });
+                                  setCameraMentionIndex(0);
+                              }
+                    }
+                    onKeyDown={(event) => {
+                        if (!cameraMoveMentions || !cameraMention || !cameraMentionCandidates.length) return;
+                        if (event.key === "ArrowDown") {
+                            event.preventDefault();
+                            setCameraMentionIndex((index) => (index + 1) % cameraMentionCandidates.length);
+                            return;
+                        }
+                        if (event.key === "ArrowUp") {
+                            event.preventDefault();
+                            setCameraMentionIndex((index) => (index - 1 + cameraMentionCandidates.length) % cameraMentionCandidates.length);
+                            return;
+                        }
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            insertCameraMove(cameraMentionCandidates[Math.min(cameraMentionIndex, cameraMentionCandidates.length - 1)].text || "");
+                            return;
+                        }
+                        if (event.key === "Escape") {
+                            event.preventDefault();
+                            setCameraMention(null);
+                        }
+                    }}
                     onCopy={(event) => event.stopPropagation()}
                     onCut={(event) => event.stopPropagation()}
                     onPaste={handlePaste}
@@ -680,6 +753,29 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                     data-canvas-shortcuts-ignore
                     data-canvas-text-input
                 />
+                {cameraMoveMentions && cameraMention && cameraMentionCandidates.length ? (
+                    <div
+                        data-canvas-resource-mention-menu="true"
+                        className="absolute z-[1200] mt-1 max-h-56 w-72 overflow-y-auto rounded-xl border p-1 shadow-2xl"
+                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                    >
+                        {cameraMentionCandidates.map((item, index) => (
+                            <button
+                                key={item.id}
+                                type="button"
+                                className="flex w-full min-w-0 flex-col rounded-lg px-2 py-1.5 text-left text-xs"
+                                style={{ background: index === cameraMentionIndex ? theme.toolbar.activeBg : "transparent", color: index === cameraMentionIndex ? theme.toolbar.activeText : theme.node.text }}
+                                onMouseDown={(event) => {
+                                    event.preventDefault();
+                                    insertCameraMove(item.text || item.label);
+                                }}
+                            >
+                                <span className="font-medium">{item.label}</span>
+                                <span className="truncate opacity-65">{item.text}</span>
+                            </button>
+                        ))}
+                    </div>
+                ) : null}
             </Modal>
         </div>,
         document.body,

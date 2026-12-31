@@ -12,6 +12,7 @@ import { isUsableMediaUrl } from "@/lib/object-url";
 import { isImeComposing, isPlainEnterKey } from "@/lib/keyboard-event";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { cameraMoveMentionReferences, isCameraMoveMention } from "@/lib/canvas/camera-move-mentions";
 import { selectEditableRange } from "./canvas-text-find-replace";
 
 type Props = {
@@ -36,6 +37,8 @@ type Props = {
      * 直接进脚本生成器/铺链模板，口径不能跟着对话一起动。
      */
     referenceAtPrefix?: boolean;
+    /** 图片 / 视频提示词：@ 菜单同时列出运镜，选中后把完整运镜说明写到光标处。 */
+    enableCameraMoveMentions?: boolean;
 };
 
 export type CanvasPromptChipInputHandle = {
@@ -59,7 +62,7 @@ type Token =
 // Prompt-panel contentEditable input: @ references embed thumbnail chips instead of plain label text.
 // Serialization converts chips back to reference labels so the generated value matches the former textarea semantics.
 export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Props>(function CanvasPromptChipInput(
-    { value, references, onChange, onSubmit, onDoubleClick, className, style, placeholder, referenceAtPrefix = false },
+    { value, references, onChange, onSubmit, onDoubleClick, className, style, placeholder, referenceAtPrefix = false, enableCameraMoveMentions = false },
     ref,
 ) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -74,6 +77,7 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
     const [imagePreview, setImagePreview] = useState<string | null>(null);
 
     const activeReferences = useMemo(() => references.filter((item) => item.active), [references]);
+    const mentionPool = useMemo(() => (enableCameraMoveMentions ? [...activeReferences, ...cameraMoveMentionReferences()] : activeReferences), [activeReferences, enableCameraMoveMentions]);
     const referenceByLabel = useMemo(() => new Map(activeReferences.map((item) => [item.label, item])), [activeReferences]);
     // Match longer labels first so a shorter label cannot split a longer one.
     const activeLabels = useMemo(() => Array.from(new Set(activeReferences.map((item) => item.label))).sort((a, b) => b.length - a.length), [activeReferences]);
@@ -82,9 +86,9 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
     const candidates = useMemo(() => {
         if (!mention) return [];
         const query = mention.query.trim().toLowerCase();
-        if (!query) return activeReferences;
-        return activeReferences.filter((item) => `${item.label} ${item.title} ${item.kind} ${item.text || ""}`.toLowerCase().includes(query));
-    }, [mention, activeReferences]);
+        if (!query) return mentionPool;
+        return mentionPool.filter((item) => `${item.label} ${item.title} ${item.kind} ${item.text || ""}`.toLowerCase().includes(query));
+    }, [mention, mentionPool]);
 
     // Rebuild the DOM from value when unfocused, or when a focused value is an external change rather than an emitted echo.
     useEffect(() => {
@@ -136,6 +140,13 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
         if (!editor) return;
         editor.focus();
         removeActiveMention();
+        if (isCameraMoveMention(reference)) {
+            const insertText = `${reference.text || reference.label} `;
+            insertPlainTextAtCaret(editor, insertText);
+            closeMention();
+            emit(serializeEditor(editor));
+            return;
+        }
         // 对话窗口引用写 `@图片1`（referenceAtPrefix），节点提示词面板仍是裸 `图片1`。
         const chip = createReferenceChip(reference, theme, setImagePreview, referenceAtPrefix ? referenceSerializeText(reference.label) : undefined);
         const space = document.createTextNode(" ");
@@ -167,7 +178,7 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
     const syncMention = () => {
         const text = textBeforeCaret();
         const match = /@([^\s@]*)$/.exec(text);
-        if (!match || !activeReferences.length) {
+        if (!match || !mentionPool.length) {
             closeMention();
             return;
         }

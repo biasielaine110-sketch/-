@@ -24,6 +24,7 @@ import { describeQuotaLock, noteModelQuotaFailure, withModelQuotaGuard } from "@
 import { withChargedGeneration } from "@/lib/billing-client";
 import { shouldForceBillingProxy } from "@/lib/billing-runtime";
 import { videoChargeResolution, videoChargeSeconds } from "@/lib/billing-price";
+import { applyAdminVideoParams, submitVideoResolution } from "@/lib/admin-model-params";
 import { durationForVideoResolution, parseVideoDurationSpec, videoDurationRangeMessage, videoDurationSpecHasBounds, videoSecondsInSpec } from "@/lib/canvas/video-duration-spec";
 import { isTransientRequestError } from "@/lib/transient-request-error";
 // 传输层判定与请求体估算抽到 `net-transport`，与生图/音频共用同一口径（唯一咽喉）。
@@ -912,8 +913,9 @@ function definitiveDownloadError(message: string): Error {
 }
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationResult> {
-    const selectedModel = (config.model || config.videoModel).trim();
-    await assertVideoDurationInRange(config);
+    const billedConfig = applyAdminVideoParams(config);
+    const selectedModel = (billedConfig.model || billedConfig.videoModel).trim();
+    await assertVideoDurationInRange(billedConfig);
     let billingJobId = "";
     return withChargedGeneration(
         // 计费要带渠道（同名模型不同渠道单价不同），所以传完整的 `渠道ID::模型名`。
@@ -921,7 +923,7 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
         "video",
         1,
         async () => {
-            const requestConfig = billingJobId ? { ...config, billingJobId } : config;
+            const requestConfig = billingJobId ? { ...billedConfig, billingJobId } : billedConfig;
             let creating = true;
             try {
                 const task = await createVideoGenerationTask(requestConfig, prompt, references, options);
@@ -937,8 +939,8 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
             }
         },
         {
-            resolution: videoChargeResolution(config.vquality),
-            seconds: videoChargeSeconds(config.videoSeconds),
+            resolution: videoChargeResolution(billedConfig.vquality),
+            seconds: videoChargeSeconds(billedConfig.videoSeconds),
             onCharged: (jobId) => {
                 billingJobId = jobId;
                 options?.onBillingJobCreated?.(jobId);
@@ -974,6 +976,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 }
 
 async function createVideoGenerationTaskInner(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: RequestOptions): Promise<VideoGenerationTask> {
+    config = applyAdminVideoParams(config);
     await assertVideoDurationInRange(config);
     const selectedModel = (config.model || config.videoModel).trim();
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
@@ -1354,7 +1357,7 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
     const configuredResolution = manualResolutions.length
         ? (manualResolutions.find((item) => videoChargeResolution(item) === videoChargeResolution(config.vquality)) || manualResolutions[0])
         : config.vquality;
-    const resolution = h3Comfy ? normalizeAutodlH3Resolution(configuredResolution, model, config.size) : normalizeVideoResolution(configuredResolution);
+    const resolution = submitVideoResolution(config, h3Comfy ? normalizeAutodlH3Resolution(configuredResolution, model, config.size) : normalizeVideoResolution(configuredResolution));
     // Seedance / Doubao scripts often bind `size` into the API `ratio` field by mistake.
     // For those models, pass the ratio enum in both `ratio` and `size`.
     const seedance = isSeedanceVideoModel(model);
@@ -1434,7 +1437,7 @@ async function createRunningHubVideoTask(
         isWorkFisherLightAiAppId(model) ||
         isMinimaxH3YzjinyuWorkflowId(model) ||
         isMinimaxH3WenxiWorkflowId(model)
-            ? { resolution: config.vquality }
+            ? { resolution: submitVideoResolution(config, config.vquality) }
             : {}),
         ...(isMinimaxH3FisherWorkflowId(model) ? { fisherMode: config.videoFisherMode } : {}),
         // 韩语人声 / 硬字幕 / 多余台词的共同源头就是 279 号 `MysticXXX_MMH3-V1` LoRA，
@@ -1688,7 +1691,7 @@ async function createAutodlComfyVideoTask(config: AiConfig, model: string, promp
     const headers = { Authorization: token, "Content-Type": "application/json" };
     const duration = autodlH3DurationSeconds(config.videoSeconds, workflowId);
     // 画质数字档（720）要连同节点 `size`（16:9）一起归一，否则会默认竖屏、上游报参数错误。
-    const resolution = normalizeAutodlH3Resolution(config.vquality, workflowId, config.size);
+    const resolution = submitVideoResolution(config, normalizeAutodlH3Resolution(config.vquality, workflowId, config.size));
     const maxImages = autodlH3MaxRefImages(workflowId);
     const audioUrls = await resolveAutodlComfyAudioUrls(options?.referenceAudios || [], options?.signal);
     const supportsAudio = autodlH3SupportsRefAudio(workflowId);
@@ -2569,7 +2572,7 @@ async function createWorkFisherVideoTask(config: AiConfig, model: string, prompt
     // 其余 fisher 模型仍用通用映射 —— 两者口径不同，统一在下面两个入口收口。
     const h3Comfyui = isWorkFisherH3ComfyuiModel(modelName);
     const ratio = h3Comfyui ? normalizeWorkFisherH3ComfyuiRatio(config.size) : normalizeVideoRatio(config.size);
-    const resolution = normalizeWorkFisherResolution(config.vquality, modelName);
+    const resolution = submitVideoResolution(config, normalizeWorkFisherResolution(config.vquality, modelName));
     const seconds = String(providerVideoSeconds(config, workFisherSeconds(config.videoSeconds)));
     const generateAudio = boolConfig(config.videoGenerateAudio, true);
 
@@ -2785,7 +2788,7 @@ export type SeedanceH3ComfyuiVideoRequestBody = {
 
 /** 纯函数：seedance H3 ComfyUI 系提交体（导出供探针断言字段面）。 */
 export function buildSeedanceH3ComfyuiPayload(
-    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds">,
+    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds" | "model" | "videoModel" | "channels">,
     model: string,
     prompt: string,
     images: string[] = [],
@@ -2796,7 +2799,7 @@ export function buildSeedanceH3ComfyuiPayload(
         // 文档 3–15 秒整数字符串；空 / 脏值回落默认 "5"。
         seconds: String(Math.min(15, Math.max(3, Math.floor(Number(config.videoSeconds) || 5)))),
         metadata: {
-            resolution: normalizeWorkFisherH3ComfyuiResolution(config.vquality),
+            resolution: submitVideoResolution(config, normalizeWorkFisherH3ComfyuiResolution(config.vquality)),
             ratio: normalizeWorkFisherH3ComfyuiRatio(config.size),
         },
     };
@@ -2901,7 +2904,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     // New API Go：`Alias.duration` 是 int（manjuapi 等）；`seconds` 仍可是字符串枚举。
     // 以前 `duration: seconds`（字符串）会炸：cannot unmarshal string into Go struct field .Alias.duration of type int。
     const durationNum = Math.max(1, Math.floor(Number(seconds) || 5));
-    const resolution = normalizeVideoResolution(config.vquality);
+    const resolution = submitVideoResolution(config, normalizeVideoResolution(config.vquality));
     const modelName = modelOptionName(model);
     const generateAudio = boolConfig(config.videoGenerateAudio, true);
     const watermark = boolConfig(config.videoWatermark, false);
@@ -3273,7 +3276,7 @@ function multimodalJsonVideoSpec(model: string): AicostSeedance25Spec | null {
  */
 
 export function buildJsonVideoRequestBody(
-    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds">,
+    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds" | "model" | "videoModel" | "channels">,
     model: string,
     prompt: string,
     images: string[] = [],
@@ -3295,9 +3298,10 @@ export function buildJsonVideoRequestBody(
         // New API Alias.duration 是 int；与 seconds 同值，避免只发 seconds 的渠道仍读 duration。
         duration: secondsNum,
         aspect_ratio: catalog ? pickCatalogRatio(catalog, config.size || "") : normalizeVideoRatio(config.size),
-        resolution: catalog
-            ? pickCatalogResolution(catalog, name, config.vquality || "")
-            : resolutionFromModelName(name) || normalizeVideoResolution(config.vquality),
+        resolution: submitVideoResolution(
+            config,
+            catalog ? pickCatalogResolution(catalog, name, config.vquality || "") : resolutionFromModelName(name) || normalizeVideoResolution(config.vquality),
+        ),
     };
     if (images.length) body.images = images.slice(0, maxImages);
     if (videos.length && maxVideos > 0) body.videos = videos.slice(0, maxVideos);
@@ -3422,7 +3426,7 @@ const COZE_MQNUO_720P_SIZE: Record<string, string> = {
  * 导出给探针直接打。
  */
 export function buildCozeMqnuoVideoRequestBody(
-    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds">,
+    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds" | "model" | "videoModel" | "channels">,
     model: string,
     prompt: string,
     images: string[] = [],
@@ -3443,7 +3447,7 @@ export function buildCozeMqnuoVideoRequestBody(
         seconds,
         aspect_ratio: ratio,
         size,
-        resolution: "720P",
+        resolution: submitVideoResolution(config, "720P"),
     };
     if (images.length) body.images = images.slice(0, spec?.maxImages ?? 10);
     if (videos.length) body.videos = videos.slice(0, spec?.maxVideos ?? 5);
@@ -3759,7 +3763,7 @@ async function createRelayMiniMaxH3VideoTask(config: AiConfig, model: string, pr
     const ratio = normalizeVideoRatio(config.size);
     const size = normalizeRelayH3Size(config.size, config.vquality);
     const metasoSize = normalizeMetasoH3Size(config.size, config.vquality);
-    const resolution = /high|2k|1080|1440|2560/i.test(config.vquality || "") ? "2K" : "768P";
+    const resolution = submitVideoResolution(config, /high|2k|1080|1440|2560/i.test(config.vquality || "") ? "2K" : "768P");
     // 「请求尺寸」和「参考图裁切尺寸」必须是同一个值：不一致时上游只会认其中一个，
     // 另一个被静默忽略 —— 表现就是「明明选了 1:1 / 21:9，出来的却是 16:9」。
     // 官方 H3 只有 16:9 / 9:16（及近似竖版）这几档，其余比例用 CometAPI 的 WxH 表。
@@ -4162,7 +4166,7 @@ export function manxueCatalogSecondsMax(model: string) {
 
 /** 提交体：只发文档字段；`mode` 有图走 reference，无图走 text-to-video。导出供探针断言。 */
 export function buildManxueCatalogVideoPayload(
-    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds">,
+    config: Pick<AiConfig, "size" | "vquality" | "videoSeconds" | "model" | "videoModel" | "channels">,
     model: string,
     prompt: string,
     images: string[] = [],
@@ -4183,7 +4187,7 @@ export function buildManxueCatalogVideoPayload(
         mode: imageList.length ? "reference" : "text-to-video",
         duration: manxueCatalogDurationValue(name, config.videoSeconds || ""),
         ratio: manxueCatalogRatioValue(name, config.size || ""),
-        resolution: manxueCatalogResolutionValue(name, config.vquality || ""),
+        resolution: submitVideoResolution(config as AiConfig, manxueCatalogResolutionValue(name, config.vquality || "")),
     };
     if (imageList.length) body.images = imageList;
     if (audioList.length) body.audios = audioList;
@@ -4452,6 +4456,7 @@ async function createHaojiVideoTask(
         audios,
         `haoji.${nanoid(16)}`,
     );
+    payload.resolution = submitVideoResolution(config, payload.resolution);
     console.info("[haoji] create video body", {
         model: payload.model,
         seconds: payload.seconds,
@@ -6016,14 +6021,13 @@ async function createHuimiaovipVideoTask(
     const channelModel = channel?.models.find((item) => item.name === modelName);
     const billingVideoInfo = channelModel?.billingVideoInfo || {};
     const adminResolutions = String(billingVideoInfo.resolution || "").split(/[·,，/|]/).map((item) => item.trim()).filter(Boolean);
-    const authoritative = Boolean(String(billingVideoInfo.duration || "").trim() || Object.keys(billingVideoInfo.durationByResolution || {}).length);
 
-    const requestedDuration = authoritative ? adminVideoSeconds(config, spec.durationFallback) : snapHuimiaoDuration(spec, config.videoSeconds || spec.durationFallback);
+    const requestedDuration = adminDurationConfigured(config) ? adminVideoSeconds(config, spec.durationFallback) : snapHuimiaoDuration(spec, config.videoSeconds || spec.durationFallback);
     const duration = Math.floor(Number(requestedDuration) || 0);
     const ratio = snapHuimiaoRatio(spec, config.size || "");
     // 管理员发布规格优先；无管理员规格时仍按灰苗静态 / 实时目录校正。
     const wantedResolution = normalizeHuimiaoQuality(config.vquality || "");
-    const allowedResolutions = authoritative && adminResolutions.length ? adminResolutions.map(normalizeHuimiaoQuality) : spec.resolutions;
+    const allowedResolutions = adminResolutions.length ? adminResolutions.map(normalizeHuimiaoQuality) : spec.resolutions;
     const resolutionValue = allowedResolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : (allowedResolutions[0] || spec.resolution);
 
     const imageUrls = await resolveHuimiaoHttpsImages(config, references, spec.maxImages, options);
@@ -6333,13 +6337,11 @@ async function createAimaskerVideoTask(
     const channelModel = channel?.models.find((item) => item.name === modelName);
     const billingVideoInfo = channelModel?.billingVideoInfo || {};
     const adminResolutions = String(billingVideoInfo.resolution || "").split(/[·,，/|]/).map((item) => item.trim()).filter(Boolean);
-    const authoritative = Boolean(String(billingVideoInfo.duration || "").trim() || Object.keys(billingVideoInfo.durationByResolution || {}).length);
-
-    const seconds = authoritative ? adminVideoSeconds(config, spec.durationFallback) : snapAimaskerDuration(spec, config.videoSeconds || spec.durationFallback);
+    const seconds = adminDurationConfigured(config) ? adminVideoSeconds(config, spec.durationFallback) : snapAimaskerDuration(spec, config.videoSeconds || spec.durationFallback);
     const ratio = snapAimaskerRatio(spec, config.size || "");
     // 管理员发布规格优先；无管理员规格时仍按 AiMasker 静态 / 实时目录校正。
     const wantedResolution = normalizeAimaskerQuality(config.vquality || "");
-    const allowedResolutions = authoritative && adminResolutions.length ? adminResolutions.map(normalizeAimaskerQuality) : spec.resolutions;
+    const allowedResolutions = adminResolutions.length ? adminResolutions.map(normalizeAimaskerQuality) : spec.resolutions;
     const resolutionValue = allowedResolutions.some((item) => item.toLowerCase() === wantedResolution) ? wantedResolution : (allowedResolutions[0] || spec.resolution);
 
     // 官方 guide：references 优先 url，受理后后台准备素材 —— 避免先卡在导入轮询「像没反应」。

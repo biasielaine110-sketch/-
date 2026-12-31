@@ -224,8 +224,17 @@ function routeVideoInfoLine(config: AiConfig, capability: ModelCapability, route
     const model = lookupChannelModel(config, route);
     const channel = (config.channels || []).find((item) => item.id === route.channelId);
     const info = resolveVideoModelInfo(model || { name: route.modelName, capability: "video" }, model?.baseUrl || channel?.baseUrl || "");
-    if (!info.hasDisplay) return { line: "", detail: "" };
-    return { line: formatVideoModelInfoLine(info), detail: formatVideoModelInfoDetail(info) };
+    const billingResolution = String(model?.billingVideoInfo?.resolution || "").trim();
+    const billingDuration = String(model?.billingVideoInfo?.duration || "").trim();
+    const displayInfo = {
+        ...info,
+        resolution: billingResolution || info.resolution,
+        duration: billingDuration || info.duration,
+        durationByResolution: model?.billingVideoInfo?.durationByResolution && Object.keys(model.billingVideoInfo.durationByResolution).length ? model.billingVideoInfo.durationByResolution : info.durationByResolution,
+        hasDisplay: Boolean(billingResolution || billingDuration || info.hasDisplay),
+    };
+    if (!displayInfo.hasDisplay) return { line: "", detail: "" };
+    return { line: formatVideoModelInfoLine(displayInfo), detail: formatVideoModelInfoDetail(displayInfo) };
 }
 
 function familyVideoInfoLine(config: AiConfig, capability: ModelCapability, family: ModelFamily) {
