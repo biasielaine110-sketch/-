@@ -190,7 +190,7 @@ export function useOrderDrag(onReorder: (fromId: string, toId: string) => void) 
         onDragStart: (event: React.DragEvent<HTMLElement>) => event.preventDefault(),
         draggable: false as const,
         "data-order-handle": key,
-        style: { touchAction: "none" as const },
+        style: { touchAction: "none" as const, userSelect: "none" as const, WebkitUserSelect: "none" as const },
     });
 
     /** 挂到每一行（`<div {...drag.rowProps(item.id)}>`）：只打命中测试用的标记。 */

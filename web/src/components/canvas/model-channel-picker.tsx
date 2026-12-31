@@ -26,6 +26,7 @@ import { Check, ChevronRight, GripVertical, ListChecks, Palette, Search } from "
 import { useTranslation } from "react-i18next";
 
 import { HealthDot } from "@/components/model-picker";
+import { useOrderDrag } from "@/hooks/use-order-drag";
 import { canvasThemes } from "@/lib/canvas-theme";
 import {
     MODEL_FAMILY_COLOR_PALETTE,
@@ -511,43 +512,12 @@ function ModelChannelPickerPortal({
     /** 当前展开了色板的单条线路（用 `route.value` 做键；与族色板互斥）。 */
     const [routeColorOpenKey, setRouteColorOpenKey] = useState("");
 
-    // 拖拽排序：整行可点（role=button 的 div，内含色板触发钮），只有左侧手柄能起拖；
-    // 真正移动超过 4px 才算拖拽，否则「手柄上点一下」会被当成点击（那样用户点手柄反而切了族）。
-    const [dragKey, setDragKey] = useState<string | null>(null);
-    const [overKey, setOverKey] = useState<string | null>(null);
-    const pendingRef = useRef<{ key: string; x: number; y: number } | null>(null);
-    const dragMovedRef = useRef(false);
-
-    useEffect(() => {
-        const handleMove = (event: PointerEvent) => {
-            const pending = pendingRef.current;
-            if (!pending) return;
-            if (!dragMovedRef.current) {
-                if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 4) return;
-                dragMovedRef.current = true;
-                setDragKey(pending.key);
-            }
-            const element = document.elementFromPoint(event.clientX, event.clientY);
-            const row = element instanceof HTMLElement ? element.closest("[data-family-key]") : null;
-            const key = row?.getAttribute("data-family-key") || "";
-            setOverKey(key && key !== pending.key ? key : null);
-        };
-        const handleUp = () => {
-            const pending = pendingRef.current;
-            pendingRef.current = null;
-            if (pending && dragMovedRef.current && overKey && overKey !== pending.key) onReorder(pending.key, overKey);
-            setDragKey(null);
-            setOverKey(null);
-        };
-        window.addEventListener("pointermove", handleMove);
-        window.addEventListener("pointerup", handleUp);
-        window.addEventListener("pointercancel", handleUp);
-        return () => {
-            window.removeEventListener("pointermove", handleMove);
-            window.removeEventListener("pointerup", handleUp);
-            window.removeEventListener("pointercancel", handleUp);
-        };
-    }, [onReorder, overKey]);
+    // 拖拽排序：整行可点（role=button 的 div，内含色板触发钮），只有左侧手柄能起拖。
+    // 必须走 `useOrderDrag`：旧实现只记按下坐标，没有 preventDefault / user-select:none，
+    // 拖抓手时浏览器会改去选中模型名（2027-01-01「小抓手拖不动、直接选文字」）。
+    const familyDrag = useOrderDrag(onReorder);
+    // 拖完松手后浏览器仍可能补发 click；按下行时若刚拖过，吞掉这次切族。
+    const suppressActivateRef = useRef(false);
 
     // 面板高度按上下剩余空间算，但不低于 260（和图片设置面板同一口径）。
     const width = Math.min(ui.panelWidth, Math.max(320, window.innerWidth - 24));
@@ -593,7 +563,9 @@ function ModelChannelPickerPortal({
                 event.stopPropagation();
                 // 每次按下都算「新一轮」：上一次拖拽若落在空白处结束，标记不会自动清，
                 // 不清的话下一次正常点击会被误吞（表现为「点一下没反应」）。
-                dragMovedRef.current = false;
+                if (!(event.target instanceof Element) || !event.target.closest("[data-order-handle]")) {
+                    suppressActivateRef.current = false;
+                }
             }}
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -648,7 +620,7 @@ function ModelChannelPickerPortal({
             {visible.length ? (
                 <div className="flex min-h-0 flex-1 gap-2">
                     {/* 左栏：模型族（点=只看右边，拖=排序）。40% 是给右栏模型名让位（见 PANEL_WIDTH 注释）。 */}
-                    <div className={cn("thin-scrollbar shrink-0 overflow-y-auto pr-1", ui.leftCol)}>
+                    <div className={cn("thin-scrollbar shrink-0 select-none overflow-y-auto pr-1", ui.leftCol)}>
                         {visible.map((family) => {
                             const isActive = family.key === active?.key;
                             const current = family.routes.some((route) => route.value === currentValue);
@@ -656,42 +628,47 @@ function ModelChannelPickerPortal({
                             const familyColor = readFamilyColor(familyColors, family.key);
                             const colorOpen = colorOpenKey === family.key;
                             const familyInfoLine = familyVideoInfoLine(config, capability, family);
+                            const dragging = familyDrag.draggingId === family.key;
+                            const isDropTarget = familyDrag.dragOverId === family.key && Boolean(familyDrag.draggingId);
+                            const { style: handleStyle, ...handleProps } = familyDrag.handleProps(family.key);
                             return (
-                                <div key={family.key} className="mb-0.5">
+                                <div key={family.key} className="mb-0.5" {...familyDrag.rowProps(family.key)}>
                                     <div
                                         role="button"
                                         tabIndex={0}
-                                        data-family-key={family.key}
                                         onClick={() => {
                                             // 🔴 只切族，绝不写回值：右栏才是「选哪条线路」的地方。
-                                            if (dragMovedRef.current) return;
+                                            if (suppressActivateRef.current || familyDrag.draggingId) {
+                                                suppressActivateRef.current = false;
+                                                return;
+                                            }
                                             onActivate(family.key);
                                         }}
                                         onKeyDown={(event) => {
                                             if (event.key !== "Enter" && event.key !== " ") return;
                                             event.preventDefault();
-                                            if (dragMovedRef.current) return;
                                             onActivate(family.key);
                                         }}
                                         className={cn(
-                                            "flex w-full min-w-0 cursor-pointer items-center gap-1 rounded-lg text-left transition-colors hover:bg-stone-500/10",
+                                            "flex w-full min-w-0 cursor-pointer select-none items-center gap-1 rounded-lg text-left transition-colors hover:bg-stone-500/10",
                                             ui.rowPad,
                                             isActive && "bg-sky-500/10 hover:bg-sky-500/10",
-                                            dragKey === family.key && "opacity-45",
-                                            overKey === family.key && "ring-1 ring-sky-400/60",
+                                            dragging && "opacity-45",
+                                            isDropTarget && "ring-1 ring-sky-400/60",
                                         )}
                                     >
                                     <span
                                         role="presentation"
                                         title={t("canvas.modelPicker.dragHint")}
-                                        className="flex shrink-0 cursor-grab touch-none items-center self-stretch pl-0.5 pr-0.5 text-stone-400 hover:text-stone-300"
+                                        className="flex shrink-0 cursor-grab touch-none select-none items-center self-stretch pl-0.5 pr-0.5 text-stone-400 hover:text-stone-300 active:cursor-grabbing"
+                                        {...handleProps}
+                                        style={handleStyle}
                                         onPointerDown={(event) => {
-                                            if (event.button !== 0) return;
-                                            pendingRef.current = { key: family.key, x: event.clientX, y: event.clientY };
-                                            dragMovedRef.current = false;
+                                            suppressActivateRef.current = true;
+                                            handleProps.onPointerDown(event);
                                         }}
                                     >
-                                        <GripVertical className={cn(ui.icon, "opacity-45")} />
+                                        <GripVertical className={cn(ui.icon, "pointer-events-none opacity-45")} />
                                     </span>
                                     <span className="min-w-0 flex-1">
                                         <span className={cn("block whitespace-normal break-words [overflow-wrap:anywhere]", ui.name)} style={{ color: familyColor || undefined }}>
