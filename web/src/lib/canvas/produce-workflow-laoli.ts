@@ -2,7 +2,7 @@
  * 出片工作流-漫剧老李的状态与提示词。
  * 原出片工作流和 HappyWan 工作流不读这份状态。
  */
-import { extractJsonObject, groupProduceShotsForVideo, produceWorkflowStageLabel, readProduceWorkflow, type CanvasProduceWorkflowState, type ProduceWorkflowAsset, type ProduceWorkflowInputs, type ProduceWorkflowShot, type ProduceWorkflowStage, type ProduceWorkflowVideoGroup } from "@/lib/canvas/produce-workflow";
+import { extractJsonObject, groupProduceShotsForVideo, produceScriptDurationLine, produceWorkflowStageLabel, readProduceWorkflow, type CanvasProduceWorkflowState, type ProduceWorkflowAsset, type ProduceWorkflowInputs, type ProduceWorkflowShot, type ProduceWorkflowStage, type ProduceWorkflowVideoGroup } from "@/lib/canvas/produce-workflow";
 import type { ProduceWorkflowAction } from "@/lib/canvas/produce-workflow-run";
 import type { CanvasNodeMetadata } from "@/types/canvas";
 
@@ -48,6 +48,7 @@ export function buildLaoliScriptMessages(input: {
     videoTitles: string[];
     textModelLabel: string;
     locks: string;
+    scriptSeconds?: number;
 }) {
     const linked = input.texts.map((item) => `【${item.title}】\n${item.content}`).join("\n\n");
     return [
@@ -57,8 +58,11 @@ export function buildLaoliScriptMessages(input: {
                 "你是画布「出片工作流-漫剧老李」的编剧。只写可拍摄的中文分场剧本，不生图、不生视频。",
                 "遵守漫剧老李的剧本规程。场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。",
                 input.locks,
+                produceScriptDurationLine(input.scriptSeconds),
                 "不要输出注释，不要解释流程。",
-            ].join("\n"),
+            ]
+                .filter(Boolean)
+                .join("\n"),
         },
         {
             role: "user" as const,
@@ -67,6 +71,7 @@ export function buildLaoliScriptMessages(input: {
                 linked ? `连线文本：\n${linked}` : "",
                 input.videoTitles.length ? `已接入参考视频：${input.videoTitles.join("、")}。` : "",
                 input.imageCount ? `已接入参考图 ${input.imageCount} 张。` : "",
+                produceScriptDurationLine(input.scriptSeconds),
                 `本步只用文本模型「${input.textModelLabel}」写剧本。`,
             ]
                 .filter(Boolean)

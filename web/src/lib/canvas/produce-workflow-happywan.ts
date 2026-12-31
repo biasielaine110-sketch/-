@@ -270,9 +270,16 @@ function wrapHappywanSpokenText(value: string) {
     return inner ? `“${inner}”` : "";
 }
 
-export function happywanLayoutSignature(segments: readonly HappywanSegment[], aspect: HappywanAspect) {
+export function happywanLayoutSignature(
+    segments: readonly HappywanSegment[],
+    aspect: HappywanAspect,
+    merge?: Pick<CanvasProduceWorkflowState, "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo">,
+) {
     return JSON.stringify({
         aspect,
+        videoMergeMode: merge?.videoMergeMode === "shots" ? "shots" : merge ? "seconds" : undefined,
+        shotsPerVideo: merge?.shotsPerVideo,
+        secondsPerVideo: merge?.secondsPerVideo,
         segments: segments.map((segment) => [segment.no, segment.title, segment.seconds, segment.prompt, segment.assetTitles, segment.episode || 0]),
     });
 }

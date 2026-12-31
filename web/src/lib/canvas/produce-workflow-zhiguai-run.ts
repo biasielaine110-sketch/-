@@ -12,23 +12,38 @@ import { resolveConnectionPairs } from "@/lib/canvas/canvas-node-geometry";
 import { buildNodeMentionReferences } from "@/lib/canvas/canvas-resource-references";
 import { ensureZhiguaiDramaSkillsInstalled, missingZhiguaiDramaSkills, ZHIGUAI_ASSET_SKILL_IDS, ZHIGUAI_SCRIPT_SKILL_IDS, ZHIGUAI_SHOT_SKILL_IDS } from "@/lib/canvas/zhiguai-drama-skills";
 import {
+    buildProduceSupplementAssetMessages,
+    collapseProduceAssets,
     collectProduceAssetImageLocks,
     collectProduceVoices,
     collectProduceWorkflowInputs,
     filterProduceVoiceDescriptions,
     formatProduceAssetPlan,
+    formatProduceEpisodeSplitStatus,
     formatProduceVoiceBinding,
     lockProduceCharacterMentions,
     parseProduceAssets,
     produceAssetMatchKey,
     produceAssetOwnerKey,
+    produceIncludesBlockingPrompt,
     produceOptimizedScriptBody,
+    produceOptimizesScript,
+    produceVideoGroupKey,
     produceWorkflowScript,
     readProduceWorkflow,
     withProduceVideoComplianceSuffix,
     type ProduceWorkflowAsset,
+    type ProduceWorkflowShot,
+    type ProduceWorkflowVideoGroup,
     type ProduceWorkflowVoice,
 } from "@/lib/canvas/produce-workflow";
+import {
+    applyProduceSegmentBlocking,
+    expandProduceSegmentReviewNotes,
+    flattenPlanShotAssetRefs,
+    groupProduceSegmentsForVideo,
+    produceSegmentLayoutSignature,
+} from "@/lib/canvas/produce-workflow-segment";
 import {
     buildZhiguaiAssetMessages,
     buildZhiguaiScriptMessages,
@@ -36,7 +51,6 @@ import {
     clampZhiguaiSegmentSeconds,
     formatZhiguaiSegmentPlan,
     withCanvasImageMentions,
-    zhiguaiLayoutSignature,
     ZHIGUAI_PROMPT_MAX_CHARS,
     parseZhiguaiSegments,
     readProduceWorkflowZhiguai,
@@ -49,7 +63,7 @@ import {
     parseHappywanReviewPlan,
     produceReviewNotesFilled,
 } from "@/lib/canvas/produce-workflow-review";
-import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
+import { ensureProduceEpisodes, planShotAssets, produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 export type ProduceWorkflowZhiguaiRunDeps = Omit<ProduceWorkflowRunDeps, "patchWorkflow"> & {
@@ -57,11 +71,29 @@ export type ProduceWorkflowZhiguaiRunDeps = Omit<ProduceWorkflowRunDeps, "patchW
 };
 
 const SHARED_ACTIONS = new Set<ProduceWorkflowAction>(["generateAssets", "confirmAssets", "merge"]);
+const ONE_CLICK_STEPS: Record<"oneClickImages" | "oneClickLayout" | "oneClickVideos", readonly ProduceWorkflowAction[]> = {
+    oneClickImages: ["script", "assets", "generateAssets"],
+    oneClickLayout: ["script", "assets", "generateAssets", "confirmAssets", "shots", "layoutVideos"],
+    oneClickVideos: ["script", "assets", "generateAssets", "confirmAssets", "shots", "layoutVideos", "generateVideos"],
+};
 const GAP = 96;
 
 export async function runProduceWorkflowZhiguaiAction(nodeId: string, action: ProduceWorkflowAction, deps: ProduceWorkflowZhiguaiRunDeps) {
     const workflow = deps.getNodes().find((node) => node.id === nodeId);
     if (!workflow || workflow.type !== CanvasNodeType.ProduceWorkflowZhiguai) return;
+
+    const comboSteps = ONE_CLICK_STEPS[action as keyof typeof ONE_CLICK_STEPS];
+    if (comboSteps) {
+        deps.patchWorkflow(nodeId, { selectedVideoGroupKeys: [] });
+        for (const step of comboSteps) {
+            if (paused(deps)) return;
+            await runProduceWorkflowZhiguaiAction(nodeId, step, deps);
+            if (paused(deps)) return;
+            const current = readProduceWorkflowZhiguai(deps.getNodes().find((item) => item.id === nodeId)?.metadata);
+            if (current.stage === "error") return;
+        }
+        return;
+    }
 
     if (action === "script") {
         await writeZhiguaiScript(nodeId, deps);
@@ -69,6 +101,10 @@ export async function runProduceWorkflowZhiguaiAction(nodeId: string, action: Pr
     }
     if (action === "assets") {
         await writeZhiguaiAssets(nodeId, deps);
+        return;
+    }
+    if (action === "supplementAssets") {
+        await supplementZhiguaiAssets(nodeId, deps);
         return;
     }
 
@@ -97,7 +133,14 @@ export async function runProduceWorkflowZhiguaiAction(nodeId: string, action: Pr
         layoutZhiguaiVideos(nodeId, deps);
         return;
     }
-    if (action === "generateVideos") {
+    if (action === "generateVideos" || action === "generateSelectedVideos") {
+        if (action === "generateSelectedVideos") {
+            const latest = readProduceWorkflowZhiguai(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+            if (!(latest.selectedVideoGroupKeys || []).length) {
+                deps.patchWorkflow(nodeId, { stage: "error", error: "请先勾选要重新生成的视频段。", statusText: "" });
+                return;
+            }
+        }
         await generateZhiguaiVideos(nodeId, deps);
     }
 }
@@ -159,11 +202,12 @@ async function analyzeZhiguaiReview(nodeId: string, deps: ProduceWorkflowZhiguai
     if (!deps.ensureReady("text")) return;
     deps.patchWorkflow(nodeId, { error: "", statusText: "正在按审片意见整理分层改动清单…" });
     const scriptNode = deps.getNodes().find((node) => node.id === state.scriptNodeId);
+    const groups = groupProduceSegmentsForVideo(state);
     const reply = (await deps.askText(nodeId, buildHappywanReviewMessages({
         script: produceWorkflowScript(state, scriptNode),
         assets: state.assets || [],
         segments,
-        notes: state.reviewNotes || {},
+        notes: expandProduceSegmentReviewNotes(state.reviewNotes, groups),
     }), undefined, deps.signal)).trim();
     if (paused(deps)) {
         deps.patchWorkflow(nodeId, { stage: state.stage || "videos_ready", error: "", statusText: "已暂停整理审片清单。可再次点击「整理改动清单」继续。" });
@@ -273,14 +317,16 @@ async function finishZhiguaiReviewVideos(nodeId: string, deps: ProduceWorkflowZh
         });
         deps.commitGraph(written.nodes, written.connections);
     }
-    const keys = segmentNos.map(String);
-    const partial = keys.length > 0 && keys.length < segments.length;
+    const nextState = { ...state, segments };
+    const groups = groupProduceSegmentsForVideo(nextState);
+    const keys = zhiguaiAffectedGroupKeys(nextState, segmentNos);
+    const partial = keys.length > 0 && keys.length < groups.length;
     deps.patchWorkflow(nodeId, {
         segments,
         videoLayoutKey: "",
         selectedVideoGroupKeys: partial ? keys : [],
         error: "",
-        statusText: `正在只更新受影响的 ${partial ? keys.length : segments.length} 段视频提示词…`,
+        statusText: `正在只更新受影响的 ${partial ? keys.length : groups.length} 段视频提示词…`,
     });
     layoutZhiguaiVideos(nodeId, deps);
     const afterLayout = readProduceWorkflowZhiguai(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
@@ -320,7 +366,20 @@ async function writeZhiguaiScript(nodeId: string, deps: ProduceWorkflowZhiguaiRu
     if (!deps.ensureReady("text")) return;
     if (!requireZhiguaiSkills(deps, nodeId, ZHIGUAI_SCRIPT_SKILL_IDS)) return;
     const aspect = state.zhiguaiAspect === "9:16" ? "9:16" : "16:9";
-    deps.patchWorkflow(nodeId, { stage: "writing_script", error: "", statusText: "正在用志怪技能写剧本…", segments: [], videoNodeIds: [], videoLayoutKey: "", shotPlanNodeId: "" });
+    const linked = inputs.texts.map((item) => `【${item.title}】\n${item.content}`).join("\n\n");
+    const optimizeSource = produceOptimizesScript(state) ? linked.trim() : "";
+    const optimizing = Boolean(optimizeSource);
+    deps.patchWorkflow(nodeId, {
+        stage: "writing_script",
+        error: "",
+        statusText: optimizing ? "正在按原稿梳理逻辑并优化志怪剧本…" : "正在用志怪技能写剧本…",
+        segments: [],
+        videoNodeIds: [],
+        videoLayoutKey: "",
+        shotPlanNodeId: "",
+        episodes: [],
+        episodeSource: "",
+    });
     const chat = upsertChatNode({
         existingId: state.scriptNodeId,
         title: "志怪剧本",
@@ -335,7 +394,6 @@ async function writeZhiguaiScript(nodeId: string, deps: ProduceWorkflowZhiguaiRu
     deps.commitGraph(chat.nodes, chat.connections);
     deps.patchWorkflow(nodeId, { scriptNodeId: chat.nodeId });
     deps.setActiveNode?.(chat.nodeId);
-    const linked = inputs.texts.map((item) => `【${item.title}】\n${item.content}`).join("\n\n");
     try {
         const answer = (
             await deps.sendChat(
@@ -348,17 +406,19 @@ async function writeZhiguaiScript(nodeId: string, deps: ProduceWorkflowZhiguaiRu
                         videoTitles: inputs.videos.map((item) => item.title),
                         aspect,
                         textModelLabel: deps.textModelLabel,
+                        scriptSeconds: state.scriptSeconds,
+                        optimizeScript: optimizeSource,
                     }),
                 ),
             )
         ).trim();
         if (paused(deps)) {
-            deps.patchWorkflow(nodeId, { stage: "idle", error: "", statusText: "已暂停写剧本。可再次点击「对话写剧本」继续。" });
+            deps.patchWorkflow(nodeId, { stage: "idle", error: "", statusText: optimizing ? "已暂停优化剧本。可再次点击「对话写剧本」继续。" : "已暂停写剧本。可再次点击「对话写剧本」继续。" });
             return;
         }
         const script = produceOptimizedScriptBody(answer);
         if (!script) {
-            fail("剧本对话没有返回可用正文。请看志怪剧本对话后重试。");
+            fail(optimizing ? "优化结果里没有找到优化后的剧本。请看志怪剧本对话后重试。" : "剧本对话没有返回可用正文。请看志怪剧本对话后重试。");
             return;
         }
         deps.patchWorkflow(nodeId, {
@@ -366,8 +426,25 @@ async function writeZhiguaiScript(nodeId: string, deps: ProduceWorkflowZhiguaiRu
             scriptNodeId: chat.nodeId,
             scriptText: script,
             error: "",
-            statusText: "剧本已写出。确认后点「整理资产提示词」。",
+            statusText: optimizing ? "已按原稿梳理逻辑。对话里先列不合理处，后面是优化后的剧本。确认后再整理资产。" : "剧本已写出。确认后点「整理资产提示词」。",
+            assetsConfirmed: false,
+            episodes: [],
+            episodeSource: "",
         });
+        const split = await ensureProduceEpisodes({
+            nodeId,
+            script,
+            scriptNodeId: chat.nodeId,
+            deps: bridgeOriginalDeps(nodeId, deps),
+            paused,
+        });
+        if (split === null) {
+            if (paused(deps)) deps.patchWorkflow(nodeId, { stage: "script_ready", error: "", statusText: "已暂停拆集。可再次点击「对话写剧本」继续。" });
+            return;
+        }
+        if (split.length > 1) {
+            deps.patchWorkflow(nodeId, { stage: "script_ready", statusText: `${formatProduceEpisodeSplitStatus(split)}确认后再整理资产。` });
+        }
     } catch (error) {
         if (paused(deps)) {
             deps.patchWorkflow(nodeId, { stage: "idle", error: "", statusText: "已暂停写剧本。可再次点击「对话写剧本」继续。" });
@@ -448,6 +525,95 @@ async function writeZhiguaiAssets(nodeId: string, deps: ProduceWorkflowZhiguaiRu
             return;
         }
         fail(error instanceof Error ? error.message : "志怪资产失败");
+    }
+}
+
+async function supplementZhiguaiAssets(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps) {
+    const workflow = deps.getNodes().find((node) => node.id === nodeId);
+    if (!workflow) return;
+    const state = readProduceWorkflowZhiguai(workflow.metadata);
+    const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
+    const script = produceWorkflowScript(state, deps.getNodes().find((node) => node.id === state.scriptNodeId));
+    const existingAssets = state.assets || [];
+    if (!script || !existingAssets.length) {
+        fail("还没有剧本或资产提示词。请先写剧本并整理资产。");
+        return;
+    }
+    if (!deps.ensureReady("text")) return;
+    if (!requireZhiguaiSkills(deps, nodeId, ZHIGUAI_ASSET_SKILL_IDS)) return;
+    deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在筛查缺失的重要角色、场景与道具，补充资产提示词…" });
+    const chat = upsertChatNode({
+        existingId: state.assetChatNodeId,
+        title: "志怪资产对话",
+        anchor: deps.getNodes().find((node) => node.id === state.scriptNodeId) || workflow,
+        nodes: deps.getNodes(),
+        connections: deps.getConnections(),
+        linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+        textModel: deps.textModel,
+        imageModel: deps.imageModel,
+        skillIds: [...ZHIGUAI_ASSET_SKILL_IDS],
+    });
+    deps.commitGraph(chat.nodes, chat.connections);
+    deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
+    deps.setActiveNode?.(chat.nodeId);
+    try {
+        const answer = (
+            await deps.sendChat(
+                chat.nodeId,
+                flattenMessages(buildProduceSupplementAssetMessages({ brief: state.brief || "", script, assets: existingAssets, imageModelLabel: deps.imageModelLabel })),
+                { isolateHistory: true },
+            )
+        ).trim();
+        if (paused(deps)) {
+            deps.patchWorkflow(nodeId, { stage: "assets_planned", error: "", statusText: "已暂停补充资产提示词。可再次点击「补充资产提示词」继续。" });
+            return;
+        }
+        if (!answer) {
+            fail("补充资产对话没有返回提示词。请检查资产对话节点后重试。");
+            return;
+        }
+        const parsed = parseProduceAssets(answer);
+        if (!parsed.length) {
+            fail("补充资产没有解析出可用条目。请看资产对话后重试。");
+            return;
+        }
+        const seen = new Set(existingAssets.map((asset) => produceAssetMatchKey(asset.title)));
+        const added = parsed.filter((asset) => {
+            const key = produceAssetMatchKey(asset.title);
+            if (!key || seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+        const merged = collapseProduceAssets([...existingAssets, ...added]);
+        const written = upsertTextNode({
+            existingId: state.assetPlanNodeId,
+            title: "志怪资产提示词",
+            content: formatProduceAssetPlan(merged),
+            anchor: deps.getNodes().find((node) => node.id === chat.nodeId) || workflow,
+            nodes: deps.getNodes(),
+            connections: deps.getConnections(),
+            linkFromIds: [chat.nodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
+            textModel: deps.textModel,
+        });
+        deps.commitGraph(written.nodes, written.connections);
+        deps.patchWorkflow(nodeId, {
+            stage: "assets_planned",
+            assetChatNodeId: chat.nodeId,
+            assetPlanNodeId: written.nodeId,
+            assets: merged,
+            assetsConfirmed: false,
+            videoLayoutKey: "",
+            error: "",
+            statusText: added.length
+                ? `已补充 ${added.length} 条资产提示词（${added.map((asset) => asset.title).join("、")}）。请点「确认并生成资产图」补出新增资产图，再选择「补充资产提示词」或「资产已确认」。`
+                : "已按剧本复核，未发现遗漏的重要角色、场景或道具。资产提示词保持不变，可点「资产已确认」继续。",
+        });
+    } catch (error) {
+        if (paused(deps)) {
+            deps.patchWorkflow(nodeId, { stage: "assets_planned", error: "", statusText: "已暂停补充资产提示词。可再次点击「补充资产提示词」继续。" });
+            return;
+        }
+        fail(error instanceof Error ? error.message : "补充资产失败");
     }
 }
 
@@ -588,7 +754,12 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
         return;
     }
     const aspect = state.zhiguaiAspect === "9:16" ? "9:16" : "16:9";
-    deps.patchWorkflow(nodeId, { stage: "laying_out_videos", error: "", statusText: `正在铺 志怪 视频链路（${segments.length} 段）…` });
+    const groups = groupProduceSegmentsForVideo(state);
+    if (!groups.length) {
+        fail("还没有可铺的视频段。");
+        return;
+    }
+    deps.patchWorkflow(nodeId, { stage: "laying_out_videos", error: "", statusText: `正在铺 志怪 视频链路（${groups.length} 段 / ${segments.length} 镜）…` });
 
     const videoSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
     const previousIds = state.videoNodeIds || [];
@@ -607,40 +778,43 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
     });
     const videoNodeIds: string[] = [];
     const styleTemplateId = (state.styleTemplateId || "").trim();
-    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => segments.some((segment) => String(segment.no) === key));
-    const partialMode = selectedKeys.length > 0 && selectedKeys.length < segments.length;
+    const validGroupKeys = new Set(groups.map(produceVideoGroupKey));
+    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
+    const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
     const selectedSet = new Set(selectedKeys);
 
     try {
-        for (let index = 0; index < segments.length; index += 1) {
-            const segment = segments[index];
-            if (partialMode && !selectedSet.has(String(segment.no))) {
-                const kept = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.id === previousIds[index] || node.title === segment.title));
+        for (let index = 0; index < groups.length; index += 1) {
+            const group = groups[index];
+            const groupKey = produceVideoGroupKey(group);
+            if (partialMode && !selectedSet.has(groupKey)) {
+                const kept = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.id === previousIds[index] || node.title === group.title));
                 if (kept) {
                     usedPrevious.add(kept.id);
                     videoNodeIds.push(kept.id);
                     continue;
                 }
             }
-            const matchedAssetIds = assetNodeIds;
-            const matchedVoices = voicesForSegment(segment, assets, voices);
-            const seconds = deps.clampVideoSeconds
-                ? deps.clampVideoSeconds(String(clampZhiguaiSegmentSeconds(segment.seconds)))
-                : String(clampZhiguaiSegmentSeconds(segment.seconds));
-            const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && node.title === segment.title);
+            const plan = planShotAssets(group.shots, assets, assetNodeIds);
+            const matched = flattenPlanShotAssetRefs(plan);
+            const matchedAssetIds = matched.map((item) => item.id);
+            const matchedVoices = voicesForShots(group.shots, assets, voices);
+            const secondsRaw = group.shots.length === 1 ? String(clampZhiguaiSegmentSeconds(group.shots[0].seconds)) : group.seconds;
+            const seconds = deps.clampVideoSeconds ? deps.clampVideoSeconds(secondsRaw) : secondsRaw;
+            const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.id === previousIds[index] || node.title === group.title));
             const position = { x: baseSlot.x, y: baseSlot.y + index * (videoSpec.height + 36) };
             const target = existing ?? createCanvasNode(CanvasNodeType.Video, position, { status: "idle" });
             const graph = existing ? nodes : [...nodes, target];
             if (!existing) nodes = graph;
             connections = bindSegmentReferences(target.id, matchedAssetIds, matchedVoices.map((voice) => voice.id), assetNodeIds, voices.map((voice) => voice.id), connections, graph);
-            const prompt = buildZhiguaiVideoPrompt(segment, assets, assetNodeIds, matchedVoices, target, graph, connections);
+            const prompt = buildZhiguaiVideoPrompt(group, matched, matchedVoices, target, graph, connections, produceIncludesBlockingPrompt(state));
             if (prompt.length > ZHIGUAI_PROMPT_MAX_CHARS) {
-                throw new Error(`第${segment.no}段提示词有 ${prompt.length} 字，超过 ${ZHIGUAI_PROMPT_MAX_CHARS} 字。请重新写分镜，把这一段拆短。`);
+                throw new Error(`第${group.shots[0]?.no || index + 1}段提示词有 ${prompt.length} 字，超过 ${ZHIGUAI_PROMPT_MAX_CHARS} 字。请减少合镜数量，或重新写分镜把这一段拆短。`);
             }
             if (existing) {
                 usedPrevious.add(existing.id);
                 const layoutChanged =
-                    existing.title !== segment.title ||
+                    existing.title !== group.title ||
                     existing.metadata?.prompt !== prompt ||
                     existing.metadata?.seconds !== seconds ||
                     Boolean(deps.videoModel && existing.metadata?.model !== deps.videoModel);
@@ -648,7 +822,7 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
                     node.id === existing.id
                         ? {
                               ...node,
-                              title: segment.title,
+                              title: group.title,
                               position: { x: position.x - (existing.width || videoSpec.width) / 2, y: position.y - (existing.height || videoSpec.height) / 2 },
                               metadata: {
                                   ...node.metadata,
@@ -669,7 +843,7 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
             } else {
                 const created = {
                     ...target,
-                    title: segment.title,
+                    title: group.title,
                     metadata: {
                         ...target.metadata,
                         prompt,
@@ -699,9 +873,9 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
     deps.patchWorkflow(nodeId, {
         stage: "videos_planned",
         videoNodeIds,
-        videoLayoutKey: zhiguaiLayoutSignature(segments, aspect),
+        videoLayoutKey: produceSegmentLayoutSignature(aspect, groups),
         error: "",
-        statusText: `已铺好 ${segments.length} 段 志怪 视频链路。请检查提示词与时长，确认后再生成视频。`,
+        statusText: `已铺好 ${groups.length} 段 志怪 视频链路（${segments.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
     });
 }
 
@@ -727,8 +901,9 @@ async function generateZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhigua
         return;
     }
     const aspect = state.zhiguaiAspect === "9:16" ? "9:16" : "16:9";
-    if (state.videoLayoutKey !== zhiguaiLayoutSignature(segments, aspect) || plannedNodes.length !== segments.length) {
-        fail("分镜或画幅已变化，请先重新点「铺视频链路」核对后再生成视频。");
+    const groups = groupProduceSegmentsForVideo(state);
+    if (state.videoLayoutKey !== produceSegmentLayoutSignature(aspect, groups) || plannedNodes.length !== groups.length) {
+        fail("分镜、画幅或合镜设置已变化，请先重新点「铺视频链路」核对后再生成视频。");
         return;
     }
     const inputs = collectProduceWorkflowInputs(nodeId, deps.getNodes(), deps.getConnections());
@@ -742,21 +917,24 @@ async function generateZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhigua
 
     deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: "正在用当前视频模型出片…" });
     const resumeVideos = state.stage === "generating_videos";
-    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => segments.some((segment) => String(segment.no) === key));
-    const partialMode = selectedKeys.length > 0 && selectedKeys.length < segments.length;
+    const validGroupKeys = new Set(groups.map(produceVideoGroupKey));
+    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
+    const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
     const selectedSet = new Set(selectedKeys);
     try {
-        for (let index = 0; index < segments.length; index += 1) {
-            const segment = segments[index];
-            if (partialMode && !selectedSet.has(String(segment.no))) continue;
+        for (let index = 0; index < groups.length; index += 1) {
+            const group = groups[index];
+            const groupKey = produceVideoGroupKey(group);
+            if (partialMode && !selectedSet.has(groupKey)) continue;
             if (paused(deps)) {
                 const done = plannedIds.filter((id) => produceAssetMediaReady(deps.getNodes().find((node) => node.id === id))).length;
-                deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${segments.length}，可再次点击「确认生成视频」继续。` });
+                deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${groups.length}，可再次点击「确认生成视频」继续。` });
                 return;
             }
             const video = deps.getNodes().find((node) => node.id === plannedIds[index]);
             if (!video || video.type !== CanvasNodeType.Video) throw new Error("视频节点已被移除，请重新铺视频链路。");
-            const prompt = buildZhiguaiVideoPrompt(segment, state.assets || [], state.assetNodeIds || [], voicesForSegment(segment, state.assets || [], voices), video, deps.getNodes(), deps.getConnections());
+            const matched = flattenPlanShotAssetRefs(planShotAssets(group.shots, state.assets || [], state.assetNodeIds || []));
+            const prompt = buildZhiguaiVideoPrompt(group, matched, voicesForShots(group.shots, state.assets || [], voices), video, deps.getNodes(), deps.getConnections(), produceIncludesBlockingPrompt(state));
             if (prompt !== video.metadata?.composerContent) throw new Error("资产连线或提示词已变化，请重新铺视频链路。");
             if (deps.videoModel && video.metadata?.model !== deps.videoModel) {
                 deps.commitGraph(
@@ -766,16 +944,16 @@ async function generateZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhigua
             }
             if (!partialMode && resumeVideos && produceAssetMediaReady(deps.getNodes().find((node) => node.id === video.id))) continue;
             deps.setActiveNode?.(video.id);
-            deps.patchWorkflow(nodeId, { statusText: `正在生成视频 ${index + 1}/${segments.length}：${segment.title}` });
+            deps.patchWorkflow(nodeId, { statusText: `正在生成视频 ${index + 1}/${groups.length}：${group.title}` });
             await deps.generateNode(video.id, "video", prompt);
             if (paused(deps)) {
                 const done = plannedIds.filter((id) => produceAssetMediaReady(deps.getNodes().find((node) => node.id === id))).length;
-                deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${segments.length}，可再次点击「确认生成视频」继续。` });
+                deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${groups.length}，可再次点击「确认生成视频」继续。` });
                 return;
             }
             const settled = await waitSettled(deps.getNodes, video.id);
             if (!produceAssetMediaReady(settled)) {
-                fail(`「${segment.title}」生成失败。`);
+                fail(`「${group.title}」生成失败。`);
                 return;
             }
         }
@@ -796,25 +974,29 @@ async function generateZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhigua
 }
 
 function buildZhiguaiVideoPrompt(
-    segment: ZhiguaiSegment,
-    assets: ProduceWorkflowAsset[],
-    assetNodeIds: string[],
+    group: ProduceWorkflowVideoGroup,
+    refs: Array<ProduceWorkflowAsset & { id: string }>,
     voices: ProduceWorkflowVoice[],
     video: CanvasNodeData,
     nodes: CanvasNodeData[],
     connections: CanvasConnection[],
+    includeBlocking: boolean,
 ) {
     const references = buildNodeMentionReferences(video, nodes, connections);
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
-    const refs = zhiguaiSegmentAssetRefs(segment, assets, assetNodeIds);
-    const { locks: assetLocks, speakerNames } = collectProduceAssetImageLocks(refs, labels);
+    const { locks: assetLocks } = collectProduceAssetImageLocks(refs, labels);
     const bindings = refs.map((asset) => {
         const label = labels.get(asset.id);
-        if (!label) throw new Error(`第${segment.no}段资产「${asset.title}」缺少有效图片或连线，请检查资产图并重新铺视频链路。`);
+        if (!label) throw new Error(`第${group.shots[0]?.no || 1}段资产「${asset.title}」缺少有效图片或连线，请检查资产图并重新铺视频链路。`);
         return `${label}（${asset.title}）`;
     });
-    const spoken = withCanvasImageMentions(segment.prompt);
+    const spoken = group.shots
+        .map((shot) => {
+            const text = applyProduceSegmentBlocking(withCanvasImageMentions(shot.prompt), includeBlocking);
+            return group.shots.length > 1 ? `【第${shot.no}段】\n${text}` : text;
+        })
+        .join("\n\n");
     const locked = lockProduceCharacterMentions(spoken, assetLocks);
     const promptBody = bindings.length ? `参考资产：${bindings.join("、")}\n${locked}` : locked;
     const voiceLines = voices.map((voice) => {
@@ -827,30 +1009,9 @@ function buildZhiguaiVideoPrompt(
     return withProduceVideoComplianceSuffix(body);
 }
 
-function zhiguaiSegmentAssetRefs(segment: ZhiguaiSegment, assets: ProduceWorkflowAsset[], assetNodeIds: string[]) {
-    const pool = assets
-        .map((asset, index) => ({ ...asset, id: assetNodeIds[index] || "", key: produceAssetMatchKey(asset.title) }))
-        .filter((item) => item.id);
-    if (!segment.assetTitles.length) return pool;
-    const matched: typeof pool = [];
-    const seen = new Set<string>();
-    for (const name of segment.assetTitles) {
-        const key = produceAssetMatchKey(name);
-        if (!key) continue;
-        const exact = pool.filter((item) => item.key === key);
-        const candidates = exact.length
-            ? exact
-            : pool.filter((item) => item.role === "character" && produceAssetMatchKey(produceAssetOwnerKey(item.title)) === produceAssetMatchKey(produceAssetOwnerKey(key)));
-        if (candidates.length !== 1 || seen.has(candidates[0].id)) continue;
-        seen.add(candidates[0].id);
-        matched.push(candidates[0]);
-    }
-    return matched.length ? matched : pool;
-}
-
-function voicesForSegment(segment: ZhiguaiSegment, assets: ProduceWorkflowAsset[], voices: ProduceWorkflowVoice[]) {
+function voicesForShots(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], voices: ProduceWorkflowVoice[]) {
     if (!voices.length) return [];
-    const text = `${segment.title}\n${segment.prompt}\n${segment.assetTitles.join("、")}`;
+    const text = shots.map((shot) => `${shot.title}\n${shot.prompt}\n${shot.assetTitles.join("、")}`).join("\n");
     const characterNames = assets.filter((asset) => asset.role === "character").map((asset) => produceAssetOwnerKey(asset.title) || asset.title);
     return voices.filter((voice) => {
         const keys = [voice.owner, produceAssetOwnerKey(voice.owner), ...characterNames.filter((name) => produceAssetMatchKey(name) === produceAssetMatchKey(voice.owner))]
@@ -858,6 +1019,13 @@ function voicesForSegment(segment: ZhiguaiSegment, assets: ProduceWorkflowAsset[
             .filter(Boolean);
         return keys.some((name) => text.includes(name));
     });
+}
+
+function zhiguaiAffectedGroupKeys(state: CanvasProduceWorkflowZhiguaiState, segmentNos: number[]) {
+    const wanted = new Set(segmentNos);
+    return groupProduceSegmentsForVideo(state)
+        .filter((group) => group.shots.some((shot) => wanted.has(shot.no)))
+        .map((group) => produceVideoGroupKey(group));
 }
 
 function bindSegmentReferences(

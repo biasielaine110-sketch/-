@@ -6,6 +6,8 @@ import {
     extractJsonObject,
     produceWorkflowStageLabel,
     readProduceWorkflow,
+    produceScriptDurationLine,
+    PRODUCE_OPTIMIZED_SCRIPT_MARK,
     type CanvasProduceWorkflowState,
     type ProduceWorkflowStage,
 } from "@/lib/canvas/produce-workflow";
@@ -86,32 +88,56 @@ export function withCanvasImageMentions(prompt: string) {
     return String(prompt || "").replace(/@(?:图|Image)\s*(\d+)/gi, "@图片$1");
 }
 
-export function zhiguaiLayoutSignature(segments: readonly ZhiguaiSegment[], aspect: ZhiguaiAspect) {
+export function zhiguaiLayoutSignature(
+    segments: readonly ZhiguaiSegment[],
+    aspect: ZhiguaiAspect,
+    merge?: Pick<CanvasProduceWorkflowState, "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo">,
+) {
     return JSON.stringify({
         aspect,
+        videoMergeMode: merge?.videoMergeMode === "shots" ? "shots" : merge ? "seconds" : undefined,
+        shotsPerVideo: merge?.shotsPerVideo,
+        secondsPerVideo: merge?.secondsPerVideo,
         segments: segments.map((segment) => [segment.no, segment.title, segment.seconds, segment.prompt, segment.assetTitles, segment.episode || 0]),
     });
 }
 
-export function buildZhiguaiScriptMessages(input: { brief: string; linked: string; imageCount: number; videoTitles: string[]; aspect: ZhiguaiAspect; textModelLabel: string }) {
+export function buildZhiguaiScriptMessages(input: {
+    brief: string;
+    linked: string;
+    imageCount: number;
+    videoTitles: string[];
+    aspect: ZhiguaiAspect;
+    textModelLabel: string;
+    scriptSeconds?: number;
+    optimizeScript?: string;
+}) {
+    const optimizing = Boolean(input.optimizeScript?.trim());
     return [
         {
             role: "system" as const,
             content: [
                 "你是画布「出片工作流-志怪」的编剧。只写可拍摄的中文分场剧本，不生图、不生视频。",
-                "先立情绪支点、一句点题台词和开场黄金三镜，再写成完整分场。",
+                optimizing
+                    ? `先列出原稿里不合理、接不上或拍不出来的地方，再输出「${PRODUCE_OPTIMIZED_SCRIPT_MARK}」，后面只放优化后的完整剧本。不另起新故事，不改结局。`
+                    : "先立情绪支点、一句点题台词和开场黄金三镜，再写成完整分场。",
                 "场景标题用「内/外 · 地点 · 时间」。对白写「角色：台词」。动作必须看得见。",
                 `全片画幅锁定为 ${input.aspect === "16:9" ? "16:9 横屏" : "9:16 竖屏"}。不要再发确认卡。`,
+                produceScriptDurationLine(input.scriptSeconds),
                 "不要输出注释，不要解释流程。",
-            ].join("\n"),
+            ]
+                .filter(Boolean)
+                .join("\n"),
         },
         {
             role: "user" as const,
             content: [
                 `创作需求：\n${input.brief.trim() || "（未填写，请根据连线材料写一集志怪短剧）"}`,
-                input.linked ? `连线文本：\n${input.linked}` : "",
+                optimizing ? `待优化剧本：\n${input.optimizeScript}` : "",
+                input.linked && !optimizing ? `连线文本：\n${input.linked}` : "",
                 input.videoTitles.length ? `已接入参考视频：${input.videoTitles.join("、")}。` : "",
                 input.imageCount ? `已接入参考图 ${input.imageCount} 张。` : "",
+                produceScriptDurationLine(input.scriptSeconds),
                 `本步只用文本模型「${input.textModelLabel}」写剧本。`,
             ]
                 .filter(Boolean)

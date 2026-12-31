@@ -12,6 +12,10 @@ import {
     normalizeProduceMergeShots,
     PRODUCE_MERGE_SECONDS_OPTIONS,
     PRODUCE_MERGE_SHOTS_OPTIONS,
+    produceIncludesBlockingPrompt,
+    produceOptimizesScript,
+    normalizeProduceScriptSeconds,
+    produceVideoGroupKey,
     produceVideoLayoutSignature,
     type ProduceWorkflowInputs,
 } from "@/lib/canvas/produce-workflow";
@@ -39,6 +43,7 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
     const videoModel = resolveModelForCapability(globalConfig, state.videoModel || globalConfig.videoModel, "video");
     const [briefDraft, setBriefDraft] = useState(state.brief || "");
     const [shotsDraft, setShotsDraft] = useState(String(normalizeProduceMergeShots(state.shotsPerVideo)));
+    const [scriptSecondsDraft, setScriptSecondsDraft] = useState(state.scriptSeconds ? String(state.scriptSeconds) : "");
     const stage = state.stage || "idle";
     const running = Boolean(busy);
     const softBorder = `1px solid ${theme.node.stroke}`;
@@ -52,6 +57,10 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
     const videoGroups = useMemo(() => groupProduceShotsForVideo(state), [state]);
     const canOptimizeScript = inputs.texts.some((item) => item.content.trim()) || Boolean(state.scriptNodeId);
     const layoutFresh = Boolean(state.videoLayoutKey) && state.videoLayoutKey === laoliLayoutSignature(state, produceVideoLayoutSignature(videoGroups));
+    const videoGroupKeys = videoGroups.map((group, index) => ({ key: produceVideoGroupKey(group), index, title: group.title, seconds: group.seconds }));
+    const selectedKeys = state.selectedVideoGroupKeys || [];
+    const includeBlockingPrompt = produceIncludesBlockingPrompt(state);
+    const optimizeScript = produceOptimizesScript(state);
     const chipFill = theme.node.fill === "#292524" ? "#141414" : "#ffffff";
     const chipBase = "inline-flex h-6 items-center rounded-full border px-2 text-[11px] transition";
     const chipStyle = (active: boolean): React.CSSProperties => ({
@@ -73,8 +82,21 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
         setShotsDraft(String(normalizeProduceMergeShots(state.shotsPerVideo)));
     }, [node.id, state.shotsPerVideo]);
 
+    useEffect(() => {
+        setScriptSecondsDraft(state.scriptSeconds ? String(state.scriptSeconds) : "");
+    }, [node.id, state.scriptSeconds]);
+
     const patchWorkflowConfig = (patch: Record<string, unknown>) => {
         onConfigChange(node.id, { produceWorkflowLaoli: { ...readProduceWorkflowLaoli(node.metadata), ...patch } });
+    };
+    const toggleGroupKey = (key: string) => {
+        const next = selectedKeys.includes(key) ? selectedKeys.filter((item) => item !== key) : [...selectedKeys, key];
+        patchWorkflowConfig({ selectedVideoGroupKeys: next.length === videoGroups.length ? [] : next });
+    };
+    const commitScriptSecondsDraft = () => {
+        const next = normalizeProduceScriptSeconds(scriptSecondsDraft);
+        setScriptSecondsDraft(next ? String(next) : "");
+        patchWorkflowConfig({ scriptSeconds: next });
     };
 
     return (
@@ -147,9 +169,9 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                     <span>{state.shots?.length ? `共 ${state.shots.length} 镜 → ${videoGroups.length} 段` : "分镜写出后可调"}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                    <button type="button" className={chipBase} style={chipStyle(mergeMode === "shots")} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ videoMergeMode: "shots" }); }}>按镜数</button>
+                    <button type="button" className={chipBase} style={chipStyle(mergeMode === "shots")} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ videoMergeMode: "shots", videoLayoutKey: "" }); }}>按镜数</button>
                     {PRODUCE_MERGE_SHOTS_OPTIONS.map((count) => (
-                        <button key={count} type="button" className={chipBase} style={chipStyle(mergeMode === "shots" && shotsPerVideo === count)} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ videoMergeMode: "shots", shotsPerVideo: count }); }}>
+                        <button key={count} type="button" className={chipBase} style={chipStyle(mergeMode === "shots" && shotsPerVideo === count)} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ videoMergeMode: "shots", shotsPerVideo: count, videoLayoutKey: "" }); }}>
                             {count} 镜合 1
                         </button>
                     ))}
@@ -168,7 +190,7 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                             onBlur={() => {
                                 const next = normalizeProduceMergeShots(shotsDraft);
                                 setShotsDraft(String(next));
-                                patchWorkflowConfig({ videoMergeMode: "shots", shotsPerVideo: next });
+                                patchWorkflowConfig({ videoMergeMode: "shots", shotsPerVideo: next, videoLayoutKey: "" });
                             }}
                             onClick={(event) => event.stopPropagation()}
                         />
@@ -176,9 +198,9 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                     </label>
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                    <button type="button" className={chipBase} style={chipStyle(mergeMode === "seconds")} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ videoMergeMode: "seconds" }); }}>按秒数</button>
+                    <button type="button" className={chipBase} style={chipStyle(mergeMode === "seconds")} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ videoMergeMode: "seconds", videoLayoutKey: "" }); }}>按秒数</button>
                     {PRODUCE_MERGE_SECONDS_OPTIONS.map((seconds) => (
-                        <button key={seconds} type="button" className={chipBase} style={chipStyle(mergeMode === "seconds" && secondsPerVideo === seconds)} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ videoMergeMode: "seconds", secondsPerVideo: seconds }); }}>
+                        <button key={seconds} type="button" className={chipBase} style={chipStyle(mergeMode === "seconds" && secondsPerVideo === seconds)} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ videoMergeMode: "seconds", secondsPerVideo: seconds, videoLayoutKey: "" }); }}>
                             {seconds} 秒一段
                         </button>
                     ))}
@@ -205,14 +227,73 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                 {running ? (
                     <Button size="small" danger icon={<Pause size={12} />} onClick={() => onPause?.(node.id)}>暂停</Button>
                 ) : null}
+                <div className="flex flex-wrap items-center gap-1">
+                    <Button size="small" type="primary" icon={<ImageIcon size={12} />} disabled={running} onClick={() => onRun(node.id, "oneClickImages")} title="依次执行第 1、2、3 步：对话写剧本、整理资产提示词、确认并生成资产图">一键生图</Button>
+                    <Button size="small" type="primary" icon={<Link2 size={12} />} disabled={running} onClick={() => onRun(node.id, "oneClickLayout")} title="依次执行第 1～6 步：写剧本、整理资产、生成资产图、确认资产、写分镜、铺视频链路">一键铺链路</Button>
+                    <Button size="small" type="primary" icon={<Film size={12} />} disabled={running} onClick={() => onRun(node.id, "oneClickVideos")} title="依次执行第 1～7 步：写剧本、整理资产、生成资产图、确认资产、写分镜、铺视频链路、确认生成视频">一键出视频</Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                    <button type="button" className={chipBase} style={chipStyle(includeBlockingPrompt)} aria-pressed={includeBlockingPrompt} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ includeBlockingPrompt: !includeBlockingPrompt, videoLayoutKey: "" }); }} title={includeBlockingPrompt ? "铺视频提示词会写入人物站位。点一下可取消。" : "铺视频提示词不带人物站位。点一下可重新勾选。"}>
+                        {includeBlockingPrompt ? "☑" : "☐"} 人物站位
+                    </button>
+                    <button type="button" className={chipBase} style={chipStyle(optimizeScript)} aria-pressed={optimizeScript} disabled={running} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ optimizeScript: !optimizeScript }); }} title={optimizeScript ? "已勾选：连入剧本时按原稿梳理不合理处并优化逻辑。点一下去掉后，重新出一集。" : "未勾选：按原来的方式重新出一集。点一下可改回优化剧本。"}>
+                        {optimizeScript ? "☑" : "☐"} 优化剧本
+                    </button>
+                    <label className={chipBase} style={chipStyle(Boolean(normalizeProduceScriptSeconds(scriptSecondsDraft)))} title="填写后，重写剧情和优化剧本都按这个总时长处理。这是成片总时长，不是单集时长。" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+                        总时长
+                        <input
+                            data-canvas-text-input
+                            data-canvas-no-zoom
+                            type="number"
+                            min={1}
+                            max={3600}
+                            inputMode="numeric"
+                            aria-label="剧本目标总时长，单位秒"
+                            placeholder="默认"
+                            disabled={running}
+                            className="w-10 rounded border-0 bg-transparent p-0 text-center text-[11px] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                            style={{ color: "inherit" }}
+                            value={scriptSecondsDraft}
+                            onChange={(event) => setScriptSecondsDraft(event.target.value)}
+                            onBlur={commitScriptSecondsDraft}
+                            onClick={(event) => event.stopPropagation()}
+                        />
+                        秒
+                    </label>
+                </div>
                 <Button size="small" icon={<ScrollText size={12} />} disabled={running} onClick={() => onRun(node.id, "script")}>1 对话写剧本</Button>
                 <Button size="small" disabled={running || !canOptimizeScript} title={canOptimizeScript ? undefined : "请先把要优化的剧本连进本节点"} onClick={() => onRun(node.id, "optimizeScript")}>优化已有剧本</Button>
                 <Button size="small" disabled={running || !state.scriptNodeId} onClick={() => onRun(node.id, "assets")}>2 整理资产提示词</Button>
                 <Button size="small" icon={<ImageIcon size={12} />} disabled={running || !state.assets?.length} onClick={() => onRun(node.id, "generateAssets")}>3 确认并生成资产图</Button>
-                <Button size="small" disabled={running || stage !== "assets_ready"} onClick={() => onRun(node.id, "confirmAssets")}>4 资产已确认</Button>
+                <div className="flex flex-wrap items-center gap-1">
+                    <Button size="small" disabled={running || stage !== "assets_ready"} onClick={() => onRun(node.id, "confirmAssets")}>4 资产已确认</Button>
+                    <Button size="small" icon={<ImageIcon size={12} />} disabled={running || !state.assets?.length} title="对照剧本筛查是否缺失重要或稍重要的角色、场景与道具，只补充资产提示词；补充后须再次点「3 确认并生成资产图」补出新增资产图，再选择补充或资产已确认" onClick={() => onRun(node.id, "supplementAssets")}>补充资产提示词</Button>
+                </div>
                 <Button size="small" disabled={running || !state.assetsConfirmed} onClick={() => onRun(node.id, "shots")}>5 写漫剧老李分镜</Button>
-                <Button size="small" icon={<Link2 size={12} />} disabled={running || !state.shots?.length || !state.assetsConfirmed} onClick={() => onRun(node.id, "layoutVideos")}>6 铺视频链路（{state.shots?.length ? videoGroups.length : 0} 段）</Button>
+                {videoGroupKeys.length > 1 ? (
+                    <div className="rounded-md border px-2 py-1.5" style={{ borderColor: theme.node.stroke }}>
+                        <div className="mb-1 flex items-center justify-between text-[11px]" style={{ color: theme.node.text }}>
+                            <span className="opacity-75">勾选要单独更新的段（不选 = 全部重铺）</span>
+                            <button type="button" className="cursor-pointer underline opacity-70 hover:opacity-100" style={{ color: theme.node.text }} onMouseDown={stopDragOnInteractive} onPointerDown={stopDragOnInteractive} onClick={() => patchWorkflowConfig({ selectedVideoGroupKeys: [] })}>全选重铺</button>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                            {videoGroupKeys.map((item) => {
+                                const checked = selectedKeys.includes(item.key);
+                                return (
+                                    <label key={`${item.key}-${item.index}`} className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]" style={{ borderColor: checked ? "#22c55e" : theme.node.stroke, color: theme.node.text, background: checked ? "rgba(34,197,94,0.14)" : "transparent" }} onMouseDown={stopDragOnInteractive} onPointerDown={stopDragOnInteractive} title={`第${item.index + 1}段（首镜 ${item.key}）· ${item.seconds}秒`}>
+                                        <input type="checkbox" checked={checked} disabled={running} onChange={() => toggleGroupKey(item.key)} className="size-3 accent-emerald-500" />
+                                        <span>第{item.index + 1}段</span>
+                                    </label>
+                                );
+                            })}
+                        </div>
+                    </div>
+                ) : null}
+                <Button size="small" icon={<Link2 size={12} />} disabled={running || !state.shots?.length || !state.assetsConfirmed} onClick={() => onRun(node.id, "layoutVideos")}>6 铺视频链路（{state.shots?.length ? videoGroups.length : 0} 段）{selectedKeys.length ? ` · 仅更新 ${selectedKeys.length} 段` : ""}</Button>
                 <Button size="small" icon={<Film size={12} />} disabled={running || !state.videoNodeIds?.length || !state.assetsConfirmed || !layoutFresh} title={state.videoNodeIds?.length && !layoutFresh ? "分镜、画幅或合镜设置已变化，请先重新点「铺视频链路」" : undefined} onClick={() => onRun(node.id, "generateVideos")}>7 确认生成视频</Button>
+                {selectedKeys.length ? (
+                    <Button size="small" icon={<Film size={12} />} disabled={running || !state.videoNodeIds?.length || !state.assetsConfirmed} title="只重新生成勾选的段，其余段的提示词、连线与已出视频保持不变" onClick={() => onRun(node.id, "generateSelectedVideos")}>只重出勾选段（{selectedKeys.length}）</Button>
+                ) : null}
                 <Button size="small" disabled={running || !state.videoNodeIds?.length} onClick={() => onRun(node.id, "merge")}>8 创建视频合并</Button>
                 {state.shots?.length && state.videoNodeIds?.length ? (
                     <CanvasProduceWorkflowReviewPanel

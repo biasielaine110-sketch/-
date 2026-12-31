@@ -20,18 +20,28 @@ import {
     lockProduceCharacterMentions,
     produceAssetMatchKey,
     produceAssetOwnerKey,
+    produceIncludesBlockingPrompt,
+    produceVideoGroupKey,
     produceWorkflowScript,
     readProduceWorkflow,
     withProduceVideoComplianceSuffix,
     type ProduceWorkflowAsset,
+    type ProduceWorkflowShot,
+    type ProduceWorkflowVideoGroup,
     type ProduceWorkflowVoice,
 } from "@/lib/canvas/produce-workflow";
+import {
+    applyProduceSegmentBlocking,
+    expandProduceSegmentReviewNotes,
+    flattenPlanShotAssetRefs,
+    groupProduceSegmentsForVideo,
+    produceSegmentLayoutSignature,
+} from "@/lib/canvas/produce-workflow-segment";
 import {
     buildHappywanShotMessages,
     clampHappywanSegmentSeconds,
     formatHappywanLayoutPrompt,
     formatHappywanSegmentPlan,
-    happywanLayoutSignature,
     happywanShotSkillIds,
     HAPPYWAN_PROMPT_MAX_CHARS,
     parseHappywanSegments,
@@ -45,7 +55,7 @@ import {
     parseHappywanReviewPlan,
     produceReviewNotesFilled,
 } from "@/lib/canvas/produce-workflow-review";
-import { produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
+import { planShotAssets, produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
@@ -53,12 +63,30 @@ export type ProduceWorkflowHappywanRunDeps = Omit<ProduceWorkflowRunDeps, "patch
     patchWorkflow: (nodeId: string, patch: Partial<CanvasProduceWorkflowHappywanState>) => void;
 };
 
-const SHARED_ACTIONS = new Set<ProduceWorkflowAction>(["script", "assets", "generateAssets", "confirmAssets", "merge"]);
+const SHARED_ACTIONS = new Set<ProduceWorkflowAction>(["script", "assets", "supplementAssets", "generateAssets", "confirmAssets", "merge"]);
+const ONE_CLICK_STEPS: Record<"oneClickImages" | "oneClickLayout" | "oneClickVideos", readonly ProduceWorkflowAction[]> = {
+    oneClickImages: ["script", "assets", "generateAssets"],
+    oneClickLayout: ["script", "assets", "generateAssets", "confirmAssets", "shots", "layoutVideos"],
+    oneClickVideos: ["script", "assets", "generateAssets", "confirmAssets", "shots", "layoutVideos", "generateVideos"],
+};
 const GAP = 96;
 
 export async function runProduceWorkflowHappywanAction(nodeId: string, action: ProduceWorkflowAction, deps: ProduceWorkflowHappywanRunDeps) {
     const workflow = deps.getNodes().find((node) => node.id === nodeId);
     if (!workflow || workflow.type !== CanvasNodeType.ProduceWorkflowHappywan) return;
+
+    const comboSteps = ONE_CLICK_STEPS[action as keyof typeof ONE_CLICK_STEPS];
+    if (comboSteps) {
+        deps.patchWorkflow(nodeId, { selectedVideoGroupKeys: [] });
+        for (const step of comboSteps) {
+            if (paused(deps)) return;
+            await runProduceWorkflowHappywanAction(nodeId, step, deps);
+            if (paused(deps)) return;
+            const current = readProduceWorkflowHappywan(deps.getNodes().find((item) => item.id === nodeId)?.metadata);
+            if (current.stage === "error") return;
+        }
+        return;
+    }
 
     if (SHARED_ACTIONS.has(action)) {
         await runProduceWorkflowAction(nodeId, action, bridgeOriginalDeps(nodeId, deps));
@@ -88,7 +116,14 @@ export async function runProduceWorkflowHappywanAction(nodeId: string, action: P
         layoutHappywanVideos(nodeId, deps);
         return;
     }
-    if (action === "generateVideos") {
+    if (action === "generateVideos" || action === "generateSelectedVideos") {
+        if (action === "generateSelectedVideos") {
+            const latest = readProduceWorkflowHappywan(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+            if (!(latest.selectedVideoGroupKeys || []).length) {
+                deps.patchWorkflow(nodeId, { stage: "error", error: "请先勾选要重新生成的视频段。", statusText: "" });
+                return;
+            }
+        }
         await generateHappywanVideos(nodeId, deps);
     }
 }
@@ -150,11 +185,12 @@ async function analyzeHappywanReview(nodeId: string, deps: ProduceWorkflowHappyw
     if (!deps.ensureReady("text")) return;
     deps.patchWorkflow(nodeId, { error: "", statusText: "正在按审片意见整理分层改动清单…" });
     const scriptNode = deps.getNodes().find((node) => node.id === state.scriptNodeId);
+    const groups = groupProduceSegmentsForVideo(state);
     const reply = (await deps.askText(nodeId, buildHappywanReviewMessages({
         script: produceWorkflowScript(state, scriptNode),
         assets: state.assets || [],
         segments,
-        notes: state.reviewNotes || {},
+        notes: expandProduceSegmentReviewNotes(state.reviewNotes, groups),
     }), undefined, deps.signal)).trim();
     if (paused(deps)) {
         deps.patchWorkflow(nodeId, { stage: state.stage || "videos_ready", error: "", statusText: "已暂停整理审片清单。可再次点击「整理改动清单」继续。" });
@@ -264,14 +300,16 @@ async function finishHappywanReviewVideos(nodeId: string, deps: ProduceWorkflowH
         });
         deps.commitGraph(written.nodes, written.connections);
     }
-    const keys = segmentNos.map(String);
-    const partial = keys.length > 0 && keys.length < segments.length;
+    const nextState = { ...state, segments };
+    const groups = groupProduceSegmentsForVideo(nextState);
+    const keys = happywanAffectedGroupKeys(nextState, segmentNos);
+    const partial = keys.length > 0 && keys.length < groups.length;
     deps.patchWorkflow(nodeId, {
         segments,
         videoLayoutKey: "",
         selectedVideoGroupKeys: partial ? keys : [],
         error: "",
-        statusText: `正在只更新受影响的 ${partial ? keys.length : segments.length} 段视频提示词…`,
+        statusText: `正在只更新受影响的 ${partial ? keys.length : groups.length} 段视频提示词…`,
     });
     layoutHappywanVideos(nodeId, deps);
     const afterLayout = readProduceWorkflowHappywan(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
@@ -431,7 +469,12 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
         return;
     }
     const aspect = state.happywanAspect === "16:9" ? "16:9" : "9:16";
-    deps.patchWorkflow(nodeId, { stage: "laying_out_videos", error: "", statusText: `正在铺 HappyWan 视频链路（${segments.length} 段）…` });
+    const groups = groupProduceSegmentsForVideo(state);
+    if (!groups.length) {
+        fail("还没有可铺的视频段。");
+        return;
+    }
+    deps.patchWorkflow(nodeId, { stage: "laying_out_videos", error: "", statusText: `正在铺 HappyWan 视频链路（${groups.length} 段 / ${segments.length} 镜）…` });
 
     const videoSpec = NODE_DEFAULT_SIZE[CanvasNodeType.Video];
     const previousIds = state.videoNodeIds || [];
@@ -450,40 +493,43 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
     });
     const videoNodeIds: string[] = [];
     const styleTemplateId = (state.styleTemplateId || "").trim();
-    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => segments.some((segment) => String(segment.no) === key));
-    const partialMode = selectedKeys.length > 0 && selectedKeys.length < segments.length;
+    const validGroupKeys = new Set(groups.map(produceVideoGroupKey));
+    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
+    const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
     const selectedSet = new Set(selectedKeys);
 
     try {
-        for (let index = 0; index < segments.length; index += 1) {
-            const segment = segments[index];
-            if (partialMode && !selectedSet.has(String(segment.no))) {
-                const kept = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.id === previousIds[index] || node.title === segment.title));
+        for (let index = 0; index < groups.length; index += 1) {
+            const group = groups[index];
+            const groupKey = produceVideoGroupKey(group);
+            if (partialMode && !selectedSet.has(groupKey)) {
+                const kept = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.id === previousIds[index] || node.title === group.title));
                 if (kept) {
                     usedPrevious.add(kept.id);
                     videoNodeIds.push(kept.id);
                     continue;
                 }
             }
-            const matchedAssetIds = assetNodeIds;
-            const matchedVoices = voicesForSegment(segment, assets, voices);
-            const seconds = deps.clampVideoSeconds
-                ? deps.clampVideoSeconds(String(clampHappywanSegmentSeconds(segment.seconds)))
-                : String(clampHappywanSegmentSeconds(segment.seconds));
-            const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && node.title === segment.title);
+            const plan = planShotAssets(group.shots, assets, assetNodeIds);
+            const matched = flattenPlanShotAssetRefs(plan);
+            const matchedAssetIds = matched.map((item) => item.id);
+            const matchedVoices = voicesForShots(group.shots, assets, voices);
+            const secondsRaw = group.shots.length === 1 ? String(clampHappywanSegmentSeconds(group.shots[0].seconds)) : group.seconds;
+            const seconds = deps.clampVideoSeconds ? deps.clampVideoSeconds(secondsRaw) : secondsRaw;
+            const existing = previousNodes.find((node) => !usedPrevious.has(node.id) && (node.id === previousIds[index] || node.title === group.title));
             const position = { x: baseSlot.x, y: baseSlot.y + index * (videoSpec.height + 36) };
             const target = existing ?? createCanvasNode(CanvasNodeType.Video, position, { status: "idle" });
             const graph = existing ? nodes : [...nodes, target];
             if (!existing) nodes = graph;
             connections = bindSegmentReferences(target.id, matchedAssetIds, matchedVoices.map((voice) => voice.id), assetNodeIds, voices.map((voice) => voice.id), connections, graph);
-            const prompt = buildHappywanVideoPrompt(segment, assets, assetNodeIds, matchedVoices, target, graph, connections);
+            const prompt = buildHappywanVideoPrompt(group, matched, matchedVoices, target, graph, connections, produceIncludesBlockingPrompt(state));
             if (prompt.length > HAPPYWAN_PROMPT_MAX_CHARS) {
-                throw new Error(`第${segment.no}段提示词有 ${prompt.length} 字，超过 ${HAPPYWAN_PROMPT_MAX_CHARS} 字。请重新写分镜，把这一段拆短。`);
+                throw new Error(`第${group.shots[0]?.no || index + 1}段提示词有 ${prompt.length} 字，超过 ${HAPPYWAN_PROMPT_MAX_CHARS} 字。请减少合镜数量，或重新写分镜把这一段拆短。`);
             }
             if (existing) {
                 usedPrevious.add(existing.id);
                 const layoutChanged =
-                    existing.title !== segment.title ||
+                    existing.title !== group.title ||
                     existing.metadata?.prompt !== prompt ||
                     existing.metadata?.seconds !== seconds ||
                     Boolean(deps.videoModel && existing.metadata?.model !== deps.videoModel);
@@ -491,7 +537,7 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
                     node.id === existing.id
                         ? {
                               ...node,
-                              title: segment.title,
+                              title: group.title,
                               position: { x: position.x - (existing.width || videoSpec.width) / 2, y: position.y - (existing.height || videoSpec.height) / 2 },
                               metadata: {
                                   ...node.metadata,
@@ -512,7 +558,7 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
             } else {
                 const created = {
                     ...target,
-                    title: segment.title,
+                    title: group.title,
                     metadata: {
                         ...target.metadata,
                         prompt,
@@ -542,9 +588,9 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
     deps.patchWorkflow(nodeId, {
         stage: "videos_planned",
         videoNodeIds,
-        videoLayoutKey: happywanLayoutSignature(segments, aspect),
+        videoLayoutKey: produceSegmentLayoutSignature(aspect, groups),
         error: "",
-        statusText: `已铺好 ${segments.length} 段 HappyWan 视频链路。请检查提示词与时长，确认后再生成视频。`,
+        statusText: `已铺好 ${groups.length} 段 HappyWan 视频链路（${segments.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
     });
 }
 
@@ -570,8 +616,9 @@ async function generateHappywanVideos(nodeId: string, deps: ProduceWorkflowHappy
         return;
     }
     const aspect = state.happywanAspect === "16:9" ? "16:9" : "9:16";
-    if (state.videoLayoutKey !== happywanLayoutSignature(segments, aspect) || plannedNodes.length !== segments.length) {
-        fail("分镜或画幅已变化，请先重新点「铺视频链路」核对后再生成视频。");
+    const groups = groupProduceSegmentsForVideo(state);
+    if (state.videoLayoutKey !== produceSegmentLayoutSignature(aspect, groups) || plannedNodes.length !== groups.length) {
+        fail("分镜、画幅或合镜设置已变化，请先重新点「铺视频链路」核对后再生成视频。");
         return;
     }
     const inputs = collectProduceWorkflowInputs(nodeId, deps.getNodes(), deps.getConnections());
@@ -585,21 +632,24 @@ async function generateHappywanVideos(nodeId: string, deps: ProduceWorkflowHappy
 
     deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: "正在用当前视频模型出片…" });
     const resumeVideos = state.stage === "generating_videos";
-    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => segments.some((segment) => String(segment.no) === key));
-    const partialMode = selectedKeys.length > 0 && selectedKeys.length < segments.length;
+    const validGroupKeys = new Set(groups.map(produceVideoGroupKey));
+    const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
+    const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
     const selectedSet = new Set(selectedKeys);
     try {
-        for (let index = 0; index < segments.length; index += 1) {
-            const segment = segments[index];
-            if (partialMode && !selectedSet.has(String(segment.no))) continue;
+        for (let index = 0; index < groups.length; index += 1) {
+            const group = groups[index];
+            const groupKey = produceVideoGroupKey(group);
+            if (partialMode && !selectedSet.has(groupKey)) continue;
             if (paused(deps)) {
                 const done = plannedIds.filter((id) => produceAssetMediaReady(deps.getNodes().find((node) => node.id === id))).length;
-                deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${segments.length}，可再次点击「确认生成视频」继续。` });
+                deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${groups.length}，可再次点击「确认生成视频」继续。` });
                 return;
             }
             const video = deps.getNodes().find((node) => node.id === plannedIds[index]);
             if (!video || video.type !== CanvasNodeType.Video) throw new Error("视频节点已被移除，请重新铺视频链路。");
-            const prompt = buildHappywanVideoPrompt(segment, state.assets || [], state.assetNodeIds || [], voicesForSegment(segment, state.assets || [], voices), video, deps.getNodes(), deps.getConnections());
+            const matched = flattenPlanShotAssetRefs(planShotAssets(group.shots, state.assets || [], state.assetNodeIds || []));
+            const prompt = buildHappywanVideoPrompt(group, matched, voicesForShots(group.shots, state.assets || [], voices), video, deps.getNodes(), deps.getConnections(), produceIncludesBlockingPrompt(state));
             if (prompt !== video.metadata?.composerContent) throw new Error("资产连线或提示词已变化，请重新铺视频链路。");
             if (deps.videoModel && video.metadata?.model !== deps.videoModel) {
                 deps.commitGraph(
@@ -609,16 +659,16 @@ async function generateHappywanVideos(nodeId: string, deps: ProduceWorkflowHappy
             }
             if (!partialMode && resumeVideos && produceAssetMediaReady(deps.getNodes().find((node) => node.id === video.id))) continue;
             deps.setActiveNode?.(video.id);
-            deps.patchWorkflow(nodeId, { statusText: `正在生成视频 ${index + 1}/${segments.length}：${segment.title}` });
+            deps.patchWorkflow(nodeId, { statusText: `正在生成视频 ${index + 1}/${groups.length}：${group.title}` });
             await deps.generateNode(video.id, "video", prompt);
             if (paused(deps)) {
                 const done = plannedIds.filter((id) => produceAssetMediaReady(deps.getNodes().find((node) => node.id === id))).length;
-                deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${segments.length}，可再次点击「确认生成视频」继续。` });
+                deps.patchWorkflow(nodeId, { stage: "generating_videos", error: "", statusText: `已暂停出视频。已完成 ${done}/${groups.length}，可再次点击「确认生成视频」继续。` });
                 return;
             }
             const settled = await waitSettled(deps.getNodes, video.id);
             if (!produceAssetMediaReady(settled)) {
-                fail(`「${segment.title}」生成失败。`);
+                fail(`「${group.title}」生成失败。`);
                 return;
             }
         }
@@ -639,25 +689,29 @@ async function generateHappywanVideos(nodeId: string, deps: ProduceWorkflowHappy
 }
 
 function buildHappywanVideoPrompt(
-    segment: HappywanSegment,
-    assets: ProduceWorkflowAsset[],
-    assetNodeIds: string[],
+    group: ProduceWorkflowVideoGroup,
+    refs: Array<ProduceWorkflowAsset & { id: string }>,
     voices: ProduceWorkflowVoice[],
     video: CanvasNodeData,
     nodes: CanvasNodeData[],
     connections: CanvasConnection[],
+    includeBlocking: boolean,
 ) {
     const references = buildNodeMentionReferences(video, nodes, connections);
     const labels = new Map(references.filter((ref) => ref.kind === "image").map((ref) => [ref.nodeId, ref.label]));
     const audioLabels = new Map(references.filter((ref) => ref.kind === "audio").map((ref) => [ref.nodeId, ref.label]));
-    const refs = happywanSegmentAssetRefs(segment, assets, assetNodeIds);
     const { locks: assetLocks, speakerNames } = collectProduceAssetImageLocks(refs, labels);
     const bindings = refs.map((asset) => {
         const label = labels.get(asset.id);
-        if (!label) throw new Error(`第${segment.no}段资产「${asset.title}」缺少有效图片或连线，请检查资产图并重新铺视频链路。`);
+        if (!label) throw new Error(`第${group.shots[0]?.no || 1}段资产「${asset.title}」缺少有效图片或连线，请检查资产图并重新铺视频链路。`);
         return `${label}（${asset.title}）`;
     });
-    const spoken = formatHappywanLayoutPrompt(segment.prompt, speakerNames);
+    const spoken = group.shots
+        .map((shot) => {
+            const text = applyProduceSegmentBlocking(formatHappywanLayoutPrompt(shot.prompt, speakerNames), includeBlocking);
+            return group.shots.length > 1 ? `【第${shot.no}段】\n${text}` : text;
+        })
+        .join("\n\n");
     const locked = lockProduceCharacterMentions(spoken, assetLocks);
     const promptBody = bindings.length ? `参考资产：${bindings.join("、")}\n${locked}` : locked;
     const voiceLines = voices.map((voice) => {
@@ -670,30 +724,9 @@ function buildHappywanVideoPrompt(
     return withProduceVideoComplianceSuffix(body);
 }
 
-function happywanSegmentAssetRefs(segment: HappywanSegment, assets: ProduceWorkflowAsset[], assetNodeIds: string[]) {
-    const pool = assets
-        .map((asset, index) => ({ ...asset, id: assetNodeIds[index] || "", key: produceAssetMatchKey(asset.title) }))
-        .filter((item) => item.id);
-    if (!segment.assetTitles.length) return pool;
-    const matched: typeof pool = [];
-    const seen = new Set<string>();
-    for (const name of segment.assetTitles) {
-        const key = produceAssetMatchKey(name);
-        if (!key) continue;
-        const exact = pool.filter((item) => item.key === key);
-        const candidates = exact.length
-            ? exact
-            : pool.filter((item) => item.role === "character" && produceAssetMatchKey(produceAssetOwnerKey(item.title)) === produceAssetMatchKey(produceAssetOwnerKey(key)));
-        if (candidates.length !== 1 || seen.has(candidates[0].id)) continue;
-        seen.add(candidates[0].id);
-        matched.push(candidates[0]);
-    }
-    return matched.length ? matched : pool;
-}
-
-function voicesForSegment(segment: HappywanSegment, assets: ProduceWorkflowAsset[], voices: ProduceWorkflowVoice[]) {
+function voicesForShots(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], voices: ProduceWorkflowVoice[]) {
     if (!voices.length) return [];
-    const text = `${segment.title}\n${segment.prompt}\n${segment.assetTitles.join("、")}`;
+    const text = shots.map((shot) => `${shot.title}\n${shot.prompt}\n${shot.assetTitles.join("、")}`).join("\n");
     const characterNames = assets.filter((asset) => asset.role === "character").map((asset) => produceAssetOwnerKey(asset.title) || asset.title);
     return voices.filter((voice) => {
         const keys = [voice.owner, produceAssetOwnerKey(voice.owner), ...characterNames.filter((name) => produceAssetMatchKey(name) === produceAssetMatchKey(voice.owner))]
@@ -701,6 +734,13 @@ function voicesForSegment(segment: HappywanSegment, assets: ProduceWorkflowAsset
             .filter(Boolean);
         return keys.some((name) => text.includes(name));
     });
+}
+
+function happywanAffectedGroupKeys(state: CanvasProduceWorkflowHappywanState, segmentNos: number[]) {
+    const wanted = new Set(segmentNos);
+    return groupProduceSegmentsForVideo(state)
+        .filter((group) => group.shots.some((shot) => wanted.has(shot.no)))
+        .map((group) => produceVideoGroupKey(group));
 }
 
 function bindSegmentReferences(

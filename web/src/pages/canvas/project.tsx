@@ -1364,11 +1364,11 @@ function AtelierCanvasPage() {
                                   ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflow].height }
                                   : node.type === CanvasNodeType.ProduceWorkflowFull && (node.height === 740 || node.height === 1110)
                                     ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].height }
-                                    : node.type === CanvasNodeType.ProduceWorkflowHappywan && (node.height === 780 || node.height === 1170)
+                                    : node.type === CanvasNodeType.ProduceWorkflowHappywan && (node.height === 780 || node.height === 1170 || node.height === 1440)
                                     ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowHappywan].height }
-                                    : node.type === CanvasNodeType.ProduceWorkflowLaoli && (node.height === 920 || node.height === 1380)
+                                    : node.type === CanvasNodeType.ProduceWorkflowLaoli && (node.height === 920 || node.height === 1380 || node.height === 1650)
                                       ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].height }
-                                    : node.type === CanvasNodeType.ProduceWorkflowZhiguai && (node.height === 780 || node.height === 1170)
+                                    : node.type === CanvasNodeType.ProduceWorkflowZhiguai && (node.height === 780 || node.height === 1170 || node.height === 1440)
                                       ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowZhiguai].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowZhiguai].height }
                                     : node.type === CanvasNodeType.ProduceWorkflowCaptain && (node.height === 740 || node.height === 1110)
                                       ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowCaptain].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowCaptain].height }

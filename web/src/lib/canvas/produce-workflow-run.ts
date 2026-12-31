@@ -368,7 +368,7 @@ async function requestProduceEpisodeSplit(input: {
     return { episodes: parseProduceEpisodes(answer), answer };
 }
 
-async function ensureProduceEpisodes(input: {
+export async function ensureProduceEpisodes(input: {
     nodeId: string;
     script: string;
     scriptNodeId?: string;

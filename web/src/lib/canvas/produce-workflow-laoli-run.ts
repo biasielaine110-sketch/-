@@ -31,12 +31,17 @@ import {
     filterProduceVoiceDescriptions,
     formatProduceVoiceBinding,
     groupProduceShotsForVideo,
+    collapseProduceAssets,
+    buildProduceSupplementAssetMessages,
     lockProduceCharacterMentions,
+    parseProduceAssets,
     parseProduceEpisodes,
     produceAssetMatchKey,
     produceAssetOwnerKey,
     produceEpisodeCount,
     produceEpisodesCoverScript,
+    produceIncludesBlockingPrompt,
+    produceOptimizesScript,
     produceScriptNeedsEpisodeSplit,
     produceVideoGroupKey,
     produceVideoLayoutSignature,
@@ -76,7 +81,8 @@ import {
     produceReviewForceRegenKeys,
     produceReviewNotesFilled,
 } from "@/lib/canvas/produce-workflow-review";
-import { PRODUCE_ASSET_GENERATE_BATCH, produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
+import { flattenPlanShotAssetRefs } from "@/lib/canvas/produce-workflow-segment";
+import { planShotAssets, PRODUCE_ASSET_GENERATE_BATCH, produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
 import type { AiTextMessage } from "@/services/api/image";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
@@ -86,9 +92,28 @@ export type ProduceWorkflowLaoliRunDeps = Omit<ProduceWorkflowRunDeps, "patchWor
 
 const GAP = 96;
 
+const ONE_CLICK_STEPS: Record<"oneClickImages" | "oneClickLayout" | "oneClickVideos", readonly ProduceWorkflowLaoliAction[]> = {
+    oneClickImages: ["script", "assets", "generateAssets"],
+    oneClickLayout: ["script", "assets", "generateAssets", "confirmAssets", "shots", "layoutVideos"],
+    oneClickVideos: ["script", "assets", "generateAssets", "confirmAssets", "shots", "layoutVideos", "generateVideos"],
+};
+
 export async function runProduceWorkflowLaoliAction(nodeId: string, action: ProduceWorkflowLaoliAction, deps: ProduceWorkflowLaoliRunDeps) {
     const workflow = deps.getNodes().find((node) => node.id === nodeId);
     if (!workflow || workflow.type !== CanvasNodeType.ProduceWorkflowLaoli) return;
+
+    const comboSteps = ONE_CLICK_STEPS[action as keyof typeof ONE_CLICK_STEPS];
+    if (comboSteps) {
+        deps.patchWorkflow(nodeId, { selectedVideoGroupKeys: [] });
+        for (const step of comboSteps) {
+            if (paused(deps)) return;
+            await runProduceWorkflowLaoliAction(nodeId, step, deps);
+            if (paused(deps)) return;
+            const current = readProduceWorkflowLaoli(deps.getNodes().find((item) => item.id === nodeId)?.metadata);
+            if (current.stage === "error") return;
+        }
+        return;
+    }
 
     if (action === "confirmAssets" || action === "merge") {
         const shots = readProduceWorkflowLaoli(workflow.metadata).shots || [];
@@ -120,6 +145,10 @@ export async function runProduceWorkflowLaoliAction(nodeId: string, action: Prod
         await writeLaoliAssets(nodeId, deps);
         return;
     }
+    if (action === "supplementAssets") {
+        await supplementLaoliAssets(nodeId, deps);
+        return;
+    }
     if (action === "generateAssets") {
         await generateLaoliAssets(nodeId, deps);
         return;
@@ -132,7 +161,16 @@ export async function runProduceWorkflowLaoliAction(nodeId: string, action: Prod
         layoutLaoliVideos(nodeId, deps);
         return;
     }
-    if (action === "generateVideos") await generateLaoliVideos(nodeId, deps);
+    if (action === "generateVideos" || action === "generateSelectedVideos") {
+        if (action === "generateSelectedVideos") {
+            const latest = readProduceWorkflowLaoli(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
+            if (!(latest.selectedVideoGroupKeys || []).length) {
+                deps.patchWorkflow(nodeId, { stage: "error", error: "请先勾选要重新生成的视频段。", statusText: "" });
+                return;
+            }
+        }
+        await generateLaoliVideos(nodeId, deps);
+    }
 }
 
 function bridgeOriginalDeps(nodeId: string, deps: ProduceWorkflowLaoliRunDeps): ProduceWorkflowRunDeps {
@@ -190,6 +228,14 @@ async function writeLaoliScript(nodeId: string, deps: ProduceWorkflowLaoliRunDep
     }
     if (!deps.ensureReady("text")) return;
     if (!requireSkills(deps, nodeId, LAOLI_SCRIPT_SKILL_IDS)) return;
+    const linkedScript = inputs.texts
+        .map((item) => `【${item.title}】\n${item.content}`)
+        .join("\n\n")
+        .trim();
+    if (produceOptimizesScript(state) && linkedScript) {
+        await optimizeLaoliScript(nodeId, deps);
+        return;
+    }
     deps.patchWorkflow(nodeId, { stage: "writing_script", error: "", statusText: "正在用漫剧老李技能写剧本…" });
     const placed = upsertChatNode({
         existingId: state.scriptNodeId,
@@ -213,6 +259,7 @@ async function writeLaoliScript(nodeId: string, deps: ProduceWorkflowLaoliRunDep
             videoTitles: inputs.videos.map((item) => item.title),
             textModelLabel: deps.textModelLabel,
             locks: laoliLockLine(state),
+            scriptSeconds: state.scriptSeconds,
         }),
     );
     const answer = (await deps.sendChat(placed.nodeId, prompt)).trim();
@@ -333,33 +380,36 @@ async function writeLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRunDep
     if (!deps.ensureReady("text")) return;
     if (!requireSkills(deps, nodeId, LAOLI_ASSET_SKILL_IDS)) return;
     deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在用漫剧老李技能整理资产提示词…" });
-    const placed = upsertTextNode({
-        existingId: state.assetPlanNodeId,
-        title: "漫剧老李资产提示词",
-        content: "",
+    const chat = upsertChatNode({
+        existingId: state.assetChatNodeId,
+        title: "漫剧老李资产对话",
         anchor: deps.getNodes().find((node) => node.id === state.scriptNodeId) || workflow,
         nodes: deps.getNodes(),
         connections: deps.getConnections(),
         linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
         textModel: deps.textModel,
+        imageModel: deps.imageModel,
+        skillIds: [...LAOLI_ASSET_SKILL_IDS],
     });
-    deps.commitGraph(placed.nodes, placed.connections);
-    deps.setActiveNode?.(placed.nodeId);
+    deps.commitGraph(chat.nodes, chat.connections);
+    deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
+    deps.setActiveNode?.(chat.nodeId);
     const answer = (
-        await deps.askText(
-            placed.nodeId,
-            withSkillHint(
-                LAOLI_ASSET_SKILL_IDS,
-                buildLaoliAssetMessages({
-                    brief: state.brief || "",
-                    script,
-                    imageModelLabel: deps.imageModelLabel,
-                    locks: laoliLockLine(state),
-                    aspect: state.laoliAspect || "9:16",
-                }),
+        await deps.sendChat(
+            chat.nodeId,
+            flattenMessages(
+                withSkillHint(
+                    LAOLI_ASSET_SKILL_IDS,
+                    buildLaoliAssetMessages({
+                        brief: state.brief || "",
+                        script,
+                        imageModelLabel: deps.imageModelLabel,
+                        locks: laoliLockLine(state),
+                        aspect: state.laoliAspect || "9:16",
+                    }),
+                ),
             ),
-            (streamed) => streamText(deps, placed.nodeId, streamed),
-            deps.signal,
+            { isolateHistory: true },
         )
     ).trim();
     if (paused(deps)) {
@@ -368,28 +418,106 @@ async function writeLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRunDep
     }
     const assets = parseLaoliAssets(answer);
     const written = upsertTextNode({
-        existingId: placed.nodeId,
+        existingId: state.assetPlanNodeId,
         title: "漫剧老李资产提示词",
         content: assets.length ? formatProduceAssetPlan(assets) : answer || "（空）",
-        anchor: workflow,
+        anchor: deps.getNodes().find((node) => node.id === chat.nodeId) || workflow,
         nodes: deps.getNodes(),
         connections: deps.getConnections(),
-        linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+        linkFromIds: [chat.nodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
         textModel: deps.textModel,
     });
     deps.commitGraph(written.nodes, written.connections);
     if (!assets.length) {
-        fail("资产提示词没有解析出可用条目。请看资产提示词文本节点后重试。");
-        deps.patchWorkflow(nodeId, { assetPlanNodeId: written.nodeId });
+        fail("资产提示词没有解析出可用条目。请看资产对话后重试。");
+        deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId, assetPlanNodeId: written.nodeId });
         return;
     }
     deps.patchWorkflow(nodeId, {
         stage: "assets_planned",
+        assetChatNodeId: chat.nodeId,
         assetPlanNodeId: written.nodeId,
         assets,
         assetsConfirmed: false,
         error: "",
         statusText: `已整理 ${assets.length} 条资产。已有资产图会留在原节点，确认后再生成缺少的图。`,
+    });
+}
+
+async function supplementLaoliAssets(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
+    const workflow = deps.getNodes().find((node) => node.id === nodeId);
+    if (!workflow) return;
+    const state = readProduceWorkflowLaoli(workflow.metadata);
+    const fail = (error: string) => deps.patchWorkflow(nodeId, { stage: "error", error, statusText: "" });
+    const script = produceWorkflowScript(state, deps.getNodes().find((node) => node.id === state.scriptNodeId));
+    const existingAssets = state.assets || [];
+    if (!script || !existingAssets.length) {
+        fail("还没有剧本或资产提示词。请先写剧本并整理资产。");
+        return;
+    }
+    if (!deps.ensureReady("text")) return;
+    if (!requireSkills(deps, nodeId, LAOLI_ASSET_SKILL_IDS)) return;
+    deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: "正在筛查缺失的重要角色、场景与道具，补充资产提示词…" });
+    const chat = upsertChatNode({
+        existingId: state.assetChatNodeId,
+        title: "漫剧老李资产对话",
+        anchor: deps.getNodes().find((node) => node.id === state.scriptNodeId) || workflow,
+        nodes: deps.getNodes(),
+        connections: deps.getConnections(),
+        linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
+        textModel: deps.textModel,
+        imageModel: deps.imageModel,
+        skillIds: [...LAOLI_ASSET_SKILL_IDS],
+    });
+    deps.commitGraph(chat.nodes, chat.connections);
+    deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
+    deps.setActiveNode?.(chat.nodeId);
+    const answer = (
+        await deps.sendChat(
+            chat.nodeId,
+            flattenMessages(buildProduceSupplementAssetMessages({ brief: state.brief || "", script, assets: existingAssets, imageModelLabel: deps.imageModelLabel })),
+            { isolateHistory: true },
+        )
+    ).trim();
+    if (paused(deps)) {
+        deps.patchWorkflow(nodeId, { stage: "assets_planned", error: "", statusText: "已暂停补充资产提示词。可再次点击「补充资产提示词」继续。" });
+        return;
+    }
+    const parsed = parseProduceAssets(answer).length ? parseProduceAssets(answer) : parseLaoliAssets(answer);
+    if (!parsed.length) {
+        fail("补充资产没有解析出可用条目。请看资产对话后重试。");
+        return;
+    }
+    const seen = new Set(existingAssets.map((asset) => produceAssetMatchKey(asset.title)));
+    const added = parsed.filter((asset) => {
+        const key = produceAssetMatchKey(asset.title);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+    const merged = collapseProduceAssets([...existingAssets, ...added]);
+    const written = upsertTextNode({
+        existingId: state.assetPlanNodeId,
+        title: "漫剧老李资产提示词",
+        content: formatProduceAssetPlan(merged),
+        anchor: deps.getNodes().find((node) => node.id === chat.nodeId) || workflow,
+        nodes: deps.getNodes(),
+        connections: deps.getConnections(),
+        linkFromIds: [chat.nodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
+        textModel: deps.textModel,
+    });
+    deps.commitGraph(written.nodes, written.connections);
+    deps.patchWorkflow(nodeId, {
+        stage: "assets_planned",
+        assetChatNodeId: chat.nodeId,
+        assetPlanNodeId: written.nodeId,
+        assets: merged,
+        assetsConfirmed: false,
+        videoLayoutKey: "",
+        error: "",
+        statusText: added.length
+            ? `已补充 ${added.length} 条资产提示词（${added.map((asset) => asset.title).join("、")}）。请点「确认并生成资产图」补出新增资产图，再选择「补充资产提示词」或「资产已确认」。`
+            : "已按剧本复核，未发现遗漏的重要角色、场景或道具。资产提示词保持不变，可点「资产已确认」继续。",
     });
 }
 
@@ -764,18 +892,20 @@ async function writeLaoliShots(nodeId: string, deps: ProduceWorkflowLaoliRunDeps
         error: "",
         statusText: jobs.length > 1 ? `正在分别写 ${jobs.length} 集漫剧老李分镜…` : "正在用漫剧老李技能写分镜…",
     });
-    const placed = upsertTextNode({
-        existingId: state.shotPlanNodeId,
-        title: "漫剧老李分镜",
-        content: "",
+    const chat = upsertChatNode({
+        existingId: state.shotChatNodeId,
+        title: "漫剧老李分镜对话",
         anchor: deps.getNodes().find((node) => node.id === state.assetPlanNodeId) || workflow,
         nodes: deps.getNodes(),
         connections: deps.getConnections(),
         linkFromIds: [state.scriptNodeId, state.assetPlanNodeId, ...(state.assetNodeIds || [])].filter((id): id is string => Boolean(id)),
         textModel: deps.textModel,
+        imageModel: deps.imageModel,
+        skillIds: [...skillIds],
     });
-    deps.commitGraph(placed.nodes, placed.connections);
-    deps.setActiveNode?.(placed.nodeId);
+    deps.commitGraph(chat.nodes, chat.connections);
+    deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });
+    deps.setActiveNode?.(chat.nodeId);
     const shots: ProduceWorkflowShot[] = [];
     let nextNo = 1;
     try {
@@ -786,20 +916,20 @@ async function writeLaoliShots(nodeId: string, deps: ProduceWorkflowLaoliRunDeps
             }
             if (jobs.length > 1) deps.patchWorkflow(nodeId, { statusText: `正在写${episode.title || `第${episode.no}集`}漫剧老李分镜…` });
             const answer = (
-                await deps.askText(
-                    placed.nodeId,
-                    withSkillHint(
-                        skillIds,
-                        buildLaoliShotMessages({
-                            brief: state.brief || "",
-                            script: episode.script,
-                            assets: state.assets || [],
-                            locks: laoliLockLine(state),
-                            episodeLabel: jobs.length > 1 ? episode.title || `第${episode.no}集` : "",
-                        }),
+                await deps.sendChat(
+                    chat.nodeId,
+                    flattenMessages(
+                        withSkillHint(
+                            skillIds,
+                            buildLaoliShotMessages({
+                                brief: state.brief || "",
+                                script: episode.script,
+                                assets: state.assets || [],
+                                locks: laoliLockLine(state),
+                                episodeLabel: jobs.length > 1 ? episode.title || `第${episode.no}集` : "",
+                            }),
+                        ),
                     ),
-                    (streamed) => streamText(deps, placed.nodeId, streamed),
-                    deps.signal,
                 )
             ).trim();
             if (paused(deps)) {
@@ -808,14 +938,14 @@ async function writeLaoliShots(nodeId: string, deps: ProduceWorkflowLaoliRunDeps
             }
             const parsed = parseLaoliShots(answer);
             if (!parsed.length) {
-                fail(`${jobs.length > 1 ? episode.title || `第${episode.no}集` : "分镜"}没有解析出可用镜头。请看分镜文本节点后重试。`);
-                deps.patchWorkflow(nodeId, { shotPlanNodeId: placed.nodeId });
+                fail(`${jobs.length > 1 ? episode.title || `第${episode.no}集` : "分镜"}没有解析出可用镜头。请看分镜对话后重试。`);
+                deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId });
                 return;
             }
             const issues = laoliShotIssues(parsed);
             if (issues.length) {
                 fail(`${issues.slice(0, 3).join("；")}。请重新点「写分镜」。`);
-                deps.patchWorkflow(nodeId, { shotPlanNodeId: placed.nodeId, shots: parsed });
+                deps.patchWorkflow(nodeId, { shotChatNodeId: chat.nodeId, shots: parsed });
                 return;
             }
             for (const shot of parsed) shots.push(jobs.length > 1 ? { ...shot, no: nextNo++, episode: episode.no } : shot);
@@ -829,18 +959,19 @@ async function writeLaoliShots(nodeId: string, deps: ProduceWorkflowLaoliRunDeps
         return;
     }
     const written = upsertTextNode({
-        existingId: placed.nodeId,
+        existingId: state.shotPlanNodeId,
         title: "漫剧老李分镜",
         content: formatLaoliShotPlan(shots),
-        anchor: workflow,
+        anchor: deps.getNodes().find((node) => node.id === chat.nodeId) || workflow,
         nodes: deps.getNodes(),
         connections: deps.getConnections(),
-        linkFromIds: [state.scriptNodeId].filter((id): id is string => Boolean(id)),
+        linkFromIds: [chat.nodeId, state.scriptNodeId].filter((id): id is string => Boolean(id)),
         textModel: deps.textModel,
     });
     deps.commitGraph(written.nodes, written.connections);
     deps.patchWorkflow(nodeId, {
         stage: "shots_ready",
+        shotChatNodeId: chat.nodeId,
         shotPlanNodeId: written.nodeId,
         shots,
         videoLayoutKey: "",
@@ -1126,7 +1257,7 @@ function buildLaoliVideoPrompt(
     const body = shots
         .map((shot) => {
             const blocking = String(shot.blocking || "").trim();
-            const text = blocking ? `【人物站位】${blocking}\n${shot.prompt}` : shot.prompt;
+            const text = produceIncludesBlockingPrompt(state) && blocking ? `【人物站位】${blocking}\n${shot.prompt}` : shot.prompt;
             return lockProduceCharacterMentions(text, assetLocks);
         })
         .join("\n\n");
@@ -1142,21 +1273,7 @@ function buildLaoliVideoPrompt(
 }
 
 function matchGroupAssets(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], ids: string[]) {
-    const pool = assets.map((asset, index) => ({ ...asset, id: ids[index] || "", key: produceAssetMatchKey(asset.title) })).filter((item) => item.id);
-    const matched: typeof pool = [];
-    const seen = new Set<string>();
-    for (const shot of shots) {
-        for (const name of shot.assetTitles || []) {
-            const key = produceAssetMatchKey(name);
-            if (!key) continue;
-            const exact = pool.filter((item) => item.key === key);
-            const candidates = exact.length ? exact : pool.filter((item) => item.role === "character" && produceAssetMatchKey(produceAssetOwnerKey(item.title)) === produceAssetMatchKey(produceAssetOwnerKey(key)));
-            if (candidates.length !== 1 || seen.has(candidates[0].id)) continue;
-            seen.add(candidates[0].id);
-            matched.push(candidates[0]);
-        }
-    }
-    return matched.length ? matched : pool;
+    return flattenPlanShotAssetRefs(planShotAssets(shots, assets, ids));
 }
 
 function voicesForShots(shots: ProduceWorkflowShot[], assets: ProduceWorkflowAsset[], voices: ProduceWorkflowVoice[]) {
