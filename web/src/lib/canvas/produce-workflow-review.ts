@@ -1,6 +1,7 @@
 /**
- * 出片工作流的审片批注：把「第几镜有什么问题」收成分层改动清单，
+ * 出片工作流的审片批注：把「第几段视频有什么问题」收成分层改动清单，
  * 再只回写受影响镜头。换场 / 换道具 / 改剧情要先过资产确认闸门。
+ * 段号对应铺出来的视频链路节点，不按原始单镜编号。
  */
 import {
     extractJsonObject,
@@ -16,6 +17,7 @@ import {
     type CanvasProduceWorkflowState,
     type ProduceWorkflowAsset,
     type ProduceWorkflowShot,
+    type ProduceWorkflowVideoGroup,
 } from "@/lib/canvas/produce-workflow";
 import type { AiTextMessage } from "@/services/api/image";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -74,6 +76,35 @@ export function readProduceReviewNotes(value: unknown): ProduceReviewNotes {
     };
 }
 
+/** 审片按铺出来的视频链路节点计，不按原始单镜。 */
+export function produceReviewVideoRows(state: Pick<CanvasProduceWorkflowState, "shots" | "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo">) {
+    return groupProduceShotsForVideo(state).map((group, index) => ({
+        no: index + 1,
+        title: group.title,
+        shots: group.shots,
+        prompt: group.prompt,
+        seconds: group.seconds,
+    }));
+}
+
+export function produceShotNosToVideoNos(groups: readonly ProduceWorkflowVideoGroup[], shotNos: readonly number[]) {
+    const wanted = new Set(shotNos);
+    return groups.flatMap((group, index) => (group.shots.some((shot) => wanted.has(shot.no)) ? [index + 1] : []));
+}
+
+function produceReviewSegmentPatches(groups: readonly ProduceWorkflowVideoGroup[], videoNos: readonly number[]) {
+    return videoNos.map((no) => {
+        const group = groups[no - 1];
+        return {
+            no,
+            title: group?.title || `第${no}段`,
+            prompt: group?.prompt || `第${no}段`,
+            seconds: group?.seconds || "8",
+            assetTitles: Array.from(new Set((group?.shots || []).flatMap((shot) => shot.assetTitles))),
+        };
+    });
+}
+
 export function produceReviewNotesFilled(notes: ProduceReviewNotes | undefined) {
     if (!notes) return false;
     if (String(notes.overall || "").trim()) return true;
@@ -126,19 +157,21 @@ export function readProduceReviewPlan(value: unknown): ProduceReviewPlan | undef
 export function buildProduceReviewMessages(input: {
     script: string;
     assets: ProduceWorkflowAsset[];
-    shots: ProduceWorkflowShot[];
+    videos: Array<{ no: number; title: string; prompt: string; seconds: string; shots: ProduceWorkflowShot[] }>;
     notes: ProduceReviewNotes;
     includeBlocking: boolean;
 }): AiTextMessage[] {
-    const noteText = formatProduceReviewNotes(input.notes, input.shots);
+    const noteText = formatProduceReviewNotes(input.notes, input.videos, "段");
     return [
         {
             role: "system",
             content: [
-                "你是出片审片修改助手。用户已经看过成片，并按镜头写下问题。",
+                "你是出片审片修改助手。用户已经看过成片，并按视频链路节点写下问题。",
+                "第N段就是画布上铺出来的第N个视频节点，不是原始分镜里的第N镜。不要按原始单镜编号理解用户意见。",
                 "你只输出一个 JSON 对象，不要解释，不要 Markdown。",
-                "没被点名、也没被剧情牵连的镜头不要改，不要放进 shotPatches。",
-                "shotPatches 里每一镜必须是修改后的完整镜头，no 必须是现有镜号。",
+                "没被点名、也没被剧情牵连的视频段不要改。改某一段时，把该段包含的原始镜头全部放进 shotPatches。",
+                "shotPatches 里每一镜必须是修改后的完整镜头，no 必须是原始分镜镜号，不是段号。",
+                "affectedShotNos 和 items.shotNos 都写原始分镜镜号。",
                 "分层只能是 prompt、asset、scene、plot。",
                 "prompt：手、脸、运镜、站位、提示词没写清，只改这一镜视频提示词。",
                 "asset：衣服、道具、角色外形画错，剧本没变，要改资产提示词并重出资产图。",
@@ -158,7 +191,16 @@ export function buildProduceReviewMessages(input: {
                 `审片意见：\n${noteText}`,
                 input.script ? `当前剧本：\n${input.script}` : "",
                 `当前资产：\n${JSON.stringify({ assets: input.assets })}`,
-                `当前分镜：\n${JSON.stringify({ shots: input.shots })}`,
+                `当前视频链路：\n${JSON.stringify({
+                    videos: input.videos.map((video) => ({
+                        no: video.no,
+                        title: video.title,
+                        seconds: video.seconds,
+                        prompt: video.prompt,
+                        shotNos: video.shots.map((shot) => shot.no),
+                        shots: video.shots,
+                    })),
+                })}`,
             ]
                 .filter(Boolean)
                 .join("\n\n"),
@@ -209,31 +251,40 @@ export function parseProduceReviewPlan(reply: string, state: CanvasProduceWorkfl
         return { error: "审片结果没有给出可执行的镜头或资产改动。" };
     }
     if (!shotPatches.length && !needsAssetConfirm) {
-        return { error: "审片结果没有给出受影响镜头的新提示词。" };
+        return { error: "审片结果没有给出受影响视频段的新提示词。" };
     }
     const layers = new Set(items.map((item) => item.layer));
     if (scriptChanged) layers.add("plot");
     if (assetsChanged || regenAssetTitles.length) layers.add("asset");
     const summary = String(data.summary || "").trim() || defaultSummary(affectedShotNos, needsAssetConfirm, scriptChanged);
+    const groups = groupProduceShotsForVideo(state);
+    const toVideoNos = (nos: number[]) => {
+        const mapped = produceShotNosToVideoNos(groups, nos);
+        return mapped.length ? mapped : nos.filter((no) => no >= 1 && no <= groups.length);
+    };
+    const resolvedAffected = affectedShotNos.length ? affectedShotNos : shotPatches.map((shot) => shot.no);
+    const videoNos = toVideoNos(resolvedAffected);
     return {
         status: "listed",
         summary,
-        items: items.length
+        items: (items.length
             ? items
             : [
                   {
-                      layer: scriptChanged ? "plot" : needsAssetConfirm ? "asset" : "prompt",
-                      shotNos: affectedShotNos,
+                      layer: (scriptChanged ? "plot" : needsAssetConfirm ? "asset" : "prompt") as ProduceReviewLayer,
+                      shotNos: resolvedAffected,
                       assetTitles: regenAssetTitles,
                       reason: summary,
                   },
-              ],
+              ]
+        ).map((item) => ({ ...item, shotNos: toVideoNos(item.shotNos) })),
         needsAssetConfirm,
         ...(scriptChanged ? { scriptText } : {}),
         ...(assetsChanged ? { assets: parsedAssets } : {}),
         regenAssetTitles,
         shotPatches,
-        affectedShotNos: affectedShotNos.length ? affectedShotNos : shotPatches.map((shot) => shot.no),
+        segmentPatches: produceReviewSegmentPatches(groups, videoNos),
+        affectedShotNos: resolvedAffected,
     };
 }
 
@@ -430,23 +481,14 @@ export function parseLaoliReviewPlan(reply: string, state: CanvasProduceWorkflow
     if ("error" in plan) return plan;
     const groups = groupProduceShotsForVideo(state);
     const toVideoNos = (nos: number[]) => {
-        const mapped = groups.flatMap((group, index) => (group.shots.some((shot) => nos.includes(shot.no)) ? [index + 1] : []));
+        const mapped = produceShotNosToVideoNos(groups, nos);
         return mapped.length ? mapped : nos.filter((no) => no >= 1 && no <= groups.length);
     };
     const videoNos = toVideoNos(plan.affectedShotNos.length ? plan.affectedShotNos : shotPatches.map((shot) => shot.no));
     return {
         ...plan,
         items: plan.items.map((item) => ({ ...item, shotNos: toVideoNos(item.shotNos) })),
-        segmentPatches: videoNos.map((no) => {
-            const group = groups[no - 1];
-            return {
-                no,
-                title: group?.title || `第${no}段`,
-                prompt: group?.prompt || `第${no}段`,
-                seconds: group?.seconds || "8",
-                assetTitles: Array.from(new Set((group?.shots || []).flatMap((shot) => shot.assetTitles))),
-            };
-        }),
+        segmentPatches: produceReviewSegmentPatches(groups, videoNos),
     };
 }
 
