@@ -80,7 +80,7 @@ export function CanvasProduceWorkflowReviewPanel({ nodeId, state, shots, running
     };
 
     return (
-        <div className="flex flex-col gap-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 rounded-md px-2.5 py-2" style={{ border: softBorder }}>
             <div className="flex items-center justify-between text-[11px]" style={{ color: theme.node.text }}>
                 <span className="font-semibold opacity-80">审片批注</span>
                 <span className="opacity-55">出片后按{unit}写问题</span>
@@ -94,7 +94,7 @@ export function CanvasProduceWorkflowReviewPanel({ nodeId, state, shots, running
                 maxRows={4}
                 onChange={(overall) => patchNotes({ ...notes, overall })}
             />
-            <div className="flex max-h-44 flex-col gap-1 overflow-y-auto pr-0.5">
+            <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
                 {shots.map((shot) => {
                     const label = `${unit}${shot.no}${shot.title ? ` · ${shot.title}` : ""}`;
                     return (
