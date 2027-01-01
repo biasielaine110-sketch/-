@@ -6560,13 +6560,32 @@ function findImmediatePhraseRepeat(text: string, index: number, relaxContinuativ
 }
 
 /**
+ * 存量污染自愈：把近名错字链路误改的摄影术语「镜头」还原回来（2027-01-02）。
+ *
+ * 🔴 背景：旧版 `buildScriptAssetRenamesFromNearNames` 用 2 字角色名「丫头」做编辑距离 1
+ * 的错字兜底，把正文里所有「镜头 / 抬头 / 闷头 / 里头」全改成了「丫头」，已写进存量分镜表
+ * （如「35毫米丫头」「固定丫头」）。此处只按**摄影参数上下文**精确还原，绝不全局替换「丫头」
+ * —— 剧本里另有一个真实小孩角色就叫「丫头」（「汪姐搂着丫头」「丫头抱着布老虎」），不能误伤。
+ * 幂等。
+ */
+export function restoreStoryScriptLensTypos(value: unknown): string {
+    const text = typeof value === "string" ? value : value == null ? "" : String(value);
+    if (!text || !text.includes("丫头")) return text;
+    return text
+        .replace(/(固定)丫头/g, "$1镜头")
+        .replace(/(\d+\s*毫米(?:\s*(?:标准|微距|广角|长焦|定焦|移轴))?)\s*丫头/g, "$1镜头")
+        .replace(/(标准|微距|广角|长焦|定焦|移轴)丫头/g, "$1镜头");
+}
+
+/**
  * 同一格里重复出现的句子只留第一次。
  * 模型常把人物站位同一段连写两遍，或把上一句原样再贴一次。
  * 句内短语连写（没有句号隔开）也一并收掉。
  */
 export function collapseRepeatedStoryScriptCell(value: unknown): string {
-    const text = typeof value === "string" ? value.trim() : value == null ? "" : String(value).trim();
-    if (text.length < 8) return text;
+    const textRaw = typeof value === "string" ? value.trim() : value == null ? "" : String(value).trim();
+    if (textRaw.length < 8) return restoreStoryScriptLensTypos(textRaw);
+    const text = restoreStoryScriptLensTypos(textRaw);
     const source = collapseImmediateRepeatedPhrases(text);
     const seen = new Set<string>();
     const kept: string[] = [];
@@ -6654,7 +6673,14 @@ export function dedupeStoryScriptRepeatedContent(
             const collapsed = collapseRepeatedStoryScriptCell(raw);
             if (collapsed !== raw.trim()) write(key, collapsed);
         }
+        // 镜头术语误改（「35毫米丫头」「固定丫头」）不只落在白名单列，
+        // 角色描述 / 道具描述列也有；在已收敛结果上对所有字符串列兜一遍（无「丫头」即短路）。
         const current = copy || row;
+        for (const [key, value] of Object.entries(current)) {
+            if (typeof value !== "string" || !value.includes("丫头")) continue;
+            const restored = restoreStoryScriptLensTypos(value);
+            if (restored !== value) write(key, restored);
+        }
         const blocking = columnKeys.has("blocking") ? storyScriptCellText(current.blocking) : "";
         let detail = columnKeys.has("blocking_detail") ? storyScriptCellText(current.blocking_detail) : "";
         const scene = storyScriptSceneKey(current);

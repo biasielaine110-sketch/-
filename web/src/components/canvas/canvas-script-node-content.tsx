@@ -82,6 +82,7 @@ import {
     storyScriptToMarkdown,
     dedupeStoryScriptRepeatedContent,
     collapseRepeatedStoryScriptCell,
+    restoreStoryScriptLensTypos,
     STORY_SCRIPT_REPEAT_COLLAPSE_KEYS,
     storyScriptToTsv,
     STORY_SCRIPT_MERGE_MODES,
@@ -167,8 +168,10 @@ export type { ScriptAssetCandidate, ScriptAssetLinkSelection };
  * 打开弹窗与保存时都过一遍，幂等且不碰合法文本；只对白名单里的文本列生效。
  */
 function collapseEditableScriptCell(key: string, value: string): string {
-    if (!(STORY_SCRIPT_REPEAT_COLLAPSE_KEYS as readonly string[]).includes(key)) return value;
-    return collapseRepeatedStoryScriptCell(value);
+    // 镜头术语误改（「35毫米丫头」）也可能落在白名单外的列，先兜一遍再折叠重复。
+    const lensRestored = restoreStoryScriptLensTypos(value);
+    if (!(STORY_SCRIPT_REPEAT_COLLAPSE_KEYS as readonly string[]).includes(key)) return lensRestored;
+    return collapseRepeatedStoryScriptCell(lensRestored);
 }
 
 /** 顶部工具条字号相对正文基准的倍数（改造前 15px / 13px），跟着基准字号一起缩放。 */

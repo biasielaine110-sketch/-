@@ -1007,6 +1007,22 @@ export function resolveMountedAssetDisplayName(title: unknown, prompt?: unknown)
  *  - 优先保留更短的（角色列「林晚」优于图标题「林晚定妆正面」）；
  *  - 一样长才整条丢掉，不猜。
  */
+/**
+ * 判定一段文本是不是「站位/构图描述句」而非资产名。
+ * 🔴 2027-01-02：分镜表站位列里常整段写「汪姐蹲在画面右侧三分之一处的门槛内侧」，
+ * 当用户把这类列映射进资产池时，`collectCellAssetNames` 会把整段当成资产名，
+ * 近名错字链路再拿正文里任意 2~3 字窗口（「面右」「面左」）去匹配它（相似度过 0.5），
+ * 生成 `{ from: "面右", to: "汪姐蹲在画面右侧三分之一处的门槛内侧" }` 之类的改名，
+ * 全表替换后就在正文里粘出「画汪姐蹲在画面右侧…」的重复字。
+ * 真资产名（角色/场景/道具）最长不过 7~8 字且不含构图短语，用这两条即可安全分开。
+ */
+function isStoryScriptStandingDescription(value: string): boolean {
+    const text = String(value || "");
+    if (Array.from(text).length > 8) return true;
+    if (/[。！？；;!?]/.test(text)) return true;
+    return /(在画面|三分之一|前景|后景|虚焦|蹲在|站在|门槛内|门槛外|柜台里|柜台外|视线|侧身|落笔|伸手|偏右|偏左|偏下|抱箱|抬头)/.test(text);
+}
+
 function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): ScriptAssetNameRename[] {
     const toByFrom = new Map<string, string | null>();
     for (const pair of pairs) {
@@ -1015,6 +1031,9 @@ function dedupeScriptAssetRenames(pairs: readonly ScriptAssetNameRename[]): Scri
         const rawTo = scriptNameLockName(pair.to) || String(pair.to || "").trim();
         const to = collapseRepeatedScriptAssetVariantSuffix(formatScriptAssetDisplayName(rawTo) || rawTo);
         if (!from || !to || from === to) continue;
+        // 兜底：禁止把整段站位/摄影描述当成改名目标（近名错字链路曾把「面右」
+        // 映射到「汪姐蹲在画面右侧三分之一处的门槛内侧」，全表替换后粘出重复字）。
+        if (Array.from(to).length > 14 || /[。！？；;!?]/.test(to) || isStoryScriptStandingDescription(to)) continue;
         // 禁止「女主 → 女主（便服）（便服）」这种已经叠坏的目标。
         if (to.startsWith(from) && /（([^（）]{1,4})）（\1）/.test(to.slice(from.length))) continue;
         const existing = toByFrom.get(from);
@@ -1196,12 +1215,17 @@ export function resolveMentionToCharacterAssetName(mention: unknown, assets: rea
     }
 
     // 短名错字：陈峰 / 陈烽 —— 标准相似度常 < 0.5，用编辑距离 1 兜住。
+    // 🔴 2027-01-02：必须共享首字（中文人名错字几乎都是同姓不同名）。
+    // 否则 2 字角色「丫头」会把正文里所有「镜头 / 闷头 / 里头 / 外头 / 抬头 / 低头」
+    // 这类编辑距离 1 的普通词全改写成「丫头」（实测全表 139 处「35毫米丫头」）。
     const mentionLen = Array.from(mentionBase).length;
     if (mentionLen >= 2 && mentionLen <= 4) {
+        const mentionFirst = Array.from(mentionBase)[0];
         const typoHits: string[] = [];
         for (const asset of assets) {
             const assetBase = scriptNameLockName(splitScriptAssetVariant(asset).base || asset);
             if (!assetBase || Array.from(assetBase).length !== mentionLen) continue;
+            if (Array.from(assetBase)[0] !== mentionFirst) continue;
             if (scriptAssetCharEditDistance(mentionBase, assetBase) === 1) typoHits.push(asset);
         }
         if (typoHits.length) {
@@ -1284,9 +1308,13 @@ function collectNearNameCandidatesFromText(text: unknown, assets: readonly strin
         const n = Array.from(base).length;
         if (n < 2 || n > 4) continue;
         if (raw.includes(base)) push(base);
+        // 编辑距离 1 的滑窗捞近名错字同样要求共享首字（见 resolveMentionToCharacterAssetName）：
+        // 否则 2 字角色「丫头」会把正文里所有「X头」窗口捞成候选，进而全表误改。
+        const first = Array.from(base)[0];
         for (let index = 0; index <= chars.length - n; index += 1) {
             const slice = chars.slice(index, index + n).join("");
             if (!/^[\u4e00-\u9fff]+$/.test(slice)) continue;
+            if (slice.charAt(0) !== first) continue;
             if (scriptAssetCharEditDistance(slice, base) <= 1) push(slice);
         }
     }
@@ -1646,9 +1674,13 @@ export function buildScriptAssetRenamesFromNearNames(
     const assets: string[] = [];
     const seenAsset = new Set<string>();
     for (const row of list) {
-        for (const name of collectRowAuthorityAssetNames(row, preset, extras).all) {
+        // 这条链路只纠正「人名错字」（陈峰→陈烽），资产池应只取角色名：
+        // 混进道具（「欠条」）会把对白里「没欠过一回现款」的「欠过」误改成「欠条」。
+        for (const name of collectRowAuthorityAssetNames(row, preset, extras).characters) {
             if (seenAsset.has(name)) continue;
             seenAsset.add(name);
+            // 站位列/构图描述句不是资产名，进池会让「面右」等片段靠相似度高命中整段站位。
+            if (isStoryScriptStandingDescription(name)) continue;
             assets.push(name);
         }
     }
@@ -1663,7 +1695,10 @@ export function buildScriptAssetRenamesFromNearNames(
     for (const row of list) {
         for (const speaker of parseScriptDialogueSpeakers(row.dialogue)) pushMention(speaker);
         for (const speaker of parseScriptVoiceColumnSpeakers(row.character_voice)) pushMention(speaker);
-        for (const key of ["dialogue", "character_voice", "sound", "blocking_detail", "character_action", "visual_description"] as const) {
+        // 🔴 2027-01-02：滑窗捞近名错字只限「人名语境」列（对白 / 音色 / 音效）。
+        // 站位 / 动作 / 画面描述列里全是「身体朝右」「面朝左」「面右」这类构图方位短语，
+        // 拿它们做编辑距离 1 模糊匹配会生成「身体朝右→身体朝左」「面左→面箱」等方向颠倒的误改。
+        for (const key of ["dialogue", "character_voice", "sound"] as const) {
             for (const name of collectNearNameCandidatesFromText(row[key], assets)) pushMention(name);
         }
     }
