@@ -12,7 +12,8 @@ import { isUsableMediaUrl } from "@/lib/object-url";
 import { isImeComposing, isPlainEnterKey } from "@/lib/keyboard-event";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import { cameraMoveMentionReferences, isCameraMoveMention } from "@/lib/canvas/camera-move-mentions";
+import { CameraMoveMentionGrid } from "@/components/canvas/canvas-camera-move-mention-grid";
+import { cameraMoveIdFromMention, cameraMoveMentionReferences, isCameraMoveMention } from "@/lib/canvas/camera-move-mentions";
 import { selectEditableRange } from "./canvas-text-find-replace";
 
 type Props = {
@@ -235,12 +236,12 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
                     event.stopPropagation();
                     if (isImeComposing(event)) return;
                     if (mention && candidates.length) {
-                        if (event.key === "ArrowDown") {
+                        if (event.key === "ArrowDown" || event.key === "ArrowRight") {
                             event.preventDefault();
                             setActiveIndex((index) => (index + 1) % candidates.length);
                             return;
                         }
-                        if (event.key === "ArrowUp") {
+                        if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
                             event.preventDefault();
                             setActiveIndex((index) => (index - 1 + candidates.length) % candidates.length);
                             return;
@@ -271,16 +272,20 @@ export const CanvasPromptChipInput = forwardRef<CanvasPromptChipInputHandle, Pro
                 onBlur={() => window.setTimeout(closeMention, 120)}
             />
             {mention && candidates.length ? (
-                <MentionMenu rect={mention.rect} references={candidates} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} />
+                <MentionMenu rect={mention.rect} references={candidates} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} onClose={closeMention} />
             ) : null}
             {imagePreview ? <Image src={imagePreview} alt={i18n.t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
         </div>
     );
 });
 
-function MentionMenu({ rect, references, activeIndex, theme, onSelect }: { rect: DOMRect | null; references: CanvasResourceReference[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (reference: CanvasResourceReference) => void }) {
+function MentionMenu({ rect, references, activeIndex, theme, onSelect, onClose }: { rect: DOMRect | null; references: CanvasResourceReference[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (reference: CanvasResourceReference) => void; onClose: () => void }) {
     const selectedRef = useRef(false);
     const activeItemRef = useRef<HTMLButtonElement | null>(null);
+    const assetReferences = references.filter((reference) => !isCameraMoveMention(reference));
+    const cameraReferences = references.filter((reference) => isCameraMoveMention(reference));
+    const activeReference = references[activeIndex];
+    const activeCameraId = activeReference && isCameraMoveMention(activeReference) ? cameraMoveIdFromMention(activeReference) : "";
 
     useEffect(() => {
         activeItemRef.current?.scrollIntoView({ block: "nearest" });
@@ -294,51 +299,60 @@ function MentionMenu({ rect, references, activeIndex, theme, onSelect }: { rect:
 
     const stopCanvasInteraction = (event: PointerEvent | MouseEvent) => event.stopPropagation();
 
-    const menuWidth = 256;
-    const maxMenuHeight = 224;
+    const hasCameras = cameraReferences.length > 0;
+    const menuWidth = hasCameras ? Math.min(560, window.innerWidth - 16) : 256;
+    const maxMenuHeight = hasCameras ? Math.min(420, window.innerHeight - 24) : 224;
     const gap = 6;
     const anchor = rect || new DOMRect(16, 16, 0, 0);
     const left = clamp(anchor.left, 8, window.innerWidth - menuWidth - 8);
     const showAbove = anchor.bottom + gap + maxMenuHeight > window.innerHeight && anchor.top - gap - maxMenuHeight >= 0;
-    const top = showAbove ? anchor.top - gap - maxMenuHeight : anchor.bottom + gap;
+    const top = showAbove ? Math.max(8, anchor.top - gap - maxMenuHeight) : anchor.bottom + gap;
 
     return createPortal(
         <div
             data-canvas-resource-mention-menu="true"
             data-canvas-no-zoom
-            className="fixed z-[1100] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl backdrop-blur-md"
-            style={{ left, top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            className={`fixed z-[1100] overflow-y-auto rounded-xl border shadow-2xl backdrop-blur-md ${hasCameras ? "p-3" : "max-h-56 w-64 p-1"}`}
+            style={{ left, top, width: menuWidth, maxHeight: maxMenuHeight, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onPointerDown={stopCanvasInteraction}
             onMouseDown={stopCanvasInteraction}
             onClick={(event) => event.stopPropagation()}
             // portal 到 body，但 React 合成 wheel 仍沿组件树上冒到画布 → 必须 stop，否则滚列表同时缩画布。
             onWheel={(event) => event.stopPropagation()}
         >
-            {references.map((reference, index) => (
-                <button
-                    key={reference.id}
-                    ref={index === activeIndex ? activeItemRef : undefined}
-                    type="button"
-                    className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition"
-                    style={{ background: index === activeIndex ? theme.toolbar.activeBg : "transparent", color: index === activeIndex ? theme.toolbar.activeText : theme.node.text }}
-                    onPointerDown={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        selectReference(reference);
-                    }}
-                    onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        selectReference(reference);
-                    }}
-                >
-                    <ReferencePreview reference={reference} />
-                    <span className="min-w-0 flex-1">
-                        <span className="block font-medium">{reference.label}</span>
-                        <span className="block truncate opacity-65">{reference.text || reference.title}</span>
-                    </span>
-                </button>
-            ))}
+            {assetReferences.map((reference) => {
+                const index = references.indexOf(reference);
+                return (
+                    <button
+                        key={reference.id}
+                        ref={index === activeIndex ? activeItemRef : undefined}
+                        type="button"
+                        className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition"
+                        style={{ background: index === activeIndex ? theme.toolbar.activeBg : "transparent", color: index === activeIndex ? theme.toolbar.activeText : theme.node.text }}
+                        onPointerDown={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            selectReference(reference);
+                        }}
+                        onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            selectReference(reference);
+                        }}
+                    >
+                        <ReferencePreview reference={reference} />
+                        <span className="min-w-0 flex-1">
+                            <span className="block font-medium">{reference.label}</span>
+                            <span className="block truncate opacity-65">{reference.text || reference.title}</span>
+                        </span>
+                    </button>
+                );
+            })}
+            {hasCameras ? (
+                <div className={assetReferences.length ? "mt-2 border-t pt-2" : ""} style={assetReferences.length ? { borderColor: theme.toolbar.border } : undefined}>
+                    <CameraMoveMentionGrid references={cameraReferences} activeId={activeCameraId} theme={theme} onSelect={selectReference} onClose={onClose} />
+                </div>
+            ) : null}
         </div>,
         document.body,
     );

@@ -15,7 +15,9 @@ import { ModelPicker } from "@/components/model-picker";
 import { useTextFindReplace } from "./canvas-text-find-replace";
 import { CanvasTextPromptPicker } from "./canvas-text-prompt-picker";
 import { DEFAULT_CANVAS_FONT_SIZE } from "@/constant/canvas";
-import { cameraMoveMentionReferences } from "@/lib/canvas/camera-move-mentions";
+import { CameraMoveMentionGrid } from "@/components/canvas/canvas-camera-move-mention-grid";
+import { cameraMoveIdFromMention, cameraMoveMentionReferences } from "@/lib/canvas/camera-move-mentions";
+import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -725,12 +727,12 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                     }
                     onKeyDown={(event) => {
                         if (!cameraMoveMentions || !cameraMention || !cameraMentionCandidates.length) return;
-                        if (event.key === "ArrowDown") {
+                        if (event.key === "ArrowDown" || event.key === "ArrowRight") {
                             event.preventDefault();
                             setCameraMentionIndex((index) => (index + 1) % cameraMentionCandidates.length);
                             return;
                         }
-                        if (event.key === "ArrowUp") {
+                        if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
                             event.preventDefault();
                             setCameraMentionIndex((index) => (index - 1 + cameraMentionCandidates.length) % cameraMentionCandidates.length);
                             return;
@@ -754,29 +756,56 @@ export function CanvasTextEditDialog({ open, value, title, placeholder, fontSize
                     data-canvas-text-input
                 />
                 {cameraMoveMentions && cameraMention && cameraMentionCandidates.length ? (
-                    <div
-                        data-canvas-resource-mention-menu="true"
-                        className="absolute z-[1200] mt-1 max-h-56 w-72 overflow-y-auto rounded-xl border p-1 shadow-2xl"
-                        style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-                    >
-                        {cameraMentionCandidates.map((item, index) => (
-                            <button
-                                key={item.id}
-                                type="button"
-                                className="flex w-full min-w-0 flex-col rounded-lg px-2 py-1.5 text-left text-xs"
-                                style={{ background: index === cameraMentionIndex ? theme.toolbar.activeBg : "transparent", color: index === cameraMentionIndex ? theme.toolbar.activeText : theme.node.text }}
-                                onMouseDown={(event) => {
-                                    event.preventDefault();
-                                    insertCameraMove(item.text || item.label);
-                                }}
-                            >
-                                <span className="font-medium">{item.label}</span>
-                                <span className="truncate opacity-65">{item.text}</span>
-                            </button>
-                        ))}
-                    </div>
+                    <CameraMoveMentionOverlay
+                        theme={theme}
+                        references={cameraMentionCandidates}
+                        activeId={cameraMoveIdFromMention(cameraMentionCandidates[Math.min(cameraMentionIndex, cameraMentionCandidates.length - 1)] || cameraMentionCandidates[0])}
+                        anchor={textAreaRef.current?.resizableTextArea?.textArea?.getBoundingClientRect() || null}
+                        onSelect={(reference) => insertCameraMove(reference.text || reference.label)}
+                        onClose={() => setCameraMention(null)}
+                    />
                 ) : null}
             </Modal>
+        </div>,
+        document.body,
+    );
+}
+
+function CameraMoveMentionOverlay({
+    theme,
+    references,
+    activeId,
+    anchor,
+    onSelect,
+    onClose,
+}: {
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    references: CanvasResourceReference[];
+    activeId?: string;
+    anchor: DOMRect | null;
+    onSelect: (reference: CanvasResourceReference) => void;
+    onClose: () => void;
+}) {
+    const width = Math.min(560, window.innerWidth - 16);
+    const maxHeight = Math.min(420, window.innerHeight - 24);
+    const gap = 8;
+    const rect = anchor || new DOMRect(16, 16, 0, 0);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const showAbove = rect.bottom + gap + maxHeight > window.innerHeight && rect.top - gap - Math.min(maxHeight, 240) >= 0;
+    const top = showAbove ? Math.max(8, rect.top - gap - maxHeight) : Math.min(rect.bottom + gap, window.innerHeight - 80);
+
+    return createPortal(
+        <div
+            data-canvas-resource-mention-menu="true"
+            data-canvas-no-zoom
+            className="fixed z-[4100] overflow-y-auto rounded-xl border p-3 shadow-2xl backdrop-blur-md"
+            style={{ left, top, width, maxHeight, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            onWheel={(event) => event.stopPropagation()}
+        >
+            <CameraMoveMentionGrid references={references} activeId={activeId} theme={theme} onSelect={onSelect} onClose={onClose} />
         </div>,
         document.body,
     );

@@ -25,3 +25,8 @@ export function cameraMovePromptUnlessInlined(prompt: string, cameraMoveId: unkn
 export function isCameraMoveMention(reference: Pick<CanvasResourceReference, "kind" | "id">) {
     return reference.kind === "camera" || String(reference.id || "").startsWith("camera-move:");
 }
+
+export function cameraMoveIdFromMention(reference: Pick<CanvasResourceReference, "id" | "nodeId">) {
+    const raw = String(reference.id || reference.nodeId || "");
+    return raw.startsWith("camera-move:") ? raw.slice("camera-move:".length) : "";
+}
