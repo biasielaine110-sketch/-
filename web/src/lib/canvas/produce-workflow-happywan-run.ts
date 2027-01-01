@@ -53,10 +53,11 @@ import {
     applyHappywanReviewSegmentPatches,
     buildHappywanReviewMessages,
     parseHappywanReviewPlan,
+    produceReviewKeepsVideoMedia,
     produceReviewNotesFilled,
     resolveReviewRegenAssetTitles,
 } from "@/lib/canvas/produce-workflow-review";
-import { planShotAssets, produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
+import { planShotAssets, produceAssetMediaReady, runProduceWorkflowAction, seedProduceAssetImageStack, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
 import { useChatSkillPacksStore } from "@/stores/use-chat-skill-packs-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
@@ -322,8 +323,8 @@ async function finishHappywanReviewVideos(nodeId: string, deps: ProduceWorkflowH
         stage: "videos_planned",
         error: "",
         statusText: partial
-            ? `已按审片清单只改第${segmentNos.join("、")}段的分镜和视频提示词，视频还没重出。受影响的段已勾选，请检查后点「只重出勾选段」。未点名的分段保持不变。`
-            : `已按审片清单改好第${segmentNos.join("、")}段的分镜和视频提示词，视频还没重出。请检查后点「确认生成视频」。`,
+            ? `已按审片清单只改第${segmentNos.join("、")}段的分镜和视频提示词，原视频留在节点叠压里。受影响的段已勾选，请检查后点「只重出勾选段」。未点名的分段保持不变。`
+            : `已按审片清单改好第${segmentNos.join("、")}段的分镜和视频提示词，原视频留在节点叠压里。请检查后点「确认生成视频」。`,
     });
 }
 
@@ -497,6 +498,7 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
     const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
     const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
     const selectedSet = new Set(selectedKeys);
+    const reviewing = produceReviewKeepsVideoMedia(state.reviewPlan);
 
     try {
         for (let index = 0; index < groups.length; index += 1) {
@@ -547,7 +549,7 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
                                   seconds,
                                   styleTemplateId: styleTemplateId || undefined,
                                   ...(deps.videoModel ? { model: deps.videoModel } : {}),
-                                  ...(layoutChanged && !partialMode
+                                  ...(layoutChanged && !partialMode && !reviewing
                                       ? { content: "", storageKey: undefined, thumbnailContent: "", thumbnailStorageKey: undefined, status: "idle" as const, errorDetails: undefined }
                                       : {}),
                               },
@@ -555,6 +557,7 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
                         : node,
                 );
                 videoNodeIds.push(existing.id);
+                if (reviewing) nodes = nodes.map((node) => (node.id === existing.id ? seedProduceAssetImageStack(node) : node));
             } else {
                 const created = {
                     ...target,
@@ -579,8 +582,9 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
     }
 
     const leftoverIds = previousIds.filter((id) => !usedPrevious.has(id));
-    if (leftoverIds.length) {
-        const remove = new Set(leftoverIds);
+    const dropIds = reviewing ? leftoverIds.filter((id) => !produceAssetMediaReady(nodes.find((node) => node.id === id))) : leftoverIds;
+    if (dropIds.length) {
+        const remove = new Set(dropIds);
         nodes = nodes.filter((node) => !remove.has(node.id));
         connections = connections.filter((item) => !remove.has(item.fromNodeId) && !remove.has(item.toNodeId));
     }
@@ -590,7 +594,9 @@ function layoutHappywanVideos(nodeId: string, deps: ProduceWorkflowHappywanRunDe
         videoNodeIds,
         videoLayoutKey: produceSegmentLayoutSignature(aspect, groups),
         error: "",
-        statusText: `已铺好 ${groups.length} 段 HappyWan 视频链路（${segments.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
+        statusText: reviewing
+            ? `已铺好 ${groups.length} 段 HappyWan 视频链路（${segments.length} 镜），原视频留在节点叠压里。请检查提示词与时长，确认后再生成视频。`
+            : `已铺好 ${groups.length} 段 HappyWan 视频链路（${segments.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
     });
 }
 

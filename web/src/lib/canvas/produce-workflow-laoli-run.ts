@@ -82,6 +82,7 @@ import {
     parseLaoliReviewPlan,
     produceReviewAffectedGroupKeys,
     produceReviewForceRegenKeys,
+    produceReviewKeepsVideoMedia,
     produceReviewNotesFilled,
     resolveReviewRegenAssetTitles,
 } from "@/lib/canvas/produce-workflow-review";
@@ -880,8 +881,8 @@ async function finishLaoliReviewVideos(nodeId: string, deps: ProduceWorkflowLaol
         stage: "videos_planned",
         error: "",
         statusText: partial
-            ? `已按审片清单只改第${videoNos}段的分镜和视频提示词，视频还没重出。受影响的段已勾选，请检查后点「只重出勾选段」。未点名的视频段保持不变。`
-            : `已按审片清单改好第${videoNos}段的分镜和视频提示词，视频还没重出。请检查后点「确认生成视频」。`,
+            ? `已按审片清单只改第${videoNos}段的分镜和视频提示词，原视频留在节点叠压里。受影响的段已勾选，请检查后点「只重出勾选段」。未点名的视频段保持不变。`
+            : `已按审片清单改好第${videoNos}段的分镜和视频提示词，原视频留在节点叠压里。请检查后点「确认生成视频」。`,
     });
 }
 
@@ -1054,6 +1055,7 @@ function layoutLaoliVideos(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
     const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
     const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
     const selectedSet = new Set(selectedKeys);
+    const reviewing = produceReviewKeepsVideoMedia(state.reviewPlan);
     try {
         for (let index = 0; index < groups.length; index += 1) {
             const group = groups[index];
@@ -1092,12 +1094,13 @@ function layoutLaoliVideos(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
                                   seconds,
                                   styleTemplateId: styleTemplateId || undefined,
                                   ...(deps.videoModel ? { model: deps.videoModel } : {}),
-                                  ...(layoutChanged && !partialMode ? { content: "", storageKey: undefined, thumbnailContent: "", thumbnailStorageKey: undefined, status: "idle" as const, errorDetails: undefined } : {}),
+                                  ...(layoutChanged && !partialMode && !reviewing ? { content: "", storageKey: undefined, thumbnailContent: "", thumbnailStorageKey: undefined, status: "idle" as const, errorDetails: undefined } : {}),
                               },
                           }
                         : node,
                 );
                 videoNodeIds.push(existing.id);
+                if (reviewing) nodes = nodes.map((node) => (node.id === existing.id ? seedProduceAssetImageStack(node) : node));
             } else {
                 nodes = nodes.map((node) =>
                     node.id === target.id
@@ -1116,8 +1119,9 @@ function layoutLaoliVideos(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
         return;
     }
     const leftoverIds = previousIds.filter((id) => !usedPrevious.has(id));
-    if (leftoverIds.length) {
-        const remove = new Set(leftoverIds);
+    const dropIds = reviewing ? leftoverIds.filter((id) => !produceAssetMediaReady(nodes.find((node) => node.id === id))) : leftoverIds;
+    if (dropIds.length) {
+        const remove = new Set(dropIds);
         nodes = nodes.filter((node) => !remove.has(node.id));
         connections = connections.filter((item) => !remove.has(item.fromNodeId) && !remove.has(item.toNodeId));
     }
@@ -1127,7 +1131,9 @@ function layoutLaoliVideos(nodeId: string, deps: ProduceWorkflowLaoliRunDeps) {
         videoNodeIds,
         videoLayoutKey: laoliLayoutSignature(state, produceVideoLayoutSignature(groups)),
         error: "",
-        statusText: `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
+        statusText: reviewing
+            ? `已铺好 ${groups.length} 段视频链路（${shots.length} 镜），原视频留在节点叠压里。请检查提示词与时长，确认后再生成视频。`
+            : `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
     });
 }
 

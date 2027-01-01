@@ -73,6 +73,7 @@ import {
     parseProduceReviewPlan,
     produceReviewAffectedGroupKeys,
     produceReviewForceRegenKeys,
+    produceReviewKeepsVideoMedia,
     produceReviewNotesFilled,
     resolveReviewRegenAssetTitles,
     produceReviewVideoRows,
@@ -509,7 +510,7 @@ export function produceAssetMediaReady(node: CanvasNodeData | undefined) {
     return mediaReady(node);
 }
 
-/** 重出资产图前，把节点上现有主图写进叠压，避免只有 content、没有 images 时被清掉。 */
+/** 重出图或视频前，把节点上现有主画面写进叠压，避免只有 content、没有 images 时被清掉。 */
 export function seedProduceAssetImageStack(node: CanvasNodeData): CanvasNodeData {
     if (!nodeHasMedia(node)) return node;
     const listed = (node.metadata?.images || []).filter((image) => mediaSlotReady(image) && image.status !== "loading");
@@ -707,8 +708,8 @@ async function finishProduceReviewVideos(nodeId: string, deps: ProduceWorkflowRu
         stage: "videos_planned",
         error: "",
         statusText: partial
-            ? `已按审片清单只改第${videoNos}段的分镜和视频提示词，视频还没重出。受影响的段已勾选，请检查后点「只重出勾选段」。点「确认生成视频」会重出全部段。未点名的视频段保持不变。`
-            : `已按审片清单改好第${videoNos}段的分镜和视频提示词，视频还没重出。请检查后点「确认生成视频」。`,
+            ? `已按审片清单只改第${videoNos}段的分镜和视频提示词，原视频留在节点叠压里。受影响的段已勾选，请检查后点「只重出勾选段」。点「确认生成视频」会重出全部段。未点名的视频段保持不变。`
+            : `已按审片清单改好第${videoNos}段的分镜和视频提示词，原视频留在节点叠压里。请检查后点「确认生成视频」。`,
     });
 }
 
@@ -1431,6 +1432,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
             const selectedSet = new Set(selectedKeys);
             const previousIds = state.videoNodeIds || [];
+            const reviewing = produceReviewKeepsVideoMedia(state.reviewPlan);
             const previousNodes = previousIds.map((id) => nodeById(deps.getNodes(), id)).filter((node): node is CanvasNodeData => Boolean(node && node.type === CanvasNodeType.Video));
             const usedPrevious = new Set<string>();
             const anchor = nodeById(deps.getNodes(), state.shotPlanNodeId) || workflow;
@@ -1495,7 +1497,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 // 重铺时若旧节点已有成片，先复制一份存档到新节点左侧（连同旧视频提示词与上游连线）；无视频不复制。
                 // 幂等：同一源节点 + 同一份旧视频内容已存过档就不重复复制（不能用 prompt 比对，改写后 prompt 会变）。
                 const willRewrite = Boolean(existing) && (layoutChanged || connectionsChanged);
-                if (existing && willRewrite && mediaReady(existing)) {
+                if (existing && willRewrite && mediaReady(existing) && !reviewing) {
                     const archivedContent = String(existing.metadata?.content || existing.metadata?.storageKey || "");
                     const alreadyArchived = nodes.some((node) => node.metadata?.produceArchivedVideoOf === existing.id && node.metadata?.produceArchivedVideoContent === archivedContent);
                     if (!alreadyArchived) {
@@ -1510,7 +1512,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     usedPrevious.add(existing.id);
                     // 局部勾选段：只更新提示词与连线，**不清除已生成的视频**（方案二）。
                     // 全量重铺：layoutChanged 时按原逻辑清空视频待重新生成，旧成片已由左侧存档保留。
-                    const clearVideo = layoutChanged && !partialMode;
+                    const clearVideo = layoutChanged && !partialMode && !reviewing;
                     nodes = nodes.map((node) =>
                         node.id === existing.id
                             ? {
@@ -1541,6 +1543,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                             : node,
                     );
                     videoNodeIds.push(existing.id);
+                    if (reviewing) nodes = nodes.map((node) => (node.id === existing.id ? seedProduceAssetImageStack(node) : node));
                 } else {
                     const created = {
                         ...target,
@@ -1553,8 +1556,9 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 }
             }
             const leftoverIds = previousIds.filter((id) => !usedPrevious.has(id));
+            const dropIds = reviewing ? leftoverIds.filter((id) => !mediaReady(nodeById(nodes, id))) : leftoverIds;
             // 被挤掉的旧视频节点若已有成片，同样存档到左侧后再移除，避免直接丢失。
-            for (const id of leftoverIds) {
+            for (const id of dropIds) {
                 const old = nodeById(nodes, id);
                 if (!old || !mediaReady(old)) continue;
                 const archivedContent = String(old.metadata?.content || old.metadata?.storageKey || "");
@@ -1566,7 +1570,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 connections = [...connections, ...archiveConnections];
                 archivedCount += 1;
             }
-            const cleaned = dropNodes(leftoverIds, nodes, connections);
+            const cleaned = dropNodes(dropIds, nodes, connections);
             nodes = cleaned.nodes;
             connections = cleaned.connections;
             // 所有镜头均能解析后一次落图，避免中途缺图留下半条链路。
@@ -1579,7 +1583,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 statusText: (() => {
                     const base = `已铺好 ${groups.length} 段视频链路（${shots.length} 镜）`;
                     const archiveHint = archivedCount ? `，已将 ${archivedCount} 个旧成片连同提示词与连线存档到左侧` : "";
-                    return `${base}${archiveHint}。请检查提示词与时长，确认后再生成视频。`;
+                    const keepHint = reviewing ? "，原视频留在节点叠压里" : "";
+                    return `${base}${archiveHint}${keepHint}。请检查提示词与时长，确认后再生成视频。`;
                 })(),
             });
             return;

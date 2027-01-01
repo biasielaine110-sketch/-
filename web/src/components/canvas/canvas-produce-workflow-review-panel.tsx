@@ -140,7 +140,7 @@ export function CanvasProduceWorkflowReviewPanel({ nodeId, state, shots, running
                         </div>
                     ))}
                     {patchNos.length ? <div className="opacity-70">将回写{unit}：{patchNos.join("、")}</div> : null}
-                    {plan.needsAssetConfirm ? <div className="opacity-70">这次会直接重新生成相关资产图，原图留在节点叠压里。请检查后点「资产已确认」，再核对受影响{unit}的提示词。视频请你自己点生成。</div> : <div className="opacity-70">确认后只改这些{unit}的提示词，视频请你自己点生成。</div>}
+                    {plan.needsAssetConfirm ? <div className="opacity-70">这次会直接重新生成相关资产图，原图留在节点叠压里。请检查后点「资产已确认」，再核对受影响{unit}的提示词。原视频也会留在节点叠压里，视频请你自己点生成。</div> : <div className="opacity-70">确认后只改这些{unit}的提示词，原视频留在节点叠压里，视频请你自己点生成。</div>}
                     {plan.status === "awaiting_assets" ? <div>正在等你确认资产图。</div> : null}
                     {plan.status === "applied" ? <div>这份清单已经执行过。改完意见后可以重新整理。</div> : null}
                 </div>

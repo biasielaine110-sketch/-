@@ -61,10 +61,11 @@ import {
     applyHappywanReviewSegmentPatches,
     buildHappywanReviewMessages,
     parseHappywanReviewPlan,
+    produceReviewKeepsVideoMedia,
     produceReviewNotesFilled,
     resolveReviewRegenAssetTitles,
 } from "@/lib/canvas/produce-workflow-review";
-import { ensureProduceEpisodes, planShotAssets, produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
+import { ensureProduceEpisodes, planShotAssets, produceAssetMediaReady, runProduceWorkflowAction, seedProduceAssetImageStack, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 export type ProduceWorkflowZhiguaiRunDeps = Omit<ProduceWorkflowRunDeps, "patchWorkflow"> & {
@@ -339,8 +340,8 @@ async function finishZhiguaiReviewVideos(nodeId: string, deps: ProduceWorkflowZh
         stage: "videos_planned",
         error: "",
         statusText: partial
-            ? `已按审片清单只改第${segmentNos.join("、")}段的分镜和视频提示词，视频还没重出。受影响的段已勾选，请检查后点「只重出勾选段」。未点名的分段保持不变。`
-            : `已按审片清单改好第${segmentNos.join("、")}段的分镜和视频提示词，视频还没重出。请检查后点「确认生成视频」。`,
+            ? `已按审片清单只改第${segmentNos.join("、")}段的分镜和视频提示词，原视频留在节点叠压里。受影响的段已勾选，请检查后点「只重出勾选段」。未点名的分段保持不变。`
+            : `已按审片清单改好第${segmentNos.join("、")}段的分镜和视频提示词，原视频留在节点叠压里。请检查后点「确认生成视频」。`,
     });
 }
 
@@ -782,6 +783,7 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
     const selectedKeys = (state.selectedVideoGroupKeys || []).filter((key) => validGroupKeys.has(key));
     const partialMode = selectedKeys.length > 0 && selectedKeys.length < groups.length;
     const selectedSet = new Set(selectedKeys);
+    const reviewing = produceReviewKeepsVideoMedia(state.reviewPlan);
 
     try {
         for (let index = 0; index < groups.length; index += 1) {
@@ -832,7 +834,7 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
                                   seconds,
                                   styleTemplateId: styleTemplateId || undefined,
                                   ...(deps.videoModel ? { model: deps.videoModel } : {}),
-                                  ...(layoutChanged && !partialMode
+                                  ...(layoutChanged && !partialMode && !reviewing
                                       ? { content: "", storageKey: undefined, thumbnailContent: "", thumbnailStorageKey: undefined, status: "idle" as const, errorDetails: undefined }
                                       : {}),
                               },
@@ -840,6 +842,7 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
                         : node,
                 );
                 videoNodeIds.push(existing.id);
+                if (reviewing) nodes = nodes.map((node) => (node.id === existing.id ? seedProduceAssetImageStack(node) : node));
             } else {
                 const created = {
                     ...target,
@@ -864,8 +867,9 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
     }
 
     const leftoverIds = previousIds.filter((id) => !usedPrevious.has(id));
-    if (leftoverIds.length) {
-        const remove = new Set(leftoverIds);
+    const dropIds = reviewing ? leftoverIds.filter((id) => !produceAssetMediaReady(nodes.find((node) => node.id === id))) : leftoverIds;
+    if (dropIds.length) {
+        const remove = new Set(dropIds);
         nodes = nodes.filter((node) => !remove.has(node.id));
         connections = connections.filter((item) => !remove.has(item.fromNodeId) && !remove.has(item.toNodeId));
     }
@@ -875,7 +879,9 @@ function layoutZhiguaiVideos(nodeId: string, deps: ProduceWorkflowZhiguaiRunDeps
         videoNodeIds,
         videoLayoutKey: produceSegmentLayoutSignature(aspect, groups),
         error: "",
-        statusText: `已铺好 ${groups.length} 段 志怪 视频链路（${segments.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
+        statusText: reviewing
+            ? `已铺好 ${groups.length} 段 志怪 视频链路（${segments.length} 镜），原视频留在节点叠压里。请检查提示词与时长，确认后再生成视频。`
+            : `已铺好 ${groups.length} 段 志怪 视频链路（${segments.length} 镜）。请检查提示词与时长，确认后再生成视频。`,
     });
 }
 

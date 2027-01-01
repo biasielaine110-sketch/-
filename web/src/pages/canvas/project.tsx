@@ -8269,7 +8269,23 @@ function AtelierCanvasPage() {
                     const videoId = writeVideoToSelf ? nodeId : nanoid();
                     const versionId = nanoid();
                     const historySource = writeVideoToSelf ? nodesRef.current.find((item) => item.id === nodeId) || sourceNode : undefined;
-                    const previousVideos = writeVideoToSelf ? collectSuccessfulImageHistory(historySource) : [];
+                    let previousVideos = writeVideoToSelf ? collectSuccessfulImageHistory(historySource) : [];
+                    if (writeVideoToSelf && !previousVideos.length && historySource && imageSlotHasRetainedMedia(historySource.metadata)) {
+                        previousVideos = [
+                            {
+                                id: historySource.metadata?.primaryImageId || `legacy-${historySource.id}`,
+                                status: NODE_STATUS_SUCCESS,
+                                content: historySource.metadata?.content || "",
+                                storageKey: historySource.metadata?.storageKey || "",
+                                thumbnailContent: historySource.metadata?.thumbnailContent || "",
+                                thumbnailStorageKey: historySource.metadata?.thumbnailStorageKey || "",
+                                naturalWidth: historySource.metadata?.naturalWidth || 0,
+                                naturalHeight: historySource.metadata?.naturalHeight || 0,
+                                bytes: historySource.metadata?.bytes || 0,
+                                mimeType: historySource.metadata?.mimeType || "",
+                            },
+                        ];
+                    }
                     const appendVideoHistory = writeVideoToSelf && previousVideos.length > 0;
                     const retainedVideos = appendVideoHistory && previousVideos.length + 1 > MAX_IMAGE_NODE_HISTORY ? previousVideos.slice(Math.max(0, previousVideos.length - (MAX_IMAGE_NODE_HISTORY - 1))) : previousVideos;
                     const loadingVideo: CanvasNodeImage = { id: versionId, status: NODE_STATUS_LOADING, content: "", storageKey: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" };

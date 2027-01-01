@@ -342,6 +342,11 @@ export function produceReviewForceRegenKeys(state: CanvasProduceWorkflowState & 
     return new Set(resolveReviewRegenAssetTitles(plan, state).map((title) => produceAssetMatchKey(title)).filter(Boolean));
 }
 
+/** 审片回写提示词时，旧成片留在原视频节点叠压里，等用户自己重出。 */
+export function produceReviewKeepsVideoMedia(plan: ProduceReviewPlan | undefined) {
+    return Boolean(plan && plan.status !== "applied");
+}
+
 export function applyHappywanReviewSegmentPatches<T extends { no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; episode?: number }>(segments: T[], patches: T[]) {
     const byNo = new Map(patches.map((segment) => [segment.no, segment]));
     return segments.map((segment) => {
