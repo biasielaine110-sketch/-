@@ -55,6 +55,7 @@ import { isVideoUpscalerModel, loadVideoBlob, resolveUpscaleResolutionForRequest
 import { downgradePublicGatewayUrl, isLocalGatewayPublicUrl } from "@/lib/local-gateway";
 import { canUseLocalNetworkDirectly } from "@/lib/local-network-access";
 import { fitNodeSize, nodeSizeFromRatio, sizeFromDisplayScalePercent } from "@/lib/canvas/canvas-node-size";
+import { budgetVisibleConnections, budgetVisibleNodes, viewportRenderBudget } from "@/lib/canvas/viewport-render-budget";
 import { collectReplaceMediaBatchTargets, collectReplacePrimaryCandidates, collectReplaceVideoCandidates, hasReplaceableMedia, type ReplaceMediaBatchTarget, type ReplacePrimaryCandidate } from "@/lib/canvas/canvas-replace-primary";
 import { App, Button, Checkbox, Input, Modal } from "antd";
 import { DEFAULT_CANVAS_FONT_SIZE, NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
@@ -2285,7 +2286,14 @@ function AtelierCanvasPage() {
     // Nodes that recently left the viewport stay mounted for a short grace period. Without it,
     // small back-and-forth pans/zooms repeatedly mount/unmount edge nodes, which re-decodes
     // their images/videos every time — the main "many images feel laggy" culprit.
+    //
+    // 🔴 视口裁剪在缩小时会失效（2027-01-01 卡死修复）：裁剪范围按 width / viewport.k 换算，
+    // k 越小（最小 0.05）视口覆盖的世界范围越大 → 缩到看全图时几乎全量节点 + 上千条连线被
+    // 一次性挂载（连同图片/视频解码），主线程被堵死，Chrome 弹「页面无响应」。
+    // 因此无论视口多大，都按「距视口中心的距离」只保留最近的一批节点/连线（渲染预算），
+    // 缩小时进一步收紧；选中的节点/连线始终保留。正常规模画布不受影响，只在超限时生效。
     const visibleNodesGraceRef = useRef<Map<string, number>>(new Map());
+    const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
     const visibleNodes = useMemo(() => {
         const padding = 280;
         const rect = containerRef.current?.getBoundingClientRect();
@@ -2295,12 +2303,14 @@ function AtelierCanvasPage() {
         const viewTop = -viewport.y / viewport.k - padding;
         const viewRight = viewLeft + width / viewport.k + padding * 2;
         const viewBottom = viewTop + height / viewport.k + padding * 2;
+        const centerX = (viewLeft + viewRight) / 2;
+        const centerY = (viewTop + viewBottom) / 2;
 
         const GRACE_MS = 2000;
         const now = Date.now();
         const history = visibleNodesGraceRef.current;
         const inView = new Set<string>();
-        const result = nodes.filter((node) => {
+        let result = nodes.filter((node) => {
             const inViewport = node.position.x + node.width > viewLeft && node.position.x < viewRight && node.position.y + node.height > viewTop && node.position.y < viewBottom;
             if (inViewport) {
                 inView.add(node.id);
@@ -2309,6 +2319,7 @@ function AtelierCanvasPage() {
             const lastSeen = history.get(node.id);
             return Boolean(lastSeen && now - lastSeen < GRACE_MS);
         });
+        result = budgetVisibleNodes(result, centerX, centerY, viewportRenderBudget(viewport.k).nodes, selectedNodeIds);
         const nextHistory = new Map<string, number>();
         for (const id of inView) nextHistory.set(id, now);
         for (const [id, ts] of history) {
@@ -2316,7 +2327,7 @@ function AtelierCanvasPage() {
         }
         visibleNodesGraceRef.current = nextHistory;
         return result;
-    }, [nodes, size.height, size.width, viewport.k, viewport.x, viewport.y]);
+    }, [nodes, selectedNodeIds, size.height, size.width, viewport.k, viewport.x, viewport.y]);
 
     const visibleConnections = useMemo(() => {
         const padding = 320;
@@ -2327,11 +2338,12 @@ function AtelierCanvasPage() {
         const viewTop = -viewport.y / viewport.k - padding;
         const viewRight = viewLeft + width / viewport.k + padding * 2;
         const viewBottom = viewTop + height / viewport.k + padding * 2;
-        const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+        const centerX = (viewLeft + viewRight) / 2;
+        const centerY = (viewTop + viewBottom) / 2;
 
-        return connections.filter((connection) => {
-            const from = nodeMap.get(connection.fromNodeId);
-            const to = nodeMap.get(connection.toNodeId);
+        let result = connections.filter((connection) => {
+            const from = nodeById.get(connection.fromNodeId);
+            const to = nodeById.get(connection.toNodeId);
             if (!from || !to) return false;
             const left = Math.min(from.position.x, to.position.x);
             const top = Math.min(from.position.y, to.position.y);
@@ -2339,10 +2351,11 @@ function AtelierCanvasPage() {
             const bottom = Math.max(from.position.y + from.height, to.position.y + to.height);
             return right > viewLeft && left < viewRight && bottom > viewTop && top < viewBottom;
         });
-    }, [connections, nodes, size.height, size.width, viewport.k, viewport.x, viewport.y]);
+        result = budgetVisibleConnections(result, nodeById, centerX, centerY, viewportRenderBudget(viewport.k).connections, selectedConnectionIds);
+        return result;
+    }, [connections, nodeById, selectedConnectionIds, size.height, size.width, viewport.k, viewport.x, viewport.y]);
 
     const getViewportScale = useCallback(() => viewportRef.current.k || 1, []);
-    const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
 
     const ensureNodeDragPaintSession = useCallback(() => {
         const drag = dragRef.current;
