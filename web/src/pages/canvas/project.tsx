@@ -94,6 +94,8 @@ import {
     resolveStoryScriptDialogueSource,
     isScriptLaidVideoDialoguePrompt,
     restoreLaidVideoPromptDialogue,
+    dedupeScriptAssetIdsByIdentity,
+    scriptAssetIdentityKey,
     getStoryScriptAssetColumns,
     getStoryScriptColumns,
     getStoryScriptColumnsWithExtras,
@@ -16564,7 +16566,13 @@ function AtelierCanvasPage() {
                  * 无关，只按档位。⚠️ 这个顺序同时决定：① 写连线的先后；② 输入框里 chip 的先后（chip 顺序 =
                  * 上游连线数组顺序）；③ 「资产绑定 / 资产锁定」文案里 `@图片N` 的编号。三处必须同源。
                  */
-                const orderedGroupAssetIds = orderScriptRefIds([...groupAssetIds], (assetId) => groupAssetKinds.get(assetId));
+                // 🔴 同名资产只认一个画布节点（用户 2026-12-31 报障：画布上重复导入 / 重复生成的两张同名图
+                // 都被连进来 → subject_definitions 重复人名、第二个锁到错图）。连线顺序 = chip 顺序 = `@图片N`
+                // 编号，所以在排好序后就按身份键收敛，保证连线 / 编号 / 文案三处同源且连续。
+                const orderedGroupAssetIds = dedupeScriptAssetIdsByIdentity(
+                    orderScriptRefIds([...groupAssetIds], (assetId) => groupAssetKinds.get(assetId)),
+                    (assetId) => scriptAssetIdentityKey(assetNameOf(assetId) || nodesRef.current.find((node) => node.id === assetId)?.title || ""),
+                );
                 // 视频节点的资产文案（所有套统一「@图片N锁定为XX…参考，锁定<内容>。」多行）：本段所有资产图都是直连视频节点的，
                 // 顺序与写连线时一致 —— orderedGroupAssetIds → 音频（音频只连视频、但不进「图片资产」文案，拼装时按 kind 过滤掉）。
                 // 音频也要进文案（用户 2026-11-15）：整表音频在前、本段按台词挂的音色在后 ——
@@ -18945,7 +18953,11 @@ function AtelierCanvasPage() {
             for (const id of rowAssetRefs) linkKinds.set(id, "shot");
             for (const asset of audioRefs) linkKinds.set(asset.id, "other");
             for (const id of rowAudioRefs) linkKinds.set(id, "other");
-            const orderedLinkIds = orderScriptRefIds(linkIds, (id) => linkKinds.get(id));
+            // 🔴 同名图片资产只认一个画布节点（与整条铺链路同口径，用户 2026-12-31）；音频（kind=other）不参与图片身份去重。
+            const orderedLinkIds = dedupeScriptAssetIdsByIdentity(
+                orderScriptRefIds(linkIds, (id) => linkKinds.get(id)),
+                (id) => (linkKinds.get(id) === "other" ? "" : scriptAssetIdentityKey(assetNameOf(id) || nodesRef.current.find((node) => node.id === id)?.title || "")),
+            );
             const links = orderedLinkIds.map((id) => ({ id: nanoid(), fromNodeId: id, toNodeId: videoNode.id }));
             // 资产文案：本镜连进视频节点的图片资产 → 所有套统一「@图片N锁定为XX…参考，锁定<内容>。」多行
             //（编号顺序 = orderedLinkIds 顺序 = 实际写连线的顺序，与视频节点输入框里的 chip 对得上）。

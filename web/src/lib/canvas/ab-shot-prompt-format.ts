@@ -11,6 +11,7 @@
 
 import {
     formatScriptAssetDisplayName,
+    scriptAssetIdentityKey,
     splitScriptAssetVariant,
     collapseImmediateRepeatedPhrases,
     storyScriptCellText,
@@ -363,6 +364,13 @@ function collectAbShotSubjects(
     const refs = labelResourceNodeIds(uniqueIds, allNodes).filter((reference) => reference.kind === "image");
     const nodeById = new Map(allNodes.map((node) => [node.id, node]));
     const out: AbShotSubjectLine[] = [];
+    /**
+     * 同名资产只留一个 `<Subject>`（用户 2026-12-31 报障：画布上重复导入 / 重复生成的两张同名图
+     * 都被连进来 → `subject_definitions` 出现 `<Subject 3>（老李）` + `<Subject 4>（老李）` 重复人名，
+     * 第二个还锁到错图）。按身份键去重、取最先连进来的那张 `<Picture N>`；
+     * 不同造型（叶辰@便服 / 叶辰@校服）身份键不同，照常各占一行。
+     */
+    const seenNames = new Set<string>();
     for (const reference of refs) {
         const pictureIndex = parsePictureReferenceIndex(reference.label);
         if (pictureIndex == null) continue;
@@ -372,6 +380,9 @@ function collectAbShotSubjects(
         // 压掉历史叠层 `女主（便服）（便服）…`，并统一成全角括号写法。
         const name = collapseRepeatedScriptAssetVariantSuffix(formatScriptAssetDisplayName(rawName) || rawName);
         if (!name) continue;
+        const identity = scriptAssetIdentityKey(name);
+        if (identity && seenNames.has(identity)) continue;
+        if (identity) seenNames.add(identity);
         const role = assetRoleOf(reference.nodeId);
         const kind: AbShotSubjectLine["kind"] = role === "character" ? "character" : role === "scene" ? "scene" : "other";
         // 资产锁定只写「这是谁的参考图 + 锁什么」，**不二次描述**图上长相 / 穿搭 / 画幅：

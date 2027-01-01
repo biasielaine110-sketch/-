@@ -4572,6 +4572,27 @@ export function scriptAssetIdentityKey(value: unknown): string {
     return normalizeScriptAssetMatchText(variant.base || text);
 }
 
+/**
+ * 铺链路连线去重：按资产身份键只保留**最先连进来的那一个画布节点**。
+ *
+ * 画布上重复导入 / 重复生成的两张同名图（如两个「汪姐」），自动链接若都连进视频节点，
+ * 会让 `subject_definitions` 出现重复人名、第二个同名锁到错图（用户 2026-12-31 报障）。
+ * `identityOf` 返回空串的条目（如音频）不参与去重、原样保留；不同造型的身份键不同，照常各留一张。
+ */
+export function dedupeScriptAssetIdsByIdentity(orderedIds: ReadonlyArray<string>, identityOf: (id: string) => string): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const id of orderedIds) {
+        const key = identityOf(id);
+        if (key) {
+            if (seen.has(key)) continue;
+            seen.add(key);
+        }
+        out.push(id);
+    }
+    return out;
+}
+
 /** 分镜表里「角色音色描述」这一列的 key（两个预设共用；不是资产列）。 */
 export const STORY_SCRIPT_VOICE_COLUMN_KEY = "character_voice";
 
@@ -5836,9 +5857,20 @@ export function matchScriptRowAssetsByRole(
     };
     const out: ScriptRowAssetCandidate[] = [];
     for (const role of orderedRoles) {
-        const list = grouped.get(role) || [];
         // `audio` 不是图片资产；真混进来也一句不连（音频只连视频节点，走 `audioRefs` 那条路）。
         if (role === "audio") continue;
+        const rawList = grouped.get(role) || [];
+        // 同名资产只认**一个画布节点**（用户 2026-12-31 报障：画布上重复导入 / 重复生成的两张同名图
+        // 被自动链接全连进来 → subject_definitions 出现重复人名、第二个同名还锁到错图）。
+        // 按身份键去重、保留最先连进来的那张；不同造型（叶辰@便服 / 叶辰@校服）身份键不同，照常各留一张。
+        const list: ScriptRowAssetCandidate[] = [];
+        const seenIdentities = new Set<string>();
+        for (const candidate of rawList) {
+            const key = scriptAssetIdentityKey(candidate.title);
+            if (key && seenIdentities.has(key)) continue;
+            if (key) seenIdentities.add(key);
+            list.push(candidate);
+        }
         const limit = strict ? Math.max(0, SCRIPT_ASSET_MOUNT_LIMITS[role] || 0) : Number.POSITIVE_INFINITY;
         if (!limit) continue;
         if (!hasScriptAssetRoleColumn(role, options?.preset, options?.extras)) {
