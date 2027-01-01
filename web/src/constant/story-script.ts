@@ -6379,6 +6379,70 @@ export function collapseImmediateRepeatedPhrases(value: unknown): string {
 }
 
 /**
+ * 收敛站位 / 「开场静态」里的「短方位残片反复」（2027-01-02）。
+ *
+ * 🔴 与 `collapseLongAnchorRepetition`（≥8 字连续子串）互补：LLM 生成长站位时会把
+ * 「货架靠后墙」「店内一侧不在画内」「头转向画面左后方」这类 3~14 字方位短句隔几句
+ * 又原样贴一遍，还夹着「轴线仍为。」「门、仍在画面右侧。」这种无主残句 ——
+ * 长锚点阈值够不到、紧邻叠字也不挨着，于是全部漏进 AB 镜「开场静态」。
+ *
+ * 做法：按行、按句读切分，只对「命中空间底子/方位词且归一化后完全相同」的**短分句**
+ * 去重（保留首现），并删掉独立成句的悬空残片（如「轴线仍为。」）。
+ * 只动空间底子类短方位残片，不碰「身体朝右 / 脸朝左」这类人物姿态（两个角色可能合法相同），
+ * 也不碰对白与长叙事句，避免误伤合法分镜描述。
+ */
+const STANDING_FRAGMENT_TOKEN =
+    /画面|轴线|仍在|一侧|不在画内|虚焦|前景|后景|货架|靠后墙|柜台|布门帘|门窗|门槛|街面|机位|站位|背景/;
+/** 无主 / 无宾语的半截残句，独立成句时直接删。 */
+const DANGLING_STANDING_FRAGMENT = /^(?:轴线仍为|仍在|门、仍在画面右侧)$/;
+
+export function collapseStandingFragmentRepeats(value: unknown): string {
+    const text = typeof value === "string" ? value : value == null ? "" : String(value);
+    if (text.length < 8) return text;
+    let changed = false;
+    const out = text
+        .split("\n")
+        .map((line) => {
+            // 按句读切分，标点留在片段尾，拼回去不粘连。
+            const parts = line.match(/[^。！？；;，,]+[。！？；;，,]?|\s+/g);
+            if (!parts || parts.length < 2) return line;
+            const seen = new Set<string>();
+            const kept: string[] = [];
+            for (const part of parts) {
+                if (/^\s+$/.test(part)) {
+                    kept.push(part);
+                    continue;
+                }
+                const punct = part.match(/[。！？；;，,]$/)?.[0] || "";
+                const core = punct ? part.slice(0, -1) : part;
+                const key = normalizeStoryScriptRepeatKey(core);
+                // 悬空残句独立成句（句尾是句号/分号，不是逗号半截）→ 直接删。
+                if (DANGLING_STANDING_FRAGMENT.test(key) && /^[。！？；;]?$/.test(punct)) {
+                    changed = true;
+                    continue;
+                }
+                // 短方位残片：3~14 字 + 命中空间底子词 + 同段内已出现过 → 丢掉后续重复。
+                const isFragment = key.length >= 3 && key.length <= 14 && STANDING_FRAGMENT_TOKEN.test(core);
+                if (isFragment && seen.has(key)) {
+                    changed = true;
+                    continue;
+                }
+                if (isFragment) seen.add(key);
+                kept.push(part);
+            }
+            const rebuilt = kept.join("");
+            if (rebuilt !== line) changed = true;
+            return rebuilt;
+        })
+        .join("\n");
+    if (!changed) return text;
+    return out
+        .replace(/([，,、；;。])\s*\1+/g, "$1")
+        .replace(/[，,、]+\s*(?=[。；;])/g, "")
+        .replace(/。{2,}/g, "。");
+}
+
+/**
  * 收敛「长锚点波浪复读」（2027-01-01，第 4 套 / AB 镜「开场静态」段落级重复）。
  *
  * 🔴 与上层的紧邻叠字不同：LLM 生成长站位描述时会把「汪姐在画面右侧门内蹲着」

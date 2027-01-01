@@ -14,6 +14,7 @@ import {
     scriptAssetIdentityKey,
     splitScriptAssetVariant,
     collapseImmediateRepeatedPhrases,
+    collapseStandingFragmentRepeats,
     storyScriptCellText,
     stripDirectorBlockingCompositionLines,
     withScriptVariantNamesInVideoPrompt,
@@ -129,12 +130,14 @@ export function buildAbShotPipelineVideoPrompt(
     const lockProse = (text: string) =>
         mapAbShotOutsideSpokenDialogue(text, (chunk) =>
             withScriptCharacterAssetLocks(
-                collapseImmediateRepeatedPhrases(rewriteAbShotProseToAssetNames(chunk, subjects)),
+                collapseStandingFragmentRepeats(
+                    collapseImmediateRepeatedPhrases(rewriteAbShotProseToAssetNames(chunk, subjects)),
+                ),
                 inlineLocks,
             ),
         );
 
-    const opening = lockProse(buildAbShotOpeningStatic(kept[0], characterCount));
+    const opening = splitAbShotOpeningLines(lockProse(buildAbShotOpeningStatic(kept[0], characterCount)));
     const summary = lockProse(buildAbShotSummary(kept));
     const retention = lockProse(buildAbShotRetentionAnalysis(kept));
     const detailed = lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition }));
@@ -490,9 +493,15 @@ function buildAbShotOpeningStatic(
     first: { blocking: string; videoPrompt: string; row?: StoryScriptRow },
     characterCount: number,
 ): string {
-    const blocking = first.blocking.trim();
-    const fromRow = storyScriptCellText(first.row?.blocking).trim();
-    const opening = blocking || fromRow || firstLineOf(first.videoPrompt) || "开场人物与场景按参考图就位。";
+    // 🔴 2027-01-02（用户「全都拥挤到一起 + 多余重复段落」）：
+    // `first.blocking` 在铺链路里是 `resolveStoryScriptBlockingDetail` 把**同场景前面所有镜**
+    // 的 blocking_detail 递归拼起来的整场站位（实测可涨到 4687 字），把整场戏的走位全塞进
+    // 「开场静态」一段 → 又挤又重复。开场静态只需要**本段第一镜自身**的开场静态站位：
+    // 优先本镜 `blocking_detail`（完整空间底子 + 初始站位），再本镜短 `blocking`；
+    // 只有右键转已有视频节点那条没有 `row` 的路径，才回退到切出来的 `first.blocking`。
+    const ownDetail = storyScriptCellText(first.row?.blocking_detail).trim();
+    const ownShort = storyScriptCellText(first.row?.blocking).trim();
+    const opening = ownDetail || ownShort || (first.row ? "" : first.blocking.trim()) || firstLineOf(first.videoPrompt) || "开场人物与场景按参考图就位。";
     const castLine =
         characterCount <= 0
             ? "全片人物以参考图为准。"
@@ -500,6 +509,26 @@ function buildAbShotOpeningStatic(
               ? "全片仅此一人，严禁第三人物或重复人物。"
               : `全片仅此${characterCount}人，严禁第三人物或重复人物。`;
     return `开场静态：${trimSentence(opening)}\n${castLine}`;
+}
+
+/**
+ * 开场静态正文按句拆成可读的多行（标点留句尾，不丢字、不改叙事顺序）。
+ * 🔴 必须在 `lockProse` 折叠 / 去重**之后**调用：折叠与长锚点收口都按行处理，
+ * 先拆行会把跨句残片切到不同行、漏掉去重；去重完再拆行只为可读性。
+ */
+function splitAbShotOpeningLines(opening: string): string {
+    const marker = /^(开场静态：)/;
+    const lines = String(opening || "").split("\n");
+    return lines
+        .map((line) => {
+            const head = line.match(marker);
+            if (!head) return line;
+            const body = line.slice(head[0].length).trim();
+            if (!body) return line;
+            const sentences = body.match(/[^。！？]+[。！？]?/g)?.map((s) => s.trim()).filter(Boolean) || [body];
+            return sentences.map((sentence, index) => (index === 0 ? `${head[1]}${sentence}` : sentence)).join("\n");
+        })
+        .join("\n");
 }
 
 function buildAbShotSummary(shots: Array<{ row?: StoryScriptRow; videoPrompt: string }>): string {
