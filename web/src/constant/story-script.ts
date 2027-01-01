@@ -6304,7 +6304,111 @@ export function collapseImmediateRepeatedPhrases(value: unknown): string {
     // 退化波浪叠加：「木柜沉在暗部。木柜沉在左侧木柜沉在暗部。」——
     // 后句只是把前句又重复了一遍并在前面多贴了半截。只合并紧邻且「较长句以较短句结尾」的一对，
     // 不碰跨句全局去重，也不碰共享前缀的合法递进句。
-    return collapseAdjacentOverlappingSentences(current);
+    // 最后收「长锚点波浪复读」（如「汪姐在画面右侧门内蹲着」整段反复黏连），按行、保护 `<d>`。
+    return collapseLongAnchorRepetition(collapseAdjacentOverlappingSentences(current));
+}
+
+/**
+ * 收敛「长锚点波浪复读」（2027-01-01，第 4 套 / AB 镜「开场静态」段落级重复）。
+ *
+ * 🔴 与上层的紧邻叠字不同：LLM 生成长站位描述时会把「汪姐在画面右侧门内蹲着」
+ * 「老李并排在画面左侧街边」这类 8~14 字锚点反复吐出，且每次还夹着错位残片
+ *（「蹲着侧」「店门回」「面箱画」），彼此不是紧邻相同的连续子串，前面的短折叠全部失效。
+ *
+ * 做法：忽略标点，找**同一段内出现 ≥2 次的最长连续子串**，保留首现、删掉后续出现，
+ * 迭代收敛到没有 ≥MIN 的重复子串。只在**单段正文**调用（AB 镜 lockProse 每段一次），
+ * 天然不跨 opening/summary/detailed 各段；`<d>` 台词整段跳过。合法叙事极少出现
+ * 8 字以上连续短语原样复现两遍，故误伤风险很低。
+ */
+const LONG_ANCHOR_MIN = 8;
+const LONG_ANCHOR_CHAR = /[\s，,。．.；;：:、！!？?（）()［］[\]“”"'‘’《》〈〉【】\-—－·]/;
+const AB_DIALOGUE_TAG = /<d\b[^>]*>[\s\S]*?<\/d>/gi;
+/** 内联资产锁是标记不是正文，当断点：避免把「陶乐俭（@图片6）说」黏成假锚点误删说话人。 */
+const LONG_ANCHOR_LOCK_SPLIT = /(（@(?:图片|参考音频)\s*\d+）)/;
+
+export function collapseLongAnchorRepetition(value: unknown): string {
+    const text = typeof value === "string" ? value : value == null ? "" : String(value);
+    if (text.length < LONG_ANCHOR_MIN * 2 + 2 || text.length > 4000) return text;
+    // `<d>[Chinese] … </d>` 台词是台词原文，整段跳过，一个字都不动；
+    // 非台词段再按行分别收敛，绝不让「开场静态」正文与下一行的 castLine 跨行相遇。
+    let out = "";
+    let cursor = 0;
+    for (const match of text.matchAll(AB_DIALOGUE_TAG)) {
+        const start = match.index ?? 0;
+        out += collapseLongAnchorLines(text.slice(cursor, start));
+        out += match[0];
+        cursor = start + match[0].length;
+    }
+    return out + collapseLongAnchorLines(text.slice(cursor));
+}
+
+function collapseLongAnchorLines(chunk: string): string {
+    return chunk
+        .split("\n")
+        .map((line) => collapseLongAnchorChunk(line))
+        .join("\n");
+}
+
+function collapseLongAnchorChunk(chunk: string): string {
+    // 资产锁按原位切段、各段独立收敛，绝不跨 `（@图片N）` 黏出假锚点，也不挪动锁的位置。
+    const parts = chunk.split(LONG_ANCHOR_LOCK_SPLIT);
+    if (parts.length > 1) {
+        return parts
+            .map((part, i) => (i % 2 === 0 ? collapseLongAnchorPlain(part) : part))
+            .join("");
+    }
+    return collapseLongAnchorPlain(chunk);
+}
+
+function collapseLongAnchorPlain(chunk: string): string {
+    let working = chunk;
+    for (let round = 0; round < 20; round += 1) {
+        // 归一化串 + 每个归一化字符对应的原文下标，便于精确删除原文区间。
+        const rawIndex: number[] = [];
+        let norm = "";
+        for (let i = 0; i < working.length; i += 1) {
+            const ch = working.charAt(i);
+            if (LONG_ANCHOR_CHAR.test(ch)) continue;
+            norm += ch.toLowerCase();
+            rawIndex.push(i);
+        }
+        if (norm.length < LONG_ANCHOR_MIN * 2) break;
+        const hit = longestRepeatedSubstring(norm, LONG_ANCHOR_MIN);
+        if (!hit) break;
+        const from = rawIndex[hit.next];
+        const to = rawIndex[hit.next + hit.len - 1] + 1;
+        working = working.slice(0, from) + working.slice(to);
+    }
+    // 删锚点后可能新暴露紧邻叠字（「蹲着侧侧」）或孤立标点（「、，。」），收干净但不动正常句读。
+    // 只跑短折叠、不再调长锚点，避免递归；长锚点迭代本身已收敛。
+    let cleaned = working;
+    for (let guard = 0; guard < 4; guard += 1) {
+        const next = collapseImmediateRepeatedPhrasesOnce(cleaned);
+        if (next === cleaned) break;
+        cleaned = next;
+    }
+    return cleaned
+        .replace(/([，,、；;。])\s*\1+/g, "$1")
+        .replace(/[，,、]+\s*(?=[。；;])/g, "")
+        .replace(/。{2,}/g, "。");
+}
+
+/** 找归一化串中出现 ≥2 次的最长连续子串（≥minLen），返回首现与重复次数的起点。 */
+function longestRepeatedSubstring(
+    norm: string,
+    minLen: number,
+): { start: number; len: number; next: number } | null {
+    const n = norm.length;
+    let best: { start: number; len: number; next: number } | null = null;
+    for (let i = 0; i <= n - minLen; i += 1) {
+        const seed = norm.slice(i, i + minLen);
+        const j = norm.indexOf(seed, i + minLen);
+        if (j < 0) continue;
+        let len = minLen;
+        while (i + len < n && j + len < n && norm.charAt(i + len) === norm.charAt(j + len)) len += 1;
+        if (!best || len > best.len) best = { start: i, len, next: j };
+    }
+    return best;
 }
 
 function collapseAdjacentOverlappingSentences(text: string): string {
