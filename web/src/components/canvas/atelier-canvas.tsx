@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
+import { viewportGridScreenStep } from "@/lib/canvas/viewport-grid-step";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ViewportTransform } from "@/types/canvas";
 import { blurActiveCanvasTextInput } from "@/components/canvas/canvas-text-clipboard-menu";
@@ -27,6 +28,9 @@ function applyWorldTransform(worldEl: HTMLDivElement | null, transform: Viewport
     worldEl.style.willChange = promote ? "transform" : "";
 }
 
+/** 缓存每个 grid 层上次的 backgroundImage，平移每帧只改 position，避免重复写字符串触发样式重算。 */
+const gridBackgroundImageCache = new WeakMap<HTMLDivElement, string>();
+
 function applyGridTransform(
     gridEl: HTMLDivElement | null,
     transform: ViewportTransform,
@@ -35,16 +39,21 @@ function applyGridTransform(
     themeLine: string,
 ) {
     if (!gridEl || mode === "blank") return;
-    const gridSize = 48 * transform.k;
+    // 网格 LOD：缩小时按 2 的幂加稀世界步长，屏幕间距保底 24px，避免平移每帧重绘几十万格。
+    const gridSize = viewportGridScreenStep(transform.k);
     const x = transform.x % gridSize;
     const y = transform.y % gridSize;
     const dotSize = transform.k < 0.12 ? 0.8 : 1.15;
     gridEl.style.backgroundSize = `${gridSize}px ${gridSize}px`;
     gridEl.style.backgroundPosition = `${x}px ${y}px`;
-    gridEl.style.backgroundImage =
+    const image =
         mode === "dots"
             ? `radial-gradient(circle, ${themeDot} ${dotSize}px, transparent ${dotSize + 0.2}px)`
             : `linear-gradient(${themeLine} 1px, transparent 1px), linear-gradient(90deg, ${themeLine} 1px, transparent 1px)`;
+    if (gridBackgroundImageCache.get(gridEl) !== image) {
+        gridBackgroundImageCache.set(gridEl, image);
+        gridEl.style.backgroundImage = image;
+    }
 }
 
 export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "lines", onViewportChange, onCanvasMouseDown, onCanvasDeselect, onCanvasDoubleClick, onContextMenu, onDrop, onUserInteract, children }: AtelierCanvasProps) {
@@ -379,7 +388,7 @@ const CanvasGrid = React.forwardRef<HTMLDivElement, { viewport: ViewportTransfor
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     if (mode === "blank") return null;
 
-    const gridSize = 48 * viewport.k;
+    const gridSize = viewportGridScreenStep(viewport.k);
     const x = viewport.x % gridSize;
     const y = viewport.y % gridSize;
     const dotSize = viewport.k < 0.12 ? 0.8 : 1.15;
