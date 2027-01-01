@@ -20,6 +20,7 @@ import { installProduceWorkflowFullSkillsWhenReady } from "@/lib/canvas/produce-
 import { installProduceWorkflowSkillsWhenReady } from "@/lib/canvas/produce-workflow-skills";
 import { installStandaloneDirectorSkillsWhenReady } from "@/lib/canvas/standalone-director-skills";
 import { installZhiguaiDramaSkillsWhenReady } from "@/lib/canvas/zhiguai-drama-skills";
+import { installExternalDocSkillsWhenReady } from "@/lib/canvas/external-doc-skills";
 import { ensurePersistentStorage } from "@/services/storage-persistence";
 import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
 
@@ -46,6 +47,7 @@ installManjuLaoliSkillsWhenReady();
 installZhiguaiDramaSkillsWhenReady();
 installCaptainDramaSkillsWhenReady();
 installStandaloneDirectorSkillsWhenReady();
+installExternalDocSkillsWhenReady();
 
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
