@@ -92,6 +92,8 @@ import {
     resolveStoryScriptBlockingDetail,
     repairStoryScriptDialogue,
     resolveStoryScriptDialogueSource,
+    isScriptLaidVideoDialoguePrompt,
+    restoreLaidVideoPromptDialogue,
     getStoryScriptAssetColumns,
     getStoryScriptColumns,
     getStoryScriptColumnsWithExtras,
@@ -1617,6 +1619,47 @@ function AtelierCanvasPage() {
             resumeCanvasStorePersist();
         };
     }, [hydrated, navigate, openProject, projectId, updateProject]);
+
+    // 分镜表对白修好后，已经铺出的脚本视频提示词仍可能停在旧对白。打开画布时按剧本原句改回对白槽。
+    useEffect(() => {
+        if (!projectLoaded) return;
+        const scripts = nodes.filter((node) => node.type === CanvasNodeType.Script && (node.metadata?.scriptRows || []).length);
+        if (!scripts.length) return;
+        const sources = scripts
+            .map((script) => {
+                const context = buildNodeGenerationContext(script.id, nodes, connections, "");
+                return resolveStoryScriptDialogueSource(script.metadata?.scriptSource, context.prompt);
+            })
+            .filter(Boolean);
+        if (!sources.length) return;
+        const dialogueSource = sources.join("\n\n");
+        let changed = false;
+        const next = nodes.map((node) => {
+            if (node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Mochiani) return node;
+            const prompt = String(node.metadata?.prompt || "");
+            const composer = String(node.metadata?.composerContent || "");
+            const mochi = String(node.metadata?.mochianiPrompt || "");
+            const sample = composer || prompt || mochi;
+            if (!isScriptLaidVideoDialoguePrompt(sample) && !isScriptLaidVideoDialoguePrompt(prompt)) return node;
+            const nextPrompt = prompt ? restoreLaidVideoPromptDialogue(prompt, dialogueSource) : prompt;
+            const nextComposer = composer ? restoreLaidVideoPromptDialogue(composer, dialogueSource) : composer;
+            const nextMochi = mochi ? restoreLaidVideoPromptDialogue(mochi, dialogueSource) : mochi;
+            if (nextPrompt === prompt && nextComposer === composer && nextMochi === mochi) return node;
+            changed = true;
+            return {
+                ...node,
+                metadata: {
+                    ...node.metadata,
+                    ...(nextPrompt === prompt ? {} : { prompt: nextPrompt }),
+                    ...(nextComposer === composer ? {} : { composerContent: nextComposer }),
+                    ...(nextMochi === mochi ? {} : { mochianiPrompt: nextMochi }),
+                },
+            };
+        });
+        if (!changed) return;
+        nodesRef.current = next;
+        setNodes(next);
+    }, [connections, nodes, projectLoaded]);
 
     useEffect(() => {
         if (!projectLoaded || applyingHistoryRef.current || historyPausedRef.current) return;
@@ -15994,9 +16037,10 @@ function AtelierCanvasPage() {
             const chainMergeEvery = Math.max(0, Math.round(Number(options?.mergeEvery) || 0));
             let rows = source.metadata?.scriptRows || [];
             if (!rows.length) return;
+            let dialogueSource = "";
             {
                 const pipelineContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, "");
-                const dialogueSource = resolveStoryScriptDialogueSource(source.metadata?.scriptSource, pipelineContext.prompt);
+                dialogueSource = resolveStoryScriptDialogueSource(source.metadata?.scriptSource, pipelineContext.prompt);
                 const repairedRows = repairStoryScriptDialogue(rows, dialogueSource);
                 const dialogueChanged = repairedRows.some((row, index) => row.dialogue !== rows[index]?.dialogue || row.video_motion_prompt !== rows[index]?.video_motion_prompt);
                 if (dialogueChanged) {
@@ -16574,7 +16618,10 @@ function AtelierCanvasPage() {
                     ? withVideoComplianceSuffix(lockedVideoBody)
                     : withVideoComplianceSuffix(withVideoAssetLockBinding(lockedVideoBody, videoBinding));
                 // 「移除人物站位与构图」：末道过滤，自由正文 / 合并模板里残留的标签行也一并去掉。
-                const videoPrompt = collapseLaidOutVideoPrompt(omitBlockingComposition ? stripDirectorBlockingCompositionLines(boundVideoPrompt) : boundVideoPrompt);
+                const videoPrompt = restoreLaidVideoPromptDialogue(
+                    collapseLaidOutVideoPrompt(omitBlockingComposition ? stripDirectorBlockingCompositionLines(boundVideoPrompt) : boundVideoPrompt),
+                    dialogueSource,
+                );
                 // 优先用这一段铺出来的时长：单镜取该镜 duration，合并段取各镜 duration 之和。
                 // 例如这一段是 33 秒，节点时长就先填 33；再按所选模型区间适配，
                 // 模型最长只有 20 秒时收到 20，33 落在区间内则保持 33。
@@ -18745,7 +18792,9 @@ function AtelierCanvasPage() {
             alignScriptVoicesByConnections(nodeId);
             const source = nodesRef.current.find((item) => item.id === nodeId);
             if (!source || source.type !== CanvasNodeType.Script) return;
-            const rows = source.metadata?.scriptRows || [];
+            const shotContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, "");
+            const dialogueSource = resolveStoryScriptDialogueSource(source.metadata?.scriptSource, shotContext.prompt);
+            const rows = repairStoryScriptDialogue(source.metadata?.scriptRows || [], dialogueSource);
             const row = rows[rowIndex];
             if (!row) return;
             const presetId = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
@@ -18790,7 +18839,7 @@ function AtelierCanvasPage() {
             const videoHeight = NODE_DEFAULT_SIZE[shotVideoType].height;
             // 与「一键铺链路」同口径：视频节点只放视频段，不再拼分镜提示词（用户 2026-10-19 要求）；
             // 也不再拿 imagePrompt 兜底 —— 那一兜就是把分镜提示词整段灌进视频节点。
-            const videoPrompt = buildVideoNodePrompt(prompts.videoPrompt);
+            const videoPrompt = restoreLaidVideoPromptDialogue(buildVideoNodePrompt(prompts.videoPrompt), dialogueSource);
             const videoNode: CanvasNodeData = {
                 ...(shotUseMochiani && shotMochianiPreference
                     ? createCanvasNode(CanvasNodeType.Mochiani, { x: 0, y: 0 }, {
@@ -18933,7 +18982,10 @@ function AtelierCanvasPage() {
             // 资产锁定块最前面带「【资产锁定】」标题（用户 2026-11-23 晚间第 01 条，与整条铺链路同口径）。
             // MochiAni 节点的 `mochianiPrompt` 是双写过来的初值，这里一起换掉，否则窗口里显示的还是旧版。
             const rawBoundShotPrompt = withVideoComplianceSuffix(withVideoAssetLockBinding(lockedShotBody, videoBinding));
-            const boundShotPrompt = omitBlockingComposition ? stripDirectorBlockingCompositionLines(rawBoundShotPrompt) : rawBoundShotPrompt;
+            const boundShotPrompt = restoreLaidVideoPromptDialogue(
+                omitBlockingComposition ? stripDirectorBlockingCompositionLines(rawBoundShotPrompt) : rawBoundShotPrompt,
+                dialogueSource,
+            );
             videoNode.metadata = {
                 ...videoNode.metadata,
                 prompt: boundShotPrompt,

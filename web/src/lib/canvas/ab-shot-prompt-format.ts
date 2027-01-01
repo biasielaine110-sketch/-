@@ -126,9 +126,11 @@ export function buildAbShotPipelineVideoPrompt(
      * 与 728a9e6 铺视频末端同一套共享去重，幂等、不误伤合法叠词 / 合规短句。
      */
     const lockProse = (text: string) =>
-        withScriptCharacterAssetLocks(
-            collapseImmediateRepeatedPhrases(rewriteAbShotProseToAssetNames(text, subjects)),
-            inlineLocks,
+        mapAbShotOutsideSpokenDialogue(text, (chunk) =>
+            withScriptCharacterAssetLocks(
+                collapseImmediateRepeatedPhrases(rewriteAbShotProseToAssetNames(chunk, subjects)),
+                inlineLocks,
+            ),
         );
 
     const opening = lockProse(buildAbShotOpeningStatic(kept[0], characterCount));
@@ -648,6 +650,22 @@ function wrapAbShotDialogueLines(raw: string): string {
         })
         .filter(Boolean)
         .join(" ");
+}
+
+/** 对白原文留在 `<d>` 里，改名和锁图只动标记外面的画面描述。 */
+function mapAbShotOutsideSpokenDialogue(text: string, map: (chunk: string) => string): string {
+    const source = String(text || "");
+    if (!source) return source;
+    const pattern = /<d\b[^>]*>[\s\S]*?<\/d>/gi;
+    let out = "";
+    let cursor = 0;
+    for (const match of source.matchAll(pattern)) {
+        const start = match.index ?? 0;
+        out += map(source.slice(cursor, start));
+        out += match[0];
+        cursor = start + match[0].length;
+    }
+    return out + map(source.slice(cursor));
 }
 
 function stripAbShotDialogueWrappers(value: string): string {

@@ -335,24 +335,54 @@ ${STORY_SCRIPT_BLOCKING_AXIS_DIFF_RULES_ZH}`;
 export const STORY_SCRIPT_COLUMN_WIDTH_SCALE = 2;
 
 /**
- * 「简洁版」隐藏的列（用户点名的六列）。按 key 判、不按列名 —— 两个预设对同一列的叫法不同
+ * 「简洁版」隐藏的列。按 key 判、不按列名 —— 两个预设对同一列的叫法不同
  * （如 `character_action` 在 classic 叫「角色动作」、storyboard 叫「主体动作」），
  * 而 storyboard 压根没有 `scene_tags` / `lighting_mood`，过滤时自然就滤不到，不用分支。
+ *
+ * 留下扫表要用的短列：镜号、时长、角色、场景、道具、景别、对白，以及分镜 / 视频提示词。
+ * 描述、站位展开、音色、音效、风格这些长列只藏显示，行数据仍在。
  */
-export const STORY_SCRIPT_COMPACT_HIDDEN_KEYS: readonly string[] = ["visual_description", "character_action", "blocking", "emotion", "scene_tags", "lighting_mood"];
+export const STORY_SCRIPT_COMPACT_HIDDEN_KEYS: readonly string[] = [
+    "visual_description",
+    "character_description_1",
+    "character_description_2",
+    "character_voice",
+    "scene_description",
+    "prop_description",
+    "character_action",
+    "blocking",
+    "blocking_detail",
+    "emotion",
+    "scene_tags",
+    "lighting_mood",
+    "sound",
+    "style_prompt",
+    "key_visual",
+    "camera_movement",
+    "transition",
+];
 
 export function isStoryScriptCompactHiddenColumn(key: string): boolean {
     return STORY_SCRIPT_COMPACT_HIDDEN_KEYS.includes(String(key || ""));
 }
 
 /**
- * 表格**实际渲染**的列：简洁版先滤掉那六列，再把列宽放大 `STORY_SCRIPT_COLUMN_WIDTH_SCALE` 倍。
+ * 表格**实际渲染**的列：简洁版先滤掉描述类长列，再把列宽放大 `STORY_SCRIPT_COLUMN_WIDTH_SCALE` 倍。
  *
  * 只用在渲染 / 算表宽 / 自动适配签名上；行数据、编辑、导出、铺链仍走完整的 `columns`
- * （隐藏只是「不显示」，不是「删掉」——切回完整版内容一个字都不能少）。
+ * （隐藏只是「不显示」，不是「删掉」）。
  */
 export function resolveStoryScriptDisplayColumns(columns: readonly StoryScriptColumn[], compact?: boolean): StoryScriptColumn[] {
-    const visible = compact ? (columns || []).filter((column) => !isStoryScriptCompactHiddenColumn(column.key)) : columns || [];
+    const list = columns || [];
+    const keys = new Set(list.map((column) => column.key));
+    const visible = compact
+        ? list.filter((column) => {
+              // 没有独立提示词列的预设，画面描述和镜头运动就是这一镜的正文，简洁版仍要留着。
+              if (column.key === "visual_description" && !keys.has("shot_prompt")) return true;
+              if (column.key === "camera_movement" && !keys.has("video_motion_prompt")) return true;
+              return !isStoryScriptCompactHiddenColumn(column.key);
+          })
+        : list;
     return visible.map((column) => ({ ...column, width: Math.round(column.width * STORY_SCRIPT_COLUMN_WIDTH_SCALE) }));
 }
 
@@ -2099,6 +2129,144 @@ export function repairStoryScriptDialogue(rows: readonly StoryScriptRow[], sourc
     });
     const balanced = orderedDialogue.length ? rebalanceStoryScriptDialogue(repaired, orderedDialogue) : repaired;
     return orderedDialogue.length ? syncStoryScriptDialogueToVideoPrompts(balanced, previous) : balanced;
+}
+
+/** 视频提示词里的对白不带资产锁，锁只留在说话人名字后面。 */
+function stripDialogueAssetLocks(value: string): string {
+    return String(value || "")
+        .replace(/（@[^）]+）/g, "")
+        .replace(/\(@[^)]+\)/g, "")
+        .replace(/[ \t]+/g, " ")
+        .trim();
+}
+
+/** 已铺视频里的半句只改回剧本同一段，不收成另一截，也不补上下一镜的字。 */
+function restoreLaidDialogueSlice(speechHan: string, lineText: string): string {
+    const sourceHan = dialogueHanText(lineText);
+    if (!speechHan || !sourceHan) return "";
+    if (speechHan === sourceHan) return lineText.trim();
+    const missing = sourceHan.length - speechHan.length;
+    if (missing >= 0 && missing <= 2 && speechHan.length >= 4 && (isHanSubsequence(speechHan, sourceHan) || dialogueEditDistance(speechHan, sourceHan) <= 2)) {
+        return lineText.trim();
+    }
+    let bestHan = "";
+    let bestDistance = Number.POSITIVE_INFINITY;
+    let ties = 0;
+    const minLen = Math.max(2, speechHan.length - 2);
+    const maxLen = Math.min(sourceHan.length, speechHan.length + 2);
+    const limit = Math.max(2, Math.ceil(speechHan.length * 0.25));
+    for (let length = minLen; length <= maxLen; length += 1) {
+        for (let start = 0; start <= sourceHan.length - length; start += 1) {
+            const candidate = sourceHan.slice(start, start + length);
+            const distance = dialogueEditDistance(speechHan, candidate);
+            if (distance > limit) continue;
+            if (distance < bestDistance || (distance === bestDistance && Math.abs(length - speechHan.length) < Math.abs(bestHan.length - speechHan.length))) {
+                bestHan = candidate;
+                bestDistance = distance;
+                ties = 1;
+            } else if (distance === bestDistance && candidate !== bestHan && Math.abs(length - speechHan.length) === Math.abs(bestHan.length - speechHan.length)) {
+                ties += 1;
+            }
+        }
+    }
+    if (!bestHan || ties !== 1 || bestDistance > limit) return "";
+    return sliceSourceDialogueByHan(lineText, bestHan);
+}
+
+function restoreSpokenDialogueText(speech: string, sourceLines: readonly SourceDialogueLine[], used: Set<number>): string {
+    const cleaned = stripDialogueAssetLocks(speech);
+    if (!cleaned || /^(?:无|无对白|无台词)[。.]?$/.test(cleaned)) return cleaned;
+    const speechHan = dialogueHanText(cleaned);
+    if (speechHan.length < 2) return cleaned;
+    let bestIndex = -1;
+    let bestText = "";
+    let bestDistance = Number.POSITIVE_INFINITY;
+    let ties = 0;
+    sourceLines.forEach((line, index) => {
+        if (used.has(index)) return;
+        const restored = restoreLaidDialogueSlice(speechHan, line.text);
+        if (!restored) return;
+        const distance = dialogueEditDistance(speechHan, dialogueHanText(restored));
+        if (distance < bestDistance) {
+            bestIndex = index;
+            bestText = restored;
+            bestDistance = distance;
+            ties = 1;
+        } else if (distance === bestDistance && restored !== bestText) {
+            ties += 1;
+        }
+    });
+    if (bestIndex < 0 || ties !== 1 || !bestText) return cleaned;
+    const sourceHan = dialogueHanText(sourceLines[bestIndex].text);
+    const restoredHan = dialogueHanText(bestText);
+    if (restoredHan === sourceHan) used.add(bestIndex);
+    return bestText;
+}
+
+function restoreDialogueBody(body: string, sourceLines: readonly SourceDialogueLine[], used: Set<number>): string {
+    const speakers = Array.from(new Set(sourceLines.map((line) => line.speaker).filter(Boolean))).sort((left, right) => right.length - left.length);
+    if (!speakers.length) return restoreSpokenDialogueText(body, sourceLines, used);
+    const marks: Array<{ at: number; speaker: string }> = [];
+    for (const speaker of speakers) {
+        let from = 0;
+        while (from < body.length) {
+            const at = body.indexOf(speaker, from);
+            if (at < 0) break;
+            const tail = body.slice(at + speaker.length);
+            if (/^\s*(?:（[^）]*）|\([^)]*\))?\s*[：:]/.test(tail)) marks.push({ at, speaker });
+            from = at + speaker.length;
+        }
+    }
+    marks.sort((left, right) => left.at - right.at);
+    const unique = marks.filter((mark, index) => index === 0 || mark.at !== marks[index - 1].at);
+    if (!unique.length) return restoreSpokenDialogueText(body, sourceLines, used);
+    return unique
+        .map((mark, index) => {
+            const end = unique[index + 1]?.at ?? body.length;
+            const slice = body.slice(mark.at, end);
+            const spoken = slice.replace(new RegExp(`^${mark.speaker}\\s*(?:（[^）]*）|\\([^)]*\\))?\\s*[：:]\\s*`), "");
+            const restored = restoreSpokenDialogueText(spoken, sourceLines, used);
+            return `${mark.speaker}：${restored}`;
+        })
+        .join("\n");
+}
+
+/** 脚本生成器铺出的视频提示词。出片工作流的「现场环境声 / 参考资产」正文不走这里。 */
+export function isScriptLaidVideoDialoguePrompt(prompt: unknown): boolean {
+    const text = String(prompt || "");
+    if (/^\s*subject_definitions\s*:/im.test(text) && /<d\b/i.test(text)) return true;
+    if (/现场环境声|参考资产：/.test(text)) return false;
+    return /(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?对白(?:\*\*)?\s*[：:]/.test(text) || /\[对话台词与语气[：:]/.test(text);
+}
+
+/**
+ * 已铺到视频节点的提示词，对白改回剧本原句。
+ * 分镜表修好后，早先铺出的节点不会自己更新；这里只改对白槽，画面描述不动。
+ */
+export function restoreLaidVideoPromptDialogue(prompt: unknown, sourceText: string): string {
+    const text = String(prompt ?? "");
+    if (!text.trim()) return text;
+    const sourceLines = extractOrderedSourceDialogue(sourceText);
+    if (!sourceLines.length) return text;
+    const used = new Set<number>();
+    let next = text.replace(/<d(\b[^>]*)>([\s\S]*?)<\/d>/gi, (all, attrs: string, inner: string) => {
+        const chinese = /^\s*\[Chinese\]/i.test(inner);
+        const body = inner.replace(/^\s*\[Chinese\]\s*/i, "");
+        const restored = restoreSpokenDialogueText(body, sourceLines, used);
+        if (restored === stripDialogueAssetLocks(body) && !/（@|\(@/.test(body)) return all;
+        return `<d${attrs}>${chinese ? "[Chinese] " : ""}${restored}</d>`;
+    });
+    next = next.replace(/\[对话台词与语气[：:]([^\]]*)\]/g, (_all, body: string) => `[对话台词与语气：${restoreSpokenDialogueText(body, sourceLines, used)}]`);
+    return next
+        .split("\n")
+        .map((line) => {
+            const labeled = line.match(/^(\s*(?:[-*•]\s*)?(?:\*\*)?\s*对白\s*(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*)([\s\S]*)$/);
+            if (!labeled) return line;
+            const body = labeled[2].trim();
+            if (!body || /^(?:无|无。)$/.test(body)) return line;
+            return `${labeled[1]}${restoreDialogueBody(labeled[2], sourceLines, used)}`;
+        })
+        .join("\n");
 }
 
 export function resolveStoryScriptStyleText(row: StoryScriptRow, extras?: readonly StoryScriptExtraColumn[] | null): string {
@@ -9820,7 +9988,7 @@ function parseStoryScriptTemplateRows(text: string, columns: StoryScriptColumn[]
             [["人物动作与表演", "人物动作", "主体动作", "主体与动作"], "character_action"],
             [["运镜方式", "镜头运动", "运镜", "机位"], "camera_movement"],
             // 第四套方案：`人物站位与构图` / `光影与色调` 是独立字段，分别落站位与光影两列
-            // （classic 里这两列默认被「简洁版」隐藏，但数据必须在，切回完整版就看得见）。
+            // （classic 里这两列在简洁版隐藏，数据仍写进行里，铺链路照常读取）。
             [["人物站位与构图", "人物站位"], "blocking"],
             [["光影与色调", "光影氛围"], "lighting_mood"],
             [["转场方式", "转场", "转场建议"], "transition"],

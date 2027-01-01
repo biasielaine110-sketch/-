@@ -703,16 +703,11 @@ export function CanvasScriptNodeContent({
     // 表格实际渲染的列 = 预设列 + 自建资产列（解析 / 导出仍只按预设列走，自建列是用户手填的）。
     const columns = useMemo(() => getStoryScriptColumnsWithExtras(presetId, extraColumns), [presetId, extraColumns]);
     /**
-     * 「简洁版」：只隐藏六列（画面描述 / 角色动作 / 人物站位 / 情绪 / 场景标签 / 光影氛围），
-     * **不删数据** —— 行里那几个字段照旧，切回完整版立刻回来。
-     *
-     * 默认就是简洁版（2026-10-21 用户：03 分镜表默认选择简洁版显示），所以 `undefined` 按「开」算；
-     * 只有用户显式切成完整版时才会存 `false`（三态语义，别退回 `=== true`）。
-     *
-     * 存 metadata 而不是组件 state：节点滚出视口会被卸载，state 一丢用户切过的简洁版就变回完整版
-     * （这个坑在计时起点上踩过，见项目备忘）。
+     * 展开后的分镜表固定走简洁版：描述、站位展开、音色、音效、风格这些长列不画出来。
+     * **不删数据** —— 行里那些字段照旧，铺链路和导出仍读完整行。
+     * 完整版不再作为显示档切换。旧节点若存过 `scriptCompactColumns: false`，展开后也按简洁版画。
      */
-    const compactColumns = node.metadata?.scriptCompactColumns !== false;
+    const compactColumns = true;
     /**
      * 渲染用的列：简洁版过滤 + 列宽放大（`STORY_SCRIPT_COLUMN_WIDTH_SCALE`，用户要求横向宽度增宽 1 倍）。
      * ⚠️ 只有**渲染 / 表宽 / 自动适配签名**走它；行编辑、导出、铺链、任务书仍用完整的 `columns`。
@@ -721,15 +716,13 @@ export function CanvasScriptNodeContent({
     /**
      * 「缩放」态 = 整张分镜表**收起不显示**（用户 2026-11-11 第 03 条）。
      *
-     * 用户原话：「点一次会简化版，再点是完整版，再点即缩放，缩放后表格中内容全部收起不显示，
-     * 注意只是不显示，不影响其正常功能的推进和链接图。默认可为缩放版，需要显示出来，用户自己去点即可。」
+     * 显示只在缩放版和简洁版之间切换。缩放后表格内容全部收起，只是不显示，
+     * 不影响铺链路和资产连线。默认缩放版，要看表时再点开。
      *
      * 两个硬约束：
      *  ① **只是不渲染**：`rows` / `metadata.scriptCellAssets` / 连线一个字节都不动，铺链路、一键视频、
      *     批量重生成读的都是 metadata，所以收起态下照常能跑（这也是为什么不能「收起就清空行」）；
      *  ② 默认收起（`undefined` 按收起算），所以必须给一条**看得懂的提示条**，否则用户会以为表丢了。
-     *
-     * 三态语义：`collapsed` → `compact` → `full` → 回到 `collapsed`（见 `tableDisplayMode`）。
      */
     const tableCollapsed = node.metadata?.scriptTableCollapsed !== false;
     const collapsedStripRef = useRef<HTMLDivElement | null>(null);
@@ -1341,7 +1334,8 @@ export function CanvasScriptNodeContent({
         // `v4`（本轮）：新增「声音」列（+210px），宽度变了，老节点也要重算一次。
         // `v5`：列宽整体放大一倍 + 「简洁版」隐藏六列，表宽变化很大 → 老节点强制重适配一次。
         // `v6`：配置态与有表态同宽 2200，强制存量节点再适配一次。
-        const signature = `v6:${presetId}:${baseFontSize}:${showFullText ? "full" : "compact"}:${compactColumns ? "slim" : "wide"}:${displayColumns.length}:${tableWidth}:${showRowAudios ? 1 : 0}:${rows.length}:${rows.reduce((sum, row) => sum + columns.reduce((acc, column) => acc + String(row[column.key] ?? "").length, 0), 0)}`;
+        // `v7`：展开只走简洁版，并多藏描述 / 站位展开 / 音色 / 音效 / 风格等长列。
+        const signature = `v7:${presetId}:${baseFontSize}:${showFullText ? "full" : "compact"}:slim:${displayColumns.length}:${tableWidth}:${showRowAudios ? 1 : 0}:${rows.length}:${rows.reduce((sum, row) => sum + columns.reduce((acc, column) => acc + String(row[column.key] ?? "").length, 0), 0)}`;
         if (signature === lastAutoSizeKeyRef.current) return;
         const chromeHeight = Math.max(0, shell.clientHeight - body.clientHeight);
         const height = Math.round(Math.min(AUTO_SIZE_MAX_HEIGHT, Math.max(AUTO_SIZE_MIN_HEIGHT, chromeHeight + contentHeight + 2)));
@@ -1662,24 +1656,14 @@ export function CanvasScriptNodeContent({
     );
 
     /**
-     * 分镜表的三种显示档（同一个按钮循环，顺序就是用户口述的
-     * 「点一次简化版 → 再点完整版 → 再点缩放」）：
-     *
-     *  `collapsed`（收起，默认）→ `compact`（简洁版，藏六列）→ `full`（完整版）→ 回到 `collapsed`
-     *
-     * 为什么合成一个按钮：用户原话「可与简化版按钮重叠」—— 表体操作条已经是一长排胶囊，
-     * 再加一颗「缩放」会让「显示」这一组变成三颗，反而更难找。
+     * 分镜表只在两档之间切换：`collapsed`（缩放，默认）↔ `compact`（简洁版）。
+     * 完整版不再进入这个切换。
      * ⚠️ 必须定义在 `patchMetadata` **之后**（依赖数组里直接引用它，前置会 TDZ 崩）。
      */
-    const tableDisplayMode: "collapsed" | "compact" | "full" = tableCollapsed ? "collapsed" : compactColumns ? "compact" : "full";
+    const tableDisplayMode: "collapsed" | "compact" = tableCollapsed ? "collapsed" : "compact";
     const cycleTableDisplay = useCallback(() => {
         if (tableDisplayMode === "collapsed") {
-            // 展开到简洁版：两个键一起写，避免中间态（收起已关、列还是旧值）闪一下完整表。
             patchMetadata({ scriptTableCollapsed: false, scriptCompactColumns: true });
-            return;
-        }
-        if (tableDisplayMode === "compact") {
-            patchMetadata({ scriptCompactColumns: false });
             return;
         }
         patchMetadata({ scriptTableCollapsed: true });
@@ -3680,8 +3664,8 @@ export function CanvasScriptNodeContent({
     ) : null;
 
     /**
-     * 显示档按钮（收起 → 简洁版 → 完整版 → 收起）。标签写的是**下一个状态**，
-     * 与老「简洁版 / 完整版」按钮的写法一致（当前是简洁版时显示「完整版」）。
+     * 显示档按钮（缩放 ↔ 简洁版）。标签写的是**下一个状态**：
+     * 收起时显示「简洁版」，简洁版时显示「缩放」。
      *
      * ⚠️ 只定义一次、两处复用：表体操作条里一份，收起提示条里再一份。
      * 收起时表体整块不渲染，如果按钮只长在表体里，用户就再也点不回来了（死锁）。
@@ -3699,9 +3683,8 @@ export function CanvasScriptNodeContent({
                  * 光靠描边灰底永远要靠「读字」才认得出。绿色是这一排里唯一的彩色，位置一变也能一眼扫到。
                  */
                 borderColor: "#16a34a",
-                // 可操作（收起 / 简洁版）= 实心绿；完整版 = 绿描边 + 绿字，仍显眼但不抢戏。
-                background: tableDisplayMode === "full" ? "rgba(22,163,74,0.12)" : "#16a34a",
-                color: tableDisplayMode === "full" ? "#16a34a" : "#ffffff",
+                background: "#16a34a",
+                color: "#ffffff",
                 fontWeight: 600,
             }}
             onMouseDown={(event) => event.stopPropagation()}
@@ -3710,20 +3693,10 @@ export function CanvasScriptNodeContent({
                 event.stopPropagation();
                 cycleTableDisplay();
             }}
-            title={
-                tableDisplayMode === "collapsed"
-                    ? t("canvas.scriptNode.zoomExpandHint")
-                    : tableDisplayMode === "compact"
-                      ? t("canvas.scriptNode.compactColumnsRestoreHint")
-                      : t("canvas.scriptNode.zoomCollapseHint")
-            }
+            title={tableDisplayMode === "collapsed" ? t("canvas.scriptNode.zoomExpandHint") : t("canvas.scriptNode.zoomCollapseHint")}
         >
-            {tableDisplayMode === "full" ? <Minimize2 className="size-3" /> : tableDisplayMode === "compact" ? <Maximize2 className="size-3" /> : <AlignJustify className="size-3" />}
-            {tableDisplayMode === "collapsed"
-                ? t("canvas.scriptNode.compactColumns")
-                : tableDisplayMode === "compact"
-                  ? t("canvas.scriptNode.compactColumnsRestore")
-                  : t("canvas.scriptNode.zoomCollapse")}
+            {tableDisplayMode === "compact" ? <Minimize2 className="size-3" /> : <AlignJustify className="size-3" />}
+            {tableDisplayMode === "collapsed" ? t("canvas.scriptNode.compactColumns") : t("canvas.scriptNode.zoomCollapse")}
         </button>
     );
 
@@ -4461,10 +4434,10 @@ export function CanvasScriptNodeContent({
                         {t("canvas.scriptNode.assetFillAll", { count: missingAssetRowCount })}
                     </button>
                 ) : null}
-                {/* 显示档（收起 / 简洁版 / 完整版，同一个按钮循环）：
-                    收起 = 整张表不渲染；简洁版 = 隐藏「画面描述 / 角色动作 / 人物站位 / 情绪 / 场景标签 / 光影氛围」六列；
-                    完整版 = 全列铺开。与旁边「完整显示 / 精简」不是一回事：那个是压单格行数。
-                    三档都只影响显示（行数据一个字不删），状态写进 metadata —— 节点被卸载回来仍是用户选的那一档。 */}
+                {/* 显示档（缩放 / 简洁版，同一个按钮切换）：
+                    缩放 = 整张表不渲染；简洁版 = 只留镜号、时长、角色、场景、道具、景别、对白和提示词。
+                    与旁边「完整显示 / 精简」不是一回事：那个是压单格行数。
+                    两档都只影响显示（行数据一个字不删），状态写进 metadata —— 节点被卸载回来仍是用户选的那一档。 */}
                 {tableDisplayControl}
                 {/* 完整显示 / 精简：默认完整（不用拖滑条就能看全每格内容），太长时再切精简。 */}
                 <button
