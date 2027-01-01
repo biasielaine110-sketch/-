@@ -91,6 +91,7 @@ import {
     dedupeStoryScriptRepeatedContent,
     resolveStoryScriptBlockingDetail,
     repairStoryScriptDialogue,
+    resolveStoryScriptDialogueSource,
     getStoryScriptAssetColumns,
     getStoryScriptColumns,
     getStoryScriptColumnsWithExtras,
@@ -12920,6 +12921,7 @@ function AtelierCanvasPage() {
             const mergeMode = resolveStoryScriptMergeMode(sourceNode.metadata?.scriptMergeMode);
             const context = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, "");
             const sourceText = manualSource || context.prompt.trim();
+            const dialogueSource = resolveStoryScriptDialogueSource(manualSource, context.prompt, sourceText);
             // 连线上游的「角色」图片（「角色生成分镜脚本」建出来的角色图）作为角色参考，名字取节点标题，
             // 与分镜表里的角色字段对齐；只有图片、没有剧本正文时也允许生成。
             // 场景 / 道具 / 站位图同样作为多模态输入喂给模型，但**不写进角色参考名单**，免得模型把
@@ -13298,7 +13300,7 @@ function AtelierCanvasPage() {
                  * 每镜都得有这些人 / 这个场景 / 这些道具，不再靠模型「记不记得」。
                  */
                 const castRows = backfillStoryScriptCastNames(parsedRows, presetId, { sourceText });
-                const dedupedRows = repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(castRows.rows, presetId), sourceText);
+                const dedupedRows = repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(castRows.rows, presetId), dialogueSource);
                 /**
                  * 第四套方案：把 `video_motion_prompt` 确定性收敛成八段标签块。
                  * 模版在场时上面那层覆盖已经给了逐字原文（本函数幂等，合规就一个字都不动）；
@@ -13314,7 +13316,7 @@ function AtelierCanvasPage() {
                  * 三套互斥：第四套要标签块、第五 / 六套要整段，绝不能同时跑。
                  */
                 const finalRows = directorScheme
-                    ? normalizeStoryScriptDirectorRows(dedupedRows, presetId, sourceText)
+                    ? normalizeStoryScriptDirectorRows(dedupedRows, presetId, dialogueSource)
                     : museScheme
                       ? normalizeStoryScriptMuseRows(applyMuseVideoScriptOverlay(dedupedRows, sourceText, presetId), presetId)
                       : ghostScheme
@@ -13328,7 +13330,7 @@ function AtelierCanvasPage() {
                                 applyNovideoVideoPromptOverlay(dedupedRows, scriptPrompts.shot || scriptPrompts.system || sourceText, presetId)
                               : dedupedRows;
                 // 格内重复句、以及同场景后续镜整段复述的人物站位，出表时收掉。铺视频时再按「承接上一镜」补回完整站位。
-                const compactRows = dedupeStoryScriptRepeatedContent(finalRows, presetId);
+                const compactRows = repairStoryScriptDialogue(dedupeStoryScriptRepeatedContent(finalRows, presetId), dialogueSource);
                 /**
                  * **自动沿用**（`metadata.scriptAssetInheritAuto`，默认关）：生成 / 重生成分镜表后，
                  * 把来源集里「这一集真的会用到的」资产名锁搬过来 —— 只搬名字锁，**不搬逐镜挂图**。
@@ -13578,6 +13580,7 @@ function AtelierCanvasPage() {
             const mergeMode = resolveStoryScriptMergeMode(sourceNode.metadata?.scriptMergeMode);
             const context = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, "");
             const sourceText = (sourceNode.metadata?.scriptSource || "").trim() || context.prompt.trim();
+            const dialogueSource = resolveStoryScriptDialogueSource(sourceNode.metadata?.scriptSource, context.prompt, sourceText);
             const assetRoleOf = (assetNodeId: string) => resolveScriptAssetRole(sourceNode.metadata?.scriptAssetRoles?.[assetNodeId]);
             const characterRefs = buildNodeGenerationInputs(nodeId, nodesRef.current, connectionsRef.current)
                 .filter((input) => input.type === "image" && assetRoleOf(input.nodeId) === "character")
@@ -13741,7 +13744,7 @@ function AtelierCanvasPage() {
                      * 所以要看整张表）。**只替换刚重写的那一行** —— 其它行是用户已经在用的内容，不碰。
                      */
                     if (directorScheme) {
-                        const normalizedRows = normalizeStoryScriptDirectorRows(workingRows, presetId, sourceText);
+                        const normalizedRows = normalizeStoryScriptDirectorRows(workingRows, presetId, dialogueSource);
                         workingRows = workingRows.map((item, index) => (index === rowIndex ? normalizedRows[index] : item));
                     }
                     /**
@@ -13797,7 +13800,8 @@ function AtelierCanvasPage() {
                     // 单镜重写常把「后面几镜」的描述又写全了（模型看不到整表已经去重过）——
                     // 这里再跑一遍幂等去重，保证「首现镜写全、其余留空」在单镜改动后依然成立。
                     // 出场角色同口径兜底（单镜重写最容易只留说话的人；段头名单一并喂进去）。
-                    workingRows = dedupeStoryScriptRepeatedContent(repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(backfillStoryScriptCastNames(workingRows, presetId, { sourceText }).rows, presetId), sourceText), presetId);
+                    workingRows = dedupeStoryScriptRepeatedContent(repairStoryScriptDialogue(dedupeStoryScriptAssetDescriptions(backfillStoryScriptCastNames(workingRows, presetId, { sourceText }).rows, presetId), dialogueSource), presetId);
+                    workingRows = repairStoryScriptDialogue(workingRows, dialogueSource);
                     done += 1;
                     setNodes((prev) =>
                         prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, scriptStatus: "loading", scriptRows: workingRows, scriptRaw: storyScriptToMarkdown(workingRows, node.metadata?.scriptTitle, presetId) } } : node)),
@@ -15958,6 +15962,28 @@ function AtelierCanvasPage() {
             const chainMergeEvery = Math.max(0, Math.round(Number(options?.mergeEvery) || 0));
             let rows = source.metadata?.scriptRows || [];
             if (!rows.length) return;
+            {
+                const pipelineContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, "");
+                const dialogueSource = resolveStoryScriptDialogueSource(source.metadata?.scriptSource, pipelineContext.prompt);
+                const repairedRows = repairStoryScriptDialogue(rows, dialogueSource);
+                const dialogueChanged = repairedRows.some((row, index) => row.dialogue !== rows[index]?.dialogue || row.video_motion_prompt !== rows[index]?.video_motion_prompt);
+                if (dialogueChanged) {
+                    rows = repairedRows;
+                    const dialoguePatch = (item: CanvasNodeData): CanvasNodeData =>
+                        item.id === source.id
+                            ? {
+                                  ...item,
+                                  metadata: {
+                                      ...item.metadata,
+                                      scriptRows: rows,
+                                      scriptRaw: storyScriptToMarkdown(rows, item.metadata?.scriptTitle, resolveStoryScriptPresetId(item.metadata?.scriptPreset)),
+                                  },
+                              }
+                            : item;
+                    nodesRef.current = nodesRef.current.map(dialoguePatch);
+                    setNodes((prev) => prev.map(dialoguePatch));
+                }
+            }
             const presetId = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
             const preset = getStoryScriptPreset(presetId);
             /**
