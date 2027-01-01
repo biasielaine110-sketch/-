@@ -6381,9 +6381,14 @@ function collapseLongAnchorPlain(chunk: string): string {
     }
     // 删锚点后可能新暴露紧邻叠字（「蹲着侧侧」）或孤立标点（「、，。」），收干净但不动正常句读。
     // 只跑短折叠、不再调长锚点，避免递归；长锚点迭代本身已收敛。
+    // 只有这一段真的删过重复锚点（working !== chunk）才放宽短叠字判定：
+    // 长锚点删除会把「蹲着侧在画面右侧门内蹲着侧」这类接缝拼成「蹲着蹲着侧侧」，
+    // 其中「蹲着蹲着」是 2 字单元连写 2 遍，却被通用白名单的「X着/了/过」
+    // 当成「看着看着」放过。已确认退化的行里收紧这一条，干净行（「看着看着」）零影响。
+    const relaxed = working !== chunk;
     let cleaned = working;
     for (let guard = 0; guard < 4; guard += 1) {
-        const next = collapseImmediateRepeatedPhrasesOnce(cleaned);
+        const next = collapseImmediateRepeatedPhrasesOnce(cleaned, relaxed);
         if (next === cleaned) break;
         cleaned = next;
     }
@@ -6437,12 +6442,12 @@ function collapseAdjacentOverlappingSentences(text: string): string {
     return result || text;
 }
 
-function collapseImmediateRepeatedPhrasesOnce(text: string): string {
+function collapseImmediateRepeatedPhrasesOnce(text: string, relaxContinuative = false): string {
     let index = 0;
     let out = "";
     let changed = false;
     while (index < text.length) {
-        const hit = findImmediatePhraseRepeat(text, index);
+        const hit = findImmediatePhraseRepeat(text, index, relaxContinuative);
         if (!hit) {
             out += text.charAt(index);
             index += 1;
@@ -6505,21 +6510,23 @@ const LEGIT_REPEAT_CHAR = /[哈呵嘿嘻啧呜哇咚嗡嘀哗啦噜嘟砰啪嗒�
  * 旧规则要求短单元连写 ≥3 遍才收，于是这类 2 遍叠字全部漏网、原样落进提示词。
  * 这里用白名单保护真正的中文叠词，其余 2 遍连写一律当退化收成 1 遍。
  */
-function isLegitShortRepeatUnit(unit: string): boolean {
+function isLegitShortRepeatUnit(unit: string, relaxContinuative = false): boolean {
     const chars = Array.from(unit);
     // 「一X」式 ABAB：一步一步 / 一点一点 / 一声一声 / 一张一张 / 看一看 / 想一想
     if (chars.length === 2 && chars[0] === "一") return true;
     if (chars.length === 3 && chars[0] === "一" && chars[2] === chars[0]) return true;
     // AA 两字叠字：慢慢 / 轻轻 / 静静 / 悄悄 / 缓缓 / 牢牢
     if (chars.length === 2 && chars[0] === chars[1]) return true;
-    // 「X了 / X着 / X过」尾：看着看着 / 走着走着 / 说着说着
-    if (chars.length === 2 && /[了着过]/.test(chars[1])) return true;
+    // 「X了 / X着 / X过」尾：看着看着 / 走着走着 / 说着说着。
+    // 仅在已确认发生过长锚点删除的退化行里放宽（relaxContinuative）：那里「蹲着蹲着」
+    // 是接缝残片而非持续体叠词；干净行仍保护合法持续体。
+    if (!relaxContinuative && chars.length === 2 && /[了着过]/.test(chars[1])) return true;
     // 状态词 ABAB：雪白雪白 / 通红通红 / 漆黑漆黑 / 冰凉冰凉
     if (chars.length === 2 && /^(雪白|通红|漆黑|冰凉|滚烫|笔直|锃亮|金黄|碧绿|蔚蓝|火红|惨白|煞白|绯红|晶亮|透亮|明晃)$/.test(unit)) return true;
     return false;
 }
 
-function findImmediatePhraseRepeat(text: string, index: number): { unit: string; count: number } | null {
+function findImmediatePhraseRepeat(text: string, index: number, relaxContinuative = false): { unit: string; count: number } | null {
     // 单字连续 ≥4 遍几乎必是模型采样卡住的结巴（「右右右右」「抬抬抬抬」「双双双双双手」），
     // 收成 1 遍。放过 2 连合法叠词（「慢慢」「轻轻」「一步一步」）与 3 连拟声（「哈哈哈」）。
     const firstChar = text.charAt(index);
@@ -6544,7 +6551,7 @@ function findImmediatePhraseRepeat(text: string, index: number): { unit: string;
         // ≥4 字短语中文里紧挨连写 2 遍几乎必是退化（「木柜沉在左侧木柜沉在左侧」），直接收。
         if (unitLength <= 3) {
             if (count >= 3) return { unit, count };
-            if (count === 2 && (punctuated || !isLegitShortRepeatUnit(unit))) return { unit, count };
+            if (count === 2 && (punctuated || !isLegitShortRepeatUnit(unit, relaxContinuative))) return { unit, count };
         } else if (count >= 2) {
             return { unit, count };
         }

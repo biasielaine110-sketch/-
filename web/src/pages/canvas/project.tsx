@@ -16036,8 +16036,9 @@ function AtelierCanvasPage() {
             // 开头那次对齐）—— 否则刚一键视频出来的表还没被 effect 对齐过，这里就会漏掉这些图。
             alignScriptAssetsByConnections(nodeId);
             alignScriptVoicesByConnections(nodeId);
-            const source = nodesRef.current.find((item) => item.id === nodeId);
+            let source = nodesRef.current.find((item) => item.id === nodeId);
             if (!source || source.type !== CanvasNodeType.Script) return;
+            const sourceId = source.id;
             /**
              * 「再点一次 = 暂停」（用户 2026-11-18）。
              *  - `shouldStop`：循环 / 重试前的唯一判据。手动点按钮读本节点 `video` 槽；
@@ -16065,7 +16066,7 @@ function AtelierCanvasPage() {
                 if (dialogueChanged) {
                     rows = repairedRows;
                     const dialoguePatch = (item: CanvasNodeData): CanvasNodeData =>
-                        item.id === source.id
+                        item.id === sourceId
                             ? {
                                   ...item,
                                   metadata: {
@@ -16081,6 +16082,30 @@ function AtelierCanvasPage() {
             }
             const presetId = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
             const preset = getStoryScriptPreset(presetId);
+            // 兜住绕过「生成回填 / 打开脚本节点」去重时机的旧存盘 scriptRows：
+            // 铺链路前统一逐格去重（幂等，覆盖 blocking_detail 人物站位描述等长格），
+            // 并写回节点、刷新 source 引用，让下方走 `source.metadata?.scriptRows` 的站位读取
+            // 也吃到干净数据，保证分镜表与铺出的 AB 镜提示词口径一致。
+            {
+                const compactRows = dedupeStoryScriptRepeatedContent(rows, presetId);
+                if (compactRows !== rows) {
+                    rows = compactRows;
+                    const dedupePatch = (item: CanvasNodeData): CanvasNodeData =>
+                        item.id === sourceId
+                            ? {
+                                  ...item,
+                                  metadata: {
+                                      ...item.metadata,
+                                      scriptRows: rows,
+                                      scriptRaw: storyScriptToMarkdown(rows, item.metadata?.scriptTitle, presetId),
+                                  },
+                              }
+                            : item;
+                    nodesRef.current = nodesRef.current.map(dedupePatch);
+                    setNodes((prev) => prev.map(dedupePatch));
+                    source = nodesRef.current.find((item) => item.id === nodeId) || source;
+                }
+            }
             /**
              * 资产挂载口径（用户 2026-11-19：「每个镜头挂载的资产有点多，很多用不上的也挂上了」）。
              * `strict`（缺省）= 只挂这一镜文字里真的写到的 + 每类限量；`auto` = 老口径（信息不足时全连）。
@@ -18826,14 +18851,37 @@ function AtelierCanvasPage() {
         (nodeId: string, rowIndex: number, options?: { stackIndex?: number; silent?: boolean }) => {
             // 与整条铺链路同口径：先按对白把音色写进声音列，再读最新 source。
             alignScriptVoicesByConnections(nodeId);
-            const source = nodesRef.current.find((item) => item.id === nodeId);
+            let source = nodesRef.current.find((item) => item.id === nodeId);
             if (!source || source.type !== CanvasNodeType.Script) return;
+            const shotSourceId = source.id;
             const shotContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, "");
             const dialogueSource = resolveStoryScriptDialogueSource(source.metadata?.scriptSource, shotContext.prompt);
-            const rows = repairStoryScriptDialogue(source.metadata?.scriptRows || [], dialogueSource);
+            const presetId = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
+            let rows = repairStoryScriptDialogue(source.metadata?.scriptRows || [], dialogueSource);
+            // 与一键铺链路同口径：旧存盘分镜行若绕过过「打开节点 / 生成回填」去重，这里统一收掉并写回，
+            // 让正文与下方 `source.metadata?.scriptRows` 的站位读取都拿到干净的 blocking_detail。
+            {
+                const compactRows = dedupeStoryScriptRepeatedContent(rows, presetId);
+                if (compactRows !== rows) {
+                    rows = compactRows;
+                    const dedupePatch = (item: CanvasNodeData): CanvasNodeData =>
+                        item.id === shotSourceId
+                            ? {
+                                  ...item,
+                                  metadata: {
+                                      ...item.metadata,
+                                      scriptRows: rows,
+                                      scriptRaw: storyScriptToMarkdown(rows, item.metadata?.scriptTitle, presetId),
+                                  },
+                              }
+                            : item;
+                    nodesRef.current = nodesRef.current.map(dedupePatch);
+                    setNodes((prev) => prev.map(dedupePatch));
+                    source = nodesRef.current.find((item) => item.id === shotSourceId) || source;
+                }
+            }
             const row = rows[rowIndex];
             if (!row) return;
-            const presetId = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
             const preset = getStoryScriptPreset(presetId);
             const directorScheme = resolveScriptSchemeId(source.metadata?.scriptScheme) === "director";
             // 与「一键铺链」同口径：风格提示词可能来自自建列（列名带「风格」），所以 extras 必须一起传。
