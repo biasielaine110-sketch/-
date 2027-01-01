@@ -6260,7 +6260,7 @@ export function findStoryScriptAssetDescription(
 }
 
 /** 分镜表里最容易整段复述的文字列。对白按原文保留，不参与句级去重。 */
-const STORY_SCRIPT_REPEAT_COLLAPSE_KEYS = [
+export const STORY_SCRIPT_REPEAT_COLLAPSE_KEYS = [
     "visual_description",
     "key_visual",
     "character_action",

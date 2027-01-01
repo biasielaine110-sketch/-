@@ -81,6 +81,8 @@ import {
     storyScriptRowNote,
     storyScriptToMarkdown,
     dedupeStoryScriptRepeatedContent,
+    collapseRepeatedStoryScriptCell,
+    STORY_SCRIPT_REPEAT_COLLAPSE_KEYS,
     storyScriptToTsv,
     STORY_SCRIPT_MERGE_MODES,
     SCRIPT_PIPELINE_MERGE_ALL,
@@ -159,6 +161,15 @@ export type { ScriptAssetCandidate, ScriptAssetLinkSelection };
  * 行操作按钮全部按预设分派。切换预设会清空已生成的分镜表（原文与补充要求保留），因为两套预设
  * 的列完全不同，旧行在新表里会全空。**生成链路不变**：`runScriptGeneration` 只是多读一个 preset。
  */
+
+/**
+ * 单元格文本兜底收敛：分镜提示词等长格若来自旧存盘 / 手动粘贴 / 查找替换，可能带 LLM 大段复读。
+ * 打开弹窗与保存时都过一遍，幂等且不碰合法文本；只对白名单里的文本列生效。
+ */
+function collapseEditableScriptCell(key: string, value: string): string {
+    if (!(STORY_SCRIPT_REPEAT_COLLAPSE_KEYS as readonly string[]).includes(key)) return value;
+    return collapseRepeatedStoryScriptCell(value);
+}
 
 /** 顶部工具条字号相对正文基准的倍数（改造前 15px / 13px），跟着基准字号一起缩放。 */
 const HEADER_FONT_SCALE = 1.154;
@@ -580,7 +591,11 @@ export function CanvasScriptNodeContent({
             repeatDedupeSignatureRef.current = "";
             return;
         }
-        const signature = `${node.id}:${rows.length}:${compact.map((row) => `${row.blocking || ""}|${row.blocking_detail || ""}`).join("\n").length}`;
+        // 签名必须覆盖所有会去重的列（尤其 shot_prompt / video_motion_prompt 这类长提示词列），
+        // 否则旧存盘里只有提示词列带重复、而 blocking 长度未变时，会被误判为"已处理过"跳过清洗。
+        const signature = `${node.id}:${rows.length}:${compact
+            .map((row) => STORY_SCRIPT_REPEAT_COLLAPSE_KEYS.map((key) => String((row as unknown as Record<string, unknown>)[key] ?? "")).join("|"))
+            .join("\n").length}`;
         if (repeatDedupeSignatureRef.current === signature) return;
         repeatDedupeSignatureRef.current = signature;
         onConfigChange(node.id, {
@@ -1833,7 +1848,7 @@ export function CanvasScriptNodeContent({
                 const fallback = key === "shot_no" ? index + 1 : Number(row.duration) || 0;
                 return { ...row, [key]: Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : fallback };
             }
-            return { ...row, [key]: value };
+            return { ...row, [key]: collapseEditableScriptCell(key, value) };
         });
         patchMetadata({ scriptRows: next });
     };
@@ -4772,7 +4787,9 @@ export function CanvasScriptNodeContent({
     );
 
     const editingColumn = editing ? columns.find((column) => column.key === editing.key) : undefined;
-    const editingValue = editing ? String(rows[editing.rowIndex]?.[editing.key] ?? "") : "";
+    const editingValue = editing
+        ? collapseEditableScriptCell(editing.key, String(rows[editing.rowIndex]?.[editing.key] ?? ""))
+        : "";
 
     // 直接把文件从系统拖到脚本节点上就能导入素材（省掉「添加资产 → 上传文件 → 选文件」三步）。
     // 只认 OS 拖进来的文件（`dataTransfer.types` 含 "Files"），不会跟节点拖动打架（那是 pointer 事件）。
