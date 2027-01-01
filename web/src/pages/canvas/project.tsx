@@ -255,7 +255,7 @@ import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { DirectorPanel } from "@/components/canvas/director-panel";
-import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, setCanvasInteractionActive, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { scrubProjectsBlobUrls } from "@/lib/canvas/scrub-blob-urls";
 import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
@@ -3445,6 +3445,8 @@ function AtelierCanvasPage() {
             // A manual pan/zoom cancels any in-flight focus animation so the two competing
             // setViewport loops cannot make the viewport jump.
             cancelFocusAnimation();
+            // 拖动/缩放手势结束：解除写盘暂缓，让防抖期间攒下的变更落盘。
+            setCanvasInteractionActive(false);
             setViewport(next);
             setContextMenu(null);
         },
@@ -3455,6 +3457,8 @@ function AtelierCanvasPage() {
         // Cancel focus animation the instant the user starts panning/zooming — before the
         // viewport is committed — so a running focus tween cannot keep overwriting the pan anchor.
         cancelFocusAnimation();
+        // 拖动/缩放手势进行中：暂缓数十 MB 的同步 JSON.stringify 写盘，避免卡在拖动中途。
+        setCanvasInteractionActive(true);
     }, [cancelFocusAnimation]);
 
     const setZoomScale = useCallback(

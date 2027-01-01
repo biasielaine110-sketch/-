@@ -25,11 +25,13 @@ type AtelierCanvasProps = {
 function applyWorldTransform(worldEl: HTMLDivElement | null, transform: ViewportTransform, promote = false) {
     if (!worldEl) return;
     worldEl.style.transform = `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`;
-    worldEl.style.willChange = promote ? "transform" : "";
+    const willChange = promote ? "transform" : "";
+    if (worldEl.style.willChange !== willChange) worldEl.style.willChange = willChange;
 }
 
-/** 缓存每个 grid 层上次的 backgroundImage，平移每帧只改 position，避免重复写字符串触发样式重算。 */
+/** 缓存每个 grid 层上次的 backgroundImage / backgroundSize，平移每帧只改 position，避免重复写字符串触发样式重算。 */
 const gridBackgroundImageCache = new WeakMap<HTMLDivElement, string>();
+const gridBackgroundSizeCache = new WeakMap<HTMLDivElement, string>();
 
 function applyGridTransform(
     gridEl: HTMLDivElement | null,
@@ -44,7 +46,11 @@ function applyGridTransform(
     const x = transform.x % gridSize;
     const y = transform.y % gridSize;
     const dotSize = transform.k < 0.12 ? 0.8 : 1.15;
-    gridEl.style.backgroundSize = `${gridSize}px ${gridSize}px`;
+    const size = `${gridSize}px ${gridSize}px`;
+    if (gridBackgroundSizeCache.get(gridEl) !== size) {
+        gridBackgroundSizeCache.set(gridEl, size);
+        gridEl.style.backgroundSize = size;
+    }
     gridEl.style.backgroundPosition = `${x}px ${y}px`;
     const image =
         mode === "dots"

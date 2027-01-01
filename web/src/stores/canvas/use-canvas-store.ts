@@ -44,6 +44,11 @@ let persistChain: Promise<void> = Promise.resolve();
 let persistRunning = false;
 let persistDirty = false;
 let persistPaused = false;
+/** Panning / zooming gesture in progress: defer ordinary debounced writes so a multi-MB
+ *  synchronous JSON.stringify never lands mid-drag and stalls the main thread. */
+let interactionActive = false;
+/** Watchdog: a lost pointerup/blur must never leave writes paused forever. */
+let interactionWatchdog: ReturnType<typeof setTimeout> | null = null;
 let lastWrittenFingerprint: string | null = null;
 let lastPayloadBytes = 0;
 /** Disk still embeds data: URLs beside storageKey — rewrite once to shrink the library. */
@@ -99,9 +104,9 @@ async function writePersistValue(name: string, value: StorageValue<CanvasStore>)
     }
 }
 
-function schedulePersistWrite(name: string) {
+function schedulePersistWrite(name: string, force = false) {
     persistDirty = true;
-    if (persistPaused || persistRunning) return;
+    if (persistPaused || persistRunning || (interactionActive && !force)) return;
     persistRunning = true;
     persistChain = persistChain
         .then(async () => {
@@ -115,7 +120,7 @@ function schedulePersistWrite(name: string) {
                 }
             } finally {
                 persistRunning = false;
-                if (persistDirty && !persistPaused) schedulePersistWrite(name);
+                if (persistDirty && !persistPaused && !interactionActive) schedulePersistWrite(name);
             }
         })
         .catch((error) => {
@@ -146,7 +151,29 @@ export function resumeCanvasStorePersist() {
     }
     // 打开项目时已经合并完媒体，恢复写盘应立刻落一次，不能再等 1–4 秒防抖 ——
     // 用户刚打开就改两下再刷新，会整段丢在防抖窗口里。
-    schedulePersistWrite(CANVAS_STORE_KEY);
+    schedulePersistWrite(CANVAS_STORE_KEY, true);
+}
+
+/**
+ * 拖动 / 缩放手势期间暂缓普通防抖写盘，避免数十 MB 的同步 JSON.stringify 卡在拖动中途
+ * 造成「时不时顿一下」。手势结束后恢复；若期间有变更，用普通防抖写回（可再让出一帧）。
+ * 紧急写盘（flushCanvasStorePersist urgent）不受影响，仍可强制落地。
+ */
+export function setCanvasInteractionActive(active: boolean) {
+    if (interactionWatchdog) {
+        clearTimeout(interactionWatchdog);
+        interactionWatchdog = null;
+    }
+    if (active) {
+        interactionActive = true;
+        interactionWatchdog = setTimeout(() => setCanvasInteractionActive(false), 15_000);
+        return;
+    }
+    if (!interactionActive) return;
+    interactionActive = false;
+    if (persistDirty && !persistPaused && !persistRunning) {
+        schedulePersistWrite(CANVAS_STORE_KEY);
+    }
 }
 
 const canvasStorage: PersistStorage<CanvasStore> = {
@@ -205,7 +232,7 @@ export async function flushCanvasStorePersist(options?: { urgent?: boolean }) {
     persistPaused = false;
     if (options?.urgent) urgentPersistWrites += 1;
     try {
-        schedulePersistWrite(CANVAS_STORE_KEY);
+        schedulePersistWrite(CANVAS_STORE_KEY, true);
         await persistChain;
     } finally {
         if (options?.urgent) urgentPersistWrites = Math.max(0, urgentPersistWrites - 1);
