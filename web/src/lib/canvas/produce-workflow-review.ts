@@ -264,7 +264,8 @@ export function parseProduceReviewPlan(reply: string, state: CanvasProduceWorkfl
     };
     const resolvedAffected = affectedShotNos.length ? affectedShotNos : shotPatches.map((shot) => shot.no);
     const videoNos = toVideoNos(resolvedAffected);
-    return {
+    const segmentPatches = produceReviewSegmentPatches(groups, videoNos);
+    const draft: ProduceReviewPlan = {
         status: "listed",
         summary,
         items: (items.length
@@ -283,9 +284,10 @@ export function parseProduceReviewPlan(reply: string, state: CanvasProduceWorkfl
         ...(assetsChanged ? { assets: parsedAssets } : {}),
         regenAssetTitles,
         shotPatches,
-        segmentPatches: produceReviewSegmentPatches(groups, videoNos),
+        segmentPatches,
         affectedShotNos: resolvedAffected,
     };
+    return { ...draft, regenAssetTitles: needsAssetConfirm ? resolveReviewRegenAssetTitles(draft, state) : regenAssetTitles };
 }
 
 /** 只替换补丁里的镜头，其余镜头原文保留，并按原顺序重排镜号以外的字段。 */
@@ -313,10 +315,31 @@ export function produceReviewAffectedGroupKeys(state: CanvasProduceWorkflowState
         .map((group) => produceVideoGroupKey(group));
 }
 
-export function produceReviewForceRegenKeys(state: CanvasProduceWorkflowState) {
+type ReviewRegenState = {
+    shots?: Array<{ no: number; assetTitles?: string[] }>;
+    segments?: Array<{ no: number; assetTitles?: string[] }>;
+};
+
+/** 审片要重出的资产名：模型点名、改动项、受影响镜头/分段上的资产都会算进去。 */
+export function resolveReviewRegenAssetTitles(plan: ProduceReviewPlan, state: ReviewRegenState = {}) {
+    const explicit = uniqueTitles([...plan.regenAssetTitles, ...plan.items.flatMap((item) => item.assetTitles || [])]);
+    if (explicit.length || !plan.needsAssetConfirm) return explicit;
+    // items.shotNos 在原出片/老李里会被改写成视频段号，不能拿来对原始镜头。
+    const wantedShots = new Set([...plan.affectedShotNos, ...plan.shotPatches.map((shot) => shot.no)]);
+    const wantedSegments = new Set([...plan.affectedShotNos, ...(plan.segmentPatches || []).map((segment) => segment.no)]);
+    const fromShots = (state.shots || []).filter((shot) => !wantedShots.size || wantedShots.has(shot.no)).flatMap((shot) => shot.assetTitles || []);
+    const fromSegments = (state.segments || []).filter((segment) => !wantedSegments.size || wantedSegments.has(segment.no)).flatMap((segment) => segment.assetTitles || []);
+    const fromPatches = [
+        ...plan.shotPatches.flatMap((shot) => shot.assetTitles || []),
+        ...(plan.segmentPatches || []).flatMap((segment) => segment.assetTitles || []),
+    ];
+    return uniqueTitles([...fromShots, ...fromSegments, ...fromPatches]);
+}
+
+export function produceReviewForceRegenKeys(state: CanvasProduceWorkflowState & ReviewRegenState) {
     const plan = state.reviewPlan;
     if (!plan || plan.status !== "awaiting_assets") return new Set<string>();
-    return new Set(plan.regenAssetTitles.map((title) => produceAssetMatchKey(title)).filter(Boolean));
+    return new Set(resolveReviewRegenAssetTitles(plan, state).map((title) => produceAssetMatchKey(title)).filter(Boolean));
 }
 
 export function applyHappywanReviewSegmentPatches<T extends { no: number; title: string; prompt: string; seconds: string; assetTitles: string[]; episode?: number }>(segments: T[], patches: T[]) {
@@ -421,7 +444,7 @@ export function buildLaoliReviewMessages(input: {
                 "每镜 prompt 按漫剧老李投喂顺序写：【画幅】【站位】【画面】【对白】【声音】【结束】。blocking 单独写人物站位。",
                 "对白写成「角色：台词」。没有人说话写「对白：无」。台词不要再套【】。声音只留现场声，禁止配乐、BGM、旁白。不要写字幕。换机位硬切时演满到最后一帧，不写末尾定格。",
                 "分层只能是 prompt、asset、scene、plot。",
-                "只要有资产提示词改动、新增资产，或需要重出资产图，needsAssetConfirm 必须为 true。",
+                "只要有资产提示词改动、新增资产，或需要重出资产图，needsAssetConfirm 必须为 true，regenAssetTitles 写出要重出的资产名。",
                 "只改提示词时 needsAssetConfirm 为 false，assets 给空数组，scriptText 给空字符串。改了资产时 assets 必须输出全部资产。plot 时 scriptText 必须是完整剧本。",
                 '格式：{"summary":"一句话","needsAssetConfirm":false,"scriptText":"","assets":[],"regenAssetTitles":[],"affectedShotNos":[1],"shotPatches":[{"no":1,"title":"镜头1","prompt":"投喂提示词","blocking":"人物站位","seconds":"6","assetTitles":["资产名"]}],"items":[{"layer":"prompt","shotNos":[1],"assetTitles":[],"reason":"为什么改"}]}',
             ].join("\n"),
@@ -520,7 +543,7 @@ function finishReviewPlan(
     if (input.patchesEmpty && !scriptChanged && !assetsChanged && !regenAssetTitles.length) return { error: "审片结果没有给出可执行的改动。" };
     if (input.patchesEmpty && !needsAssetConfirm) return { error: `审片结果没有给出受影响${input.unit}的新提示词。` };
     const summary = String(data.summary || "").trim() || defaultSummary(affectedShotNos, needsAssetConfirm, scriptChanged);
-    return {
+    const draft: ProduceReviewPlan = {
         status: "listed",
         summary,
         items: items.length ? items : [{ layer: scriptChanged ? "plot" : needsAssetConfirm ? "asset" : "prompt", shotNos: affectedShotNos, assetTitles: regenAssetTitles, reason: summary }],
@@ -531,6 +554,10 @@ function finishReviewPlan(
         shotPatches: input.shotPatches,
         ...(input.segmentPatches.length ? { segmentPatches: input.segmentPatches } : {}),
         affectedShotNos: affectedShotNos.length ? affectedShotNos : input.affectedNos,
+    };
+    return {
+        ...draft,
+        regenAssetTitles: needsAssetConfirm ? resolveReviewRegenAssetTitles(draft, { shots: state.shots, segments: (state as ReviewRegenState).segments || input.segmentPatches }) : regenAssetTitles,
     };
 }
 
@@ -636,7 +663,7 @@ function uniqueTitles(values: unknown[]) {
 
 function defaultSummary(shotNos: number[], needsAssetConfirm: boolean, scriptChanged: boolean) {
     const shots = shotNos.length ? `第${shotNos.join("、")}镜` : "相关镜头";
-    if (scriptChanged) return `剧情有改动，确认资产后只重出${shots}。`;
-    if (needsAssetConfirm) return `资产需要更新，确认资产后只重出${shots}。`;
-    return `只改${shots}的提示词，并重出对应视频段。`;
+    if (scriptChanged) return `剧情有改动，确认资产后只改${shots}的提示词，视频请手动生成。`;
+    if (needsAssetConfirm) return `资产需要更新，会先重出相关资产图，确认资产后只改${shots}的提示词，视频请手动生成。`;
+    return `只改${shots}的提示词，视频请手动生成。`;
 }

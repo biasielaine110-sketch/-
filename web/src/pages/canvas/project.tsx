@@ -7754,7 +7754,23 @@ function AtelierCanvasPage() {
                     const imageIds = Array.from({ length: count }, () => nanoid());
                     // 用最新 nodesRef：hydrate 前后 metadata 可能只剩 storageKey，闭包里的 sourceNode 也一样要走 storageKey 口径。
                     const historySource = writeImageToSelf ? nodesRef.current.find((item) => item.id === nodeId) || sourceNode : undefined;
-                    const previousImages = writeImageToSelf ? collectSuccessfulImageHistory(historySource) : [];
+                    let previousImages = writeImageToSelf ? collectSuccessfulImageHistory(historySource) : [];
+                    if (writeImageToSelf && !previousImages.length && historySource && imageSlotHasRetainedMedia(historySource.metadata)) {
+                        previousImages = [
+                            {
+                                id: historySource.metadata?.primaryImageId || `legacy-${historySource.id}`,
+                                status: NODE_STATUS_SUCCESS,
+                                content: historySource.metadata?.content || "",
+                                storageKey: historySource.metadata?.storageKey || "",
+                                thumbnailContent: historySource.metadata?.thumbnailContent || "",
+                                thumbnailStorageKey: historySource.metadata?.thumbnailStorageKey || "",
+                                naturalWidth: historySource.metadata?.naturalWidth || 0,
+                                naturalHeight: historySource.metadata?.naturalHeight || 0,
+                                bytes: historySource.metadata?.bytes || 0,
+                                mimeType: historySource.metadata?.mimeType || "",
+                            },
+                        ];
+                    }
                     const appendImageHistory = writeImageToSelf && previousImages.length > 0;
                     const retainedImages = appendImageHistory && previousImages.length + count > MAX_IMAGE_NODE_HISTORY ? previousImages.slice(Math.max(0, previousImages.length - (MAX_IMAGE_NODE_HISTORY - count))) : previousImages;
                     const loadingImages: CanvasNodeImage[] = imageIds.map((id) => ({ id, status: NODE_STATUS_LOADING, content: "", storageKey: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" }));
@@ -19125,7 +19141,7 @@ function AtelierCanvasPage() {
                             stage: "assets_ready",
                             assetsConfirmed: false,
                             error: "",
-                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响分段并重出对应视频。" : "资产图已出。请检查后点「资产已确认」。",
+                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已重新生成，原图留在节点叠压里。请检查后点「资产已确认」，确认后会只改受影响分段并重铺对应视频提示词，视频请你手动生成。" : "资产图已出。请检查后点「资产已确认」。",
                         },
                     },
                 };
@@ -19239,7 +19255,7 @@ function AtelierCanvasPage() {
                             stage: "assets_ready",
                             assetsConfirmed: false,
                             error: "",
-                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响镜头并重出对应视频段。" : "资产图已出。请检查后点「资产已确认」。",
+                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已重新生成，原图留在节点叠压里。请检查后点「资产已确认」，确认后会只改受影响镜头并重铺对应视频提示词，视频请你手动生成。" : "资产图已出。请检查后点「资产已确认」。",
                         },
                     },
                 };
@@ -19353,7 +19369,7 @@ function AtelierCanvasPage() {
                             stage: "assets_ready",
                             assetsConfirmed: false,
                             error: "",
-                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响分段并重出对应视频。" : "资产图已出。请检查后点「资产已确认」。",
+                            statusText: state.reviewPlan?.status === "awaiting_assets" ? "审片相关资产图已重新生成，原图留在节点叠压里。请检查后点「资产已确认」，确认后会只改受影响分段并重铺对应视频提示词，视频请你手动生成。" : "资产图已出。请检查后点「资产已确认」。",
                         },
                     },
                 };

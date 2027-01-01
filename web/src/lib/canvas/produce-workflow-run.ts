@@ -74,6 +74,7 @@ import {
     produceReviewAffectedGroupKeys,
     produceReviewForceRegenKeys,
     produceReviewNotesFilled,
+    resolveReviewRegenAssetTitles,
     produceReviewVideoRows,
     produceShotNosToVideoNos,
     type ProduceReviewPlan,
@@ -508,6 +509,37 @@ export function produceAssetMediaReady(node: CanvasNodeData | undefined) {
     return mediaReady(node);
 }
 
+/** 重出资产图前，把节点上现有主图写进叠压，避免只有 content、没有 images 时被清掉。 */
+export function seedProduceAssetImageStack(node: CanvasNodeData): CanvasNodeData {
+    if (!nodeHasMedia(node)) return node;
+    const listed = (node.metadata?.images || []).filter((image) => mediaSlotReady(image) && image.status !== "loading");
+    if (listed.length) return node;
+    const metadata = node.metadata;
+    if (!metadata || !mediaSlotReady(metadata)) return node;
+    const id = metadata.primaryImageId || `legacy-${node.id}`;
+    return {
+        ...node,
+        metadata: {
+            ...metadata,
+            primaryImageId: metadata.primaryImageId || id,
+            images: [
+                {
+                    id,
+                    status: "success",
+                    content: metadata.content || "",
+                    storageKey: metadata.storageKey || "",
+                    thumbnailContent: metadata.thumbnailContent || "",
+                    thumbnailStorageKey: metadata.thumbnailStorageKey || "",
+                    naturalWidth: metadata.naturalWidth || 0,
+                    naturalHeight: metadata.naturalHeight || 0,
+                    bytes: metadata.bytes || 0,
+                    mimeType: metadata.mimeType || "",
+                },
+            ],
+        },
+    };
+}
+
 const PRODUCE_ASSET_STALL_MS = 120_000;
 
 async function settleProduceAssetGeneration(deps: ProduceWorkflowRunDeps, imageId: string, prompt: string) {
@@ -609,7 +641,7 @@ function dropNodes(ids: string[], nodes: CanvasNodeData[], connections: CanvasCo
     };
 }
 
-/** 审片清单已确认、资产也已确认后：只回写受影响镜头，并只重铺、重出这些段。 */
+/** 审片清单已确认、资产也已确认后：只回写受影响镜头，并只重铺这些段。视频留给用户手动生成。 */
 async function finishProduceReviewVideos(nodeId: string, deps: ProduceWorkflowRunDeps, fail: (error: string) => void) {
     const workflow = deps.getNodes().find((node) => node.id === nodeId);
     const state = readProduceWorkflow(workflow?.metadata);
@@ -667,17 +699,16 @@ async function finishProduceReviewVideos(nodeId: string, deps: ProduceWorkflowRu
     });
     await runProduceWorkflowAction(nodeId, "layoutVideos", deps);
     const afterLayout = readProduceWorkflow(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
-    if (afterLayout.stage === "error") return;
-    if (paused(deps)) return;
-    await runProduceWorkflowAction(nodeId, partial ? "generateSelectedVideos" : "generateVideos", deps);
-    const afterVideo = readProduceWorkflow(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
-    if (afterVideo.stage === "error" || paused(deps)) return;
-    const mergeAlive = Boolean(nodeById(deps.getNodes(), afterVideo.mergeNodeId));
+    if (afterLayout.stage === "error" || paused(deps)) return;
+    const videoNos = produceShotNosToVideoNos(groups, shotNos).join("、");
     deps.patchWorkflow(nodeId, {
         reviewPlan: { ...plan, status: "applied" },
-        stage: mergeAlive ? "merged" : "videos_ready",
+        selectedVideoGroupKeys: partial ? keys : [],
+        stage: "videos_planned",
         error: "",
-        statusText: `已按审片清单只改第${produceShotNosToVideoNos(groups, shotNos).join("、")}段，并重出 ${keys.length || groups.length} 段视频。未点名的视频段保持不变。`,
+        statusText: partial
+            ? `已按审片清单只改第${videoNos}段的分镜和视频提示词，视频还没重出。受影响的段已勾选，请检查后点「只重出勾选段」。点「确认生成视频」会重出全部段。未点名的视频段保持不变。`
+            : `已按审片清单改好第${videoNos}段的分镜和视频提示词，视频还没重出。请检查后点「确认生成视频」。`,
     });
 }
 
@@ -1003,7 +1034,13 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 });
                 deps.commitGraph(plan.nodes, plan.connections);
             }
-            deps.patchWorkflow(nodeId, { stage: "generating_assets", error: "", statusText: "正在用默认生图模型出资产图…", assetsConfirmed: false });
+            const reviewAssetRun = state.reviewPlan?.status === "awaiting_assets";
+            deps.patchWorkflow(nodeId, {
+                stage: "generating_assets",
+                error: "",
+                statusText: reviewAssetRun ? "正在重新生成审片相关资产图，原图会留在节点叠压里…" : "正在用默认生图模型出资产图…",
+                assetsConfirmed: false,
+            });
             const previousIds = state.assetNodeIds || [];
             // 画布别处认领来的资产图单独记账：认领后 id 会进 assetNodeIds，
             // 下一轮再点「确认并生成资产图」时不能因为 previousIds 包含它就被搬进资产区。
@@ -1096,10 +1133,20 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     if (otherId !== imageId) connections = disconnect(otherId, imageId, connections);
                 }
             }
+            const latestReviewState = readProduceWorkflow(deps.getNodes().find((item) => item.id === nodeId)?.metadata);
+            const reviewForceKeys = produceReviewForceRegenKeys(latestReviewState.reviewPlan?.status === "awaiting_assets" ? latestReviewState : state);
+            if (reviewForceKeys.size) {
+                nodes = nodes.map((node) => {
+                    const assetIndex = assetNodeIds.indexOf(node.id);
+                    if (assetIndex < 0 || foreignIds.has(node.id)) return node;
+                    const asset = assets[assetIndex];
+                    if (!asset || !reviewForceKeys.has(produceAssetMatchKey(asset.title))) return node;
+                    return seedProduceAssetImageStack(node);
+                });
+            }
             deps.commitGraph(nodes, connections);
             deps.patchWorkflow(nodeId, { assetNodeIds: [...assetNodeIds], foreignAssetIds: [...foreignIds], assets });
             const assetDoneCount = () => assetNodeIds.filter((id) => mediaReady(nodeById(deps.getNodes(), id))).length;
-            const reviewForceKeys = produceReviewForceRegenKeys(readProduceWorkflow(deps.getNodes().find((item) => item.id === nodeId)?.metadata));
             const reviewForceBefore = new Map<string, string>();
             const missingAssets = assets
                 .map((asset, assetIndex) => ({ asset, imageId: assetNodeIds[assetIndex] }))
@@ -1121,12 +1168,14 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                     assets,
                     assetsConfirmed: false,
                     error: "",
-                    statusText: reviewWaiting ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响镜头并重出对应视频段。" : "已有资产图都留在原节点里，没有重新出图。请检查后点「资产已确认」。",
+                    statusText: reviewWaiting ? "审片相关资产图已重新生成，原图留在节点叠压里。请检查后点「资产已确认」，确认后会只改受影响镜头并重铺对应视频提示词，视频请你手动生成。" : "已有资产图都留在原节点里，没有重新出图。请检查后点「资产已确认」。",
                 });
                 return;
             }
             deps.patchWorkflow(nodeId, {
-                statusText: `已有 ${assetDoneCount()} 张资产图留在原节点，只补 ${missingAssets.length} 张：${missingAssets.map((item) => item.asset.title).join("、")}`,
+                statusText: reviewForceKeys.size
+                    ? `正在重新生成 ${missingAssets.length} 张审片相关资产图，原图留在节点叠压里：${missingAssets.map((item) => item.asset.title).join("、")}`
+                    : `已有 ${assetDoneCount()} 张资产图留在原节点，只补 ${missingAssets.length} 张：${missingAssets.map((item) => item.asset.title).join("、")}`,
             });
             const deferred: Array<{ asset: ProduceWorkflowAsset; imageId: string }> = [];
             for (let index = 0; index < missingAssets.length; index += PRODUCE_ASSET_GENERATE_BATCH) {
@@ -1201,7 +1250,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 assets,
                 assetsConfirmed: false,
                 error: "",
-                statusText: reviewWaiting ? "审片相关资产图已更新。请检查后点「资产已确认」，确认后会只改受影响镜头并重出对应视频段。" : "资产图已出。请检查后点「资产已确认」。",
+                statusText: reviewWaiting ? "审片相关资产图已重新生成，原图留在节点叠压里。请检查后点「资产已确认」，确认后会只改受影响镜头并重铺对应视频提示词，视频请你手动生成。" : "资产图已出。请检查后点「资产已确认」。",
             });
             return;
         }
@@ -1776,6 +1825,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             if (plan.needsAssetConfirm) {
                 const assets = plan.assets?.length ? plan.assets : state.assets || [];
+                const regenAssetTitles = resolveReviewRegenAssetTitles(plan, state);
                 if (state.assetPlanNodeId) {
                     const written = upsertTextNode({
                         existingId: state.assetPlanNodeId,
@@ -1792,10 +1842,10 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 deps.patchWorkflow(nodeId, {
                     assets,
                     assetsConfirmed: false,
-                    reviewPlan: { ...plan, status: "awaiting_assets" },
+                    reviewPlan: { ...plan, regenAssetTitles, status: "awaiting_assets" },
                     stage: "assets_ready",
                     error: "",
-                    statusText: "审片改动涉及资产、场景或剧情。正在更新需要重出的资产图，完成后请点「资产已确认」。",
+                    statusText: "审片改动涉及资产、场景或剧情。正在重新生成相关资产图，原图会留在节点叠压里。完成后请点「资产已确认」。",
                 });
                 await runProduceWorkflowAction(nodeId, "generateAssets", deps);
                 return;

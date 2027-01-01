@@ -62,6 +62,7 @@ import {
     buildHappywanReviewMessages,
     parseHappywanReviewPlan,
     produceReviewNotesFilled,
+    resolveReviewRegenAssetTitles,
 } from "@/lib/canvas/produce-workflow-review";
 import { ensureProduceEpisodes, planShotAssets, produceAssetMediaReady, runProduceWorkflowAction, type ProduceWorkflowAction, type ProduceWorkflowRunDeps } from "@/lib/canvas/produce-workflow-run";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
@@ -267,13 +268,14 @@ async function applyZhiguaiReview(nodeId: string, deps: ProduceWorkflowZhiguaiRu
             });
             deps.commitGraph(written.nodes, written.connections);
         }
+        const regenAssetTitles = resolveReviewRegenAssetTitles(plan, state);
         deps.patchWorkflow(nodeId, {
             assets,
             assetsConfirmed: false,
-            reviewPlan: { ...plan, status: "awaiting_assets" },
+            reviewPlan: { ...plan, regenAssetTitles, status: "awaiting_assets" },
             stage: "assets_ready",
             error: "",
-            statusText: "审片改动涉及资产、场景或剧情。正在更新需要重出的资产图，完成后请点「资产已确认」。",
+            statusText: "审片改动涉及资产、场景或剧情。正在重新生成相关资产图，原图会留在节点叠压里。完成后请点「资产已确认」。",
         });
         await runProduceWorkflowAction(nodeId, "generateAssets", bridgeOriginalDeps(nodeId, deps));
         return;
@@ -331,16 +333,14 @@ async function finishZhiguaiReviewVideos(nodeId: string, deps: ProduceWorkflowZh
     layoutZhiguaiVideos(nodeId, deps);
     const afterLayout = readProduceWorkflowZhiguai(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
     if (afterLayout.stage === "error" || paused(deps)) return;
-    await generateZhiguaiVideos(nodeId, deps);
-    const afterVideo = readProduceWorkflowZhiguai(deps.getNodes().find((node) => node.id === nodeId)?.metadata);
-    if (afterVideo.stage === "error" || paused(deps)) return;
-    const mergeAlive = Boolean(deps.getNodes().find((node) => node.id === afterVideo.mergeNodeId));
     deps.patchWorkflow(nodeId, {
         reviewPlan: { ...plan, status: "applied" },
-        selectedVideoGroupKeys: [],
-        stage: mergeAlive ? "merged" : "videos_ready",
+        selectedVideoGroupKeys: partial ? keys : [],
+        stage: "videos_planned",
         error: "",
-        statusText: `已按审片清单只改第${segmentNos.join("、")}段，并重出对应视频。未点名的分段保持不变。`,
+        statusText: partial
+            ? `已按审片清单只改第${segmentNos.join("、")}段的分镜和视频提示词，视频还没重出。受影响的段已勾选，请检查后点「只重出勾选段」。未点名的分段保持不变。`
+            : `已按审片清单改好第${segmentNos.join("、")}段的分镜和视频提示词，视频还没重出。请检查后点「确认生成视频」。`,
     });
 }
 
