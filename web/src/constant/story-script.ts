@@ -5304,6 +5304,71 @@ export function scriptCellNameLockIds(locks: unknown, columnKey: unknown, value:
 }
 
 /**
+ * 存量资产挂载收敛（2027-01-02）：**一个资产名只保留一张图**。
+ *
+ * 🔴 背景：一键批量生图 / 沿用资产 / 跨集继承 / 自动对齐只往 `scriptCellAssets` 追加、
+ * 从不替换旧图，同一个资产名反复生成就攒出十几张（用户截图「汪姐」11 张、「老李」9 张，
+ * 甚至角色格混进场景图）。名字锁的显示口 `scriptCellNameLockIds` 早已截断到
+ * 单名 1 张 / 多名 N 张，但格子自己挂的图 `cellIds` 在显示层与铺链路都没截，照单全收。
+ *
+ * 收敛口径（显示层 / 铺链路 / 存盘三处统一）：
+ *  - `scriptNameLocks` 每个名字只留最早锁的那张（后攒进来的重复生成不向后传染）；
+ *  - `scriptCellAssets` 每格只留「该格名字数」张：格子自己挂的图优先（截到 N 张），
+ *    没挂则用名字锁兜底（截到 N 张）；空名 /「无」格的图位不动（由现有 pruner 处理）。
+ * 幂等，无改动时返回原引用并 `changed: false`。
+ */
+export function compactStoryScriptCellAssets(input: {
+    cells: unknown;
+    locks: unknown;
+    rows: readonly StoryScriptRow[] | null | undefined;
+    extras?: readonly StoryScriptExtraColumn[] | null;
+    preset?: StoryScriptPresetId | string | null;
+}): {
+    cells: StoryScriptCellAssetMap;
+    locks: StoryScriptNameLockMap;
+    changed: boolean;
+} {
+    const extras = input.extras;
+    const beforeCells = normalizeStoryScriptCellAssetMap(input.cells, extras);
+    const beforeLocks = normalizeStoryScriptNameLockMap(input.locks);
+    // 名字锁：每名只留最早的一张。
+    const locks: StoryScriptNameLockMap = {};
+    for (const [name, ids] of Object.entries(beforeLocks)) locks[name] = ids.slice(0, 1);
+    let cells = beforeCells;
+    const rows = input.rows;
+    if (rows?.length) {
+        rows.forEach((row, index) => {
+            const shotNo = Math.round(Number(row.shot_no)) || index + 1;
+            for (const column of getStoryScriptAssetColumns(input.preset, extras)) {
+                if (!isScriptAssetColumn(column.key, extras)) continue;
+                const names = isMultiNameAssetColumn(column.key, extras)
+                    ? splitScriptAssetNames(row[column.key])
+                    : [scriptNameLockName(row[column.key])].filter(Boolean);
+                if (!names.length) continue;
+                const current = scriptCellAssetIds(cells, shotNo, column.key, extras);
+                const lockIds = scriptCellNameLockIds(locks, column.key, row[column.key], extras);
+                const wanted = names.length > 1
+                    ? Array.from(new Set([...current, ...lockIds])).slice(0, names.length)
+                    : current.length
+                      ? current.slice(0, 1)
+                      : lockIds;
+                if (wanted.length === current.length && wanted.every((id, i) => id === current[i])) continue;
+                cells = setStoryScriptCellAssetIds(cells, shotNo, column.key, wanted, extras);
+            }
+        });
+    }
+    const locksChanged = Object.keys(beforeLocks).length !== Object.keys(locks).length
+        || Object.entries(locks).some(([name, ids]) => (beforeLocks[name] || []).join("\0") !== ids.join("\0"));
+    const cellsChanged = Object.keys(beforeCells).length !== Object.keys(cells).length
+        || Object.entries(cells).some(([key, ids]) => (beforeCells[key] || []).join("\0") !== ids.join("\0"));
+    return {
+        cells: cellsChanged ? cells : beforeCells,
+        locks: locksChanged ? locks : beforeLocks,
+        changed: cellsChanged || locksChanged,
+    };
+}
+
+/**
  * 这一镜「已经被精准指定过」的资产格 —— **格子图优先、资产锁兜底**。铺链路的「精准优先、资产条兜底」
  * 就建立在这上面：
  *  1. 这一镜这一格自己挂了图（`scriptCellAssets`）→ 用这一格的图（`source: "cell"`）；
@@ -5333,10 +5398,15 @@ export function scriptShotPreciseAssetRefs(
         if (!hasAssetLabel) continue;
         const cellIds = scriptCellAssetIds(cells, shotNo, column.key, extras);
         const lockedIds = scriptCellNameLockIds(locks, column.key, row[column.key], extras);
-        // 一格多值（角色 / 道具都算）：格子图 + 各名字的锁**并起来**（这一格本来就该挂好几个资产）；
-        // 单名字沿用老口径：格子自己挂了图就只听格子的（锁是同名跨镜兜底，不往这一格叠）。
+        // 一格多值（角色 / 道具都算）：格子图 + 各名字的锁**并起来**，并截到「名字数」张；
+        // 单名字：格子自己挂了图就只听格子的第一张（锁是同名跨镜兜底，不往这一格叠）。
+        // 🔴 2027-01-02：格子图也按名字数收敛（一个资产名只留一张），与显示层 `cellDisplayIds` 同口径，
+        //    否则存量被批量生图攒出的十几张仍会连进视频节点。
         const multiName = splitNames.length > 1;
-        const ids = multiName ? Array.from(new Set([...cellIds, ...lockedIds])) : cellIds;
+        const cappedCellIds = multiName ? cellIds.slice(0, splitNames.length) : cellIds.slice(0, 1);
+        const ids = multiName
+            ? Array.from(new Set([...cappedCellIds, ...lockedIds])).slice(0, splitNames.length)
+            : cappedCellIds;
         if (ids.length) {
             out.push({ columnKey: column.key, role, name, ids, source: cellIds.length ? "cell" : "lock" });
             continue;

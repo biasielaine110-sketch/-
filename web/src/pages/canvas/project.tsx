@@ -90,6 +90,7 @@ import {
     dedupeStoryScriptAssetDescriptions,
     collapseLaidOutVideoPrompt,
     dedupeStoryScriptRepeatedContent,
+    compactStoryScriptCellAssets,
     resolveStoryScriptBlockingDetail,
     repairStoryScriptDialogue,
     resolveStoryScriptDialogueSource,
@@ -16130,7 +16131,27 @@ function AtelierCanvasPage() {
             // **资产锁定**：一键铺链先把「分镜表里已经链接好的图片」按资产名锁成 名字 → 图片
             // （「张三」→ @图片1、「客厅」→ @图片2），再按这张锁表逐镜分派：表里凡是出现同名的地方
             // 都用同一张图。已有锁保留（并集），不会因为没有格子链接就被抹掉。
-            let nameLocks = syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, scriptExtras);
+            // 存量资产挂载收敛（2027-01-02）：一个资产名只留一张。先按现有格子图补齐锁（保留同步语义），
+            // 再把格子图 / 名字锁都收成每名 1 张并写回节点，避免批量生图攒出的十几张继续连进链路。
+            const syncedLocks = syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, scriptExtras);
+            const compactedAssets = compactStoryScriptCellAssets({
+                cells: source.metadata?.scriptCellAssets,
+                locks: syncedLocks,
+                rows,
+                extras: scriptExtras,
+                preset: presetId,
+            });
+            if (compactedAssets.changed) {
+                const compactTargetId = source.id;
+                const compactPatch = (item: CanvasNodeData): CanvasNodeData =>
+                    item.id === compactTargetId
+                        ? { ...item, metadata: { ...item.metadata, scriptCellAssets: compactedAssets.cells, scriptNameLocks: compactedAssets.locks } }
+                        : item;
+                nodesRef.current = nodesRef.current.map(compactPatch);
+                setNodes((prev) => prev.map(compactPatch));
+                source = nodesRef.current.find((item) => item.id === compactTargetId) || source;
+            }
+            let nameLocks = compactedAssets.locks;
             // 旧表：角色列已是资产名、对白/音色/音效仍写女主男主 → 铺链路前按角色列资产名改掉（A 方案）。
             // 即便全局改名表为空也会跑：按每镜 character_1/2 行内映射女主/男主。
             {
@@ -18962,16 +18983,24 @@ function AtelierCanvasPage() {
             const upstreamAssets = upstreamNodes.filter((node) => node.type === CanvasNodeType.Image && Boolean(node.metadata?.content)).map((node) => ({ id: node.id, title: node.title, role: assetRoleOf(node.id) }));
             // 「按镜按资产」图位 + **资产锁定**：这一镜每一格该用哪张图（格子图优先、按资产名的锁兜底）；
             // 它们精准指定过的那几个分类，让资产条不再对同一镜重复分派。
-            const nameLocks = syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, shotExtras);
+            // 存量资产挂载收敛（2027-01-02）：一个资产名只留一张，与「一键铺链路」同口径。
+            const shotCompacted = compactStoryScriptCellAssets({
+                cells: source.metadata?.scriptCellAssets,
+                locks: syncStoryScriptNameLocks(source.metadata?.scriptNameLocks, source.metadata?.scriptCellAssets, rows, shotExtras),
+                rows,
+                extras: shotExtras,
+                preset: presetId,
+            });
+            const nameLocks = shotCompacted.locks;
             // 「资产名」查表：与整条铺链路同口径 —— 表里的资产名优先，查不到回落到图片节点标题。
             // 🔴 广播锁消歧（用户 2026-11-24 第 01 条）：一格多名字手动挂图时每个名字的锁里都有全部几张图，
             // 直接取第一个命中会让两张图拿到同一个名字、锁定文案只锁一个资产 —— 用图片节点标题挑最像的名字。
             const assetNameOf = (assetNodeId: string) =>
-                scriptNodeLockName(source.metadata?.scriptNameLocks, assetNodeId, (id) => nodesRef.current.find((node) => node.id === id)?.title);
+                scriptNodeLockName(nameLocks, assetNodeId, (id) => nodesRef.current.find((node) => node.id === id)?.title);
             // 视频节点资产文案（用户 2026-11-22 深夜定稿）：第四套（导演）恢复「资产锁定」块（最近调整之前的锁法），
             // 其余套统一「@图片N锁定为XX…参考，锁定<内容>。」多行。
             const videoAssetBindingOf = directorScheme ? buildScriptAssetLockPrompt : buildScriptAssetNameLockPrompt;
-            const preciseRefs = scriptShotPreciseAssetRefs(source.metadata?.scriptCellAssets, nameLocks, shotNo, row, presetId, shotExtras);
+            const preciseRefs = scriptShotPreciseAssetRefs(shotCompacted.cells, nameLocks, shotNo, row, presetId, shotExtras);
             const cellAssetRefs = preciseRefs.flatMap((ref) => ref.ids).filter((id) => nodesRef.current.some((node) => node.id === id));
             // 与整条铺链路同口径（2026-11-08 第 13 条）：角色 / 场景 / 道具 / 站位都**按这一镜自己的列**匹配，
             // 不再「场景 / 道具 / 站位无条件全连」——否则一镜搭上整张表的十几张资产图。

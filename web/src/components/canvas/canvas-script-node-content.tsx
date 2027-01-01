@@ -81,6 +81,7 @@ import {
     storyScriptRowNote,
     storyScriptToMarkdown,
     dedupeStoryScriptRepeatedContent,
+    compactStoryScriptCellAssets,
     collapseRepeatedStoryScriptCell,
     restoreStoryScriptLensTypos,
     STORY_SCRIPT_REPEAT_COLLAPSE_KEYS,
@@ -708,6 +709,23 @@ export function CanvasScriptNodeContent({
      * 格子里能挂图、能上锁，铺链路时按 `role` 连进这一镜的图片节点。
      */
     const extraColumns = useMemo(() => normalizeStoryScriptExtraColumns(node.metadata?.scriptExtraColumns), [node.metadata?.scriptExtraColumns]);
+    // 存量资产挂载收敛（2027-01-02）：打开节点就把「一个名称多张图」写回收成每名 1 张，
+    // 不必等铺链路 / 重新生成。收敛函数幂等，收敛后 changed=false 不再写回。
+    useEffect(() => {
+        if (isRunning || !rows.length) return;
+        const compact = compactStoryScriptCellAssets({
+            cells: node.metadata?.scriptCellAssets,
+            locks: node.metadata?.scriptNameLocks,
+            rows,
+            extras: extraColumns,
+            preset: presetId,
+        });
+        if (!compact.changed) return;
+        onConfigChange(node.id, {
+            scriptCellAssets: compact.cells,
+            scriptNameLocks: compact.locks,
+        });
+    }, [isRunning, node.id, node.metadata?.scriptCellAssets, node.metadata?.scriptNameLocks, onConfigChange, presetId, rows, extraColumns]);
     /**
      * 资产挂载口径（`metadata.scriptAssetMountMode`）：缺省 = `strict`（只挂这一镜真的写到的资产）。
      * 表格右上角那颗「资产精简 / 资产全量」按钮改的就是它；生成分镜表、铺链路、单镜铺视频三处都读同一个键。
@@ -4079,12 +4097,18 @@ export function CanvasScriptNodeContent({
                                      * 里留下了脏 id）。否则会出现「角色列写着无，下面却挂着角色缩略图」。
                                      * 站位等无独立名字、格子正文本身即内容的列：`cellNameList` 会带上正文，不受影响。
                                      */
+                                    // 🔴 2027-01-02：格子自己挂的图也按「名字数」收敛（一个资产名只留一张），
+                                    // 与 `scriptShotPreciseAssetRefs` / `compactStoryScriptCellAssets` 同口径。
+                                    // 否则存量被批量生图攒出的十几张仍照单全收（用户截图「汪姐」11 张）。
+                                    const cappedCellIds = cellNameList.length > 1
+                                        ? cellIds.slice(0, cellNameList.length)
+                                        : cellIds.slice(0, 1);
                                     const cellDisplayIds = !cellNameList.length
                                         ? []
                                         : multiName
-                                          ? Array.from(new Set([...cellIds, ...cellLockIds]))
-                                          : cellIds.length
-                                            ? cellIds
+                                          ? Array.from(new Set([...cappedCellIds, ...cellLockIds])).slice(0, cellNameList.length)
+                                          : cappedCellIds.length
+                                            ? cappedCellIds
                                             : cellLockIds;
                                     return (
                                         <Fragment key={column.key}>
