@@ -4,6 +4,7 @@ import {
     shouldApplyScriptVoiceAlignment,
 } from "@/lib/canvas/script-voice-align";
 import {
+    hangScriptNameLocksToCells,
     planScriptAssetAlignment,
     shouldApplyScriptAssetAlignment,
     type ScriptAssetAlignCandidate,
@@ -109,8 +110,21 @@ export function planScriptAutoFetchAssets(params: {
         extras,
     });
 
+    /**
+     * 锁写上之后还要把图挂进对应资产格，再按格子补齐名字锁。
+     * 对齐本身只写锁：格子空着时表上也许能靠锁兜底出图，但逐格挂图仍是空的。
+     */
+    const hung = hangScriptNameLocksToCells({
+        cells: scriptNode.metadata?.scriptCellAssets,
+        locks: imagePlan.metadata.scriptNameLocks || scriptNode.metadata?.scriptNameLocks,
+        rows,
+        extras,
+        preset,
+    });
     const metadata: Partial<CanvasNodeMetadata> = {
         ...(shouldApplyScriptAssetAlignment(imagePlan) ? imagePlan.metadata : {}),
+        ...(hung.locksChanged ? { scriptNameLocks: hung.locks } : {}),
+        ...(hung.cellsChanged ? { scriptCellAssets: hung.cells } : {}),
         ...(shouldApplyScriptVoiceAlignment(voicePlan) ? voicePlan.metadata : {}),
     };
     const connectNodeIds = Array.from(
@@ -125,6 +139,6 @@ export function planScriptAutoFetchAssets(params: {
     const unmatched = Array.from(
         new Set([...imagePlan.unmatched, ...voicePlan.unmatched].map((item) => item.title).filter(Boolean)),
     );
-    const changed = Object.keys(metadata).length > 0 || connectNodeIds.length > 0;
+    const changed = Object.keys(metadata).length > 0 || connectNodeIds.length > 0 || hung.cellsChanged || hung.locksChanged;
     return { metadata, connectNodeIds, assetNames, voiceTitles, unmatched, changed };
 }

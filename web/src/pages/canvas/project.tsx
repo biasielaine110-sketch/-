@@ -293,7 +293,7 @@ import {
 } from "@/lib/canvas/script-asset-batch";
 import { applyScriptCharacterLook } from "@/lib/canvas/script-character-look";
 import { buildScriptAssetInheritPlan, buildScriptAssetSharePlan, collectScriptAssetGroupPeers, collectScriptInheritSources, isScriptAssetGroupCarrier, resolveScriptAssetGroupId, scriptAssetGroupIdOf, scriptRowAssetNames, sortScriptAssetGroupNodes, type ScriptAssetInheritOptions } from "@/lib/canvas/script-asset-inherit";
-import { isScriptAssetAlignSkipped, planScriptAssetAlignSkipChange, planScriptAssetAlignment, shouldApplyScriptAssetAlignment } from "@/lib/canvas/script-asset-align";
+import { hangScriptNameLocksToCells, isScriptAssetAlignSkipped, planScriptAssetAlignSkipChange, planScriptAssetAlignment, shouldApplyScriptAssetAlignment } from "@/lib/canvas/script-asset-align";
 import { planScriptAutoFetchAssets } from "@/lib/canvas/script-auto-fetch-assets";
 import {
     isRowMountedAudio,
@@ -846,6 +846,8 @@ function AtelierCanvasPage() {
     const chatSessionsRef = useRef<CanvasAssistantSession[]>([]);
     /** handleRefetchVideoTask 定义更靠后；生成 catch 里限流续查走 ref，避免 TDZ。 */
     const refetchVideoTaskRef = useRef<(node: CanvasNodeData) => void | Promise<void>>(async () => {});
+    /** 出表成功后从整张画布挂入资产/音色并补锁；实现写在后面的自动获取里。 */
+    const hangScriptCanvasMediaRef = useRef<(nodeId: string) => void>(() => {});
     const [nodes, setNodesState] = useState<CanvasNodeData[]>([]);
     const [connections, setConnectionsState] = useState<CanvasConnection[]>([]);
     const [chatSessions, setChatSessionsState] = useState<CanvasAssistantSession[]>([]);
@@ -13515,6 +13517,11 @@ function AtelierCanvasPage() {
                         message.warning(t("canvas.scriptNode.templateShotCountMismatch", { expected: templateShots, actual: parsedRows.length }));
                     }
                 }
+                /**
+                 * 表刚出来就从整张画布挂入已有资产图和开口角色的音色，并补上对应名字锁 / 声音格。
+                 * 走 ref：自动获取定义在本回调之后，出表当下不能直接引用。
+                 */
+                hangScriptCanvasMediaRef.current(nodeId);
                 // 成功：把行数一起交出去，编排层据此判断「分镜表真的出来了」再往下走生图。
                 return { ok: true, rows: finalRows.length };
             } catch (error) {
@@ -14487,24 +14494,25 @@ function AtelierCanvasPage() {
             const extras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
             const preset = resolveStoryScriptPresetId(source.metadata?.scriptPreset);
             // 顺手清掉「无」格脏图，并把单名字格与名字锁对齐（连接图片留下的历史错挂）。
-            const beforeCells = normalizeStoryScriptCellAssetMap(source.metadata?.scriptCellAssets, extras);
             const nextLocks = plan.metadata.scriptNameLocks || source.metadata?.scriptNameLocks;
-            const syncedCells = syncSingletonNameCellAssetsToLocks(beforeCells, nextLocks, rows, extras, preset);
-            const cellsChanged =
-                Object.keys(beforeCells).length !== Object.keys(syncedCells).length ||
-                Object.keys(beforeCells).some((key) => beforeCells[key]?.join() !== syncedCells[key]?.join()) ||
-                Object.keys(syncedCells).some((key) => beforeCells[key]?.join() !== syncedCells[key]?.join());
+            const hung = hangScriptNameLocksToCells({
+                cells: source.metadata?.scriptCellAssets,
+                locks: nextLocks,
+                rows,
+                extras,
+                preset,
+            });
             const applied = shouldApplyScriptAssetAlignment(plan);
-            if (!applied && !cellsChanged) return names;
+            if (!applied && !hung.cellsChanged && !hung.locksChanged) return names;
             const patch = (item: CanvasNodeData): CanvasNodeData =>
                 item.id === nodeId
                     ? {
                           ...item,
                           metadata: {
                               ...item.metadata,
-                              ...(plan.metadata.scriptNameLocks ? { scriptNameLocks: plan.metadata.scriptNameLocks } : {}),
+                              ...(plan.metadata.scriptNameLocks || hung.locksChanged ? { scriptNameLocks: hung.locks } : {}),
                               ...(plan.metadata.scriptAssetRoles ? { scriptAssetRoles: plan.metadata.scriptAssetRoles } : {}),
-                              ...(cellsChanged ? { scriptCellAssets: syncedCells } : {}),
+                              ...(hung.cellsChanged ? { scriptCellAssets: hung.cells } : {}),
                           },
                       }
                     : item;
@@ -14649,7 +14657,7 @@ function AtelierCanvasPage() {
      * 「组件读到的锁 + 这次新加的」，而这两者之间可能已经有别的写入（比如用户刚在格子里锁了张图）。
      */
     const handleAlignScriptAssets = useCallback((nodeId: string, metadata: Partial<CanvasNodeMetadata>) => {
-        if (!metadata || (!metadata.scriptNameLocks && !metadata.scriptAssetRoles && !metadata.scriptRowAudios)) return;
+        if (!metadata || (!metadata.scriptNameLocks && !metadata.scriptAssetRoles && !metadata.scriptRowAudios && !metadata.scriptCellAssets)) return;
         const apply = (item: CanvasNodeData): CanvasNodeData => {
                 if (item.id !== nodeId) return item;
                 const nextLocks: Record<string, string[]> = { ...(item.metadata?.scriptNameLocks || {}) };
@@ -14666,7 +14674,7 @@ function AtelierCanvasPage() {
                     allNodes: nodesRef.current,
                     preset: presetId,
                     extras,
-                    cells: item.metadata?.scriptCellAssets,
+                    cells: metadata.scriptCellAssets || item.metadata?.scriptCellAssets,
                     roles: item.metadata?.scriptAssetRoles,
                 });
                 const renamed = applyScriptAssetNameRenames({
@@ -14676,8 +14684,17 @@ function AtelierCanvasPage() {
                     preset: presetId,
                     extras,
                     allNodes: nodesRef.current,
-                    cells: item.metadata?.scriptCellAssets,
+                    cells: metadata.scriptCellAssets || item.metadata?.scriptCellAssets,
                     roles: item.metadata?.scriptAssetRoles,
+                });
+                const hungRows = renamed.changed ? renamed.rows : rowsIn;
+                const hungLocksIn = renamed.changed ? renamed.locks : nextLocks;
+                const hung = hangScriptNameLocksToCells({
+                    cells: metadata.scriptCellAssets || item.metadata?.scriptCellAssets,
+                    locks: hungLocksIn,
+                    rows: hungRows,
+                    extras,
+                    preset: presetId,
                 });
                 // 逐镜声音只做并集：自动对齐算出「这一镜该有的音色」，不抹用户刚手动挂的配音。
                 // 声音列：对齐计划给出的是「按对白校正后的整表」，必须整表替换。
@@ -14690,11 +14707,12 @@ function AtelierCanvasPage() {
                             ? {
                                   scriptRows: renamed.rows,
                                   scriptRaw: storyScriptToMarkdown(renamed.rows, item.metadata?.scriptTitle, presetId),
-                                  scriptNameLocks: renamed.locks,
+                                  scriptNameLocks: hung.locks,
                               }
-                            : metadata.scriptNameLocks
-                              ? { scriptNameLocks: nextLocks }
+                            : metadata.scriptNameLocks || hung.locksChanged
+                              ? { scriptNameLocks: hung.locks }
                               : {}),
+                        ...(hung.cellsChanged ? { scriptCellAssets: hung.cells } : {}),
                         ...(metadata.scriptAssetRoles ? { scriptAssetRoles: { ...(item.metadata?.scriptAssetRoles || {}), ...metadata.scriptAssetRoles } } : {}),
                         ...(metadata.scriptRowAudios ? { scriptRowAudios: metadata.scriptRowAudios } : {}),
                     },
@@ -14703,8 +14721,8 @@ function AtelierCanvasPage() {
         // 同步 nodesRef：UI effect 挂完声音后立刻点铺链路，不能等下一帧 React 同步。
         nodesRef.current = nodesRef.current.map(apply);
         setNodes((prev) => prev.map(apply));
-        // 音色挂载也立刻紧急落盘，避免刷新滚回未挂状态。
-        if (metadata.scriptRowAudios) {
+        // 音色挂载 / 格子挂图也立刻紧急落盘，避免刷新滚回未挂状态。
+        if (metadata.scriptRowAudios || metadata.scriptCellAssets || metadata.scriptNameLocks) {
             updateProject(projectId, {
                 nodes: nodesRef.current,
                 connections: connectionsRef.current,
@@ -14784,6 +14802,9 @@ function AtelierCanvasPage() {
         },
         [flushCanvasStorePersist, handleAlignScriptAssets, message, projectId, setConnections, t, updateProject],
     );
+    hangScriptCanvasMediaRef.current = (nodeId: string) => {
+        handleAutoFetchScriptAssets(nodeId, { silent: true });
+    };
 
     // 一键铺链路：每一镜铺出「文本（分镜提示词）→ 图片」两个节点，「视频」则按分段方式（单镜 / 每 N 镜 /
     // 按每段时长）合并——同一段里的多个关键帧会一起喂给那一个视频节点，多镜的提示词合成一条视频提示词。

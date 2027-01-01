@@ -1,15 +1,22 @@
 import {
     getStoryScriptAssetColumns,
     isMultiNameAssetColumn,
+    isScriptAssetColumn,
+    normalizeStoryScriptCellAssetMap,
     normalizeStoryScriptNameLockMap,
     resolveScriptAssetRole,
     scriptAssetColumnRole,
+    scriptCellAssetIds,
+    scriptNameLockIds,
     scriptNameLockName,
+    setStoryScriptCellAssetIds,
     splitScriptAssetNames,
     storyScriptAssetNameSimilarity,
     storyScriptCellText,
+    syncStoryScriptNameLocks,
     STORY_SCRIPT_ASSET_MATCH_THRESHOLD,
     type ScriptAssetRole,
+    type StoryScriptCellAssetMap,
     type StoryScriptExtraColumn,
     type StoryScriptNameLockMap,
     type StoryScriptPresetId,
@@ -367,6 +374,86 @@ export function planScriptAssetAlignment(params: {
  */
 export function shouldApplyScriptAssetAlignment(plan: ScriptAssetAlignPlan): boolean {
     return plan.newLockCount > 0 || plan.roleFixCount > 0;
+}
+
+function cellAssetMapsEqual(left: StoryScriptCellAssetMap, right: StoryScriptCellAssetMap): boolean {
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    for (const key of keys) {
+        if ((left[key] || []).join("\0") !== (right[key] || []).join("\0")) return false;
+    }
+    return true;
+}
+
+function nameLockMapsEqual(left: StoryScriptNameLockMap, right: StoryScriptNameLockMap): boolean {
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    for (const key of keys) {
+        if ((left[key] || []).join("\0") !== (right[key] || []).join("\0")) return false;
+    }
+    return true;
+}
+
+/**
+ * 名字锁已经写好之后，把锁到的图**挂进**对应资产格，再按格子里实际挂上的图把名字锁补齐。
+ *
+ * 自动对齐以前只写 `scriptNameLocks`：表里能靠锁兜底显示出图，但 `scriptCellAssets` 仍是空的，
+ * 铺链路按「格子图优先」时也认不到这一格。用户口径是先挂入、再锁定：
+ *  ① 单名字空格：挂上该名字锁的第一张图；格子里已经有图则不覆盖；
+ *  ② 一格多名：把各人还没挂上的锁图补进这一格，不拆掉格子里已有的图；
+ *  ③ 挂完后用 `syncStoryScriptNameLocks` 把格子图补进名字锁（已有锁保留）。
+ */
+export function hangScriptNameLocksToCells(params: {
+    cells: unknown;
+    locks: unknown;
+    rows: readonly StoryScriptRow[] | null | undefined;
+    extras?: readonly StoryScriptExtraColumn[] | null;
+    preset?: StoryScriptPresetId | string | null;
+}): {
+    cells: StoryScriptCellAssetMap;
+    locks: StoryScriptNameLockMap;
+    cellsChanged: boolean;
+    locksChanged: boolean;
+} {
+    const extras = params.extras;
+    const beforeCells = normalizeStoryScriptCellAssetMap(params.cells, extras);
+    const beforeLocks = normalizeStoryScriptNameLockMap(params.locks);
+    let cells = beforeCells;
+    const rows = params.rows;
+    if (rows?.length) {
+        rows.forEach((row, index) => {
+            const shotNo = Math.round(Number(row.shot_no)) || index + 1;
+            for (const column of getStoryScriptAssetColumns(params.preset, extras)) {
+                if (!isScriptAssetColumn(column.key, extras)) continue;
+                const names = isMultiNameAssetColumn(column.key, extras)
+                    ? splitScriptAssetNames(row[column.key])
+                    : [scriptNameLockName(row[column.key])].filter(Boolean);
+                if (!names.length) continue;
+                const current = scriptCellAssetIds(cells, shotNo, column.key, extras);
+                if (names.length === 1) {
+                    if (current.length) continue;
+                    const locked = scriptNameLockIds(beforeLocks, names[0]).slice(0, 1);
+                    if (!locked.length) continue;
+                    cells = setStoryScriptCellAssetIds(cells, shotNo, column.key, locked, extras);
+                    continue;
+                }
+                const hung = [...current];
+                for (const name of names) {
+                    for (const id of scriptNameLockIds(beforeLocks, name)) {
+                        if (!hung.includes(id)) hung.push(id);
+                    }
+                }
+                const wanted = current.length > names.length ? hung : hung.slice(0, names.length);
+                if (wanted.join("\0") === current.join("\0")) continue;
+                cells = setStoryScriptCellAssetIds(cells, shotNo, column.key, wanted, extras);
+            }
+        });
+    }
+    const locks = syncStoryScriptNameLocks(beforeLocks, cells, rows, extras);
+    return {
+        cells,
+        locks,
+        cellsChanged: !cellAssetMapsEqual(beforeCells, cells),
+        locksChanged: !nameLockMapsEqual(beforeLocks, locks),
+    };
 }
 
 /** 跳过名单最多记多少条（一直改名切换的话别把 metadata 撑爆；超了丢最早的那些）。 */
