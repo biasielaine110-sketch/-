@@ -488,9 +488,26 @@ export function collectProduceAssetImageLocks(
     return { locks, speakerNames };
 }
 
+/** 人物说的话用的引号对：遇到开引号就整段跳过，引号内不做资产锁定。 */
+const PRODUCE_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+    ["“", "”"],
+    ["\"", "\""],
+    ["「", "」"],
+    ["『", "』"],
+];
+/** 引号内若残留旧资产锁定（`（锁定@图片2）` / `（@图片2）` / `（锁定@名字）` / `（锁定名字）`），一并清掉；不碰 `（小声）` 这类语气括号。 */
+const PRODUCE_INLINE_ASSET_LOCK = /[（(](?:锁定@?[^）)]+|@[^）)]+)[）)]/g;
+/** 名字后已有的锁定括号（含误写成 @名字 的旧式），统一纠正成 `（锁定@图片N）`。 */
+const PRODUCE_EXISTING_ASSET_LOCK = /^[（(](?:锁定@[^）)]*|锁定[^）)]*|@[^）)]*)[）)]/;
+
 /**
  * 铺视频时，人物站位和镜头正文里的角色名、场景名、道具名后面补上具体资产图。
  * 写成 `胡景元（锁定@图片1）`，编号与当前视频节点连着的参考图一致。已有锁定的名字不再叠一次。
+ *
+ * 🔴 人物说的话（引号内）**不做任何资产锁定**（用户 2026-12-31）：
+ * 说话人 `**小静（锁定@图片3）**：“汪姐，这话我记着了。”` 里，说话人本身锁 @图片3，
+ * 但引号里提到的「汪姐」不再补 `（锁定@图片2）`；旧文本里若已带锁定也一并剥掉。
+ * 编号一律用 `@图片N`（引用的第几张图），不锁 `@名字`。
  */
 export function lockProduceCharacterMentions(text: string, locks: ReadonlyArray<{ name: string; label: string }>) {
     const source = String(text || "");
@@ -513,6 +530,18 @@ export function lockProduceCharacterMentions(text: string, locks: ReadonlyArray<
     let index = 0;
     while (index < source.length) {
         const open = source.charAt(index);
+        // 人物说的话：整段引号原样输出（只清掉残留的资产锁定），不锁里面提到的任何人名 / 资产名。
+        const quote = PRODUCE_QUOTE_PAIRS.find(([start]) => start === open);
+        if (quote) {
+            const [start, endMark] = quote;
+            const end = source.indexOf(endMark, index + 1);
+            if (end >= 0) {
+                const inner = source.slice(index + 1, end).replace(PRODUCE_INLINE_ASSET_LOCK, "");
+                out += `${start}${inner}${endMark}`;
+                index = end + 1;
+                continue;
+            }
+        }
         if (open === "（" || open === "(") {
             const close = open === "（" ? "）" : ")";
             const end = source.indexOf(close, index + 1);
@@ -529,7 +558,7 @@ export function lockProduceCharacterMentions(text: string, locks: ReadonlyArray<
             continue;
         }
         const afterName = index + hit.name.length;
-        const existingLock = source.slice(afterName).match(/^（(?:锁定)?@[^）]*）/);
+        const existingLock = source.slice(afterName).match(PRODUCE_EXISTING_ASSET_LOCK);
         if (existingLock) {
             out += `${hit.name}（锁定@${hit.label}）`;
             index = afterName + existingLock[0].length;
@@ -656,7 +685,10 @@ function formatProduceSpeakerLine(label: string) {
     const bare = String(label || "").replace(/^\*+|\*+$/g, "").trim();
     const name = bare.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").trim() || bare;
     if (!name) return "";
-    return `**${name}（锁定${name}）**`;
+    // 资产锁定只认 `@图片N`（引用的第几张图），绝不写 `（锁定名字）` / `@名字`；
+    // 已有的 `@图片N` 锁保留，没有则不加锁定括号（后续 lockProduceCharacterMentions 会补 @图片N）。
+    const lock = bare.match(/[（(](?:锁定)?@[^）)]+[）)]/)?.[0] || "";
+    return `**${name}${lock}**`;
 }
 
 function findNextProduceSpeaker(text: string, from: number, names: readonly string[]) {

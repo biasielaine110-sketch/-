@@ -258,7 +258,9 @@ function formatHappywanSpeakerLine(speaker: string, text: string) {
         .trim();
     const quoted = wrapHappywanSpokenText(text);
     if (!name) return quoted;
-    return `**${name}（锁定${name}）**：${quoted}`;
+    // 资产锁定只认 `@图片N`（引用的第几张图）且不进人物说的话；这里不写 `（锁定名字）`，
+    // 由后续 lockProduceCharacterMentions 统一给说话人补 `（锁定@图片N）`。
+    return `**${name}**：${quoted}`;
 }
 
 function wrapHappywanSpokenText(value: string) {

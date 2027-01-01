@@ -2018,8 +2018,11 @@ function boundVideoPrompt(plan: ReturnType<typeof planShotAssets>, voices: Produ
     const merged = buildMergedProducePrompt(plan.map(({ shot, refs }) => {
         const prepared = peelProduceBlockingSpeech(String(shot.blocking || ""), completeProduceShotPrompt(shot.prompt, shot.assetTitles, shot.seconds));
         const rawBody = includeBlocking ? withProduceShotBlocking({ ...shot, blocking: prepared.blocking, prompt: prepared.prompt }) : prepared.prompt;
-        const locked = lockProduceCharacterMentions(rawBody, assetLocks);
-        const body = quoteProduceSpokenLines(locked, speakerNames);
+        // 先规整对白（说话人 `**小静**：“汪姐，…”`），再做资产锁定：
+        // 锁定只认引号外的名字并锁 `@图片N`，引号内人物说的话一律不锁。若反过来先锁，
+        // 对白还没加引号，`汪姐` 会被误锁，且说话人会写成 `（锁定名字）`。
+        const quoted = quoteProduceSpokenLines(rawBody, speakerNames);
+        const body = lockProduceCharacterMentions(quoted, assetLocks);
         if (!refs.length) return { ...shot, prompt: body };
         const bindings = refs.map(({ id, title }) => {
             const label = labels.get(id);
