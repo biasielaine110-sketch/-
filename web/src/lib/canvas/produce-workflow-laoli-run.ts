@@ -63,7 +63,10 @@ import {
     buildLaoliShotMessages,
     formatLaoliShotPlan,
     laoliLayoutSignature,
+    laoliIntensityTitle,
+    laoliIntensityWriting,
     laoliLockLine,
+    readLaoliIntensity,
     laoliReviewVideoRows,
     laoliShotIssues,
     laoliShotNosToVideoNos,
@@ -202,7 +205,7 @@ function bridgeOriginalDeps(nodeId: string, deps: ProduceWorkflowLaoliRunDeps): 
                         shots: previous.shots || [],
                         laoliAspect: previous.laoliAspect || "9:16",
                         laoliMarket: previous.laoliMarket || "domestic",
-                        laoliIntensity: previous.laoliIntensity || "R2",
+                        laoliIntensity: readLaoliIntensity(previous.laoliIntensity),
                     },
                 },
             };
@@ -879,7 +882,7 @@ async function writeLaoliShots(nodeId: string, deps: ProduceWorkflowLaoliRunDeps
         return;
     }
     if (!deps.ensureReady("text")) return;
-    const skillIds = laoliShotSkillIds(script);
+    const skillIds = laoliShotSkillIds(script, state.laoliIntensity);
     if (!requireSkills(deps, nodeId, skillIds)) return;
     const episodes = await ensureLaoliEpisodes(nodeId, script, state.scriptNodeId, deps);
     if (episodes === null) {
@@ -1261,7 +1264,8 @@ function buildLaoliVideoPrompt(
             return lockProduceCharacterMentions(text, assetLocks);
         })
         .join("\n\n");
-    const header = [`【画幅】${state.laoliAspect || "9:16"}`, `【动作强度】${state.laoliIntensity || "R2"}`, bindings.length ? `【参考素材绑定】${bindings.join("、")}` : ""].filter(Boolean).join("\n");
+    const intensity = readLaoliIntensity(state.laoliIntensity);
+    const header = [`【画幅】${state.laoliAspect || "9:16"}`, intensity ? `【动作强度】${laoliIntensityTitle(intensity)}\n${laoliIntensityWriting(intensity)}` : "", bindings.length ? `【参考素材绑定】${bindings.join("、")}` : ""].filter(Boolean).join("\n");
     const voiceLines = voices.map((voice) => {
         const label = audioLabels.get(voice.id);
         if (!label) throw new Error(`角色「${voice.owner}」的音色缺少有效音频或连线，请检查后重新铺视频链路。`);

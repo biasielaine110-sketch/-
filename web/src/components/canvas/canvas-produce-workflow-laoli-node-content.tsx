@@ -49,7 +49,7 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
     const softBorder = `1px solid ${theme.node.stroke}`;
     const aspect = state.laoliAspect === "16:9" || state.laoliAspect === "21:9" ? state.laoliAspect : "9:16";
     const market = state.laoliMarket === "overseas" ? "overseas" : "domestic";
-    const intensity = state.laoliIntensity === "R1" || state.laoliIntensity === "R3" ? state.laoliIntensity : "R2";
+    const intensity = state.laoliIntensity === "R1" || state.laoliIntensity === "R2" || state.laoliIntensity === "R3" ? state.laoliIntensity : "";
     const mergeMode = state.videoMergeMode === "seconds" ? "seconds" : "shots";
     const shotsPerVideo = normalizeProduceMergeShots(state.shotsPerVideo);
     const secondsPerVideo = normalizeProduceMergeSeconds(state.secondsPerVideo);
@@ -157,7 +157,7 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                 <button type="button" className={chipBase} style={chipStyle(market === "overseas")} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ laoliMarket: "overseas" }); }}>海外</button>
                 <span className="ml-1 shrink-0 text-[11px] opacity-60">动作</span>
                 {(["R1", "R2", "R3"] as const).map((value) => (
-                    <button key={value} type="button" className={chipBase} style={chipStyle(intensity === value)} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ laoliIntensity: value, videoLayoutKey: "" }); }}>
+                    <button key={value} type="button" className={chipBase} style={chipStyle(intensity === value)} onClick={(event) => { event.stopPropagation(); patchWorkflowConfig({ laoliIntensity: intensity === value ? "" : value, videoLayoutKey: "" }); }}>
                         {value}
                     </button>
                 ))}
@@ -310,7 +310,7 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
             </div>
 
             {state.statusText || state.error ? (
-                <div className="text-[11px] leading-relaxed" style={{ color: state.error ? "#f87171" : theme.node.text, opacity: state.error ? 1 : 0.7 }}>
+                <div className="text-[22px] leading-relaxed" style={{ color: state.error ? "#f87171" : theme.node.text, opacity: state.error ? 1 : 0.7 }}>
                     {state.error || state.statusText}
                 </div>
             ) : null}

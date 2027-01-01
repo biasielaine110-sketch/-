@@ -1078,7 +1078,7 @@ export type CanvasNodeMetadata = {
         includeBlockingPrompt?: boolean;
         laoliAspect?: "9:16" | "16:9" | "21:9";
         laoliMarket?: "domestic" | "overseas";
-        laoliIntensity?: "R1" | "R2" | "R3";
+        laoliIntensity?: "R1" | "R2" | "R3" | "";
         /** 方案二：勾选要更新的视频段稳定标识。空 = 全量。 */
         selectedVideoGroupKeys?: string[];
         /** 出片后的审片批注。 */

@@ -12,10 +12,37 @@ export type LaoliAspect = "9:16" | "16:9" | "21:9";
 export type LaoliMarket = "domestic" | "overseas";
 export type LaoliIntensity = "R1" | "R2" | "R3";
 
+const LAOLI_INTENSITY_COPY: Record<LaoliIntensity, { title: string; writing: string }> = {
+    R1: {
+        title: "R1 写实克制",
+        writing: "动作写短、幅度小。开局不强制硬撞，1.5秒内发生攻防接触即可。以真实受力反馈为主：身体被打偏、后退、脚步犁地，手里的东西还在不在。不强制气爆和特效。允许收势或悬念收尾。不套高燃套路，不写大招光效盖住人物。",
+    },
+    R2: {
+        title: "R2 商业高燃",
+        writing: "开局0.5秒内出现对立招式正面硬撞。至少一段近景连续对招。打击点明确，受击者身体被打偏、后退或倒地，并有气爆或环境反馈。8到12秒出现局势逆转。最后一帧停在终结技命中、重创失衡或冲击波炸开，不写平缓收势。蓄力在运动中完成，不写站桩对峙。",
+    },
+    R3: {
+        title: "R3 玄幻大招",
+        writing: "开局必有硬撞。用法宝、术法和能量对打，不硬套武侠拳脚。先写出手，再写命中和受击，特效服务动作，不让光效盖住人物。常规交锋能量色和大招能量色分开。终结技按破局、绽放、余震展开，最后一帧停在最高潮定格。",
+    },
+};
+
+export function readLaoliIntensity(value: unknown): LaoliIntensity | "" {
+    return value === "R1" || value === "R2" || value === "R3" ? value : "";
+}
+
+export function laoliIntensityTitle(intensity: LaoliIntensity) {
+    return LAOLI_INTENSITY_COPY[intensity].title;
+}
+
+export function laoliIntensityWriting(intensity: LaoliIntensity) {
+    return LAOLI_INTENSITY_COPY[intensity].writing;
+}
+
 export type CanvasProduceWorkflowLaoliState = CanvasProduceWorkflowState & {
     laoliAspect?: LaoliAspect;
     laoliMarket?: LaoliMarket;
-    laoliIntensity?: LaoliIntensity;
+    laoliIntensity?: LaoliIntensity | "";
 };
 
 export function readProduceWorkflowLaoli(metadata?: CanvasNodeMetadata | null): CanvasProduceWorkflowLaoliState {
@@ -24,7 +51,7 @@ export function readProduceWorkflowLaoli(metadata?: CanvasNodeMetadata | null): 
     const shots = raw && typeof raw === "object" && Array.isArray(raw.shots) ? raw.shots.filter(isLaoliShot).map(normalizeLaoliShot) : [];
     const aspect = raw && typeof raw === "object" && (raw.laoliAspect === "16:9" || raw.laoliAspect === "21:9" || raw.laoliAspect === "9:16") ? raw.laoliAspect : "9:16";
     const market = raw && typeof raw === "object" && raw.laoliMarket === "overseas" ? "overseas" : "domestic";
-    const intensity = raw && typeof raw === "object" && (raw.laoliIntensity === "R1" || raw.laoliIntensity === "R3") ? raw.laoliIntensity : "R2";
+    const intensity = raw && typeof raw === "object" ? readLaoliIntensity(raw.laoliIntensity) : "";
     return { ...base, shots, laoliAspect: aspect, laoliMarket: market, laoliIntensity: intensity };
 }
 
@@ -37,8 +64,9 @@ export function laoliStageLabel(stage?: string) {
 export function laoliLockLine(state: Pick<CanvasProduceWorkflowLaoliState, "laoliAspect" | "laoliMarket" | "laoliIntensity">) {
     const aspect = state.laoliAspect === "16:9" || state.laoliAspect === "21:9" ? state.laoliAspect : "9:16";
     const market = state.laoliMarket === "overseas" ? "海外发行" : "国内精品";
-    const intensity = state.laoliIntensity === "R1" || state.laoliIntensity === "R3" ? state.laoliIntensity : "R2";
-    return `发行：${market}。画幅：${aspect}。动作强度：${intensity}。`;
+    const intensity = readLaoliIntensity(state.laoliIntensity);
+    const intensityLine = intensity ? `动作强度：${laoliIntensityTitle(intensity)}。${laoliIntensityWriting(intensity)}` : "";
+    return [`发行：${market}。画幅：${aspect}。`, intensityLine].filter(Boolean).join("");
 }
 
 export function buildLaoliScriptMessages(input: {
@@ -224,7 +252,7 @@ export function formatLaoliShotPlan(shots: readonly ProduceWorkflowShot[]) {
 }
 
 export function laoliLayoutSignature(state: Pick<CanvasProduceWorkflowLaoliState, "shots" | "videoMergeMode" | "shotsPerVideo" | "secondsPerVideo" | "laoliAspect" | "laoliIntensity">, groupKey: string) {
-    return [state.laoliAspect || "9:16", state.laoliIntensity || "R2", groupKey].join("|");
+    return [state.laoliAspect || "9:16", readLaoliIntensity(state.laoliIntensity) || "none", groupKey].join("|");
 }
 
 /** 审片按铺出来的视频链路节点计，不按原始单镜。 */

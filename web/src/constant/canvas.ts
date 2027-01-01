@@ -128,7 +128,7 @@ export const NODE_SPECS = {
     },
     [CanvasNodeType.ProduceWorkflowLaoli]: {
         width: 560, height: 2100, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowLaoli].title; },
-        metadata: { status: "idle", produceWorkflowLaoli: { stage: "idle", brief: "", laoliAspect: "9:16", laoliMarket: "domestic", laoliIntensity: "R2" } },
+        metadata: { status: "idle", produceWorkflowLaoli: { stage: "idle", brief: "", laoliAspect: "9:16", laoliMarket: "domestic" } },
     },
     [CanvasNodeType.ProduceWorkflowFull]: {
         width: 560, height: 1380, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowFull].title; },
