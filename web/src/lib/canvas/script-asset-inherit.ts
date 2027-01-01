@@ -89,6 +89,7 @@ export const SCRIPT_ASSET_INHERIT_OUTPUT_KEYS = [
     "scriptSegmentSeconds",
     "scriptMergeMode",
     "scriptShotsPerClip",
+    "scriptClipSeconds",
     "styleTemplateId",
 ] as const;
 

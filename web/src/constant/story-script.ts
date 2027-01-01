@@ -3534,10 +3534,21 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF = 1;
 /**
  * 「全镜合一个视频」哨兵 = `-1`（2026-04-05）：铺链路时把整表全部镜头提示词合成**一个**视频节点。
  *
- * 与 2 / 3 / 4 / 6 同级互斥，都写进同一个 `scriptShotsPerClip`；`resolveScriptPipelineMergeEvery`
+ * 与镜数档 / 秒数档同级互斥，都写进同一个 `scriptShotsPerClip`；`resolveScriptPipelineMergeEvery`
  * 把它展开成 `SCRIPT_PIPELINE_MERGE_ALL`（远大于任何实际镜数），切片逻辑自然得到一段。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL = -1;
+
+/**
+ * 「按每 N 秒合一个视频」哨兵 = `-2`（2026-01-01）：铺链路时按每镜 `duration` 累加，
+ * 凑够目标秒数就切一段（与 `groupStoryScriptRows` 的 `duration` 模式同源）。
+ *
+ * 与镜数档（2~99）、全镜（`-1`）、关闭（`1`）完全同级互斥，都写进同一个
+ * `scriptShotsPerClip` / `reverseVideoTarget.shotsPerClip` 键；目标秒数另存
+ * `scriptClipSeconds`（脚本节点）/ `clipSeconds`（反推 target），默认 45 秒、可手填。
+ * `resolveScriptPipelineMergeEvery` 遇到 `-2` 返回 `0`，由铺链路走 `duration` 切段。
+ */
+export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS = -2;
 
 /**
  * `resolveScriptPipelineMergeEvery` 在「全镜合一个」时返回的 `mergeEvery`：
@@ -3602,31 +3613,51 @@ export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR = 2;
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX = 99;
 
 /**
- * 开关的**快捷档**（从小到大）：`[2, 3, 4, 6, 12]` —— 按钮清单，不含「关闭」档（哨兵 1）与手填值。
+ * 「按每 N 秒合一个视频」默认秒数 / 手填范围（2026-01-01）。
+ * 默认 45 秒，可手填 5~600；铺链路按每镜 `duration` 累加凑够秒数切段。
+ */
+export const SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT = 45;
+export const SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN = 5;
+export const SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX = 600;
+
+/** 把「按每 N 秒合一个视频」的目标秒数收敛成合法值；非法返回默认 45。 */
+export function normalizeScriptClipSeconds(value: unknown): number {
+    const seconds = Math.round(Number(value));
+    if (!Number.isFinite(seconds) || seconds < SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN || seconds > SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX) {
+        return SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT;
+    }
+    return seconds;
+}
+
+/** 读脚本节点「按每 N 秒合」的秒数（没写过 / 脏值 = 默认 45）。 */
+export function readScriptClipSeconds(metadata: { scriptClipSeconds?: unknown } | null | undefined): number {
+    return normalizeScriptClipSeconds(metadata?.scriptClipSeconds);
+}
+
+/**
+ * 开关的**快捷档**（从小到大，升序）：`[12]`（2026-01-01 收拢）。
  *
- * 🔴 UI 必须遍历这个数组渲染快捷按钮，别再写死某一个档位常量。
- * 手填任意 `2~MAX` 走同一套 `scriptShotsPerClip`，不在这个数组里也会生效并亮起自定义输入。
+ * 现 UI 不再摆 2 / 3 / 4 / 6 快捷按钮，改为「每 [12] 镜合一个视频」手填框
+ * （默认 12，可改任意 2~MAX）+「每 [45] 秒合一个视频」手填框 +「全镜合一个视频」互斥单选。
+ * 保留本数组（升序、含默认档）以钉住 `isScriptShotsPerClipCustom` 的口径；UI 遍历它渲染即可。
  */
 export const SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS: readonly number[] = [
-    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_PAIR,
-    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_COMPACT,
-    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
-    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_TWELVE,
 ];
 
 /**
  * 把「每几镜合一个视频」收敛成合法档位：
- * `-1`（全镜合一个）/ `1`（显式关闭）/ `2~MAX`（含手填）；`0` = 没写过、脏值。
+ * `-2`（按每 N 秒合一个）/ `-1`（全镜合一个）/ `1`（显式关闭）/ `2~MAX`（含手填）；`0` = 没写过、脏值。
  *
  * 2026-12-09 起不再只认 2/3/4/6：用户可手填任意 N（如 5、8、12）。
- * 反推节点的 `reverseVideoTarget.shotsPerClip` 与脚本节点的 `metadata.scriptShotsPerClip`
- * 走**同一个**函数归一，别在两处各写一份判断。
+ * 2026-01-01 起新增 `-2` 秒数档。反推节点的 `reverseVideoTarget.shotsPerClip` 与脚本节点的
+ * `metadata.scriptShotsPerClip` 走**同一个**函数归一，别在两处各写一份判断。
  */
 export function normalizeScriptShotsPerClip(value: unknown): number {
     const shots = Math.round(Number(value));
     if (!Number.isFinite(shots)) return 0;
     if (shots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL) return SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL;
+    if (shots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS) return SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS;
     if (shots === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF) return SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF;
     if (shots >= 2 && shots <= SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX) return shots;
     return 0;
@@ -3636,6 +3667,11 @@ export function normalizeScriptShotsPerClip(value: unknown): number {
 export function isScriptShotsPerClipCustom(value: unknown): boolean {
     const shots = normalizeScriptShotsPerClip(value);
     return shots >= 2 && !SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.includes(shots);
+}
+
+/** 是否选了「按每 N 秒合一个视频」（哨兵 `-2`）。 */
+export function isScriptShotsPerClipSeconds(metadata: { scriptShotsPerClip?: unknown } | null | undefined): boolean {
+    return normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip) === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS;
 }
 
 /**
@@ -3685,6 +3721,9 @@ export function resolveScriptPipelineMergeEvery(
 ): number {
     if (metadata?.scriptScheme === "mashu") return 1;
     const explicit = normalizeScriptShotsPerClip(metadata?.scriptShotsPerClip);
+    // 按每 N 秒合一个 → 返回 0，铺链路据此走 `groupStoryScriptRows` 的 duration 累加切段
+    // （目标秒数取 `readScriptClipSeconds(metadata)`，见 project.tsx 的 handleBuildPipeline）。
+    if (explicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS) return 0;
     // 全镜合一个 → 远大于镜数的 mergeEvery，切片自然得到一段。
     if (explicit === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL) return SCRIPT_PIPELINE_MERGE_ALL;
     // 显式关闭（哨兵 1）→ 不强制切片：交回调用方写死的值（「一键铺视频链路」传默认档）或「视频分段」档位。
@@ -3824,9 +3863,13 @@ export function groupStoryScriptRows(
     mode?: StoryScriptMergeMode | string | null,
     segmentSeconds?: unknown,
     manualGroups?: unknown,
+    /** 「按每 N 秒合一个视频」的显式目标秒数（正数时直接按 duration 累加切段，优先于 mode / segmentSeconds）。 */
+    durationTargetSeconds?: number,
 ): StoryScriptRowGroup[] {
     const resolved = resolveStoryScriptMergeMode(mode);
-    const target = storyScriptSegmentSecondsValue(segmentSeconds);
+    const override = Number(durationTargetSeconds);
+    const hasOverride = Number.isFinite(override) && override > 0;
+    const target = hasOverride ? override : storyScriptSegmentSecondsValue(segmentSeconds);
     const manual = normalizeStoryScriptMergeGroups(manualGroups, rows.length);
     const manualStart = new Map<number, number[]>();
     manual.forEach((span) => manualStart.set(span[0], span));
@@ -3841,7 +3884,7 @@ export function groupStoryScriptRows(
         acc = 0;
     };
     const size = storyScriptMergeGroupSize(resolved);
-    const byDuration = resolved === "duration" && target > 0;
+    const byDuration = hasOverride || (resolved === "duration" && target > 0);
 
     for (let index = 0; index < rows.length; index += 1) {
         const span = manualStart.get(index);
@@ -3857,6 +3900,15 @@ export function groupStoryScriptRows(
     }
     flush();
     return groups;
+}
+
+/**
+ * 「按每 N 秒合一个视频」的切段：按每镜 `duration` 累加，凑够 `seconds` 就切一段。
+ * 复用 `groupStoryScriptRows` 的 `duration` 累加逻辑与手动合并组优先级，目标秒数直接传数值
+ * （不受「每镜时长」5/10/15 枚举限制，默认 45 秒、可手填 5~600）。
+ */
+export function groupStoryScriptRowsBySeconds(rows: StoryScriptRow[], seconds?: unknown, manualGroups?: unknown): StoryScriptRowGroup[] {
+    return groupStoryScriptRows(rows, "duration", undefined, manualGroups, normalizeScriptClipSeconds(seconds));
 }
 
 /** 一段里的总时长（秒）：各镜 duration 之和，至少 1 秒。 */

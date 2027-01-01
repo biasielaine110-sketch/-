@@ -1114,6 +1114,8 @@ export default {
                 "Same as the video chain ({{count}} shots per node), then convert each node to an image: 9:16 size, prompt prefixed with the storyboard line. No video-merge node, no auto-generate.",
             pipelineStoryboardImagesHintAll:
                 "Same as the all-shots video chain, then convert to image nodes: 9:16 size, storyboard prompt prefix. No video-merge node, no auto-generate.",
+            pipelineStoryboardImagesHintSeconds:
+                "Same as the video chain ({{count}} seconds per node), then convert each node to an image: 9:16 size, prompt prefixed with the storyboard line. No video-merge node, no auto-generate.",
             pipelineStoryboardImagesConfirmTitle: "Build storyboard image chain ({{count}} shots / node)",
             pipelineStoryboardImagesConfirmBody:
                 "Lay out {{videos}} nodes covering {{shots}} shots ({{count}} per node) like the video chain, convert them to 9:16 image nodes, and prepend the storyboard prompt. No text nodes, no video merge, no auto-generate.",
@@ -1123,13 +1125,18 @@ export default {
             pipelineStoryboardImagesBuilt: "Laid out {{images}} storyboard image nodes ({{shots}} shots, 9:16)",
             pipelineVideoChainHint: "Lays out video nodes only, merged every {{count}} shots into one clip (ignores the segment setting above) and wires them all into one video merge node; no text / image nodes, no auto-generate.",
             pipelineVideoChainHintAll: "Lays out video nodes only, merging every shot prompt in the table into one video node (ignores the segment setting above) and wires it into one video merge node; no text / image nodes, no auto-generate.",
+            pipelineVideoChainHintSeconds: "Lays out video nodes only, merged every {{count}} seconds into one clip (accumulating shot durations, ignores the segment setting above) and wires them all into one video merge node; no text / image nodes, no auto-generate.",
             shotsPerClipLabel: "Video merge",
             shotsPerClipToggle: "{{count}} shots per video",
             shotsPerClipAllToggle: "All shots in one video",
             shotsPerClipCustomPrefix: "Every",
             shotsPerClipCustomSuffix: "shots / video",
             shotsPerClipCustomAria: "Type how many shots merge into one video",
-            shotsPerClipCustomHint: "Type how many shots merge into one video (2–{{max}}). Press Enter or leave the field to apply; replaces the quick chips.",
+            shotsPerClipCustomHint: "Type how many shots merge into one video (2–{{max}}, default 12). Press Enter or leave the field to apply; mutually exclusive with all-shots and seconds modes.",
+            clipSecondsCustomPrefix: "Every",
+            clipSecondsCustomSuffix: "s / video",
+            clipSecondsCustomAria: "Type how many seconds merge into one video",
+            clipSecondsCustomHint: "Type how many seconds merge into one video ({{min}}–{{max}}, default 45): accumulates shot durations and cuts when the target is reached. Press Enter or leave the field to apply; mutually exclusive with all-shots and shot-count modes.",
             shotsPerClipOnSuffix: " · On",
             shotsPerClipOnHint: "On (this is the default): every pipeline run (incl. one-click video) merges {{count}} shots into one video node. Click the other chip to switch; click this one again to turn it off and fall back to the segment setting (the video-chain button still uses {{fallback}}).",
             shotsPerClipOffHint: "Currently off (segment setting; the video-chain button still uses {{fallback}}). Click to merge every {{count}} shots into one video node.",

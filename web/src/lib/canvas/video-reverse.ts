@@ -10,7 +10,7 @@
 import type { CanvasConnection, CanvasNodeData, CanvasNodeMetadata, CanvasReverseVideoTarget } from "@/types/canvas";
 import { CanvasNodeType } from "@/types/canvas";
 import { SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
-import { normalizeScriptShotsPerClip, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
+import { normalizeScriptClipSeconds, normalizeScriptShotsPerClip, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT, SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS } from "@/constant/story-script";
 import { resolveCanvasStyleTemplateId } from "@/constant/style-templates";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
 import { collectScriptAssetGroupPeers, isScriptAssetGroupCarrier } from "@/lib/canvas/script-asset-inherit";
@@ -243,6 +243,14 @@ export function resolveReverseVideoShotsPerClip(target: Partial<CanvasReverseVid
 }
 
 /**
+ * 有效「按每 N 秒合一个视频」的目标秒数：窗口里填过就用它，没选过 → 默认 45。
+ * 与 `shotsPerClip = -2` 哨兵配套；建脚本节点时写进 `scriptClipSeconds`。
+ */
+export function resolveReverseVideoClipSeconds(target: Partial<CanvasReverseVideoTarget> | null | undefined): number {
+    return normalizeScriptClipSeconds(target?.clipSeconds ?? SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT);
+}
+
+/**
  * 02 / 03 自动接着跑的**三个阶段**（用户 2026-11-17）：
  * 「生成分镜 / 一键生图 / 一键生视频，这 3 个选项对勾，默认都是勾选的……取消勾选即不执行
  *  后续脚本生成器中相关的内容」。
@@ -367,6 +375,10 @@ export function normalizeReverseVideoTarget(raw: Partial<CanvasReverseVideoTarge
      */
     const shotsPerClip = normalizeScriptShotsPerClip(source.shotsPerClip);
     if (shotsPerClip) target.shotsPerClip = shotsPerClip;
+    /** 「按每 N 秒合一个视频」的目标秒数（与 `shotsPerClip = -2` 配套）。 */
+    if (shotsPerClip === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS) {
+        target.clipSeconds = normalizeScriptClipSeconds(source.clipSeconds);
+    }
     /**
      * 02 / 03 的三颗勾（用户 2026-11-17）：级联收口后**只有非全勾才写**。
      *

@@ -1116,12 +1116,15 @@ export default {
             pipelineVideoChain: "一键铺视频链路",
             pipelineVideoChainHint: "只铺视频节点，并按「每 {{count}} 镜合并成 1 段」切分（不看上面的视频分段档位），铺出来的视频节点自动接进一个视频合并节点；不建文本 / 图片节点、不自动生成。",
             pipelineVideoChainHintAll: "只铺视频节点，并把整表全部镜头提示词合成 1 个视频节点（不看上面的视频分段档位），自动接进一个视频合并节点；不建文本 / 图片节点、不自动生成。",
+            pipelineVideoChainHintSeconds: "只铺视频节点，并按「每 {{count}} 秒合并成 1 段」切分（按每镜时长累加，不看上面的视频分段档位），铺出来的视频节点自动接进一个视频合并节点；不建文本 / 图片节点、不自动生成。",
             pipelineStoryboardImages: "一键铺故事板分镜图链路",
             pipelineStoryboardImagesNeedRows: "请先点「生成脚本」出分镜表，再铺故事板分镜图链路。",
             pipelineStoryboardImagesHint:
                 "先按「一键铺视频链路」铺出节点（每 {{count}} 镜 1 段），再转为图片节点：画幅 9:16，提示词最前面加「根据如下镜头生成故事板分镜图。」；不建视频合并、不自动生成。",
             pipelineStoryboardImagesHintAll:
                 "先按「一键铺视频链路」把整表合成 1 段，再转为图片节点：画幅 9:16，提示词最前面加「根据如下镜头生成故事板分镜图。」；不建视频合并、不自动生成。",
+            pipelineStoryboardImagesHintSeconds:
+                "先按「一键铺视频链路」铺出节点（每 {{count}} 秒 1 段），再转为图片节点：画幅 9:16，提示词最前面加「根据如下镜头生成故事板分镜图。」；不建视频合并、不自动生成。",
             pipelineStoryboardImagesConfirmTitle: "一键铺故事板分镜图链路（每 {{count}} 镜 1 段）",
             pipelineStoryboardImagesConfirmBody:
                 "先按视频链路铺出 {{videos}} 个节点（覆盖 {{shots}} 镜，每 {{count}} 镜 1 段），再转为 9:16 图片节点，并在提示词最前加上故事板前缀；不建文本节点、不接视频合并、不自动生成。",
@@ -1135,7 +1138,11 @@ export default {
             shotsPerClipCustomPrefix: "每",
             shotsPerClipCustomSuffix: "镜合一个视频",
             shotsPerClipCustomAria: "手动填写每几镜合一个视频",
-            shotsPerClipCustomHint: "手动填写每几镜合成一个视频（2~{{max}}）。回车或点别处生效；与快捷档互斥，改数字即切换。",
+            shotsPerClipCustomHint: "手动填写每几镜合成一个视频（2~{{max}}，默认 12）。回车或点别处生效；与「全镜」「按秒数」互斥，改数字即切换。",
+            clipSecondsCustomPrefix: "每",
+            clipSecondsCustomSuffix: "秒合一个视频",
+            clipSecondsCustomAria: "手动填写每几秒合一个视频",
+            clipSecondsCustomHint: "手动填写每几秒合成一个视频（{{min}}~{{max}}，默认 45）：按每镜时长累加，凑够秒数就切一段。回车或点别处生效；与「全镜」「每 N 镜」互斥，改数字即切换。",
             shotsPerClipOnSuffix: " · 已开",
             shotsPerClipOnHint: "已开启（默认就是这一档）：所有铺链路（含一键视频）都按每 {{count}} 个镜头合一个视频节点。点另一颗可换成那档；再点这一颗 = 关闭，回到视频分段档位（「一键铺视频链路」仍是每 {{fallback}} 镜）。",
             shotsPerClipOffHint: "当前已关闭（按视频分段档位走；「一键铺视频链路」仍是每 {{fallback}} 镜）。点击开启：所有铺链路（含一键视频）都按每 {{count}} 个镜头合一个视频节点。",

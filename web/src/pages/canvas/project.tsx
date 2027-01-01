@@ -100,6 +100,7 @@ import {
     getStoryScriptPreset,
     isMultiNameAssetColumn,
     groupStoryScriptRows,
+    groupStoryScriptRowsBySeconds,
     hasScriptGenerationPrompt,
     hasStoryScriptShotTemplate,
     matchScriptRowAssetsByRole,
@@ -131,6 +132,9 @@ import {
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SIX,
     isScriptShotsPerClipAll,
+    isScriptShotsPerClipSeconds,
+    readScriptClipSeconds,
+    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS,
     withScriptVariantNamesInVideoPrompt,
     resolveStoryScriptPresetId,
     resolveStoryScriptImageSize,
@@ -262,7 +266,7 @@ import { transcodeVideoToH264 } from "@/lib/canvas/video-transcode";
 import { withVideoComplianceSuffix } from "@/lib/canvas/video-compliance-suffix";
 import { reorderConnectionsForTargets } from "@/lib/canvas/canvas-reference-order";
 import { collectH3OptimizeTargets, collectScheme04FormatTargets, readNodePromptText, type H3OptimizeTarget } from "@/lib/canvas/h3-prompt-optimize";
-import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
+import { VIDEO_REVERSE_LANGUAGE_RULE, VIDEO_REVERSE_REWRITE_PROMPT, appendReverseVideoLinkedScriptIds, buildVideoReversePrompt, cascadeReverseVideoStages, cleanVideoReverseScriptOutput, collectReverseVideoLinkedScriptIds, describeReverseVideoStages, needsChineseRewrite, pickVideoReverseSkill, readReverseVideoChatModel, readReverseVideoEpisodeSeconds, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoScript, readReverseVideoSkill, readReverseVideoTarget, resolveReverseVideoClipSeconds, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, reverseVideoPromptFlagsPatch, type ReverseVideoStages, type VideoReverseMode, type VideoReversePromptMode, type VideoReverseResult } from "@/lib/canvas/video-reverse";
 import { EPISODE_BAND_COMPACT_ROWS, EPISODE_BAND_ESTIMATE_RATIO, EPISODE_BAND_GAP_Y, EPISODE_BAND_ROW_SLACK, EPISODE_LANE_ROW_GAP_Y, EPISODE_LANE_ROW_HEIGHT, EPISODE_SEGMENT_SECONDS, EPISODE_SPLIT_SKILL_HINTS, EPISODE_SPLIT_SKILL_LABEL, buildEpisodeSplitPrompt, describeEpisodeSplit, estimateScriptSeconds, planEpisodeStackSlots, resolveEpisodeDraftSeconds, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, segmentsPerEpisode, splitScriptByDuration, splitScriptSegments } from "@/lib/canvas/video-reverse-episodes";
 import { listChatSkills } from "@/lib/chat-skills";
 import { startH3OptimizeQueue } from "@/lib/canvas/h3-optimize-runner";
@@ -16345,19 +16349,24 @@ function AtelierCanvasPage() {
                     ? [[...Array.from({ length: renderable.length }, (_, slot) => slot)]]
                     : []
                 : (source.metadata?.scriptMergeGroups || []).map((span) => (Array.isArray(span) ? span.map((index) => renderableSlot.get(index)).filter((slot): slot is number => slot !== undefined) : [])).filter((span) => span.length >= 2);
+            /** 「按每 N 秒合一个视频」= `scriptShotsPerClip = -2` 时，用 `scriptClipSeconds` 作目标秒数按 duration 累加切段。 */
+            const bySeconds = isScriptShotsPerClipSeconds(source.metadata);
+            const clipSecondsTarget = bySeconds ? readScriptClipSeconds(source.metadata) : 0;
             const groups: ReturnType<typeof groupStoryScriptRows> =
-                mergeEvery > 0
-                    ? // 「一键铺视频链路」：**固定每 mergeEvery 镜一段**，不看分段档位、也不看手动合并组
-                      // （用户 2026-11-09 第 02 条：「仍然使用每 4 镜合并为 1 镜输出的原则」）。
-                      Array.from({ length: Math.ceil(renderable.length / mergeEvery) }, (_, index) => ({
-                          rows: renderable.slice(index * mergeEvery, index * mergeEvery + mergeEvery).map((item) => item.row),
-                      }))
-                    : groupStoryScriptRows(
-                          renderable.map((item) => item.row),
-                          mergeMode,
-                          segmentSeconds,
-                          manualMergeGroups,
-                      );
+                bySeconds
+                    ? groupStoryScriptRowsBySeconds(renderable.map((item) => item.row), clipSecondsTarget, manualMergeGroups)
+                    : mergeEvery > 0
+                      ? // 「一键铺视频链路」：**固定每 mergeEvery 镜一段**，不看分段档位、也不看手动合并组
+                        // （用户 2026-11-09 第 02 条：「仍然使用每 4 镜合并为 1 镜输出的原则」）。
+                        Array.from({ length: Math.ceil(renderable.length / mergeEvery) }, (_, index) => ({
+                            rows: renderable.slice(index * mergeEvery, index * mergeEvery + mergeEvery).map((item) => item.row),
+                        }))
+                      : groupStoryScriptRows(
+                            renderable.map((item) => item.row),
+                            mergeMode,
+                            segmentSeconds,
+                            manualMergeGroups,
+                        );
 
             const created: CanvasNodeData[] = [];
             /** 这一批铺出来的视频节点（顺序 = 时间线顺序），末尾要一起接进一个视频合并节点。 */
@@ -17663,6 +17672,7 @@ function AtelierCanvasPage() {
                 reverseNodeId?: string;
                 scriptScheme?: string;
                 shotsPerClip?: number;
+                clipSeconds?: number;
                 styleTemplateId?: string;
                 skillId?: string;
                 chatModel?: string;
@@ -18001,6 +18011,7 @@ function AtelierCanvasPage() {
             const targetShotsPerClip = resolveReverseVideoShotsPerClip({
                 shotsPerClip: input.shotsPerClip ?? target.shotsPerClip,
             });
+            const targetClipSeconds = resolveReverseVideoClipSeconds({ clipSeconds: input.clipSeconds ?? target.clipSeconds });
             const targetStyleTemplateId = resolveReverseVideoStyleTemplateId({
                 styleTemplateId: input.styleTemplateId ?? target.styleTemplateId,
             });
@@ -18037,6 +18048,7 @@ function AtelierCanvasPage() {
                 // （用户 2026-11-10 第 02 条：「同上，后续在脚本生成器执行生视频时，也铺的是该节点」）。
                 ...(isMochianiVideoEngine(target.videoEngine) ? { scriptVideoEngine: MOCHIANI_VIDEO_ENGINE } : {}),
                 scriptShotsPerClip: targetShotsPerClip,
+                ...(targetShotsPerClip === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS ? { scriptClipSeconds: targetClipSeconds } : {}),
                 // 「转格式04提示词 / 人物站位」：跟反推节点窗口里的勾选一起搬过来。
                 ...reverseVideoPromptFlagsPatch(reverseNode?.metadata),
             };
@@ -18140,6 +18152,7 @@ function AtelierCanvasPage() {
                 requirement?: string;
                 scriptScheme?: string;
                 shotsPerClip?: number;
+                clipSeconds?: number;
                 styleTemplateId?: string;
                 chatModel?: string;
                 stages?: Partial<ReverseVideoStages> | null;
@@ -18320,6 +18333,7 @@ function AtelierCanvasPage() {
             const episodeShotsPerClip = resolveReverseVideoShotsPerClip({
                 shotsPerClip: input.shotsPerClip ?? target.shotsPerClip,
             });
+            const episodeClipSeconds = resolveReverseVideoClipSeconds({ clipSeconds: input.clipSeconds ?? target.clipSeconds });
             const episodeStyleTemplateId = resolveReverseVideoStyleTemplateId({
                 styleTemplateId: input.styleTemplateId ?? target.styleTemplateId,
             });
@@ -18393,6 +18407,7 @@ function AtelierCanvasPage() {
                 })(),
                 ...(isMochianiVideoEngine(target.videoEngine) ? { scriptVideoEngine: MOCHIANI_VIDEO_ENGINE } : {}),
                 scriptShotsPerClip: episodeShotsPerClip,
+                ...(episodeShotsPerClip === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS ? { scriptClipSeconds: episodeClipSeconds } : {}),
                 // 「转格式04提示词 / 人物站位」：跟反推节点窗口里的勾选一起搬过来。
                 ...episodePromptFlags,
                 /**

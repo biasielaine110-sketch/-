@@ -226,6 +226,11 @@ export type CanvasReverseVideoTarget = {
      */
     shotsPerClip?: number;
     /**
+     * 「按每 N 秒合一个视频」的目标秒数：与 `shotsPerClip` 的 `-2` 哨兵配套（见 `story-script.ts`）。
+     * 默认 45 秒、可手填 5~600；02 / 03 / 04 建脚本节点时搬进 `scriptClipSeconds`。
+     */
+    clipSeconds?: number;
+    /**
      * 02 / 03 自动接着跑哪几步（用户 2026-11-17）：「生成分镜 / 一键生图 / 一键生视频」三颗勾。
      *
      * 三颗**默认全勾**，且是**级联**的（关上游 = 下游一起关）：
@@ -631,6 +636,11 @@ export type CanvasNodeMetadata = {
      * 其它值一律当「没写过」（= 默认 3），绝不让脏值改铺法。铺链路统一走 `resolveScriptPipelineMergeEvery`。
      */
     scriptShotsPerClip?: number;
+    /**
+     * 「按每 N 秒合一个视频」的目标秒数：与 `scriptShotsPerClip = -2` 哨兵配套（见 `story-script.ts`）。
+     * 默认 45 秒、可手填 5~600；铺链路按每镜 `duration` 累加凑够秒数切段。
+     */
+    scriptClipSeconds?: number;
     /**
      * 脚本生成器：这张图片是**本节点「一键批量生成」出来的资产图**（值 = 脚本节点 id）。
      *

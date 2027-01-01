@@ -85,17 +85,22 @@ import {
     STORY_SCRIPT_MERGE_MODES,
     SCRIPT_PIPELINE_MERGE_ALL,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL,
+    SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT,
+    SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX,
+    SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX,
     SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF,
-    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS,
+    SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS,
     SCRIPT_TOTAL_SECONDS_MAX,
     SCRIPT_TOTAL_SECONDS_MIN,
     DEFAULT_SCRIPT_TOTAL_SECONDS,
     isScriptShotsPerClipAll,
-    isScriptShotsPerClipCustom,
     isScriptShotsPerClipOff,
+    isScriptShotsPerClipSeconds,
+    normalizeScriptClipSeconds,
     normalizeScriptShotsPerClip,
+    readScriptClipSeconds,
     readScriptShotsPerClip,
     STORY_SCRIPT_PRESET_IDS,
     type ScriptAssetRole,
@@ -1684,30 +1689,30 @@ export function CanvasScriptNodeContent({
      */
     const compactShotsPerClip = readScriptShotsPerClip(node.metadata);
     const mergeAllShots = isScriptShotsPerClipAll(node.metadata);
+    const mergeBySeconds = isScriptShotsPerClipSeconds(node.metadata);
+    const clipSeconds = readScriptClipSeconds(node.metadata);
+    /** 秒数档时返回 0，铺链路走 `groupStoryScriptRows` 的 duration 累加切段（见 `resolveScriptPipelineMergeEvery`）。 */
     const shotsPerClipForPipeline = isScriptShotsPerClipOff(node.metadata)
         ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT
         : mergeAllShots
           ? SCRIPT_PIPELINE_MERGE_ALL
-          : compactShotsPerClip || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
+          : mergeBySeconds
+            ? 0
+            : compactShotsPerClip || SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_DEFAULT;
     /**
      * 开关的**唯一写入口**（输入视图 / 表体共用）。
      *
-     * 用户 2026-11-11 第 04 条：截图里「输入视图」只有 生成脚本 / 一键视频 两颗按钮，
-     * 开关却只在**表体视图**的铺链路按钮列里 —— 想「直接一键视频」的人根本看不到它。
-     * 所以输入视图也挂一套，两处都调这个函数（别再各写一份 `patchMetadata`，否则一边改成 3
-     * 另一边忘了，用户点了没反应还以为坏了）。
-     *
-     * 各档按钮的互斥不用额外状态位：`scriptShotsPerClip` 只存**一个**数字，
-     * 点 2 就覆盖成 2、点 3 就覆盖成 3、点 4 就覆盖成 4、点 6 就覆盖成 6、点全镜就覆盖成 `-1`。
-     * 🔴 在已选档上**再点一次 = 写关闭哨兵 `1`**（显式关闭），不是删键 —— 删键会回到
-     * 「默认 6 镜开启」，用户点一下看着完全没反应。
+     * 2026-01-01 起合并口径收为三选一：「全镜合一个视频」(`-1`) /「每 [12] 镜合一个视频」
+     * (`2~99`，默认 12，可手改) /「每 [45] 秒合一个视频」(`-2` + `scriptClipSeconds`，默认 45，可手改)。
+     * 三者同级互斥，都写进同一个 `scriptShotsPerClip` 键。
+     * 🔴 在已选档上**再点一次 = 写关闭哨兵 `1`**（显式关闭），不是删键 —— 删键会回到默认 12 镜。
      */
     const toggleShotsPerClip = (count: number) => {
         patchMetadata({ scriptShotsPerClip: compactShotsPerClip === count ? SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OFF : count });
     };
 
     /**
-     * 手填「每 N 镜」草稿：与 `scriptShotsPerClip` 同步；≥2 时显示数字，全镜 / 关闭时清空。
+     * 手填「每 N 镜」草稿：与 `scriptShotsPerClip` 同步；镜数档（≥2）显示数字，其余档清空。
      * 失焦或回车时写入（钳到 2~MAX）；非法输入回滚显示，不改 metadata。
      */
     const [shotsPerClipDraft, setShotsPerClipDraft] = useState(() => (compactShotsPerClip >= 2 ? String(compactShotsPerClip) : ""));
@@ -1728,8 +1733,27 @@ export function CanvasScriptNodeContent({
         if (next !== compactShotsPerClip) patchMetadata({ scriptShotsPerClip: next });
         setShotsPerClipDraft(String(next));
     };
-    /** 手填框只在「非快捷档」时算开启；否则和「每 3 镜」快捷钮会并排双亮（用户 2026-12-09）。 */
-    const shotsPerClipInputActive = isScriptShotsPerClipCustom(compactShotsPerClip);
+    /** 镜数手填框在「镜数档」点亮（含默认 12 与手填任意 2~MAX），与全镜 / 秒数档互斥。 */
+    const shotsPerClipInputActive = compactShotsPerClip >= 2;
+
+    /**
+     * 手填「每 N 秒」草稿：与 `scriptClipSeconds` 同步，秒数档时显示数字，其余档显示默认 45。
+     * 失焦或回车写入 `scriptShotsPerClip = -2` + `scriptClipSeconds`（钳到 5~600）；非法输入回滚。
+     */
+    const [clipSecondsDraft, setClipSecondsDraft] = useState(() => String(mergeBySeconds ? clipSeconds : SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT));
+    useEffect(() => {
+        setClipSecondsDraft(String(mergeBySeconds ? clipSeconds : SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT));
+    }, [mergeBySeconds, clipSeconds]);
+    const commitClipSecondsDraft = () => {
+        const raw = Math.round(Number(String(clipSecondsDraft).trim()));
+        const next = normalizeScriptClipSeconds(raw);
+        if (!Number.isFinite(raw) || raw < SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN || raw > SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX) {
+            setClipSecondsDraft(String(mergeBySeconds ? clipSeconds : SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT));
+            return;
+        }
+        if (!mergeBySeconds || next !== clipSeconds) patchMetadata({ scriptShotsPerClip: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS, scriptClipSeconds: next });
+        setClipSecondsDraft(String(next));
+    };
 
     /**
      * 「第四套（境界原版）是默认方案」——用户 2026-12-10 的要求
@@ -3213,12 +3237,66 @@ export function CanvasScriptNodeContent({
         );
     };
 
+    const renderClipSecondsCustomInput = (opts: { compact?: boolean } = {}) => {
+        const on = mergeBySeconds;
+        const heightClass = opts.compact ? "h-6" : "h-7";
+        const inputWidth = opts.compact ? "w-9" : "w-10";
+        const chipStyleValue = opts.compact
+            ? {
+                  borderColor: on ? theme.node.activeStroke : theme.node.stroke,
+                  background: shotsPerClipFill,
+                  color: theme.node.text,
+                  opacity: on ? 1 : 0.8,
+              }
+            : {
+                  borderColor: on ? theme.toolbar.activeText : theme.node.stroke,
+                  color: on ? theme.toolbar.activeText : theme.node.text,
+                  background: shotsPerClipFill,
+                  opacity: on ? 1 : 0.8,
+              };
+        return (
+            <label
+                className={`inline-flex ${heightClass} items-center gap-1 rounded-full border px-2.5 transition`}
+                style={chipStyleValue}
+                title={t("canvas.scriptNode.clipSecondsCustomHint", { min: SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN, max: SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX })}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+            >
+                <Layers className={opts.compact ? "size-3" : "size-3.5"} />
+                <span>{t("canvas.scriptNode.clipSecondsCustomPrefix")}</span>
+                <input
+                    data-canvas-text-input
+                    data-canvas-no-zoom
+                    type="number"
+                    min={SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN}
+                    max={SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX}
+                    inputMode="numeric"
+                    className={`${inputWidth} rounded border-0 bg-transparent p-0 text-center text-[1em] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none`}
+                    style={{ color: "inherit" }}
+                    value={clipSecondsDraft}
+                    aria-label={t("canvas.scriptNode.clipSecondsCustomAria")}
+                    onChange={(event) => setClipSecondsDraft(event.target.value)}
+                    onBlur={commitClipSecondsDraft}
+                    onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            (event.currentTarget as HTMLInputElement).blur();
+                        }
+                    }}
+                    onClick={(event) => event.stopPropagation()}
+                />
+                <span>{t("canvas.scriptNode.clipSecondsCustomSuffix")}</span>
+                {opts.compact && on ? <span className="opacity-80">{t("canvas.scriptNode.shotsPerClipOnSuffix")}</span> : null}
+            </label>
+        );
+    };
+
     const shotsPerClipSelector = (
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[0.923em]" style={{ color: theme.node.text }}>
             <span className="opacity-60">{t("canvas.scriptNode.shotsPerClipLabel")}</span>
-            {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => renderShotsPerClipChip(count, { compact: true }))}
             {renderShotsPerClipChip(SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL, { compact: true })}
             {renderShotsPerClipCustomInput({ compact: true })}
+            {renderClipSecondsCustomInput({ compact: true })}
         </div>
     );
 
@@ -3577,7 +3655,9 @@ export function CanvasScriptNodeContent({
             title={
                 mergeAllShots
                     ? t("canvas.scriptNode.pipelineVideoChainHintAll")
-                    : t("canvas.scriptNode.pipelineVideoChainHint", { count: shotsPerClipForPipeline })
+                    : mergeBySeconds
+                      ? t("canvas.scriptNode.pipelineVideoChainHintSeconds", { count: clipSeconds })
+                      : t("canvas.scriptNode.pipelineVideoChainHint", { count: shotsPerClipForPipeline })
             }
         >
             <Video className="size-3.5" />
@@ -3609,7 +3689,9 @@ export function CanvasScriptNodeContent({
                     ? t("canvas.scriptNode.pipelineStoryboardImagesNeedRows")
                     : mergeAllShots
                       ? t("canvas.scriptNode.pipelineStoryboardImagesHintAll")
-                      : t("canvas.scriptNode.pipelineStoryboardImagesHint", { count: shotsPerClipForPipeline })
+                      : mergeBySeconds
+                        ? t("canvas.scriptNode.pipelineStoryboardImagesHintSeconds", { count: clipSeconds })
+                        : t("canvas.scriptNode.pipelineStoryboardImagesHint", { count: shotsPerClipForPipeline })
             }
         >
             <ImageIcon className="size-3.5" />
@@ -4602,12 +4684,12 @@ export function CanvasScriptNodeContent({
                                 「视频合并」节点；不建文本 / 图片节点。
                                 「一键铺视频链路并生成」已挪到「一键直接生图」左边（用户 2026-12-18）。 */}
                             {buildVideoChainButton}
-                            {/* 「每 2 / 3 / 4 镜 / 全镜合一个视频」：点了哪颗，所有铺链路入口都按那颗切片；
-                                单独新建默认每 3 镜；再点同一颗 = 写关闭哨兵 1（交回「视频分段」档位）。
-                                各档同级互斥，靠 `scriptShotsPerClip` 只存一个数字天然实现。 */}
-                            {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => renderShotsPerClipChip(count))}
+                            {/* 「全镜 / 每 [12] 镜 / 每 [45] 秒合一个视频」：三选一互斥，所有铺链路入口都按这档切片；
+                                单独新建默认每 12 镜；再点全镜 = 写关闭哨兵 1（交回「视频分段」档位）。
+                                镜数 / 秒数手填任意合法值（2~99 镜、5~600 秒），靠 `scriptShotsPerClip` 只存一个数字天然互斥。 */}
                             {renderShotsPerClipChip(SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL)}
                             {renderShotsPerClipCustomInput()}
+                            {renderClipSecondsCustomInput()}
                         </div>
                     ) : null}
                     {/* 「视频分段」：紧贴在「一键铺链路」下面（用户 2026-11-07 点名）。

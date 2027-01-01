@@ -6,10 +6,10 @@ import { useTranslation } from "react-i18next";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { videoChargeResolution } from "@/lib/billing-price";
 import { videoSecondsDefaultForConfig } from "@/components/video-settings-panel";
-import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, normalizeReverseVideoTarget, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
+import { DEFAULT_REVERSE_VIDEO_SECONDS, DEFAULT_VIDEO_REVERSE_REQUIREMENT, REVERSE_VIDEO_SECONDS_MAX, VIDEO_REVERSE_MODES, VIDEO_REVERSE_SKILL_OPTIONS, VIDEO_REVERSE_STAGE_OPTIONS, buildDefaultVideoReverseRequirement, normalizeReverseVideoTarget, readReverseVideoNovelToScript, readReverseVideoToAiChatScriptFormat, readReverseVideoPromptFlags, readReverseVideoScript, readReverseVideoSkill, readReverseVideoStages, readReverseVideoTarget, resolveReverseVideoClipSeconds, resolveReverseVideoQuality, resolveReverseVideoShotsPerClip, resolveReverseVideoSize, resolveReverseVideoStyleTemplateId, setReverseVideoStage, type ReverseVideoStages, type VideoReverseMode, type VideoReverseResult, type VideoReverseStageId } from "@/lib/canvas/video-reverse";
 import { DEFAULT_EPISODE_SECONDS, DEFAULT_EPISODE_SOURCE_TYPE, EPISODE_DEFAULT_REQUIREMENT, EPISODE_SECONDS_MAX, EPISODE_SECONDS_MIN, EPISODE_SPLIT_SKILL_LABEL, novelCharsForEpisodeSeconds, planNovelSplit, resolveEpisodeNovelChars, resolveEpisodeSeconds, resolveEpisodeSourceType, type EpisodeSourceType } from "@/lib/canvas/video-reverse-episodes";
 import { asScriptSchemeId, SCRIPT_SCHEME_IDS, type ScriptSchemeId } from "@/constant/script-scheme";
-import { isScriptShotsPerClipCustom, normalizeScriptShotsPerClip, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
+import { normalizeScriptClipSeconds, normalizeScriptShotsPerClip, SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT, SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX, SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_MAX, SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS, REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT } from "@/constant/story-script";
 import { isMochianiVideoEngine, MOCHIANI_VIDEO_ENGINE } from "@/constant/mochiani-video";
 import { getStyleTemplate } from "@/constant/style-templates";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
@@ -111,6 +111,7 @@ type CanvasReverseVideoNodeContentProps = {
             reverseNodeId?: string;
             scriptScheme?: ScriptSchemeId;
             shotsPerClip?: number;
+            clipSeconds?: number;
             styleTemplateId?: string;
             skillId?: string;
             chatModel?: string;
@@ -260,19 +261,21 @@ export function CanvasReverseVideoNodeContent({
         [node.id, onConfigChange, target],
     );
     /**
-     * 「每 2 / 3 / 4 / 6 / 12 个镜头合一个视频」+ 手填任意 2~MAX（用户 2026-11-11 第 01 条起逐档加；
-     * 2026-12-30 加手填框、默认提到 12 镜，与脚本生成器默认对齐）。
-     * 存在 `reverseVideoTarget.shotsPerClip`（`2` / `3` / `4` / `6` / `12` / 手填任意 2~99 / 全镜哨兵 `-1` / 关闭哨兵 `1`），
-     * 02 / 03 / 04 建脚本节点时搬进 `scriptShotsPerClip`，之后铺链路按这个镜数切片。
+     * 「全镜 / 每 [12] 镜 / 每 [45] 秒合一个视频」三选一（2026-01-01 收拢，与脚本生成器同口径）。
+     * 存在 `reverseVideoTarget.shotsPerClip`（镜数 `2~99` / 全镜 `-1` / 按秒 `-2` / 关闭 `1`），
+     * 秒数档的目标秒数另存 `reverseVideoTarget.clipSeconds`（默认 45，可手填 5~600）。
+     * 02 / 03 / 04 建脚本节点时把 `shotsPerClip` 与 `clipSeconds` 一起搬进 `scriptShotsPerClip` / `scriptClipSeconds`。
      *
      * 亮灯口径：反推默认每 12 镜（与单独新建脚本同口径）。
      * 没写过 = 「每 12 镜」亮着、手填框默认填 12；别把默认冻进 metadata，老节点升级后自动跟新默认。
      */
     const shotsChoice = resolveReverseVideoShotsPerClip(target);
+    const secondsChoice = resolveReverseVideoClipSeconds(target);
+    const bySeconds = shotsChoice === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS;
     /** 02 / 03 摘要与提示文案用的档位：默认态就是 12，与亮灯一致。 */
     const compactShots = shotsChoice;
     /**
-     * 手填「每 N 镜合一个视频」草稿：与 `shotsChoice` 同步；≥2 时显示数字，全镜 / 关闭时清空。
+     * 手填「每 N 镜合一个视频」草稿：与 `shotsChoice` 同步；≥2 时显示数字，全镜 / 秒数 / 关闭时清空。
      * 失焦或回车时写入（钳到 2~MAX），非法输入回滚显示，不改 metadata。
      * 与脚本生成器 `shotsPerClipDraft` 完全同口径，避免两处手填行为分叉。
      */
@@ -294,8 +297,26 @@ export function CanvasReverseVideoNodeContent({
         if (next !== shotsChoice) patchTarget({ shotsPerClip: next });
         setShotsDraft(String(next));
     };
-    /** 手填框只在「非快捷档」亮起，避免和「每 12 镜」等快捷钮并排双亮。 */
-    const shotsInputActive = isScriptShotsPerClipCustom(shotsChoice);
+    /** 镜数手填框在「镜数档」亮起（含默认 12 与手填任意 2~MAX），与全镜 / 秒数档互斥。 */
+    const shotsInputActive = shotsChoice >= 2;
+    /**
+     * 手填「每 N 秒合一个视频」草稿：与 `secondsChoice` 同步；秒数档显示数字，其余档显示默认 45。
+     * 失焦或回车写入 `shotsPerClip = -2` + `clipSeconds`（钳到 5~600），非法输入回滚。
+     */
+    const [clipSecondsDraft, setClipSecondsDraft] = useState(() => String(bySeconds ? secondsChoice : SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT));
+    useEffect(() => {
+        setClipSecondsDraft(String(bySeconds ? secondsChoice : SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT));
+    }, [bySeconds, secondsChoice]);
+    const commitClipSecondsDraft = () => {
+        const raw = Math.round(Number(String(clipSecondsDraft).trim()));
+        if (!Number.isFinite(raw) || raw < SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN || raw > SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX) {
+            setClipSecondsDraft(String(bySeconds ? secondsChoice : SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT));
+            return;
+        }
+        const next = normalizeScriptClipSeconds(raw);
+        if (!bySeconds || next !== secondsChoice) patchTarget({ shotsPerClip: SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS, clipSeconds: next });
+        setClipSecondsDraft(String(next));
+    };
     /**
      * 「转格式04提示词 / 人物站位 / 移除人物站位与构图」：与脚本生成器同键、同默认
      * （04 排版默认开、人物站位默认开、移除构图行默认开）。点开关联脚本也会一起变。
@@ -641,8 +662,21 @@ export function CanvasReverseVideoNodeContent({
                         scriptScheme: target.scriptScheme,
                         // 手填草稿优先：用户刚填完就点命令时 patchTarget 还没落库，直接用草稿值才不吃旧档。
                         shotsPerClip: (() => {
+                            // 秒数档手填草稿优先：刚填完就点命令时 patchTarget 还没落库。
+                            // 只有「已在秒数档」或「秒数框被改成非默认 45 的合法值」才算秒数档，避免默认 45 误判。
+                            const secs = Math.round(Number(String(clipSecondsDraft).trim()));
+                            const secondsDraftValid = secs >= SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN && secs <= SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX;
+                            if (bySeconds || (secondsDraftValid && secs !== SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT)) {
+                                return SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_SECONDS;
+                            }
                             const draft = normalizeScriptShotsPerClip(shotsDraft);
                             return draft >= 2 ? draft : target.shotsPerClip;
+                        })(),
+                        clipSeconds: (() => {
+                            const secs = Math.round(Number(String(clipSecondsDraft).trim()));
+                            return secs >= SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN && secs <= SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX
+                                ? normalizeScriptClipSeconds(secs)
+                                : undefined;
                         })(),
                         styleTemplateId: effectiveStyleTemplateId,
                         skillId: skillOption.id,
@@ -673,7 +707,7 @@ export function CanvasReverseVideoNodeContent({
                 message.error(detail);
             }
         },
-        [attached, effectiveReverseModel, effectiveStyleTemplateId, episodeSeconds, episodeSourceType, message, node.id, novelChars, novelToScript, onRun, patchRun, scriptDraft, shotsDraft, skillOption.id, stages, target.scriptScheme, target.shotsPerClip, toAiChatScriptFormat],
+        [attached, bySeconds, clipSecondsDraft, effectiveReverseModel, effectiveStyleTemplateId, episodeSeconds, episodeSourceType, message, node.id, novelChars, novelToScript, onRun, patchRun, scriptDraft, shotsDraft, skillOption.id, stages, target.scriptScheme, target.shotsPerClip, toAiChatScriptFormat],
     );
 
     const handleCommand = useCallback(
@@ -954,37 +988,9 @@ export function CanvasReverseVideoNodeContent({
                         <CanvasSizePicker value={effectiveSize} onChange={(size) => patchTarget({ size })} className="h-6 w-[96px]" />
                         <Select size="small" className="!w-[124px]" value={effectiveQuality} onChange={(quality) => patchTarget({ quality })} options={QUALITY_OPTIONS} popupMatchSelectWidth={false} aria-label="视频分辨率" />
                     </div>
-                    {/* 第三行：「每 2 / 3 / 4 / 6 / 12 个镜头 / 全镜 / 手填 N 镜合一个视频」。
-                        单选：默认每 12 镜亮着、手填框默认填 12；点哪颗 / 填哪个就按哪个（02 / 03 / 04 同一套）。 */}
+                    {/* 第三行：「全镜 / 每 [12] 镜 / 每 [45] 秒合一个视频」三选一互斥单选
+                        （默认每 12 镜亮着、镜数框默认填 12、秒数框默认填 45；02 / 03 / 04 同一套）。 */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        {SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_OPTIONS.map((count) => {
-                            const on = shotsChoice === count;
-                            return (
-                                <button
-                                    key={count}
-                                    type="button"
-                                    className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] transition"
-                                    style={{
-                                        borderColor: on ? theme.toolbar.activeText : theme.node.stroke,
-                                        color: on ? theme.toolbar.activeText : theme.node.text,
-                                        background: on ? `${theme.toolbar.activeText}14` : "transparent",
-                                        opacity: on ? 1 : 0.7,
-                                    }}
-                                    aria-pressed={on}
-                                    onMouseDown={(event) => event.stopPropagation()}
-                                    onPointerDown={(event) => event.stopPropagation()}
-                                    onClick={() => patchTarget({ shotsPerClip: count })}
-                                    title={
-                                        on
-                                            ? `已选：铺链路每 ${count} 个镜头合一个视频节点${count === REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT ? "（默认档）" : ""}`
-                                            : `点击选为每 ${count} 个镜头合一个视频节点（默认每 ${REVERSE_VIDEO_SHOTS_PER_CLIP_DEFAULT} 镜）`
-                                    }
-                                >
-                                    <Layers size={11} className="shrink-0" />
-                                    每 {count} 镜合一个视频{on ? " · 已选" : ""}
-                                </button>
-                            );
-                        })}
                         {(() => {
                             const on = shotsChoice === SCRIPT_VIDEO_CHAIN_SHOTS_PER_CLIP_ALL;
                             return (
@@ -1045,6 +1051,44 @@ export function CanvasReverseVideoNodeContent({
                                 onClick={(event) => event.stopPropagation()}
                             />
                             镜合一个视频{shotsInputActive ? " · 已选" : ""}
+                        </label>
+                        {/* 手填「每 N 秒合一个视频」：任意 5~600，默认 45；按每镜 duration 累加凑够秒数切段。 */}
+                        <label
+                            className="inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] transition"
+                            style={{
+                                borderColor: bySeconds ? theme.toolbar.activeText : theme.node.stroke,
+                                color: bySeconds ? theme.toolbar.activeText : theme.node.text,
+                                background: bySeconds ? `${theme.toolbar.activeText}14` : "transparent",
+                                opacity: bySeconds ? 1 : 0.7,
+                            }}
+                            title={`手动填写每几秒合一个视频（${SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN}~${SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX}），默认 ${SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_DEFAULT} 秒；按每镜时长累加切段`}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => event.stopPropagation()}
+                        >
+                            <Layers size={11} className="shrink-0" />
+                            每
+                            <input
+                                data-canvas-text-input
+                                data-canvas-no-zoom
+                                type="number"
+                                min={SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MIN}
+                                max={SCRIPT_VIDEO_CHAIN_CLIP_SECONDS_MAX}
+                                inputMode="numeric"
+                                aria-label="手动填写每几秒合一个视频"
+                                className="w-8 rounded border-0 bg-transparent p-0 text-center text-[11px] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                                style={{ color: "inherit" }}
+                                value={clipSecondsDraft}
+                                onChange={(event) => setClipSecondsDraft(event.target.value)}
+                                onBlur={commitClipSecondsDraft}
+                                onKeyDown={(event) => {
+                                    if (event.key === "Enter") {
+                                        event.preventDefault();
+                                        (event.currentTarget as HTMLInputElement).blur();
+                                    }
+                                }}
+                                onClick={(event) => event.stopPropagation()}
+                            />
+                            秒合一个视频{bySeconds ? " · 已选" : ""}
                         </label>
                     </div>
                     {/* 铺链路提示词开关：与脚本生成器同键；切换会同步到本节点关联出的脚本生成器。 */}
