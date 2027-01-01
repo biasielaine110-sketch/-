@@ -50,12 +50,15 @@ installStandaloneDirectorSkillsWhenReady();
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
 // 发版后懒加载 chunk 已换哈希：Vite 抛 vite:preloadError，硬刷一次拉新 index.html。
+// 与 index.html 内联自愈脚本同口径：60 秒时间窗防重入，避免长期标签页跨多次发版后无法自愈。
 window.addEventListener("vite:preloadError", (event) => {
     event.preventDefault();
     try {
         const key = "nww-stale-asset-reload";
-        if (sessionStorage.getItem(key)) return;
-        sessionStorage.setItem(key, "1");
+        const last = Number(sessionStorage.getItem(key) || "0");
+        const now = Date.now();
+        if (last && now - last < 60 * 1000) return;
+        sessionStorage.setItem(key, String(now));
         location.reload();
     } catch {
         location.reload();

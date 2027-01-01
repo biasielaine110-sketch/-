@@ -17,12 +17,17 @@
         <script>
             // 发版后旧 tab / 缓存的 index.html 仍引用已删除的哈希 chunk 时，
             // 服务器 SPA 回退会返回 HTML，模块脚本报 MIME text/html。自动硬刷一次恢复。
+            // 覆盖 SCRIPT 与 modulepreload 的 LINK 两类资源错误；用时间窗防重入，
+            // 避免一个长期开着的标签页跨多次发版后因「只自愈一次」而永久黑屏。
             (function () {
                 var key = "nww-stale-asset-reload";
+                var WINDOW_MS = 60 * 1000;
                 function recover() {
                     try {
-                        if (sessionStorage.getItem(key)) return;
-                        sessionStorage.setItem(key, "1");
+                        var last = Number(sessionStorage.getItem(key) || "0");
+                        var now = Date.now();
+                        if (last && now - last < WINDOW_MS) return;
+                        sessionStorage.setItem(key, String(now));
                         location.reload();
                     } catch (e) {}
                 }
@@ -30,8 +35,10 @@
                     "error",
                     function (event) {
                         var target = event && event.target;
-                        if (!target || String(target.tagName || "").toUpperCase() !== "SCRIPT") return;
-                        var src = String(target.src || "");
+                        if (!target) return;
+                        var tag = String(target.tagName || "").toUpperCase();
+                        if (tag !== "SCRIPT" && tag !== "LINK") return;
+                        var src = String(target.src || target.href || "");
                         if (!src || src.indexOf("/assets/") === -1) return;
                         recover();
                     },
