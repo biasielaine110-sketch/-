@@ -293,7 +293,7 @@ import {
 } from "@/lib/canvas/script-asset-batch";
 import { applyScriptCharacterLook } from "@/lib/canvas/script-character-look";
 import { buildScriptAssetInheritPlan, buildScriptAssetSharePlan, collectScriptAssetGroupPeers, collectScriptInheritSources, isScriptAssetGroupCarrier, resolveScriptAssetGroupId, scriptAssetGroupIdOf, scriptRowAssetNames, sortScriptAssetGroupNodes, type ScriptAssetInheritOptions } from "@/lib/canvas/script-asset-inherit";
-import { planScriptAssetAlignSkipChange, planScriptAssetAlignment, shouldApplyScriptAssetAlignment } from "@/lib/canvas/script-asset-align";
+import { isScriptAssetAlignSkipped, planScriptAssetAlignSkipChange, planScriptAssetAlignment, shouldApplyScriptAssetAlignment } from "@/lib/canvas/script-asset-align";
 import { planScriptAutoFetchAssets } from "@/lib/canvas/script-auto-fetch-assets";
 import {
     isRowMountedAudio,
@@ -14656,15 +14656,19 @@ function AtelierCanvasPage() {
      * **自动获取资产**：从整张画布识别资产图与音频节点，把分镜表里还缺的名字锁 / 分类 / 逐镜声音补上，
      * 并把命中的节点补连成脚本节点上游素材（铺链路才能取到）。判定全在纯函数 `planScriptAutoFetchAssets`，
      * 与「预挂资产自动对齐」同源；这里只负责补连线 + 合并 metadata + 落盘 + 提示。
+     *
+     * 「一键生图」也会先走这一步（`silent`）：先认画布上已有的同名资产并链接，再只生成还缺的图。
      */
     const handleAutoFetchScriptAssets = useCallback(
-        (nodeId: string) => {
+        (nodeId: string, options?: { silent?: boolean }) => {
+            const silent = Boolean(options?.silent);
+            const empty = { assets: 0, voices: 0, links: 0, changed: false };
             const scriptNode = nodesRef.current.find((item) => item.id === nodeId);
-            if (!scriptNode || scriptNode.type !== CanvasNodeType.Script) return;
+            if (!scriptNode || scriptNode.type !== CanvasNodeType.Script) return empty;
             const rows = scriptNode.metadata?.scriptRows;
             if (!rows?.length) {
-                message.info(t("canvas.scriptNode.autoFetchNoRows"));
-                return;
+                if (!silent) message.info(t("canvas.scriptNode.autoFetchNoRows"));
+                return empty;
             }
             const plan = planScriptAutoFetchAssets({
                 scriptNode,
@@ -14675,15 +14679,17 @@ function AtelierCanvasPage() {
                 extras: normalizeStoryScriptExtraColumns(scriptNode.metadata?.scriptExtraColumns),
             });
             if (!plan.changed) {
-                message.info(t("canvas.scriptNode.autoFetchNothing"));
-                return;
+                if (!silent) message.info(t("canvas.scriptNode.autoFetchNothing"));
+                return empty;
             }
             // 先补连线再落盘（同 handleLinkScriptAssets 的教训：先连线后 flush，刷新才不丢线）。
+            let addedLinks = 0;
             if (plan.connectNodeIds.length) {
                 const existing = new Set(connectionsRef.current.filter((c) => c.toNodeId === nodeId).map((c) => c.fromNodeId));
                 const added = plan.connectNodeIds
                     .filter((id) => id !== nodeId && !existing.has(id))
                     .map((id) => ({ id: nanoid(), fromNodeId: id, toNodeId: nodeId }));
+                addedLinks = added.length;
                 if (added.length) {
                     const nextConnections = [...connectionsRef.current, ...added];
                     connectionsRef.current = nextConnections;
@@ -14698,13 +14704,21 @@ function AtelierCanvasPage() {
                 chatSessions: chatSessionsRef.current,
             });
             void flushCanvasStorePersist({ urgent: true });
-            message.success(
-                t("canvas.scriptNode.autoFetchDone", {
-                    assets: plan.assetNames.length,
-                    voices: plan.voiceTitles.length,
-                    links: plan.connectNodeIds.length,
-                }),
-            );
+            if (!silent) {
+                message.success(
+                    t("canvas.scriptNode.autoFetchDone", {
+                        assets: plan.assetNames.length,
+                        voices: plan.voiceTitles.length,
+                        links: plan.connectNodeIds.length,
+                    }),
+                );
+            }
+            return {
+                assets: plan.assetNames.length,
+                voices: plan.voiceTitles.length,
+                links: addedLinks,
+                changed: true,
+            };
         },
         [flushCanvasStorePersist, handleAlignScriptAssets, message, projectId, setConnections, t, updateProject],
     );
@@ -15055,6 +15069,14 @@ function AtelierCanvasPage() {
              */
             inheritSharedScriptAssets(nodeId);
             /**
+             * 生图前先扫整张画布：同名 / 相近的已有资产图先挂进表并连上，
+             * 后面只给还缺图的角色 / 场景 / 道具新建节点。与出片工作流「已有同名图就复用」同一口径。
+             */
+            const fetched = handleAutoFetchScriptAssets(nodeId, { silent: true });
+            if (fetched.changed && (fetched.assets || fetched.links)) {
+                message.info(t("canvas.scriptNode.directAssetFetched", { assets: fetched.assets, links: fetched.links }));
+            }
+            /**
              * ⚠️ **先对齐、再决定生什么**：连进来、名字对上的图必须先落成名字锁，
              * 否则「一键视频」会在同一轮里把它们全当「这个资产还没图」重新生成一遍
              * （= 用户报障「连了图、改了名，一键视频不认，全都重新生成」，2026-11-15）。
@@ -15085,9 +15107,10 @@ function AtelierCanvasPage() {
             // 所以「节点上显示的提示词」与「真正发给生图模型的提示词」是同一份（下面 `cell.item.prompt` 两处读的都是它）。
             // ⚠️ `skipAssetKeys` 必须在**整形之前**过滤：键是 `分类:标题`，与整形无关，早过滤少算一批提示词。
             /**
-             * 跳过两类「已经有图」的资产，避免一键狂生：
+             * 跳过三类「已经有图」的资产，避免一键狂生：
              *  ① 名字锁（自己锁的 / 共用沿用 / 对齐挂上的）；
-             *  ② 已连到本脚本、标题对得上的图（跨机草稿打开后锁可能指到死 id，但图还在画布上）。
+             *  ② 已连到本脚本、标题对得上的图（跨机草稿打开后锁可能指到死 id，但图还在画布上）；
+             *  ③ 画布别处已经出过图、标题对得上的资产（生图前会先识别并链接）。
              */
             const aliveImageIds = nodesRef.current.filter((node) => node.type === CanvasNodeType.Image).map((node) => node.id);
             const aliveImageIdSet = new Set(aliveImageIds);
@@ -15099,10 +15122,13 @@ function AtelierCanvasPage() {
                     title: reference.title,
                     role: source.metadata?.scriptAssetRoles?.[reference.nodeId] ?? null,
                 }));
-            // 也把画布上「带着 scriptAssetLane=本脚本」的资产图算进去（未必还连着线）。
+            // 画布上已经出过图、标题能对上分镜资产的，也算已有图：自动获取万一没锁上，这里仍跳过重生。
+            const alignSkip = source.metadata?.scriptAssetAlignSkip;
             for (const node of nodesRef.current) {
-                if (node.type !== CanvasNodeType.Image || node.metadata?.scriptAssetLane !== source.id) continue;
-                if (!aliveImageIdSet.has(node.id)) continue;
+                if (node.type !== CanvasNodeType.Image || !aliveImageIdSet.has(node.id)) continue;
+                if (!(node.metadata?.content || node.metadata?.storageKey)) continue;
+                if (!(node.title || "").trim()) continue;
+                if (isScriptAssetAlignSkipped(alignSkip, node.title)) continue;
                 if (existingAssets.some((item) => item.nodeId === node.id)) continue;
                 existingAssets.push({
                     nodeId: node.id,
@@ -15119,10 +15145,61 @@ function AtelierCanvasPage() {
             );
             const skippedExisting = prepared.filter((item) => item.existingNodeIds.length > 0);
             const missing = prepared.filter((item) => !item.existingNodeIds.length);
+            /**
+             * 已有图先挂进表并连上：自动获取可能已经做过一遍，这里再补一次，
+             * 避免「画布上有同名图、生图跳过了，但分镜表格子还是空的」。
+             */
+            if (skippedExisting.length) {
+                const connected = new Set(connectionsRef.current.filter((connection) => connection.toNodeId === nodeId).map((connection) => connection.fromNodeId));
+                const added = skippedExisting
+                    .flatMap((item) => item.existingNodeIds)
+                    .filter((imageId, index, list) => imageId !== nodeId && aliveImageIdSet.has(imageId) && !connected.has(imageId) && list.indexOf(imageId) === index)
+                    .map((imageId) => ({ id: nanoid(), fromNodeId: imageId, toNodeId: nodeId }));
+                if (added.length) {
+                    const nextConnections = [...connectionsRef.current, ...added];
+                    connectionsRef.current = nextConnections;
+                    setConnections(nextConnections);
+                }
+                const mountExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
+                const mountTargets = buildScriptAssetBatchMounts(source.metadata?.scriptRows);
+                let mountedCells = source.metadata?.scriptCellAssets;
+                let mountedLocks = source.metadata?.scriptNameLocks;
+                const mountedRoles: Record<string, ScriptAssetRole> = { ...(source.metadata?.scriptAssetRoles || {}) };
+                for (const item of skippedExisting) {
+                    for (const imageId of item.existingNodeIds) {
+                        if (!aliveImageIdSet.has(imageId)) continue;
+                        const mounted = mountScriptAssetToCells({
+                            cells: mountedCells,
+                            locks: mountedLocks,
+                            mounts: mountTargets[item.key] || [],
+                            nodeId: imageId,
+                            extras: mountExtras,
+                        });
+                        mountedCells = mounted.cells;
+                        mountedLocks = mounted.locks;
+                        mountedRoles[imageId] = item.role;
+                    }
+                }
+                const patchSkipped = (item: CanvasNodeData): CanvasNodeData =>
+                    item.id === nodeId
+                        ? {
+                              ...item,
+                              metadata: {
+                                  ...item.metadata,
+                                  scriptAssetRoles: mountedRoles,
+                                  scriptCellAssets: mountedCells,
+                                  scriptNameLocks: mountedLocks,
+                              },
+                          }
+                        : item;
+                nodesRef.current = nodesRef.current.map(patchSkipped);
+                setNodes((prev) => prev.map(patchSkipped));
+            }
+            const latest = nodesRef.current.find((item) => item.id === nodeId) || source;
             const wanted = applyScriptAssetDirectDecorations(missing, effectiveConfig.textPrompts, undefined, {
                 // 与「一键批量生成」同一个盐（脚本节点 id）—— 两条路出来的角色必须是同一张脸。
-                lookLevel: source.metadata?.scriptAssetLookLevel,
-                lookSalt: source.id,
+                lookLevel: latest.metadata?.scriptAssetLookLevel,
+                lookSalt: latest.id,
             });
             /**
              * 全部都已有图 ≠ 「表里没有资产」：共用/沿用上来之后第二集很常见就是这个状态。
@@ -15176,20 +15253,20 @@ function AtelierCanvasPage() {
                         // 画质：全局没选具体档位（空 / auto）时按 2K 出（见 `resolveScriptImageQuality`）。
                         ...(directQualityFallback ? { quality: directQualityFallback } : {}),
                         // 风格模板：直接生图没有弹窗，统一跟随脚本节点上那档（2026-11-08 第 04 条）。
-                        ...(source.metadata?.styleTemplateId ? { styleTemplateId: source.metadata.styleTemplateId } : {}),
+                        ...(latest.metadata?.styleTemplateId ? { styleTemplateId: latest.metadata.styleTemplateId } : {}),
                         // ⚠️ 默认**不写** `model`：留空 = 生成时回落「配置偏好 → 默认生图模型」。
                         // 只有「一键视频」显式指定模型时才写（它要按模型分轮次重试 / 托底）。
                         ...(options?.model ? { model: options.model } : {}),
-                        scriptAssetLane: source.id,
+                        scriptAssetLane: latest.id,
                     },
                 );
                 return { ...node, title: cell.item.title, width: cell.width, height: cell.height, position: slots[index] };
             });
             const roles: Record<string, ScriptAssetRole> = Object.fromEntries(created.map((node, index) => [node.id, planned[index].item.role]));
-            const mountExtras = normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns);
-            const mountTargets = buildScriptAssetBatchMounts(source.metadata?.scriptRows);
-            let mountedCells = source.metadata?.scriptCellAssets;
-            let mountedLocks = source.metadata?.scriptNameLocks;
+            const mountExtras = normalizeStoryScriptExtraColumns(latest.metadata?.scriptExtraColumns);
+            const mountTargets = buildScriptAssetBatchMounts(latest.metadata?.scriptRows);
+            let mountedCells = latest.metadata?.scriptCellAssets;
+            let mountedLocks = latest.metadata?.scriptNameLocks;
             created.forEach((node, index) => {
                 const cell = planned[index];
                 if (!cell) return;
@@ -15264,7 +15341,7 @@ function AtelierCanvasPage() {
             })();
             return { created: queued };
         },
-        [alignScriptAssetsByConnections, alignScriptVoicesByConnections, beginScriptTask, effectiveConfig.quality, effectiveConfig.textPrompts, finishScriptTask, inheritSharedScriptAssets, message, revealNodes, t],
+        [alignScriptAssetsByConnections, alignScriptVoicesByConnections, beginScriptTask, effectiveConfig.quality, effectiveConfig.textPrompts, finishScriptTask, handleAutoFetchScriptAssets, inheritSharedScriptAssets, message, revealNodes, t],
     );
 
     // ---- 逐镜「镜头图」（metadata.scriptRowAssets）----
