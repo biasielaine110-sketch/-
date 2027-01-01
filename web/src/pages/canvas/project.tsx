@@ -14578,6 +14578,68 @@ function AtelierCanvasPage() {
     );
 
     /**
+     * 一键生图前：从整张画布识别角色音色。
+     * 只处理分镜表里开过口的人物；对上的音频连到脚本节点，并按镜头挂进声音列锁定。
+     * 没说话的角色即使画布上有音色节点，也不连、不挂。
+     */
+    const alignScriptVoicesFromCanvas = useCallback(
+        (nodeId: string): { titles: string[]; links: number; changed: boolean } => {
+            const source = nodesRef.current.find((item) => item.id === nodeId);
+            if (!source || source.type !== CanvasNodeType.Script) return { titles: [], links: 0, changed: false };
+            const rows = source.metadata?.scriptRows;
+            if (!rows?.length) return { titles: [], links: 0, changed: false };
+            const connected = new Set(connectionsRef.current.filter((connection) => connection.toNodeId === nodeId).map((connection) => connection.fromNodeId));
+            const audioNodes = nodesRef.current.filter(
+                (node) =>
+                    node.type === CanvasNodeType.Audio &&
+                    node.id !== nodeId &&
+                    Boolean((node.title || "").trim()) &&
+                    Boolean(node.metadata?.content || node.metadata?.storageKey) &&
+                    !isScriptGlobalAudioTitle(node.title),
+            );
+            const candidates = [
+                ...audioNodes.filter((node) => connected.has(node.id)),
+                ...audioNodes.filter((node) => !connected.has(node.id)),
+            ].map((node) => ({ nodeId: node.id, title: node.title || "" }));
+            if (!candidates.length) return { titles: [], links: 0, changed: false };
+            const plan = planScriptVoiceAlignment({
+                scriptNode: source,
+                candidates,
+                rows,
+                skipNames: source.metadata?.scriptAssetAlignSkip,
+                preset: resolveStoryScriptPresetId(source.metadata?.scriptPreset),
+                extras: normalizeStoryScriptExtraColumns(source.metadata?.scriptExtraColumns),
+            });
+            const titles = Array.from(new Set(plan.matches.map((match) => match.title).filter(Boolean)));
+            const matchedIds = Array.from(new Set(plan.matches.map((match) => match.nodeId)));
+            const added = matchedIds
+                .filter((id) => id !== nodeId && !connected.has(id))
+                .map((id) => ({ id: nanoid(), fromNodeId: id, toNodeId: nodeId }));
+            if (added.length) {
+                const nextConnections = [...connectionsRef.current, ...added];
+                connectionsRef.current = nextConnections;
+                setConnections(nextConnections);
+            }
+            if (shouldApplyScriptVoiceAlignment(plan) && plan.metadata.scriptRowAudios) {
+                const patch = (item: CanvasNodeData): CanvasNodeData =>
+                    item.id === nodeId ? { ...item, metadata: { ...item.metadata, scriptRowAudios: plan.metadata.scriptRowAudios } } : item;
+                nodesRef.current = nodesRef.current.map(patch);
+                setNodes((prev) => prev.map(patch));
+            }
+            if (added.length || (shouldApplyScriptVoiceAlignment(plan) && plan.metadata.scriptRowAudios)) {
+                updateProject(projectId, {
+                    nodes: nodesRef.current,
+                    connections: connectionsRef.current,
+                    chatSessions: chatSessionsRef.current,
+                });
+                void flushCanvasStorePersist({ urgent: true });
+            }
+            return { titles, links: added.length, changed: added.length > 0 || Boolean(shouldApplyScriptVoiceAlignment(plan) && plan.metadata.scriptRowAudios) };
+        },
+        [flushCanvasStorePersist, projectId, setConnections, setNodes, updateProject],
+    );
+
+    /**
      * **预挂资产自动对齐**：脚本节点把「连上来的图按名字对上表里资产」算成补丁（`scriptNameLocks` /
      * `scriptAssetRoles`）后交给这里落库（用户 2026-11-13 口径：「改个大概相关的名字就自动挂到表里、
      * 不再二次生成」）。
@@ -15073,8 +15135,19 @@ function AtelierCanvasPage() {
              * 后面只给还缺图的角色 / 场景 / 道具新建节点。与出片工作流「已有同名图就复用」同一口径。
              */
             const fetched = handleAutoFetchScriptAssets(nodeId, { silent: true });
-            if (fetched.changed && (fetched.assets || fetched.links)) {
-                message.info(t("canvas.scriptNode.directAssetFetched", { assets: fetched.assets, links: fetched.links }));
+            /**
+             * 角色音色也从整张画布认：分镜表里这个人有说话，才连上并挂进对应镜头的声音列。
+             * 自动获取已经扫过一遍，这里再按对白锁一次，避免只连了图、音色还停在画布别处。
+             */
+            const voiceFetch = alignScriptVoicesFromCanvas(nodeId);
+            if ((fetched.changed && (fetched.assets || fetched.voices || fetched.links)) || voiceFetch.changed) {
+                message.info(
+                    t("canvas.scriptNode.directAssetFetched", {
+                        assets: fetched.assets,
+                        voices: Math.max(fetched.voices, voiceFetch.titles.length),
+                        links: fetched.links + voiceFetch.links,
+                    }),
+                );
             }
             /**
              * ⚠️ **先对齐、再决定生什么**：连进来、名字对上的图必须先落成名字锁，
@@ -15341,7 +15414,7 @@ function AtelierCanvasPage() {
             })();
             return { created: queued };
         },
-        [alignScriptAssetsByConnections, alignScriptVoicesByConnections, beginScriptTask, effectiveConfig.quality, effectiveConfig.textPrompts, finishScriptTask, handleAutoFetchScriptAssets, inheritSharedScriptAssets, message, revealNodes, t],
+        [alignScriptAssetsByConnections, alignScriptVoicesByConnections, alignScriptVoicesFromCanvas, beginScriptTask, effectiveConfig.quality, effectiveConfig.textPrompts, finishScriptTask, handleAutoFetchScriptAssets, inheritSharedScriptAssets, message, revealNodes, t],
     );
 
     // ---- 逐镜「镜头图」（metadata.scriptRowAssets）----
