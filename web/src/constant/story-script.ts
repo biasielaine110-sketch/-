@@ -6290,7 +6290,8 @@ function splitStoryScriptRepeatSentences(text: string): string[] {
  */
 export function collapseImmediateRepeatedPhrases(value: unknown): string {
     const text = typeof value === "string" ? value : value == null ? "" : String(value);
-    if (text.length < 8) return text;
+    // 2 字短语连写 2 遍最短 4 字（「画面画面」），不能再用 <8 把这类短退化放过。
+    if (text.length < 4) return text;
     let current = text;
     // 分层折叠：先收内部短重复（「凯哥凯哥凯哥」「占画面右侧占画面右侧」），
     // 再把压扁后的循环块当整体收一遍（「凯哥面部占画面右侧占画面」×N）。
@@ -6392,6 +6393,28 @@ function collapseRepeatedLaidOutSentences(text: string): string {
 /** 合法的单字 3+ 连拟声 / 笑声字（「哈哈哈哈哈」「咚咚咚」），不能当结巴收。 */
 const LEGIT_REPEAT_CHAR = /[哈呵嘿嘻啧呜哇咚嗡嘀哗啦噜嘟砰啪嗒锵沙唰咯嗯唉哎呀哦呃]/u;
 
+/**
+ * 2~3 字短语紧挨连写 2 遍时，判断它是不是**合法叠词**（不能当退化收掉）。
+ *
+ * 🔴 2027-01-01：第 4 套（director）铺出的 AB 镜「开场静态」里，LLM 退化常是
+ * 2~3 字短语连写 2 遍（「画面画面左侧」「店门口店门口店门外景」「汪姐的汪姐的小卖店」），
+ * 旧规则要求短单元连写 ≥3 遍才收，于是这类 2 遍叠字全部漏网、原样落进提示词。
+ * 这里用白名单保护真正的中文叠词，其余 2 遍连写一律当退化收成 1 遍。
+ */
+function isLegitShortRepeatUnit(unit: string): boolean {
+    const chars = Array.from(unit);
+    // 「一X」式 ABAB：一步一步 / 一点一点 / 一声一声 / 一张一张 / 看一看 / 想一想
+    if (chars.length === 2 && chars[0] === "一") return true;
+    if (chars.length === 3 && chars[0] === "一" && chars[2] === chars[0]) return true;
+    // AA 两字叠字：慢慢 / 轻轻 / 静静 / 悄悄 / 缓缓 / 牢牢
+    if (chars.length === 2 && chars[0] === chars[1]) return true;
+    // 「X了 / X着 / X过」尾：看着看着 / 走着走着 / 说着说着
+    if (chars.length === 2 && /[了着过]/.test(chars[1])) return true;
+    // 状态词 ABAB：雪白雪白 / 通红通红 / 漆黑漆黑 / 冰凉冰凉
+    if (chars.length === 2 && /^(雪白|通红|漆黑|冰凉|滚烫|笔直|锃亮|金黄|碧绿|蔚蓝|火红|惨白|煞白|绯红|晶亮|透亮|明晃)$/.test(unit)) return true;
+    return false;
+}
+
 function findImmediatePhraseRepeat(text: string, index: number): { unit: string; count: number } | null {
     // 单字连续 ≥4 遍几乎必是模型采样卡住的结巴（「右右右右」「抬抬抬抬」「双双双双双手」），
     // 收成 1 遍。放过 2 连合法叠词（「慢慢」「轻轻」「一步一步」）与 3 连拟声（「哈哈哈」）。
@@ -6411,11 +6434,13 @@ function findImmediatePhraseRepeat(text: string, index: number): { unit: string;
         while (text.startsWith(unit, index + count * unitLength)) count += 1;
         if (count < 2) continue;
         const punctuated = /[。！？；;，,]$/.test(unit);
-        // 2~3 字短单元连写 ≥3 遍才收，放过「一步一步」「慢慢地慢慢地」等合法叠词；
-        // 带句读的短尾巴（「上。上。」）连写 2 遍就收。
+        // 2~3 字短单元：连写 ≥3 遍必收；连写 2 遍时只放过合法叠词（白名单），
+        // 其余（「画面画面」「店门口店门口」「汪姐的汪姐的」）都是退化，收成 1 遍。
+        // 带句读的短尾巴（「上。上。」）连写 2 遍也收。
         // ≥4 字短语中文里紧挨连写 2 遍几乎必是退化（「木柜沉在左侧木柜沉在左侧」），直接收。
         if (unitLength <= 3) {
-            if (count >= 3 || (punctuated && count >= 2)) return { unit, count };
+            if (count >= 3) return { unit, count };
+            if (count === 2 && (punctuated || !isLegitShortRepeatUnit(unit))) return { unit, count };
         } else if (count >= 2) {
             return { unit, count };
         }
