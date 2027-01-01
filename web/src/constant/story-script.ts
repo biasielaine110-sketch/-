@@ -1453,7 +1453,10 @@ function collectSpokenSourceDialogue(sourceText: string, allowInline: boolean): 
         const speaker = match[1]?.trim() || "";
         if (!isLikelyDialogueSpeaker(speaker)) return;
         const start = (match.index ?? 0) + match[0].length;
-        const nextStart = matchIndex + 1 < matches.length ? (matches[matchIndex + 1].index ?? sourceText.length) : sourceText.length;
+        const nextMatch = matchIndex + 1 < matches.length ? matches[matchIndex + 1] : null;
+        // 行内匹配会把上一句末尾的句号当成下一句的开头。句末标点要留在上一句里。
+        let nextStart = nextMatch ? (nextMatch.index ?? sourceText.length) : sourceText.length;
+        if (nextMatch && /^[。！？!?；;」”"'』]/.test(nextMatch[0])) nextStart += 1;
         const newlineAt = sourceText.indexOf("\n", start);
         let end = nextStart;
         if (newlineAt >= 0) end = Math.min(end, newlineAt);
@@ -1469,17 +1472,44 @@ function collectSpokenSourceDialogue(sourceText: string, allowInline: boolean): 
     return found;
 }
 
+/** 剧本里写明的出场人名。有名单时，叙述句里的「她在扉页写下：」不能当成台词。 */
+function extractSourceCastNames(sourceText: string): Set<string> {
+    const names = new Set<string>();
+    for (const match of String(sourceText || "").matchAll(/(?:出场人物|出场|人物|角色)\s*[：:]\s*([^\n]+)/gu)) {
+        const body = match[1].split(/[｜|]/)[0] || "";
+        for (const raw of body.split(/[、，,;；]/)) {
+            const name = raw
+                .replace(/[（(][^）)]*[）)]/g, "")
+                .replace(/[^\p{Script=Han}A-Za-z0-9·]/gu, "")
+                .trim();
+            if (isLikelyDialogueSpeaker(name)) names.add(name);
+        }
+    }
+    return names;
+}
+
+function dialogueSpeakerAllowed(speaker: string, cast: ReadonlySet<string>): boolean {
+    if (!speaker) return true;
+    if (!isLikelyDialogueSpeaker(speaker)) return false;
+    if (cast.size) return cast.has(speaker);
+    if (speaker.length > 4 && /^(?:他|她|我|这|那)|(?:写下|说道|问道|看着|拿着)/u.test(speaker)) return false;
+    return Array.from(speaker).length <= 6;
+}
+
 /** 源稿里的一句人物台词：保留说话人和原文顺序，供分镜表补漏、纠序。 */
 function extractOrderedSourceDialogue(sourceText: string): SourceDialogueLine[] {
     const text = normalizeDialogueSourceText(sourceText);
+    const cast = extractSourceCastNames(text);
     const lineSpoken = collectSpokenSourceDialogue(text, false);
     const inlineSpoken = collectSpokenSourceDialogue(text, true);
-    const found = inlineSpoken.length > lineSpoken.length ? inlineSpoken : lineSpoken;
+    // 剧本已经分行时，按行抽才能保住句末标点。行内抽只在整段没有换行、按行抽不到台词时使用。
+    const picked = lineSpoken.length > 0 && (text.includes("\n") || lineSpoken.length >= inlineSpoken.length) ? lineSpoken : inlineSpoken.length > lineSpoken.length ? inlineSpoken : lineSpoken;
+    const found = picked.filter((item) => dialogueSpeakerAllowed(item.speaker, cast));
     const quoted = new RegExp(String.raw`(?:^|\n)\s*${SOURCE_DIALOGUE_SPEAKER}?\s*[「“"]([^」”"\n]{1,240})[」”"]`, "gu");
     for (const match of text.matchAll(quoted)) {
         const speaker = match[1]?.trim() || "";
         const line = match[2]?.trim() || "";
-        if (speaker && !isLikelyDialogueSpeaker(speaker)) continue;
+        if (speaker && !dialogueSpeakerAllowed(speaker, cast)) continue;
         if (!line || normalizeDialogueForMatch(line).length < 1) continue;
         const index = match.index ?? 0;
         if (found.some((item) => Math.abs(item.index - index) < 2 || (item.text === line && item.speaker === speaker))) continue;
@@ -1868,38 +1898,36 @@ function distributeDialogueClauses(clauses: readonly string[], rows: readonly St
     if (shotCount === 1 || clauses.length <= 1) {
         return [clauses.join(""), ...Array.from({ length: Math.max(0, shotCount - 1) }, () => "")];
     }
+    // 拆镜只按剧本原句的标点顺序往下切。模型漏掉的半句补回原位，不能按模型改过的先后重排。
     const groups = Array.from({ length: shotCount }, () => [] as string[]);
-    const assigned = clauses.map(() => -1);
-    clauses.forEach((clause, clauseIndex) => {
-        const clauseHan = dialogueHanText(clause);
-        let best = -1;
-        let bestScore = 0;
-        slots.forEach((rowIndex, slot) => {
-            const speech = rowSpeechHanForLine(rows[rowIndex], line);
-            let score = 0;
-            if (clauseHan && speech.includes(clauseHan)) score = 10 + clauseHan.length;
-            else if (clauseHan.length >= 2 && speech.includes(clauseHan.slice(0, Math.min(4, clauseHan.length)))) score = 4;
-            if (score > bestScore) {
-                best = slot;
-                bestScore = score;
-            }
-        });
-        if (best >= 0 && bestScore > 0) assigned[clauseIndex] = best;
-    });
-    let cursor = 0;
-    clauses.forEach((clause, clauseIndex) => {
-        if (assigned[clauseIndex] >= 0) {
-            cursor = assigned[clauseIndex];
-            groups[cursor].push(clause);
-            return;
+    let clauseIndex = 0;
+    for (let slot = 0; slot < shotCount; slot += 1) {
+        const remainingSlots = shotCount - slot;
+        const remainingClauses = clauses.length - clauseIndex;
+        if (remainingClauses <= 0) break;
+        if (slot === shotCount - 1) {
+            groups[slot].push(...clauses.slice(clauseIndex));
+            clauseIndex = clauses.length;
+            break;
         }
-        const restHan = dialogueHanCount(clauses.slice(clauseIndex).join(""));
-        const nextSlot = Math.min(shotCount - 1, cursor + (groups[cursor].length ? 1 : 0));
-        const target = restHan <= DIALOGUE_KEEP_TAIL_HAN ? cursor : nextSlot;
-        assigned[clauseIndex] = target;
-        cursor = target;
-        groups[target].push(clause);
-    });
+        const modelHan = dialogueHanText(rowSpeechHanForLine(rows[slots[slot]], line)).length;
+        const reserve = Math.min(remainingSlots - 1, remainingClauses - 1);
+        let takenHan = 0;
+        while (clauseIndex < clauses.length - reserve) {
+            const clause = clauses[clauseIndex];
+            if (groups[slot].length && modelHan > 0 && takenHan >= modelHan) break;
+            groups[slot].push(clause);
+            takenHan += dialogueHanCount(clause);
+            clauseIndex += 1;
+            if (modelHan > 0 && takenHan >= modelHan) break;
+            if (modelHan <= 0) break;
+        }
+        if (!groups[slot].length && clauseIndex < clauses.length - reserve) {
+            groups[slot].push(clauses[clauseIndex]);
+            clauseIndex += 1;
+        }
+    }
+    if (clauseIndex < clauses.length) groups[shotCount - 1].push(...clauses.slice(clauseIndex));
     for (let index = groups.length - 1; index > 0; index -= 1) {
         const text = groups[index].join("");
         if (text && dialogueHanCount(text) <= DIALOGUE_KEEP_TAIL_HAN) {

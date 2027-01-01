@@ -40,6 +40,8 @@ import {
     remapStoryScriptRowAssets,
     remapStoryScriptRowAudios,
     remapStoryScriptRowNotes,
+    repairStoryScriptDialogue,
+    resolveStoryScriptDialogueSource,
     reorderStoryScriptRows,
     resolveScriptAssetRole,
     resolveScriptAssetMountMode,
@@ -533,6 +535,7 @@ export function CanvasScriptNodeContent({
 
     const rows = useMemo(() => node.metadata?.scriptRows || [], [node.metadata?.scriptRows]);
     const repeatDedupeSignatureRef = useRef("");
+    const dialogueRepairSignatureRef = useRef("");
     const scriptTitle = node.metadata?.scriptTitle || "";
     const scriptRaw = node.metadata?.scriptRaw || "";
     const scriptStatus = node.metadata?.scriptStatus || "idle";
@@ -580,6 +583,30 @@ export function CanvasScriptNodeContent({
             scriptRaw: storyScriptToMarkdown(compact, node.metadata?.scriptTitle, presetId),
         });
     }, [isRunning, node.id, node.metadata?.scriptTitle, onConfigChange, presetId, rows]);
+    // 已生成的表如果对白被改字、少字，打开节点时按剧本原文回填，不必再生成一次。
+    useEffect(() => {
+        if (isRunning || !rows.length) return;
+        const dialogueSource = resolveStoryScriptDialogueSource(source, connectedTextValue);
+        if (!dialogueSource) return;
+        const repaired = repairStoryScriptDialogue(rows, dialogueSource);
+        const changed = repaired.some(
+            (row, index) =>
+                row.dialogue !== rows[index]?.dialogue ||
+                row.video_motion_prompt !== rows[index]?.video_motion_prompt ||
+                row.shot_prompt !== rows[index]?.shot_prompt,
+        );
+        if (!changed) {
+            dialogueRepairSignatureRef.current = "";
+            return;
+        }
+        const signature = `${node.id}:${dialogueSource.length}:${repaired.map((row) => `${row.dialogue || ""}|${row.video_motion_prompt || ""}`).join("\n").length}`;
+        if (dialogueRepairSignatureRef.current === signature) return;
+        dialogueRepairSignatureRef.current = signature;
+        onConfigChange(node.id, {
+            scriptRows: repaired,
+            scriptRaw: storyScriptToMarkdown(repaired, node.metadata?.scriptTitle, presetId),
+        });
+    }, [connectedTextValue, isRunning, node.id, node.metadata?.scriptTitle, onConfigChange, presetId, rows, source]);
     /**
      * 「五套执行方案」：`builtin` = 预设自带的内置提示词；`library` = 词库（分镜表 · 首帧图和视频提示词）；
      * `x20` = 词库（火_X20_主图分镜图_简洁版）；`director` = 词库（影视分镜导演）；`muse` = 词库（muse-长视频）
