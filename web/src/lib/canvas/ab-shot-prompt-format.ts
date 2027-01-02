@@ -140,7 +140,7 @@ export function buildAbShotPipelineVideoPrompt(
     const opening = splitAbShotOpeningLines(lockProse(buildAbShotOpeningStatic(kept[0], characterCount)));
     const summary = lockProse(buildAbShotSummary(kept));
     const retention = lockProse(buildAbShotRetentionAnalysis(kept));
-    const detailed = lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition }));
+    const detailed = splitAbShotDetailedLines(lockProse(buildAbShotDetailedDescription(kept, { omitBlockingComposition })));
     const bans = buildAbShotCompliance(characterCount, audios.length);
     const soundscape = lockProse(buildAbShotSoundscape(kept));
 
@@ -529,6 +529,49 @@ function splitAbShotOpeningLines(opening: string): string {
             return sentences.map((sentence, index) => (index === 0 ? `${head[1]}${sentence}` : sentence)).join("\n");
         })
         .join("\n");
+}
+
+/**
+ * detailed_description 分行归一化（2027-01-02，用户「还是要再分行分细致一些，只是分开了一部分」）。
+ *
+ * 🔴 必须在 `lockProse` 折叠 / 去重**之后**调用：`lockProse` 会吃掉 `</d>` 紧跟着的 `\n`，
+ * 导致「有台词的镜头」其 `[起止]` 时间段贴在上一句 `</d>` 后面，只剩无台词的镜头才另起一行
+ * （用户截图正是「只分开了一部分」）。这里做纯排版换行，不改一个字、不改叙事顺序、不碰 `<d>` 内台词：
+ *  1. 每个 `[MM.SS–MM.SS]` 时间段强制另起一行；
+ *  2. 每个镜头内的台词（`第X秒起 …说：<d>…</d>`，及并列的 `某某说：<d>…</d>`）按条单独成行；
+ *  3. 画面正文按句读（。！？）拆行，标点留句尾，读起来更清楚。
+ */
+function splitAbShotDetailedLines(detailed: string): string {
+    const source = String(detailed || "");
+    if (!source) return source;
+    const rangeRe = /\[\d+(?:\.\d+)?\s*[–-]\s*\d+(?:\.\d+)?\]/g;
+    const starts: number[] = [];
+    for (const match of source.matchAll(rangeRe)) starts.push(match.index ?? 0);
+    if (!starts.length) return source;
+    const out: string[] = [];
+    for (let i = 0; i < starts.length; i += 1) {
+        const from = starts[i];
+        const to = i + 1 < starts.length ? starts[i + 1] : source.length;
+        const block = source.slice(from, to).trim();
+        const rangeMatch = block.match(rangeRe);
+        if (!rangeMatch) continue;
+        const range = rangeMatch[0];
+        const rest = block.slice((rangeMatch.index ?? 0) + range.length).trim();
+        // 台词一律在镜头末尾，从第一个「第X秒起」切开；正文里不会有这个时间标记。
+        const dialogueAt = rest.search(/第\d+(?:\.\d+)?秒起\s/);
+        const prose = (dialogueAt >= 0 ? rest.slice(0, dialogueAt) : rest).trim();
+        const dialogue = dialogueAt >= 0 ? rest.slice(dialogueAt).trim() : "";
+        const sentences = prose.match(/[^。！？]+[。！？]?/g)?.map((s) => s.trim()).filter(Boolean) || [prose];
+        sentences.forEach((sentence, index) => {
+            out.push(index === 0 ? `${range} ${sentence}` : sentence);
+        });
+        // 台词按每条 `</d>` 边界拆开，各占一行（不拆 `<d>` 内部台词）。
+        if (dialogue) {
+            const dialogueMatches = dialogue.match(/[\s\S]*?<\/d>/g);
+            out.push(...(dialogueMatches ? dialogueMatches.map((line) => line.trim()).filter(Boolean) : [dialogue]));
+        }
+    }
+    return out.join("\n");
 }
 
 function buildAbShotSummary(shots: Array<{ row?: StoryScriptRow; videoPrompt: string }>): string {
