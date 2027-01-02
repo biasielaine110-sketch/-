@@ -533,6 +533,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     return (
         <div
             data-node-id={data.id}
+            data-node-selected={isSelected ? "1" : undefined}
             className={`node-element absolute flex flex-col transition-shadow duration-200 ${data.type === CanvasNodeType.Text || data.type === CanvasNodeType.Script || data.type === CanvasNodeType.Chat ? "" : "select-none"} ${isGroup ? "z-[5]" : isSelected ? "z-50" : "z-10"}`}
             style={{
                 // --node-drag-x/y are set during live DOM drag so React position commits cannot wipe the preview.
@@ -2670,6 +2671,9 @@ const CanvasNodeVideoPlayer = React.memo(function CanvasNodeVideoPlayer({ src, p
                     remember();
                 }}
                 onPause={() => {
+                    // 缩放/平移手势期临时暂停视频解码降档（data-canvas-gesture-paused），
+                    // 手势结束立即恢复播放 —— 不要当成用户主动暂停，避免翻转 wantPlayRef / playing 状态。
+                    if (videoRef.current?.dataset.canvasGesturePaused === "1") return;
                     wantPlayRef.current = false;
                     setPlaying(false);
                     remember();

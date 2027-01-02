@@ -1693,3 +1693,12 @@
 [data-canvas-gesturing="1"] .node-element {
     transition: none !important;
 }
+
+/* 100+ 节点画布缩放/平移手势期：按距视口中心距离临时 cull 远处节点 + 降档视频。
+   用 visibility+content-visibility 跳过绘制与子树布局，但不改为 display:none，
+   避免 absolute 节点重排及手势结束时 ResizeObserver 从 0 尺寸恢复的抖动；
+   data-canvas-gesture-cull 由 applyGestureCull 逐帧 diff、clearGestureCull 手势结束清除。 */
+[data-canvas-gesturing="1"] [data-canvas-gesture-cull="1"] {
+    visibility: hidden !important;
+    content-visibility: hidden !important;
+}

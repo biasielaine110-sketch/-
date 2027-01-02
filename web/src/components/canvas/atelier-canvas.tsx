@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { viewportGridScreenStep } from "@/lib/canvas/viewport-grid-step";
+import { selectGestureVisibleIds, viewportGestureBudget } from "@/lib/canvas/viewport-render-budget";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ViewportTransform } from "@/types/canvas";
 import { blurActiveCanvasTextInput } from "@/components/canvas/canvas-text-clipboard-menu";
@@ -25,6 +26,90 @@ type AtelierCanvasProps = {
 /** 延迟撤销合成层：停手瞬间立刻撤 will-change 会触发整层重新栅格化（「停手顿一下」），延迟再撤。 */
 const worldPromoteTimer = new WeakMap<HTMLDivElement, number>();
 
+/** 手势期 DOM 级收紧状态：首次进入手势读一次节点世界中心并缓存，后续帧纯算术换算，不碰布局。 */
+type GestureCullState = {
+    centers: Map<HTMLElement, { wx: number; wy: number }>;
+    pausedVideos: Set<HTMLVideoElement>;
+    hidden: Set<HTMLElement>;
+};
+const gestureCullState = new WeakMap<HTMLDivElement, GestureCullState>();
+
+/**
+ * 缩放/平移手势进行中：按距离临时 cull 远处节点、暂停播放中的视频解码。
+ * 手势结束由 clearGestureCull 恢复全量，不写任何节点数据、不改选中态。
+ * 因手势期 React 不重渲染，这里必须直接操作 DOM，不能走 project.tsx 的 visibleNodes。
+ */
+function applyGestureCull(worldEl: HTMLDivElement, transform: ViewportTransform) {
+    const containerEl = worldEl.parentElement;
+    if (!containerEl) return;
+    let state = gestureCullState.get(worldEl);
+    if (!state) {
+        state = { centers: new Map(), pausedVideos: new Set(), hidden: new Set() };
+        gestureCullState.set(worldEl, state);
+    }
+    const rect = containerEl.getBoundingClientRect();
+    const viewCx = rect.width / 2;
+    const viewCy = rect.height / 2;
+    const nodeEls = Array.from(worldEl.querySelectorAll<HTMLElement>("[data-node-id]"));
+
+    // 手势首帧读一次布局，反算每个节点的世界中心；之后每帧用 transform 换算屏幕坐标，杜绝 layout thrashing。
+    if (state.centers.size === 0) {
+        for (const el of nodeEls) {
+            const r = el.getBoundingClientRect();
+            const wx = (r.left + r.width / 2 - rect.left - transform.x) / transform.k;
+            const wy = (r.top + r.height / 2 - rect.top - transform.y) / transform.k;
+            state.centers.set(el, { wx, wy });
+        }
+    }
+
+    const budget = viewportGestureBudget(transform.k).nodes;
+    const items = nodeEls.map((el) => {
+        const center = state!.centers.get(el);
+        const cx = center ? center.wx * transform.k + transform.x : viewCx;
+        const cy = center ? center.wy * transform.k + transform.y : viewCy;
+        return { el, id: el.dataset.nodeId || "", cx, cy, keep: el.dataset.nodeSelected === "1" };
+    });
+    const visible = selectGestureVisibleIds(items, viewCx, viewCy, budget);
+
+    // 仅对集合变化写 DOM，避免每帧无谓属性写入触发样式重算。
+    for (const el of state.hidden) {
+        if (visible.has(el.dataset.nodeId || "")) {
+            delete el.dataset.canvasGestureCull;
+            state.hidden.delete(el);
+        }
+    }
+    for (const item of items) {
+        if (!visible.has(item.id)) {
+            if (item.el.dataset.canvasGestureCull !== "1") item.el.dataset.canvasGestureCull = "1";
+            state.hidden.add(item.el);
+        }
+    }
+
+    // 视频解码降档：手势期暂停正在播放的 <video>（先打标记让 onPause 跳过状态翻转），手势结束恢复。
+    for (const video of worldEl.querySelectorAll<HTMLVideoElement>("video")) {
+        if (video.paused || video.ended || state.pausedVideos.has(video)) continue;
+        video.dataset.canvasGesturePaused = "1";
+        video.pause();
+        state.pausedVideos.add(video);
+    }
+}
+
+/** 手势结束：撤 cull 标记、恢复被暂停的视频、清空缓存。 */
+function clearGestureCull(worldEl: HTMLDivElement | null) {
+    if (!worldEl) return;
+    const state = gestureCullState.get(worldEl);
+    if (!state) return;
+    for (const el of state.hidden) delete el.dataset.canvasGestureCull;
+    for (const video of state.pausedVideos) {
+        delete video.dataset.canvasGesturePaused;
+        if (video.isConnected) void video.play().catch(() => {});
+    }
+    state.hidden.clear();
+    state.pausedVideos.clear();
+    state.centers.clear();
+    gestureCullState.delete(worldEl);
+}
+
 function applyWorldTransform(worldEl: HTMLDivElement | null, transform: ViewportTransform, promote = false) {
     if (!worldEl) return;
     worldEl.style.transform = `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`;
@@ -38,9 +123,11 @@ function applyWorldTransform(worldEl: HTMLDivElement | null, transform: Viewport
         // 手势期标记：CSS 临时关闭节点内毛玻璃/滤镜/过渡，让每帧只做纯 transform 合成。
         // 100+ 节点时，缩放触发的重新栅格化里数百个 backdrop-filter 是最重的开销。
         worldEl.dataset.canvasGesturing = "1";
+        applyGestureCull(worldEl, transform);
     } else {
-        // 立即恢复毛玻璃等滤镜，但延后撤合成层，避免「恢复滤镜 + 撤层」挤在同一帧。
+        // 立即恢复毛玻璃等滤镜与 cull 掉的节点/视频，但延后撤合成层，避免「恢复滤镜 + 撤层」挤在同一帧。
         delete worldEl.dataset.canvasGesturing;
+        clearGestureCull(worldEl);
         if (!pending && worldEl.style.willChange === "transform") {
             worldPromoteTimer.set(
                 worldEl,
@@ -188,6 +275,7 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
             if (world) {
                 const pending = worldPromoteTimer.get(world);
                 if (pending) window.clearTimeout(pending);
+                clearGestureCull(world);
             }
         },
         [],

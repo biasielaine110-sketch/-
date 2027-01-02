@@ -31,6 +31,47 @@ export function viewportRenderBudget(k: number): { nodes: number; connections: n
     return { nodes: 220, connections: 700 };
 }
 
+/**
+ * 缩放/平移**手势进行中**的临时收紧预算（2027-01-02，100+ 节点丝滑优化）。
+ * 比正式 `viewportRenderBudget` 更紧：手势期间浏览器会重新栅格化 world 层，
+ * 临时只合成距视口中心最近的一批节点，手势结束由 `onViewportChange` 恢复全量正式预算。
+ * 仅为视觉降级，不改任何节点数据 / 选中态。
+ */
+export function viewportGestureBudget(k: number): { nodes: number } {
+    if (k < 0.2) return { nodes: 28 };
+    if (k < 0.4) return { nodes: 50 };
+    return { nodes: 90 };
+}
+
+/** 手势期 cull 用的节点中心（屏幕坐标）与是否强制保留（选中节点）。 */
+export type GestureCullItem = { id: string; cx: number; cy: number; keep?: boolean };
+
+/**
+ * 手势期按「距视口中心距离」挑出要保留的节点 id：选中节点始终保留，其余由近及远补足 budget。
+ * 纯函数、无 React/DOM 依赖，供 `atelier-canvas.tsx` 与探针共用，保证口径一致。
+ */
+export function selectGestureVisibleIds<T extends GestureCullItem>(
+    items: readonly T[],
+    viewCenterX: number,
+    viewCenterY: number,
+    budget: number,
+): Set<string> {
+    const keep = new Set<string>();
+    for (const item of items) if (item.keep) keep.add(item.id);
+    const rest = items
+        .filter((item) => !item.keep)
+        .sort((a, b) => {
+            const da = (a.cx - viewCenterX) ** 2 + (a.cy - viewCenterY) ** 2;
+            const db = (b.cx - viewCenterX) ** 2 + (b.cy - viewCenterY) ** 2;
+            return da - db;
+        });
+    for (const item of rest) {
+        if (keep.size >= budget) break;
+        keep.add(item.id);
+    }
+    return keep;
+}
+
 function nodeCenterDistanceSq(node: BudgetNode, centerX: number, centerY: number): number {
     const dx = node.position.x + node.width / 2 - centerX;
     const dy = node.position.y + node.height / 2 - centerY;
