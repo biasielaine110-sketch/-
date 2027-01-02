@@ -25,10 +25,14 @@ export function stringifyScrubbingBlobUrls(value: unknown): string {
     });
 }
 
-/** Fingerprint for skip-if-unchanged. Ignores updatedAt churn from viewport/meta sync. */
+/**
+ * Fingerprint for skip-if-unchanged.
+ * Ignores `updatedAt` churn and `viewport` (pan/zoom is persisted to a tiny separate
+ * store — see use-canvas-store.ts — so a gesture must never rewrite the multi-MB library).
+ */
 export function canvasPersistFingerprint(value: unknown): string {
     return JSON.stringify(value, function scrub(this: unknown, key, next) {
-        if (key === "updatedAt") return undefined;
+        if (key === "updatedAt" || key === "viewport") return undefined;
         if (typeof next === "string" && MEDIA_URL_KEYS.has(key)) {
             const owner = this && typeof this === "object" && !Array.isArray(this) ? (this as Record<string, unknown>) : null;
             if (shouldStripMediaString(key, next, owner)) return "";

@@ -256,7 +256,7 @@ import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { DirectorPanel } from "@/components/canvas/director-panel";
-import { flushCanvasStorePersist, pauseCanvasStorePersist, resumeCanvasStorePersist, setCanvasInteractionActive, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushCanvasStorePersist, pauseCanvasStorePersist, readProjectViewport, resumeCanvasStorePersist, saveProjectViewport, setCanvasInteractionActive, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { scrubProjectsBlobUrls } from "@/lib/canvas/scrub-blob-urls";
 import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
 import { useGenerationHistoryStore, type GenerationHistoryImage } from "@/stores/canvas/use-generation-history-store";
@@ -1413,7 +1413,7 @@ function AtelierCanvasPage() {
             setActiveChatId(project.activeChatId || null);
             setBackgroundMode(project.backgroundMode);
             setShowImageInfo(project.showImageInfo || false);
-            setViewport(project.viewport);
+            setViewport(readProjectViewport(projectId) || project.viewport);
             // 已恢复项目视口：禁止后面 ResizeObserver 首屏居中把它盖回「世界中心」。
             didInitialCenterRef.current = true;
             historyRef.current = { past: [], future: [] };
@@ -1921,16 +1921,16 @@ function AtelierCanvasPage() {
     useEffect(() => {
         if (!projectLoaded || persistMutedRef.current) return;
         if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
-        // Viewport-only patches still rewrite the whole multi-MB library — wait until pan/zoom settles.
+        // Viewport 只落轻量 localStorage（几十字节），不再触发多 MB 主库的 JSON.stringify/写盘。
         viewportSaveTimerRef.current = setTimeout(() => {
             if (persistMutedRef.current) return;
-            updateProject(projectId, { viewport: viewportRef.current });
+            saveProjectViewport(projectId, viewportRef.current);
             viewportSaveTimerRef.current = null;
-        }, 2000);
+        }, 600);
         return () => {
             if (viewportSaveTimerRef.current) clearTimeout(viewportSaveTimerRef.current);
         };
-    }, [projectId, projectLoaded, updateProject, viewport]);
+    }, [projectId, projectLoaded, viewport]);
 
     useEffect(() => {
         draftMetaRef.current = draftMeta;
@@ -4459,6 +4459,8 @@ function AtelierCanvasPage() {
             };
             historyPausedRef.current = true;
             nodeDraggingRef.current = true;
+            // 节点拖动期间暂缓多 MB 主库写盘，避免防抖到期撞上拖动中途卡顿。
+            setCanvasInteractionActive(true);
             setHoveredNodeId(null);
             // Do NOT setIsNodeDragging(true) yet — a plain click would flip it true→false and
             // re-render every visible node (suppressHover / toolbar). Promote only after move.
@@ -4553,6 +4555,8 @@ function AtelierCanvasPage() {
 
         historyPausedRef.current = false;
         nodeDraggingRef.current = false;
+        // 节点拖动结束：解除写盘暂缓，让防抖期间攒下的变更落盘。
+        setCanvasInteractionActive(false);
         dragRef.current.liveActive = false;
         clearNodeDragPaintSession(dragRef.current.paintSession);
         dragRef.current.paintSession = null;

@@ -36,7 +36,54 @@ type CanvasStore = {
 
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
 const CANVAS_STORE_KEY = "infinite-canvas:canvas_store";
+/**
+ * Viewport 单独存到极小的 localStorage（几十字节/项目），与多 MB 主库解耦。
+ * 平移/缩放是高频手势，若把 viewport 放进主库，每次手势停下都会触发一次全量
+ * JSON.stringify + IndexedDB 重写（数十 MB、数百 ms），表现为「一顿一顿」。
+ */
+const VIEWPORT_MAP_KEY = "infinite-canvas:viewport_map";
 type PersistedCanvasState = Pick<CanvasStore, "projects">;
+
+function readViewportMap(): Record<string, ViewportTransform> {
+    try {
+        const raw = localStorage.getItem(VIEWPORT_MAP_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? (parsed as Record<string, ViewportTransform>) : {};
+    } catch {
+        return {};
+    }
+}
+
+function writeViewportMap(map: Record<string, ViewportTransform>) {
+    try {
+        localStorage.setItem(VIEWPORT_MAP_KEY, JSON.stringify(map));
+    } catch {
+        // 隐私模式 / 配额满时静默降级：viewport 仍在内存态生效，仅刷新后回到主库里的旧值。
+    }
+}
+
+/** 保存单个项目的视口；只写轻量 key，绝不触碰多 MB 主库。 */
+export function saveProjectViewport(projectId: string, viewport: ViewportTransform) {
+    const map = readViewportMap();
+    map[projectId] = viewport;
+    writeViewportMap(map);
+}
+
+/** 读取单个项目的最新视口（同会话切换项目时 zustand 内存里仍是旧值，需读轻量 key）。 */
+export function readProjectViewport(projectId: string): ViewportTransform | null {
+    return readViewportMap()[projectId] || null;
+}
+
+/** 载入主库时把轻量视口合并回各项目，保证刷新后停在原来的位置/缩放。 */
+function applySavedViewports(projects: CanvasProject[]): CanvasProject[] {
+    const map = readViewportMap();
+    if (!Object.keys(map).length) return projects;
+    return projects.map((project) => {
+        const saved = map[project.id];
+        return saved ? { ...project, viewport: saved } : project;
+    });
+}
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistValue: StorageValue<CanvasStore> | null = null;
@@ -183,6 +230,10 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         if (!value) return null;
         const parsed = JSON.parse(value) as StorageValue<CanvasStore>;
         lastPayloadBytes = value.length;
+        // 合并轻量视口：手势期间视口只落 localStorage，主库里可能是旧值。
+        if (parsed?.state?.projects) {
+            parsed.state.projects = applySavedViewports(parsed.state.projects);
+        }
         // Legacy libraries kept data: payloads even after storageKey existed — compact on next write.
         forceCompactWrite = /data:(image|video|audio|application)\//i.test(value);
         try {
