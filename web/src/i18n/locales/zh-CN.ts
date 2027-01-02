@@ -1877,8 +1877,14 @@ export default {
             imageSize: "图片大小",
         },
         director: {
-            title: "导演台",
-            openHint: "点击打开导演台，搭建白模分镜并导出图片/视频到画布",
+            title: "导演台 · 老李漫剧工作台",
+            openHint: "点击打开导演台，进入老李漫剧迷你工作台（本机服务）",
+            studioOfflineTitle: "工作台未启动",
+            studioOfflineHint: "老李漫剧迷你工作台运行在本机（127.0.0.1:8765）。双击仓库里的「启动迷你工作台.bat」启动后，本页会自动连上；启动时按提示选择剧集主档 .md。渠道与模型直接使用开源画布的渠道配置（实时同步 billing.json）。",
+            copyStartCommand: "复制启动路径",
+            startCommandCopied: "已复制",
+            retryConnect: "重新连接",
+            probing: "正在检测本机工作台服务…",
         },
         configNode: {
             title: "生成配置",

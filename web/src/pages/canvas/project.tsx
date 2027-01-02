@@ -20228,7 +20228,7 @@ function AtelierCanvasPage() {
                     </div>
                 </div>
 
-                {directorPanelNode ? <DirectorPanel nodeId={directorPanelNode.id} open onClose={() => setDialogNodeId(null)} onExport={handleDirectorExport(directorPanelNode.id)} /> : null}
+                {directorPanelNode ? <DirectorPanel open onClose={() => setDialogNodeId(null)} /> : null}
 
                 <CanvasNodeHoverToolbar
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || expandedImageNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}

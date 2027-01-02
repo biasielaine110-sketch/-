@@ -1868,8 +1868,14 @@ export default {
             imageSize: "Image size",
         },
         director: {
-            title: "Director",
-            openHint: "Open the director studio to build white-model shots and export images/videos to the canvas",
+            title: "Director · Manju Laoli Workbench",
+            openHint: "Open the director studio to enter the Manju Laoli mini workbench (local service)",
+            studioOfflineTitle: "Workbench is not running",
+            studioOfflineHint: "The Manju Laoli mini workbench runs on this machine (127.0.0.1:8765). Double-click \"启动迷你工作台.bat\" in the repo to start it, then pick an episode master .md file. Channels and models are shared with the open canvas (live sync via billing.json).",
+            copyStartCommand: "Copy start path",
+            startCommandCopied: "Copied",
+            retryConnect: "Reconnect",
+            probing: "Probing local workbench service…",
         },
         configNode: {
             title: "Generation config",
