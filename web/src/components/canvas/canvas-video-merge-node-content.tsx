@@ -37,6 +37,8 @@ type CanvasVideoMergeNodeContentProps = {
     isExporting: boolean;
     /** 正在本地渲染 mp4（重活，按钮要锁住，别让人连点两遍）。 */
     isRendering: boolean;
+    /** 正在把片段发送到初剪辑工作台。 */
+    isPrecutting?: boolean;
     /** 0–1；没在渲染时给 0。 */
     renderProgress: number;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
@@ -44,6 +46,8 @@ type CanvasVideoMergeNodeContentProps = {
     onDetachClips?: (nodeId: string, sourceNodeIds: string[]) => void;
     onExport: (nodeId: string) => void;
     onRender: (nodeId: string) => void;
+    /** 发送片段到剧集工作台「初剪辑（预剪辑）」页。 */
+    onPrecut?: (nodeId: string) => void;
 };
 
 /**
@@ -97,7 +101,7 @@ function useMergeStageSrc(url: string, storageKey?: string) {
     return { src, onError };
 }
 
-export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRendering, renderProgress, onConfigChange, onDetachClips, onExport, onRender }: CanvasVideoMergeNodeContentProps) {
+export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isPrecutting, isRendering, renderProgress, onConfigChange, onDetachClips, onExport, onRender, onPrecut }: CanvasVideoMergeNodeContentProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [selectedIndex, setSelectedIndex] = useState(0);
@@ -778,6 +782,14 @@ export function CanvasVideoMergeNodeContent({ node, clips, isExporting, isRender
                         {isExporting ? t("canvas.videoMerge.exporting") : t("canvas.videoMerge.export")}
                     </Button>
                 </div>
+                <Button
+                    block
+                    disabled={!canExport || isExporting || isRendering || Boolean(isPrecutting)}
+                    icon={isPrecutting ? <LoaderCircle className="size-3.5 animate-spin" /> : <Film className="size-3.5" />}
+                    onClick={() => onPrecut?.(node.id)}
+                >
+                    {isPrecutting ? t("canvas.videoMerge.precutSending") : t("canvas.videoMerge.precut")}
+                </Button>
             </div>
         </div>
     );

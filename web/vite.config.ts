@@ -318,7 +318,7 @@ function billingPlugin(): Plugin {
     };
 }
 
-/** 本机磁盘缓存：默认 `D:\HuaBu_huancun`，浏览器自己建不了这个目录。 */
+/** 本机磁盘缓存：默认 `D:\Nww画布\画布媒体库`（缺 D 盘落 E 盘），浏览器自己建不了这个目录。 */
 function localCachePlugin(): Plugin {
     const handler = (req: IncomingMessage, res: import("node:http").ServerResponse, next: () => void) => {
         const pathname = (req.url || "").split("?")[0] || "";

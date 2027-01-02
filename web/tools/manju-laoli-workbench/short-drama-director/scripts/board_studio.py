@@ -5163,6 +5163,52 @@ class StudioProject:
         self.save_state()
         return fname
 
+    def import_merge_clip(self, orig_name: str, raw: bytes, *, name: str = "", in_sec: float = 0.0, out_sec: float = 0.0, duration_hint: float = 0.0) -> dict:
+        """画布「视频合并 → 初剪辑」：接收一段画布素材原片字节，追加到预剪辑轨道末尾。
+
+        落盘到 studio_dir/videos/（与分镜视频同目录，/files/videos/ 直接可播），并写入
+        state["clips"] + state["video_files"]，时间轴/粗剪/剪映导出全部直接兼容。
+        in_sec / out_sec 是画布时间线上该片段的入点/出点（相对原片），换算成工作台的
+        trim_start（去头秒数）与 trim_end（去尾秒数）；out_sec<=0 表示保留到片尾。
+        """
+        if not raw:
+            raise ValueError("素材内容为空")
+        ext = Path(orig_name or "").suffix.lower()
+        if ext not in VID_EXTS:
+            ext = ".mp4"
+        fname = _safe_filename(f"merged_{datetime.now().strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}{ext}")
+        dest = _ensure_under(self.videos_dir, self.videos_dir / fname)
+        dest.write_bytes(raw)
+        meta = probe_video_meta(dest)
+        duration = float(meta.get("duration") or duration_hint or 0.0)
+        if duration <= 0:
+            duration = max(0.5, float(out_sec or 0.0) - float(in_sec or 0.0)) if out_sec else 28.0
+        trim_start = max(0.0, float(in_sec or 0.0))
+        if trim_start >= duration - 0.2:
+            trim_start = 0.0
+        out_v = float(out_sec or 0.0)
+        trim_end = round(max(0.0, duration - out_v), 3) if (out_v > 0 and out_v < duration) else 0.0
+        clips = self.state.setdefault("clips", [])
+        used = {int(c.get("seg") or 0) for c in clips if isinstance(c, dict)}
+        used |= {int(k) for k in (self.state.get("video_files") or {}) if str(k).isdigit()}
+        seg = (max(used) + 1) if used else 1
+        clip = {
+            "seg": seg,
+            "name": (name or "").strip() or f"合并片段{seg}",
+            "duration": round(duration, 2),
+            "width": int(meta.get("width") or 1920),
+            "height": int(meta.get("height") or 1080),
+            "trim_start": round(trim_start, 3),
+            "trim_end": trim_end,
+            "transition": "cut",
+            "source": "canvas-merge",
+        }
+        with self._state_lock:
+            self.state.setdefault("video_files", {})[str(seg)] = fname
+            clips.append(clip)
+        self.save_state()
+        return {"seg": seg, "file": fname, "clip": clip, "total_clips": len(clips)}
+
     def _collect_seg_files(self, seg_no: int) -> tuple:
         seg = next((s for s in self.data.get("segments", []) if s.get("no") == seg_no), None)
         if not seg:
@@ -6993,7 +7039,7 @@ header.studio-hdr{
 .style-pill-btn:hover{border-color:var(--accent-line);color:#fff;background:#131821}
 
 /* 去掉多余左栏与顶部唠叨横幅，主画布清爽铺开 + 右侧可折叠星桥小助手（1180px 笔记本即可用） */
-#leftRail, #coachBar, #ecoSlotRelay{display:none !important}
+#leftRail, #coachBar{display:none !important}
 .studio-shell{
   display:grid;grid-template-columns:minmax(0,1fr);gap:16px;
   max-width:1720px;margin:0 auto;padding:16px 22px 48px;align-items:start;
@@ -7439,10 +7485,10 @@ textarea,input,select{
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span id="cfgToggleLbl" style="display:none">交付与设置</span>
       </button>
-      <button id="relayStatusPill" class="ref-api-pill" onclick="openCanvasConfigModal()" title="渠道与模型（只读跟随开源画布，设置请在画布完成）">
+      <span id="relayStatusPill" class="ref-api-pill" title="渠道与模型只读跟随开源画布；设置请在画布「配置与用户偏好 → 渠道」完成，工作台自动实时生效">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
         <span class="api-pill-txt">渠道与模型</span>
-      </button>
+      </span>
       <button class="ref-icon-btn" title="使用说明" onclick="document.getElementById('guideModal').style.display='flex'">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
       </button>
@@ -8089,15 +8135,6 @@ textarea,input,select{
         </div>
       </div>
 
-      <div class="card">
-        <div class="head"><strong style="font-size:15px">渠道与模型配置</strong><span class="pill gold">统一使用画布配置</span></div>
-        <div style="font-size:13.5px;color:var(--text-2);line-height:1.6">
-          直接使用开源画布的 <strong style="color:var(--accent)">渠道与模型</strong>，不单独维护第二套：渠道增删、Key、启停与默认模型统一在画布「配置与用户偏好 → 渠道」中设置，本工作台只读跟随同一份 <b>billing.json</b>。
-        </div>
-        <div class="row" style="gap:8px;flex-wrap:wrap">
-          <button class="btn accent" onclick="openCanvasConfigModal()">查看渠道与模型（只读）</button>
-        </div>
-      </div>
     </div>
   </section>
 </main>
@@ -8130,15 +8167,6 @@ textarea,input,select{
   <div class="rail-card">
     <div class="rail-title"><span>后台任务实时进度</span><button class="btn sm ghost" style="padding:2px 6px;font-size:11px" onclick="openJobsModal()">详情</button></div>
     <div id="rightJobsMini" style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-3)">暂无运行中任务</div>
-  </div>
-
-  <div class="eco-card" id="ecoSlotRelay">
-    <span class="eco-badge">统一画布配置 · 只读跟随</span>
-    <div style="font-weight:700;font-size:13.5px;color:var(--text);margin-bottom:4px">渠道与模型</div>
-    <div style="font-size:12px;color:var(--text-2);line-height:1.5;margin-bottom:8px">与开源画布共用同一份渠道、模型与默认模型（billing.json），不单独另存一套；设置请在画布「配置与用户偏好」完成。</div>
-    <div class="row" style="gap:6px">
-      <button class="btn accent sm" style="flex:1" onclick="openCanvasConfigModal()">查看渠道与模型（只读）</button>
-    </div>
   </div>
 
 </aside>
@@ -8315,140 +8343,6 @@ textarea,input,select{
   </div>
   <div id="masterFilesBody" style="padding:14px 18px;display:flex;flex-direction:column;gap:7px"></div>
 </div></div>
-
-  <!-- 渠道与模型配置（完全照抄开源画布「配置与用户偏好 → 渠道」，同源读写 billing.json） -->
-  <div id="canvasConfigModal" class="modal" style="display:none;z-index:85" onclick="if(event.target===this)closeCanvasConfigModal()">
-    <div class="modal-box" style="width:min(1040px,97vw);max-height:93vh;overflow:hidden;margin:auto;display:flex;flex-direction:column">
-      <div class="head" style="margin:0;padding:14px 18px;border-bottom:1px solid var(--border);align-items:flex-start">
-        <div>
-          <strong style="font-size:16px;color:var(--text)">渠道与模型（只读跟随画布）</strong>
-          <div style="font-size:11px;color:var(--text-3);margin-top:3px">统一使用开源画布的渠道与模型，本页只读展示、不做编辑；新增/修改渠道、模型与默认模型，请到开源画布「配置与用户偏好 → 渠道」操作，改完本页点「刷新」即可看到。</div>
-        </div>
-        <div class="row" style="gap:6px;flex-wrap:wrap">
-          <button class="btn ghost sm" type="button" onclick="closeCanvasConfigModal()">✕</button>
-        </div>
-      </div>
-      <div class="row" style="gap:4px;padding:0 18px;border-bottom:1px solid var(--border)">
-        <button id="cfgTabChannels" class="btn ghost sm" type="button" style="border-radius:0;border-bottom:2px solid var(--accent)" onclick="switchCfgTab('channels')">渠道</button>
-        <button id="cfgTabPrefs" class="btn ghost sm" type="button" style="border-radius:0" onclick="switchCfgTab('prefs')">偏好设置</button>
-      </div>
-      <div style="overflow-y:auto;padding:14px 18px;flex:1;display:flex;flex-direction:column;gap:10px;font-size:12px">
-        <div id="cfgTabChannelsBody" style="display:flex;flex-direction:column;gap:10px">
-          <div style="color:var(--text-3);line-height:1.7">
-            以下为开源画布当前的渠道列表（实时读取同一份 <b>billing.json</b>）。渠道的新增、编辑、Key 填写、启停与排序统一在画布「配置与用户偏好 → 渠道」中完成，本页不再单独维护一套。
-          </div>
-          <div class="row" style="gap:8px;justify-content:flex-end;align-items:center">
-            <button class="btn ghost sm" type="button" onclick="loadCanvasConfig()">刷新</button>
-          </div>
-          <div id="cfgChannelList" style="display:flex;flex-direction:column;gap:6px"></div>
-        </div>
-        <div id="cfgTabPrefsBody" style="display:none;flex-direction:column;gap:10px">
-          <div style="color:var(--text-3);line-height:1.7">各能力的默认模型（画布 modelPreferences）。如需修改，请到画布「配置与用户偏好」中调整，此处只读展示。</div>
-          <div id="cfgPrefsList" style="display:flex;flex-direction:column;gap:8px"></div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 渠道编辑抽屉（复刻画布 channel-editor-drawer） -->
-  <div id="cfgEditorModal" class="modal" style="display:none;z-index:90" onclick="if(event.target===this)closeCfgEditor()">
-    <div class="modal-box" style="width:min(980px,97vw);max-height:93vh;overflow:hidden;margin:auto;display:flex;flex-direction:column">
-      <div class="head" style="margin:0;padding:12px 18px;border-bottom:1px solid var(--border)">
-        <strong style="font-size:15px;color:var(--text)" id="cfgEditorTitle">编辑渠道</strong>
-        <button class="btn ghost sm" type="button" onclick="closeCfgEditor()">✕</button>
-      </div>
-      <div style="overflow-y:auto;padding:14px 18px;flex:1;display:flex;flex-direction:column;gap:10px;font-size:12px">
-        <div class="row" style="gap:8px">
-          <label style="flex:1;margin:0">渠道名称<input id="ceName" placeholder="如：满血"></label>
-          <label style="flex:1;margin:0">协议<select id="ceFormat"><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
-        </div>
-        <div class="row" style="gap:8px">
-          <label style="flex:2;margin:0">接口地址 Base URL<input id="ceBase" placeholder="https://api.example.com"></label>
-          <label style="flex:1;margin:0">传输<select id="ceTransport"><option value="proxy">代理 (proxy)</option><option value="direct">直连 (direct)</option></select></label>
-        </div>
-        <label style="margin:0">API Key（多行 = 多个备用 Key；编辑时留空或含 *** 表示不改动）
-          <textarea id="ceKey" rows="2" placeholder="sk-...（每行一个 Key）"></textarea>
-        </label>
-        <div class="row" style="gap:8px;align-items:center">
-          <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="ceEnabled"> 启用该渠道</label>
-          <button class="btn ghost sm" type="button" onclick="cfgPullModels()">拉取模型（/v1/models）</button>
-          <span id="ceKeyState" style="color:var(--text-3);font-size:11px"></span>
-        </div>
-        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
-          <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
-            <strong style="color:var(--text-2)">模型列表 <span id="ceModelCount" style="color:var(--text-3);font-weight:400"></span></strong>
-            <div class="row" style="gap:6px">
-              <button id="cfgShowDetail" class="btn ghost sm" type="button" onclick="CFG_SHOW_DETAIL=!CFG_SHOW_DETAIL;renderCfgEditorModels()">显示低频项</button>
-              <button class="btn ghost sm" type="button" onclick="cfgAddModel()">＋ 添加模型</button>
-            </div>
-          </div>
-          <div style="color:var(--text-3);font-size:11px">与开源画布同构：每个模型含画布名 / 模型族 / 单价（金额·单位·币种）/ 能力 / 协议 / 模型独立 API / 调用脚本 / 视频规格，按能力分组折叠；点「详情」编辑全部次层级。</div>
-          <div id="ceModelTable" style="display:flex;flex-direction:column;gap:6px"></div>
-        </div>
-        <div class="row" style="gap:8px;justify-content:flex-end;border-top:1px solid var(--border);padding-top:10px">
-          <button class="btn ghost sm" type="button" onclick="closeCfgEditor()">取消</button>
-          <button class="btn accent sm" type="button" onclick="cfgSaveEditor()">保存渠道</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 模型次层级详情（画布 channel-editor-drawer 的模型级：独立API / 脚本 / 视频规格 / 价格） -->
-  <div id="cfgModelDetailModal" class="modal" style="display:none;z-index:95" onclick="if(event.target===this)closeCfgModelDetail()">
-    <div class="modal-box" style="width:min(680px,96vw);max-height:90vh;overflow:hidden;margin:auto;display:flex;flex-direction:column">
-      <div class="head" style="margin:0;padding:12px 18px;border-bottom:1px solid var(--border)">
-        <strong style="font-size:15px;color:var(--text)" id="cmdTitle">模型次层级设置</strong>
-        <button class="btn ghost sm" type="button" onclick="closeCfgModelDetail()">✕</button>
-      </div>
-      <div style="overflow-y:auto;padding:14px 18px;flex:1;display:flex;flex-direction:column;gap:12px;font-size:12px">
-        <div class="row" style="gap:8px">
-          <label style="flex:1;margin:0">画布显示名 canvasName<input id="cmdCanvasName" placeholder="留空则用模型名"></label>
-          <label style="flex:1;margin:0">模型族 family<input id="cmdFamily" placeholder="留空按模型名自动归并"></label>
-        </div>
-        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
-          <strong style="color:var(--text-2)">单价（price）</strong>
-          <div class="row" style="gap:8px;flex-wrap:wrap">
-            <label style="width:110px;margin:0">金额 amount<input id="cmdPriceAmount" placeholder="如 2.5"></label>
-            <label style="flex:1;margin:0">单位 unit<select id="cmdPriceUnit"><option value="per_call">按次 per_call</option><option value="per_second">按秒 per_second</option><option value="per_image">按张 per_image</option><option value="per_1m_tokens">按百万 token</option></select></label>
-            <label style="width:100px;margin:0">币种 currency<input id="cmdPriceCurrency" placeholder="默认 ¥"></label>
-          </div>
-        </div>
-        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
-          <strong style="color:var(--text-2)">模型独立 API（四项留空 = 继承渠道；任一项有值即单独覆盖）</strong>
-          <div class="row" style="gap:8px">
-            <label style="flex:2;margin:0">独立 Base URL<input id="cmdBase" placeholder="留空继承渠道"></label>
-            <label style="flex:1;margin:0">协议 apiFormat<select id="cmdApiFormat"><option value="">继承渠道</option><option value="openai">OpenAI</option><option value="gemini">Gemini</option></select></label>
-          </div>
-          <div class="row" style="gap:8px;align-items:center">
-            <label style="flex:2;margin:0">独立 API Key（多行=备用 Key；留空或含 *** 表示不改动）<textarea id="cmdKey" rows="2" placeholder="sk-..."></textarea></label>
-            <label style="flex:1;margin:0">传输 apiTransport<select id="cmdTransport"><option value="">继承渠道</option><option value="proxy">代理 proxy</option><option value="direct">直连 direct</option></select></label>
-          </div>
-        </div>
-        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
-          <strong style="color:var(--text-2)">视频规格 videoInfo（选择器展示用）</strong>
-          <div class="row" style="gap:8px;flex-wrap:wrap">
-            <label style="flex:1;min-width:120px;margin:0">分辨率 resolution<input id="cmdViRes" placeholder="如 720p"></label>
-            <label style="flex:1;min-width:120px;margin:0">时长 duration<input id="cmdViDur" placeholder="如 4-45s"></label>
-            <label style="flex:1;min-width:140px;margin:0">画幅 ratios<input id="cmdViRatios" placeholder="如 16:9 · 9:16"></label>
-          </div>
-          <div class="row" style="gap:8px">
-            <label style="flex:1;margin:0">预计耗时 eta<input id="cmdViEta" placeholder="如 约 20 分钟"></label>
-            <label style="flex:1;margin:0">备注 note<input id="cmdViNote" placeholder="其它备注"></label>
-          </div>
-        </div>
-        <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
-          <strong style="color:var(--text-2)">调用脚本 script</strong>
-          <label style="margin:0">ComfyUI workflow JSON 或自定义调用脚本（留空用系统默认）<textarea id="cmdScript" rows="6" style="font-family:monospace;font-size:11px" placeholder='{"1": {"class_type": "...", ...}}'></textarea></label>
-        </div>
-        <div class="row" style="gap:8px;justify-content:flex-end;border-top:1px solid var(--border);padding-top:10px">
-          <button class="btn ghost sm" type="button" onclick="closeCfgModelDetail()">取消</button>
-          <button class="btn accent sm" type="button" onclick="cfgSaveModelDetail()">保存到该模型</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-
 
   <!-- 逐镜人物站位（生提示词阶段按 @图片N 槽位生成，带精确锁定） -->
   <div id="shotBlockingModal" class="modal" style="display:none;z-index:90" onclick="if(event.target===this)closeShotBlockingModal()">
@@ -10302,11 +10196,11 @@ async function refresh(){
       let host = '直连 Gemini';
       try{ if(a.base_url) host = new URL(a.base_url).host; }catch(e){ host = a.base_url || '模型接口'; }
       _pillTxt.textContent = `${host} · 图:${a.model||'未选'} · 视:${a.video_model||'未选'}`;
-      pill.title = `偏好默认模型（只读跟随画布）：${_pillTxt.textContent}（点击查看渠道与模型）`;
+      pill.title = `偏好默认模型（只读跟随画布）：${_pillTxt.textContent}`;
       pill.style.borderColor = 'rgba(52,211,153,.45)';
       pill.style.color = '#6ee7b7';
     } else {
-      _pillTxt.textContent = '画布偏好未配置可用模型（点击查看）';
+      _pillTxt.textContent = '画布偏好未配置可用模型';
       pill.style.borderColor = '';
       pill.style.color = '';
     }
@@ -10962,18 +10856,11 @@ function toastMsg(t){
 }
 
 function openApiModal(){
-  // 统一入口：直接打开与开源画布同构的「配置与用户偏好」面板（旧的星桥/分环节/手动渠道已移除）
-  openCanvasConfigModal();
+  // 渠道与模型统一在开源画布「配置与用户偏好」设置，工作台不再提供任何渠道/模型页面
+  toast('渠道与模型已统一跟随开源画布：请在画布「配置与用户偏好 → 渠道」中设置，工作台自动实时生效');
 }
-// 分环节渠道绑定 / 内联模型切换 / 手动渠道 / 拉取模型等模型选择入口已全部移除：
+// 分环节渠道绑定 / 内联模型切换 / 手动渠道 / 拉取模型 / 渠道查看页等入口已全部移除：
 // 模型选型唯一来源 = 开源画布 modelPreferences，服务端 _resolve_pref_channel 实时解析。
-
-/* ── 配置与用户偏好 → 渠道（与开源画布同源同构，读写 billing.json） ── */
-const CFG_CHANNELS = [];
-const CFG_PREFS = {};
-let CFG_EDITOR_INDEX = -1;
-let CFG_DRAG_IDX = -1;
-const CAP_LABELS = { image:'生图', video:'视频', text:'文本', audio:'音频' };
 
 function openShotBlockingModal(){
   const sel = document.getElementById('sbSegSel');
@@ -11049,313 +10936,6 @@ async function saveSceneBlockingText(){
     await api('/api/set_shot_blocking',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({seg,text:txt.trim()})});
     toast('站位已保存，生视频/导出投喂包将直接采用');
   }catch(e){ toast('保存失败：'+e.message); }
-}
-
-function openCanvasConfigModal(){
-  document.getElementById('canvasConfigModal').style.display = 'flex';
-  switchCfgTab('channels');
-  loadCanvasConfig();
-}
-function closeCanvasConfigModal(){ document.getElementById('canvasConfigModal').style.display = 'none'; }
-function switchCfgTab(tab){
-  const isCh = tab === 'channels';
-  document.getElementById('cfgTabChannelsBody').style.display = isCh ? 'flex' : 'none';
-  document.getElementById('cfgTabPrefsBody').style.display = isCh ? 'none' : 'flex';
-  const b1 = document.getElementById('cfgTabChannels'), b2 = document.getElementById('cfgTabPrefs');
-  b1.style.borderBottom = isCh ? '2px solid var(--accent)' : 'none';
-  b2.style.borderBottom = isCh ? 'none' : '2px solid var(--accent)';
-  if(!isCh) renderCfgPrefs();
-}
-async function loadCanvasConfig(){
-  try{
-    const r = await api('/api/canvas_config');
-    CFG_CHANNELS.length = 0;
-    (r.channels||[]).forEach(c=>CFG_CHANNELS.push(c));
-    Object.keys(CFG_PREFS).forEach(k=>delete CFG_PREFS[k]);
-    Object.assign(CFG_PREFS, r.modelPreferences||{});
-    renderCfgChannels();
-    renderCfgPrefs();
-  }catch(e){ toast('读取画布配置失败：'+e.message); }
-}
-function cfgFormatLabel(c){ return (c.apiFormat||'openai').toUpperCase(); }
-function renderCfgChannels(){
-  const box = document.getElementById('cfgChannelList'); if(!box) return;
-  if(!CFG_CHANNELS.length){ box.innerHTML='<div style="color:var(--text-3)">画布还没有渠道，请到开源画布「配置与用户偏好 → 渠道」中添加。</div>'; return; }
-  box.innerHTML = CFG_CHANNELS.map((c)=>{
-    const en = c._enabled !== false;
-    const capCnt = {};
-    (c.models||[]).forEach(m=>{ capCnt[m.capability||'text']=(capCnt[m.capability||'text']||0)+1; });
-    const modelSummary = Object.entries(capCnt).map(([k,v])=>`${CAP_LABELS[k]||k}${v}`).join(' ');
-    return `<div class="row"
-      style="gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2)">
-      <div style="flex:1;min-width:0">
-        <div style="font-weight:600;font-size:13px;color:var(--text);${en?'':'text-decoration:line-through;opacity:.55'}">${esc(c.name||'未命名渠道')}${en?'':' <span style="font-size:10px;color:var(--text-3)">（停用）</span>'}</div>
-        <div style="font-size:11px;color:var(--text-3);word-break:break-all">${esc(cfgFormatLabel(c))} · ${(c.models||[]).length} 个模型${modelSummary?' ('+esc(modelSummary)+')':''} · ${esc(c.baseUrl||'未填 Base URL')}</div>
-      </div>
-    </div>`;
-  }).join('');
-}
-function cfgDropChannel(to){
-  if(CFG_DRAG_IDX<0 || CFG_DRAG_IDX===to){ CFG_DRAG_IDX=-1; return; }
-  const item = CFG_CHANNELS.splice(CFG_DRAG_IDX,1)[0];
-  CFG_CHANNELS.splice(to,0,item);
-  CFG_DRAG_IDX=-1;
-  renderCfgChannels();
-  toast('已调整顺序，点「保存全部渠道」生效');
-}
-function cfgToggleChannel(i,en){ CFG_CHANNELS[i]._enabled = en; renderCfgChannels(); }
-function cfgDeleteChannel(i){
-  const c = CFG_CHANNELS[i];
-  if(!confirm(`删除渠道「${c.name}」？点「保存全部渠道」后生效。`)) return;
-  CFG_CHANNELS.splice(i,1);
-  renderCfgChannels();
-}
-function cfgAddChannel(){
-  CFG_EDITOR_INDEX = -1;
-  document.getElementById('cfgEditorTitle').textContent = '新增渠道';
-  document.getElementById('ceName').value = '';
-  document.getElementById('ceFormat').value = 'openai';
-  document.getElementById('ceBase').value = '';
-  document.getElementById('ceTransport').value = 'proxy';
-  document.getElementById('ceKey').value = '';
-  document.getElementById('ceEnabled').checked = true;
-  document.getElementById('ceKeyState').textContent = '';
-  CFG_EDITOR_STATE = { models: [], id: '', origTransport: '' };
-  renderCfgEditorModels();
-  document.getElementById('cfgEditorModal').style.display = 'flex';
-}
-let CFG_EDITOR_STATE = { models: [], id: '', origTransport: '' };
-function cfgEditChannel(i){
-  const c = CFG_CHANNELS[i];
-  CFG_EDITOR_INDEX = i;
-  document.getElementById('cfgEditorTitle').textContent = '编辑渠道：'+(c.name||'');
-  document.getElementById('ceName').value = c.name||'';
-  document.getElementById('ceFormat').value = c.apiFormat||'openai';
-  document.getElementById('ceBase').value = c.baseUrl||'';
-  document.getElementById('ceTransport').value = c._transport||'proxy';
-  document.getElementById('ceKey').value = '';
-  document.getElementById('ceEnabled').checked = c._enabled !== false;
-  document.getElementById('ceKeyState').textContent = c.hasKey ? '已设置 Key（留空或含 *** 表示不改动）' : '未设置 Key';
-  CFG_EDITOR_STATE = { models: JSON.parse(JSON.stringify(c.models||[])), id: c.id||'', origTransport: c._transport||'' };
-  renderCfgEditorModels();
-  document.getElementById('cfgEditorModal').style.display = 'flex';
-}
-function closeCfgEditor(){ closeCfgModelDetail(); document.getElementById('cfgEditorModal').style.display = 'none'; }
-const CFG_PRICE_UNITS = {per_call:'按次',per_second:'按秒',per_image:'按张',per_1m_tokens:'每百万token'};
-let CFG_SHOW_DETAIL = false;
-let CFG_MODEL_DETAIL_IDX = -1;
-function renderCfgEditorModels(){
-  const box = document.getElementById('ceModelTable'); if(!box) return;
-  const ms = CFG_EDITOR_STATE.models;
-  document.getElementById('ceModelCount').textContent = `(${ms.length})`;
-  const dt = document.getElementById('cfgShowDetail');
-  if(dt) dt.textContent = CFG_SHOW_DETAIL ? '隐藏次层级' : '展开次层级';
-  if(!ms.length){ box.innerHTML='<div style="color:var(--text-3)">暂无模型，点「＋ 添加模型」或「拉取模型」。</div>'; return; }
-  // 与画布一致：按能力分组、可折叠
-  const groups = ['image','video','text','audio'].map(cap=>({cap, rows:ms.map((m,i)=>({m,i})).filter(x=>(x.m.capability||'text')===cap)})).filter(g=>g.rows.length);
-  box.innerHTML = groups.map(g=>{
-    const collapsed = !!CFG_COLLAPSED_CAPS[g.cap];
-    const inner = collapsed ? '' : g.rows.map(({m,i})=>{
-      const en = m._enabled!==false;
-      const p = m.price||{};
-      const vi = m.videoInfo||{};
-      const hasDetail = !!(m.canvasName||m.family||m.price||m.apiFormat||m.baseUrl||m.apiKey||m.script||m.videoInfo);
-      const tags = [];
-      if(p.amount) tags.push(`¥${p.amount}/${CFG_PRICE_UNITS[p.unit]||'按次'}${p.currency||''}`);
-      if(vi.resolution) tags.push(esc(vi.resolution));
-      if(vi.duration) tags.push(esc(vi.duration));
-      if(vi.eta) tags.push('约'+esc(vi.eta));
-      if(m.apiFormat) tags.push(m.apiFormat.toUpperCase());
-      if(m.baseUrl||m.apiKey) tags.push('独立API');
-      if(m.script) tags.push('脚本');
-      return `<div style="padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface);display:flex;flex-direction:column;gap:6px;${en?'':'opacity:.55'}">
-        <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
-          <input value="${esc(m.name||'')}" style="flex:1.8;min-width:140px" placeholder="模型名" onchange="CFG_EDITOR_STATE.models[${i}].name=this.value">
-          <select style="width:86px;flex:none" onchange="CFG_EDITOR_STATE.models[${i}].capability=this.value;renderCfgEditorModels()">
-            ${['image','video','text','audio'].map(c=>`<option value="${c}" ${(m.capability||'text')===c?'selected':''}>${CAP_LABELS[c]}</option>`).join('')}
-          </select>
-          <label style="margin:0;display:flex;align-items:center;gap:4px;font-size:11px;color:var(--text-2);white-space:nowrap"><input type="checkbox" ${en?'checked':''} onchange="CFG_EDITOR_STATE.models[${i}]._enabled=this.checked">启用</label>
-          ${CFG_SHOW_DETAIL?`<select style="width:82px;flex:none" title="模型级协议" onchange="CFG_EDITOR_STATE.models[${i}].apiFormat=this.value||undefined">
-            <option value="">协议继承</option>${['openai','gemini'].map(f=>`<option value="${f}" ${(m.apiFormat||'')===f?'selected':''}>${f.toUpperCase()}</option>`).join('')}
-          </select>`:''}
-          <button class="btn ghost sm" type="button" title="编辑画布名/模型族/价格/独立API/脚本/视频规格" onclick="cfgOpenModelDetail(${i})">次层级${hasDetail?'●':''}</button>
-          <button class="btn ghost sm" type="button" style="color:var(--warn)" onclick="CFG_EDITOR_STATE.models.splice(${i},1);renderCfgEditorModels()">✕</button>
-        </div>
-        ${tags.length?`<div style="font-size:10.5px;color:var(--text-3);display:flex;gap:9px;flex-wrap:wrap">${tags.map(t=>`<span>${t}</span>`).join('')}</div>`:''}
-      </div>`;
-    }).join('');
-    return `<div style="border:1px solid var(--border);border-radius:9px;overflow:hidden">
-      <div class="row" style="justify-content:space-between;align-items:center;padding:6px 10px;background:var(--surface-2);cursor:pointer" onclick="CFG_COLLAPSED_CAPS['${g.cap}']=!CFG_COLLAPSED_CAPS['${g.cap}'];renderCfgEditorModels()">
-        <strong style="font-size:12px;color:var(--text-2)">${collapsed?'▸':'▾'} ${CAP_LABELS[g.cap]} <span style="color:var(--text-3);font-weight:400">(${g.rows.length})</span></strong>
-      </div>
-      ${inner?`<div style="display:flex;flex-direction:column;gap:6px;padding:7px">${inner}</div>`:''}
-    </div>`;
-  }).join('');
-}
-let CFG_COLLAPSED_CAPS = {};
-function cfgAddModel(){
-  CFG_EDITOR_STATE.models.push({name:'',capability:'text',_enabled:true});
-  renderCfgEditorModels();
-}
-function cfgOpenModelDetail(i){
-  CFG_MODEL_DETAIL_IDX = i;
-  const m = CFG_EDITOR_STATE.models[i]||{};
-  const p = m.price||{}, vi = m.videoInfo||{};
-  document.getElementById('cmdTitle').textContent = '模型次层级设置：'+(m.name||'未命名');
-  document.getElementById('cmdCanvasName').value = m.canvasName||'';
-  document.getElementById('cmdFamily').value = m.family||'';
-  document.getElementById('cmdPriceAmount').value = p.amount!=null?String(p.amount):'';
-  document.getElementById('cmdPriceUnit').value = p.unit||'per_call';
-  document.getElementById('cmdPriceCurrency').value = p.currency||'';
-  document.getElementById('cmdBase').value = m.baseUrl||'';
-  document.getElementById('cmdApiFormat').value = m.apiFormat||'';
-  document.getElementById('cmdKey').value = '';
-  document.getElementById('cmdTransport').value = m.apiTransport||'';
-  document.getElementById('cmdViRes').value = vi.resolution||'';
-  document.getElementById('cmdViDur').value = vi.duration||'';
-  document.getElementById('cmdViRatios').value = vi.ratios||'';
-  document.getElementById('cmdViEta').value = vi.eta||'';
-  document.getElementById('cmdViNote').value = vi.note||'';
-  document.getElementById('cmdScript').value = m.script||'';
-  document.getElementById('cfgModelDetailModal').style.display = 'flex';
-}
-function closeCfgModelDetail(){ document.getElementById('cfgModelDetailModal').style.display='none'; CFG_MODEL_DETAIL_IDX=-1; }
-function cfgSaveModelDetail(){
-  const i = CFG_MODEL_DETAIL_IDX; if(i<0) return;
-  const m = CFG_EDITOR_STATE.models[i]; if(!m) return;
-  const setOrDel = (k,v)=>{ if(v) m[k]=v; else delete m[k]; };
-  setOrDel('canvasName', document.getElementById('cmdCanvasName').value.trim());
-  setOrDel('family', document.getElementById('cmdFamily').value.trim());
-  const amt = document.getElementById('cmdPriceAmount').value.trim();
-  const unit = document.getElementById('cmdPriceUnit').value;
-  const cur = document.getElementById('cmdPriceCurrency').value.trim();
-  if(amt && Number.isFinite(Number(amt)) && Number(amt)>0){
-    m.price = { amount:Number(amt), unit, ...(cur?{currency:cur}:{}) };
-  } else delete m.price;
-  setOrDel('baseUrl', document.getElementById('cmdBase').value.trim());
-  setOrDel('apiFormat', document.getElementById('cmdApiFormat').value);
-  setOrDel('apiTransport', document.getElementById('cmdTransport').value);
-  const key = document.getElementById('cmdKey').value.trim();
-  if(key && !key.includes('***')) setOrDel('apiKey', key); // 留空/含 *** 保留原模型级 Key
-  const vi = {};
-  ['cmdViRes:resolution','cmdViDur:duration','cmdViRatios:ratios','cmdViEta:eta','cmdViNote:note'].forEach(pair=>{
-    const [id,f]=pair.split(':'); const v=document.getElementById(id).value.trim(); if(v) vi[f]=v;
-  });
-  if(Object.keys(vi).length) m.videoInfo = Object.assign({}, m.videoInfo, vi);
-  else delete m.videoInfo;
-  setOrDel('script', document.getElementById('cmdScript').value.trim());
-  closeCfgModelDetail();
-  renderCfgEditorModels();
-  toast('次层级已写入该模型，点「保存渠道」→「保存全部渠道」生效');
-}
-function cfgSaveEditor(){
-  const name = document.getElementById('ceName').value.trim();
-  const base = document.getElementById('ceBase').value.trim();
-  if(!name){ toast('请填写渠道名称'); return; }
-  const key = document.getElementById('ceKey').value;
-  const models = CFG_EDITOR_STATE.models.filter(m=>String(m.name||'').trim()).map(m=>{
-    const o = { name:String(m.name).trim(), capability:m.capability||'text' };
-    if(m._enabled===false) o._enabled=false;
-    // 次层级全字段无损透传（后端按名合并、密钥占位保留原值）
-    for(const f of ['canvasName','family','price','videoInfo','script','apiFormat','baseUrl','apiKey','apiTransport']){
-      if(m[f]!==undefined && m[f]!==null && m[f]!=='') o[f]=m[f];
-    }
-    return o;
-  });
-  const transport = document.getElementById('ceTransport').value;
-  const entry = {
-    id: CFG_EDITOR_STATE.id, name, baseUrl: base,
-    apiFormat: document.getElementById('ceFormat').value,
-    _enabled: document.getElementById('ceEnabled').checked,
-    apiKey: key,
-    models
-  };
-  if(transport !== 'proxy' || CFG_EDITOR_STATE.origTransport) entry._transport = transport;
-  if(CFG_EDITOR_INDEX>=0) CFG_CHANNELS[CFG_EDITOR_INDEX]=entry;
-  else CFG_CHANNELS.push(entry);
-  closeCfgEditor();
-  renderCfgChannels();
-  toast('渠道已加入列表，点「保存全部渠道」写入画布配置');
-}
-async function cfgPullModels(){
-  const base = document.getElementById('ceBase').value.trim();
-  const key = document.getElementById('ceKey').value.trim();
-  if(!base){ toast('请先填写 Base URL'); return; }
-  toast('正在从该渠道拉取 /v1/models…');
-  try{
-    // 先落盘当前渠道再拉取，保证新渠道/新 Key 生效
-    const r = await api('/api/pull_channel_models_by_endpoint', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ base_url: base, api_key: key, api_format: document.getElementById('ceFormat').value })
-    });
-    const ids = r.all_models || [];
-    const exist = new Set(CFG_EDITOR_STATE.models.map(m=>m.name));
-    for(const cap of ['video','image','audio','text']){
-      for(const nm of (r[cap+'_models']||[])){
-        if(nm && !exist.has(nm)){ CFG_EDITOR_STATE.models.push({name:nm,capability:cap,_enabled:true}); exist.add(nm); }
-      }
-    }
-    renderCfgEditorModels();
-    toast(`已拉取 ${ids.length} 个模型并按能力分类加入列表`);
-  }catch(e){ toast('拉取失败：'+e.message+'（可点「＋ 添加模型」手填）'); }
-}
-function renderCfgPrefs(){
-  const box = document.getElementById('cfgPrefsList'); if(!box) return;
-  const opts = [{value:'',label:'（自动挑选）'}];
-  CFG_CHANNELS.filter(c=>c._enabled!==false).forEach(c=>{
-    (c.models||[]).filter(m=>m._enabled!==false).forEach(m=>{
-      const cap = m.capability||'text';
-      const disp = m.canvasName || m.name;
-      const extra = [];
-      if(m.canvasName) extra.push(m.name);
-      const p = m.price;
-      if(p && p.amount) extra.push(`¥${p.amount}/${CFG_PRICE_UNITS[p.unit]||'按次'}`);
-      const vi = m.videoInfo||{};
-      if(vi.resolution) extra.push(vi.resolution);
-      if(vi.duration) extra.push(vi.duration);
-      if(vi.eta) extra.push('约'+vi.eta);
-      opts.push({value:`${c.id}::${m.name}`,label:`${c.name} · ${disp}${extra.length?' ('+extra.join(' · ')+')':''} [${CAP_LABELS[cap]||cap}]`,cap});
-    });
-  });
-  const fields = [['textModel','文本/对话'],['imageModel','生图'],['videoModel','视频'],['audioModel','音频']];
-  box.innerHTML = fields.map(([key,label])=>{
-    const cur = CFG_PREFS[key]||'';
-    const hit = opts.find(o=>o.value===cur);
-    const shown = hit ? hit.label : (cur ? esc(cur) : '（自动挑选）');
-    return `<div class="row" style="gap:8px;align-items:center">
-      <span style="width:80px;flex:none;color:var(--text-2)">${label}</span>
-      <span style="flex:1;min-width:0;color:var(--text);word-break:break-all">${shown}</span>
-    </div>`;
-  }).join('');
-}
-function closeApiModal(){ closeCanvasConfigModal(); }
-function useOfficialRelay(scope){
-  const p = 'mApi';
-  if(!document.getElementById(p+'Base')){ openCanvasConfigModal(); return; }
-  document.getElementById(p+'Base').value = 'https://sen.tk66.cn/v1';
-  if(!document.getElementById(p+'Model').value.trim()){
-    document.getElementById(p+'Model').value = 'nano-banana-pro';
-    document.getElementById(p+'Provider').value = 'relay_chat';
-  }
-  document.getElementById(p+'Key').focus();
-  toast('已一键填入 sen.tk66.cn 地址，粘贴你的 API Key 保存即可');
-}
-
-function useCustomRelay(scope){
-  const p = 'mApi';
-  const el = document.getElementById(p+'Base');
-  if(!el){ openCanvasConfigModal(); return; }
-  if(el.value.includes('sen.tk66.cn')) el.value = '';
-  el.focus();
-  toast('请填入你自己的模型接口 Base URL 与 API Key');
-}
-function pickRelayModel(scope, modelName, prov){
-  const p = 'mApi';
-  const el = document.getElementById(p+'Model');
-  if(!el){ return; }
-  el.value = modelName;
-  const pv = document.getElementById(p+'Provider'); if(pv) pv.value = prov;
-  toast(`已选择模型 ${modelName}（接口地址保持不变）`);
 }
 
 async function runAiConnect(){
@@ -11467,13 +11047,12 @@ async function testApiCfg(scope){
   }catch(e){ toast('连通测试失败：'+e.message); }
 }
 async function saveApiModal(){
-  if(!document.getElementById('mApiKey')){ openCanvasConfigModal(); return; }
+  if(!document.getElementById('mApiKey')){ openApiModal(); return; }
   const payload = collectApiForm();
   if(!payload.api_key){ return toast('请先填入星桥（sen.tk66.cn）API Key'); }
   if(payload.api_key && payload.provider !== 'gemini' && !payload.base_url){ return toast('请先填入图/视频模型拉取地址（可点上方一键接入 sen.tk66.cn）'); }
   await api('/api/save_api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   BOOT.state.api = Object.assign({}, BOOT.state.api || {}, payload);
-  closeApiModal();
   await refresh();
   if(PENDING_GEN_ACTION){
     const fn = PENDING_GEN_ACTION; PENDING_GEN_ACTION = null;
@@ -12298,7 +11877,8 @@ function buildMovePrompt(){
 }
 refresh().then(()=>{
   try{
-    const savedTab = sessionStorage.getItem('studio_cur_tab');
+    const urlTab = (new URLSearchParams(location.search).get('tab') || '').trim();
+    const savedTab = urlTab || sessionStorage.getItem('studio_cur_tab');
     if(savedTab && ['script','assets','feed','edit'].includes(savedTab) && savedTab !== CUR_TAB){
       jumpTab(savedTab);
     }
@@ -15500,11 +15080,48 @@ def make_handler(project: StudioProject):
         def log_message(self, fmt, *args):
             pass
 
+        def _cors_origin(self) -> str:
+            """允许跨源访问工作台 API 的前端来源：本机 localhost/127.0.0.1（任意端口）与 *.pages.dev。
+
+            工作台只监听本机，且这份白名单同时被 do_OPTIONS 预检复用；其它来源一律不下发
+            CORS 头（浏览器会拦截读取），避免任意网站跨站驱动本机工作台。
+            """
+            origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+            m = re.match(r"^https?://([^/:]+)(?::\d+)?$", origin, re.I)
+            if not m:
+                return ""
+            h = m.group(1).lower()
+            if h in ("127.0.0.1", "localhost", "::1", "[::1]") or h.endswith(".pages.dev"):
+                return origin
+            return ""
+
+        def _is_trusted_canvas_origin(self) -> bool:
+            return bool(self._cors_origin())
+
+        def do_OPTIONS(self):
+            """CORS 预检（画布跨源上传初剪辑素材时浏览器先发 OPTIONS）。"""
+            co = self._cors_origin()
+            if not co:
+                self.send_response(403)
+                self.end_headers()
+                return
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", co)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Studio-Token")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Vary", "Origin")
+            self.end_headers()
+
         def _send_json(self, obj, code=200):
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            co = self._cors_origin()
+            if co:
+                self.send_header("Access-Control-Allow-Origin", co)
+                self.send_header("Vary", "Origin")
             self.end_headers()
             self.wfile.write(body)
 
@@ -15560,15 +15177,23 @@ def make_handler(project: StudioProject):
             return bool(re.match(r"^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)", h))
 
         def _check_origin(self) -> bool:
-            """★SEC-02 补漏：仅放行当前服务端口的本机/局域网 Origin，封死跨端口/跨站请求。"""
+            """跨源白名单：无 Origin（本机 curl / 同源导航）放行；本机 localhost/127.0.0.1 任意端口
+            （画布本地 dev）与 *.pages.dev（线上画布前端）放行；局域网私有地址只放行同端口；其余拒绝。"""
             origin = (self.headers.get("Origin") or "").strip()
             if not origin:
                 return True
-            m = re.match(r"^https?://([^/:]+):(\d+)$", origin, re.I)
-            if not m or int(m.group(2)) != self.server.server_address[1]:
+            m = re.match(r"^https?://([^/:]+)(?::(\d+))?$", origin, re.I)
+            if not m:
                 return False
             h = m.group(1).lower()
-            return h in ("127.0.0.1", "localhost") or bool(re.match(r"^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)", h))
+            if h in ("127.0.0.1", "localhost", "::1", "[::1]"):
+                return True
+            if h.endswith(".pages.dev"):
+                return True
+            port = int(m.group(2)) if m.group(2) else (443 if origin.lower().startswith("https") else 80)
+            if port != self.server.server_address[1]:
+                return False
+            return bool(re.match(r"^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)", h))
 
         def _check_csrf(self) -> bool:
             """★SEC-02 补漏：校验后端注入的一次性 Token（页面 fetch 自动附带，用户完全无感）。"""
@@ -15759,13 +15384,30 @@ def make_handler(project: StudioProject):
                 return self._send_json({"error": "Forbidden: invalid Host header"}, 403)
             if not self._check_origin():
                 return self._send_json({"error": f"Forbidden: cross-port Origin rejected ({(self.headers.get('Origin') or '').strip()})"}, 403)
-            if not self._check_csrf():
-                return self._send_json({"error": "Forbidden: missing or invalid CSRF token"}, 403)
             u = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(u.query)
+            # 画布前端跨源上传初剪辑素材时拿不到页面注入的 CSRF Token（iframe 才有），
+            # 改用来源白名单兜底：仅 /api/import_merge_clips 且 Origin 属本机画布 / pages.dev 时免 Token。
+            canvas_cross_ok = u.path == "/api/import_merge_clips" and self._is_trusted_canvas_origin()
+            if not self._check_csrf() and not canvas_cross_ok:
+                return self._send_json({"error": "Forbidden: missing or invalid CSRF token"}, 403)
             length = int(self.headers.get("Content-Length", "0"))
             raw_body = self.rfile.read(length) if length > 0 else b""
             try:
+                if u.path == "/api/import_merge_clips":
+                    def _qnum(key: str, default: float = 0.0) -> float:
+                        try:
+                            return float((qs.get(key) or [str(default)])[0])
+                        except (TypeError, ValueError):
+                            return default
+                    _name = urllib.parse.unquote((qs.get("name") or [""])[0])
+                    _fname = urllib.parse.unquote((qs.get("filename") or ["canvas_clip.mp4"])[0])
+                    res = project.import_merge_clip(
+                        _fname, raw_body, name=_name,
+                        in_sec=_qnum("in_sec"), out_sec=_qnum("out_sec"),
+                        duration_hint=_qnum("duration", 0.0),
+                    )
+                    return self._send_json({"ok": True, **res})
                 if u.path == "/api/upload_video":
                     seg = int((qs.get("seg") or ["1"])[0])
                     fname = urllib.parse.unquote((qs.get("filename") or ["seg.mp4"])[0])

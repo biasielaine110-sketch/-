@@ -255,7 +255,7 @@ import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/a
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
 import { CanvasChatDock } from "@/components/canvas/canvas-chat-dock";
 import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
-import { DirectorPanel } from "@/components/canvas/director-panel";
+import { DirectorPanel, START_COMMAND, probeStudio } from "@/components/canvas/director-panel";
 import { flushCanvasStorePersist, pauseCanvasStorePersist, readProjectViewport, resumeCanvasStorePersist, saveProjectViewport, setCanvasInteractionActive, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { scrubProjectsBlobUrls } from "@/lib/canvas/scrub-blob-urls";
 import { buildCanvasTextEditOptimizeOptions, buildTextNodeBodyPatch } from "@/lib/canvas/canvas-text-edit-optimize-options";
@@ -372,6 +372,7 @@ import {
 } from "@/lib/canvas/jianying-direct";
 import { createZip } from "@/lib/zip";
 import { captureMergeCover, isVideoMergeSourceNode, mediaExtension, mergeClipFileBase, normalizeMergeClip, probeImageSize, probeVideoMeta, resolveMergeCanvasSize, videoMergeClipFromNode, type ResolvedVideoMergeClip } from "@/lib/canvas/video-merge";
+import { uploadPrecutClips, type PrecutClipUpload } from "@/lib/canvas/studio-precut";
 import { canRenderMergedVideo, MERGE_RENDER_EMPTY, MERGE_RENDER_UNSUPPORTED, renderMergedVideo, type MergeRenderClip } from "@/lib/canvas/video-merge-render";
 import { BATCH_IMAGE_GENERATE_GAP_MS, BATCH_VIDEO_GENERATE_GAP_MS, buildBatchGeneratePlan, isBatchGeneratableNode, planBatchGenerateSchedule } from "@/lib/canvas/batch-generate";
 import { buildVideoBatchPatch, collectVideoBatchTargets, hasVideoBatchChange, planVideoBatchPatches, unionChoices, type VideoBatchPatchInput } from "@/lib/canvas/video-batch-settings";
@@ -1001,6 +1002,11 @@ function AtelierCanvasPage() {
     /** 正在本地渲染合并 mp4 的节点 id + 进度（0–1）。 */
     const [videoMergeRenderingNodeId, setVideoMergeRenderingNodeId] = useState<string | null>(null);
     const [videoMergeRenderProgress, setVideoMergeRenderProgress] = useState(0);
+    /** 正在把视频合并片段发送到剧集工作台「初剪辑」的节点 id。 */
+    const [videoMergePrecuttingNodeId, setVideoMergePrecuttingNodeId] = useState<string | null>(null);
+    /** 初剪辑工作台弹层开关 + 递增刷新键（每次发送后重建 iframe 拉最新状态）。 */
+    const [studioPrecutOpen, setStudioPrecutOpen] = useState(false);
+    const [studioPrecutReloadKey, setStudioPrecutReloadKey] = useState(0);
     /** 视频合并节点里用到的素材 id → 可直接播放的 url（blob 失效后由 storageKey 重建）。 */
     const [videoMergeMediaUrls, setVideoMergeMediaUrls] = useState<Record<string, string>>({});
     const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
@@ -4179,6 +4185,93 @@ function AtelierCanvasPage() {
             }
         },
         [message, packageJianyingPayload, startJianyingDirectWrite, t],
+    );
+
+    /**
+     * 视频合并 →「初剪辑」：把时间线上的视频片段发到剧集工作台「预剪辑」页并弹出工作台。
+     *
+     * 工作台是本机 Python 服务（8765），读写不了画布 IndexedDB/OPFS 里的字节，所以这里按
+     * 「导出到剪映」同一条取字节链（`loadVideoBlob`，绝不裸 fetch）逐段取出 Blob，连同
+     * 入出点上传到 `/api/import_merge_clips`，工作台会追加到 `state["clips"]` 轨道末尾。
+     * 图片片段不算视频素材，跳过并计入提示。
+     */
+    const handleVideoMergePrecut = useCallback(
+        async (mergeNodeId: string) => {
+            const mergeNode = nodesRef.current.find((node) => node.id === mergeNodeId);
+            const clips = mergeNode?.metadata?.videoMergeClips || [];
+            if (!mergeNode || !clips.length) {
+                message.warning(t("canvas.videoMerge.precutEmpty"));
+                return;
+            }
+            if (!(await probeStudio())) {
+                message.error(t("canvas.videoMerge.precutOffline", { command: START_COMMAND }));
+                return;
+            }
+            setVideoMergePrecuttingNodeId(mergeNodeId);
+            const hide = message.loading(t("canvas.videoMerge.precutSending"), 0);
+            const createdUrls: string[] = [];
+            try {
+                const sources = new Map(nodesRef.current.map((node) => [node.id, node]));
+                const uploads: PrecutClipUpload[] = [];
+                let skipped = 0;
+                for (let index = 0; index < clips.length; index += 1) {
+                    const clip = clips[index];
+                    if (clip.kind !== "video") {
+                        skipped += 1;
+                        continue;
+                    }
+                    const source = sources.get(clip.nodeId);
+                    if (!source || !isVideoMergeSourceNode(source)) {
+                        skipped += 1;
+                        continue;
+                    }
+                    const storageKey = source.metadata?.storageKey;
+                    const url = String(source.metadata?.content || "") || (storageKey ? await resolveMediaUrl(storageKey, "") : "");
+                    const blob = url || storageKey ? await loadVideoBlob(url, storageKey).catch(() => null) : null;
+                    if (!blob) {
+                        skipped += 1;
+                        continue;
+                    }
+                    const probeUrl = URL.createObjectURL(blob);
+                    createdUrls.push(probeUrl);
+                    const meta = await probeVideoMeta(probeUrl);
+                    const sourceDurationSec = meta.durationSec || Number(clip.durationSec) || 0;
+                    const trimmed = normalizeMergeClip({ ...clip, durationSec: sourceDurationSec || clip.durationSec });
+                    const title = String(source.title || clip.title || `片段${index + 1}`).trim() || `片段${index + 1}`;
+                    uploads.push({
+                        name: title,
+                        filename: `${mergeClipFileBase(title, index, clip.kind)}.${mediaExtension(blob.type, clip.kind)}`,
+                        blob,
+                        inSec: trimmed.inSec,
+                        outSec: trimmed.outSec > 0 ? trimmed.outSec : 0,
+                        durationSec: sourceDurationSec || trimmed.outSec || 0,
+                    });
+                }
+                if (!uploads.length) {
+                    hide();
+                    message.error(t("canvas.videoMerge.precutEmpty"));
+                    return;
+                }
+                const result = await uploadPrecutClips(uploads);
+                hide();
+                if (!result.imported) {
+                    message.error(t("canvas.videoMerge.precutFailed", { message: result.lastError || "upload failed" }));
+                    return;
+                }
+                message.success(t("canvas.videoMerge.precutSuccess", { count: result.imported }));
+                const unavailable = skipped + result.failed;
+                if (unavailable > 0) message.warning(t("canvas.videoMerge.precutMissing", { count: unavailable }));
+                setStudioPrecutReloadKey((key) => key + 1);
+                setStudioPrecutOpen(true);
+            } catch (error) {
+                hide();
+                message.error(t("canvas.videoMerge.precutFailed", { message: error instanceof Error ? error.message : String(error) }));
+            } finally {
+                for (const url of createdUrls) URL.revokeObjectURL(url);
+                setVideoMergePrecuttingNodeId((current) => (current === mergeNodeId ? null : current));
+            }
+        },
+        [message, t],
     );
 
     /**
@@ -19883,11 +19976,13 @@ function AtelierCanvasPage() {
                         clips={videoMergeResolvedByNodeId.get(contentNode.id) || []}
                         isExporting={videoMergeExportingNodeId === contentNode.id}
                         isRendering={videoMergeRenderingNodeId === contentNode.id}
+                        isPrecutting={videoMergePrecuttingNodeId === contentNode.id}
                         renderProgress={videoMergeRenderingNodeId === contentNode.id ? videoMergeRenderProgress : 0}
                         onConfigChange={handleConfigNodeChange}
                         onDetachClips={handleDetachVideoMergeClips}
                         onExport={(nodeId) => void handleVideoMergeExport(nodeId)}
                         onRender={(nodeId) => void handleVideoMergeRender(nodeId)}
+                        onPrecut={(nodeId) => void handleVideoMergePrecut(nodeId)}
                     />
                 );
             }
@@ -19976,6 +20071,7 @@ function AtelierCanvasPage() {
             handleStopScriptGeneration,
             handleDetachVideoMergeClips,
             handleVideoMergeExport,
+            handleVideoMergePrecut,
             handleVideoMergeRender,
             isNodeGenerating,
             reverseVideoGenModel,
@@ -20004,6 +20100,7 @@ function AtelierCanvasPage() {
             stopGenerationForNode,
             theme,
             videoMergeExportingNodeId,
+            videoMergePrecuttingNodeId,
             videoMergeRenderProgress,
             videoMergeRenderingNodeId,
             videoMergeResolvedByNodeId,
@@ -20229,6 +20326,9 @@ function AtelierCanvasPage() {
                 </div>
 
                 {directorPanelNode ? <DirectorPanel open onClose={() => setDialogNodeId(null)} /> : null}
+                {studioPrecutOpen ? (
+                    <DirectorPanel open initialTab="edit" reloadKey={studioPrecutReloadKey} onClose={() => setStudioPrecutOpen(false)} />
+                ) : null}
 
                 <CanvasNodeHoverToolbar
                     node={isNodeDragging || isNodeResizing || nodeImageSettingsOpen || expandedImageNodeIds.has(toolbarNode?.id || "") ? null : toolbarNode}

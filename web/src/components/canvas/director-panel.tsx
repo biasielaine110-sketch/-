@@ -10,6 +10,10 @@ export const START_COMMAND = "web\\tools\\manju-laoli-workbench\\启动迷你工
 type DirectorPanelProps = {
     open: boolean;
     onClose: () => void;
+    /** 打开时直达的工作台标签页（「初剪辑」= edit）；不传则沿用工作台上次停留的标签。 */
+    initialTab?: "script" | "assets" | "feed" | "edit";
+    /** 递增刷新键：变化时重建 iframe，重新拉取工作台最新状态。 */
+    reloadKey?: number;
 };
 
 export async function probeStudio(): Promise<boolean> {
@@ -22,8 +26,9 @@ export async function probeStudio(): Promise<boolean> {
     }
 }
 
-export function DirectorPanel({ open, onClose }: DirectorPanelProps) {
+export function DirectorPanel({ open, onClose, initialTab, reloadKey }: DirectorPanelProps) {
     const { t } = useTranslation();
+    const studioSrc = `${STUDIO_BASE}/${initialTab ? `?tab=${initialTab}` : ""}${reloadKey ? `${initialTab ? "&" : "?"}t=${reloadKey}` : ""}`;
     const [online, setOnline] = useState<boolean | null>(null);
     const [copied, setCopied] = useState(false);
     const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -61,7 +66,7 @@ export function DirectorPanel({ open, onClose }: DirectorPanelProps) {
             styles={{ body: { height: "min(84vh, 860px)", padding: 0, overflow: "hidden" } }}
         >
             {online ? (
-                <iframe src={STUDIO_BASE + "/"} title="manju-laoli-workbench" className="h-full w-full border-0" allow="clipboard-write; download; fullscreen" />
+                <iframe key={studioSrc} src={studioSrc} title="manju-laoli-workbench" className="h-full w-full border-0" allow="clipboard-write; download; fullscreen" />
             ) : (
                 <div className="flex h-full w-full flex-col items-center justify-center gap-4 px-8 text-center">
                     <div className="text-base font-semibold">{t("canvas.director.studioOfflineTitle")}</div>

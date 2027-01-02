@@ -11,6 +11,7 @@ import { AppProviders } from "@/components/layout/app-providers";
 import { installBillingRequestPatches } from "@/lib/billing-client";
 import "@/i18n";
 import { installLoopbackNetworkPatches } from "@/lib/install-loopback-network-patches";
+import { installFirstGestureGrants } from "@/lib/install-first-gesture-grants";
 import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
 import { installHappyWanDirectorSkillsWhenReady } from "@/lib/canvas/happywan-director-skills";
@@ -29,6 +30,9 @@ import { ensureDefaultLocalMediaCache } from "@/services/local-media-library";
 // 必须在任何业务请求之前安装，否则授权成功后生图仍会静默挂起。
 installLoopbackNetworkPatches();
 installBillingRequestPatches();
+// 首次手势自动授权：LNA「允许直连」+ 本地文件夹媒体库的 readwrite，
+// 用户第一次点击/按键时自动发起请求，免去找「允许直连」「授权访问」按钮。
+installFirstGestureGrants();
 
 // Chrome 142+ 的本地网络授权：启动时预热一次。
 // `prompt` 状态下会主动打一条 loopback 请求，把「允许访问本地网络」的气泡顶出来 ——
@@ -39,7 +43,7 @@ void primeLocalNetworkAccess();
 // **整站清掉**（用户看到的就是「一批视频变黑、图片全坏、找回 0 个」）。启动即申请持久化，
 // 并打一条 usage/quota 日志，下次再丢能直接判断是配额被清还是写盘失败。
 void ensurePersistentStorage();
-// 本机默认缓存目录：没手动指定时建好 D:\HuaBu_huancun，新建画布之前就能落盘。
+// 本机默认媒体库目录：没手动指定时建好 D:\Nww画布\画布媒体库（缺 D 盘落 E 盘），新建画布之前就能落盘。
 void ensureDefaultLocalMediaCache();
 installProduceWorkflowSkillsWhenReady();
 installProduceWorkflowFullSkillsWhenReady();

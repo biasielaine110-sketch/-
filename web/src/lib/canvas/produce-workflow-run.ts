@@ -877,10 +877,22 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
         }
 
         if (action === "assets") {
-            const script = produceWorkflowScript(state, nodeById(deps.getNodes(), state.scriptNodeId));
+            // 第 2 步可跳过第 1 步直接执行（用户 2027-01-03）：没有第 1 步产出的剧本时，
+            // 用连进本节点的剧本文本节点当剧本。命中兜底时把内容写进 state.scriptText，
+            // 后续「写分镜」「铺视频链路」等步骤都走 produceWorkflowScript，不断链。
+            let script = produceWorkflowScript(state, nodeById(deps.getNodes(), state.scriptNodeId));
+            let scriptFromLinkedTexts = false;
             if (!script) {
-                fail("还没有剧本。请先写剧本。");
-                return;
+                const linkedScript = inputs.texts
+                    .map((item) => `【${item.title}】\n${item.content}`)
+                    .join("\n\n")
+                    .trim();
+                if (!linkedScript) {
+                    fail("还没有剧本：请先点「1 对话写剧本」，或把已有剧本的文本节点连进本节点再整理资产。");
+                    return;
+                }
+                script = linkedScript;
+                scriptFromLinkedTexts = true;
             }
             if (!deps.ensureReady("text")) return;
             if (!requireSkills(assetSkillIds)) return;
@@ -938,6 +950,8 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 assetPlanNodeId: written.nodeId,
                 assets,
                 assetsConfirmed: false,
+                // 跳过第 1 步、直接用连入剧本时：把剧本记进 state，后续分镜/铺链路才有剧本可读。
+                scriptText: scriptFromLinkedTexts ? script : state.scriptText,
                 error: "",
                 statusText: `已整理 ${assets.length} 条资产。可在「出片资产对话」里继续修改。确认后再生成资产图。`,
             });

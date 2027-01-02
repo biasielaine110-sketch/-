@@ -143,7 +143,7 @@ export async function clearLocalMediaLibraryBinding() {
     notifyLocalMediaLibraryAccess();
 }
 
-/** 手动指定本机绝对路径。之后不再走默认的 D:\HuaBu_huancun。 */
+/** 手动指定本机绝对路径。之后不再走默认的 D:\Nww画布\画布媒体库。 */
 export async function bindLocalMediaLibraryPath(path: string) {
     await libraryStore.removeItem(META_KEY);
     const status = await setLocalDiskCachePath(path);

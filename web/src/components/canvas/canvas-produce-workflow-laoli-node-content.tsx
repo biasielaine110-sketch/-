@@ -263,7 +263,7 @@ export function CanvasProduceWorkflowLaoliNodeContent({ node, inputs, busy, onCo
                 </div>
                 <Button size="small" icon={<ScrollText size={12} />} disabled={running} onClick={() => onRun(node.id, "script")}>1 对话写剧本</Button>
                 <Button size="small" disabled={running || !canOptimizeScript} title={canOptimizeScript ? undefined : "请先把要优化的剧本连进本节点"} onClick={() => onRun(node.id, "optimizeScript")}>优化已有剧本</Button>
-                <Button size="small" disabled={running || !state.scriptNodeId} onClick={() => onRun(node.id, "assets")}>2 整理资产提示词</Button>
+                <Button size="small" disabled={running} title="已写过剧本时直接整理；也可不写剧本，把已有剧本的文本节点连进本节点后直接点本步（跳过第 1 步）" onClick={() => onRun(node.id, "assets")}>2 整理资产提示词</Button>
                 <Button size="small" icon={<ImageIcon size={12} />} disabled={running || !state.assets?.length} onClick={() => onRun(node.id, "generateAssets")}>3 确认并生成资产图</Button>
                 <div className="flex flex-wrap items-center gap-1">
                     <Button size="small" disabled={running || stage !== "assets_ready"} onClick={() => onRun(node.id, "confirmAssets")}>4 资产已确认</Button>
