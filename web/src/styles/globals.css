@@ -1679,3 +1679,17 @@
     .auth-orb, .auth-beam, .auth-watermark, .auth-ticker-track, .auth-story, .auth-panel, .auth-feature, .auth-pipe-chip, .auth-pipe-frame, .auth-pipe-link::after, .auth-pipe-caret, .auth-eyebrow-dot, .auth-mode-enter, .auth-loading-mark { animation: none; }
     .auth-submit.ant-btn, .auth-tab-indicator, .auth-field, .auth-icon-btn { transition-duration: .01ms; }
 }
+
+/* 100+ 节点画布平移/缩放手势期：临时关闭昂贵滤镜与过渡，让每帧只做纯 transform 合成。
+   缩放时 Chrome 为保持清晰度会重新栅格化 world 层，节点内数百个 backdrop-blur / drop-shadow
+   每帧重采样模糊是主要卡顿源；手势结束由 applyWorldTransform 移除 data-canvas-gesturing 后立即恢复。 */
+[data-canvas-gesturing="1"] [class*="backdrop-blur"],
+[data-canvas-gesturing="1"] [style*="filter"],
+[data-canvas-gesturing="1"] svg path[style*="filter"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    filter: none !important;
+}
+[data-canvas-gesturing="1"] .node-element {
+    transition: none !important;
+}

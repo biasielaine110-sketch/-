@@ -22,11 +22,35 @@ type AtelierCanvasProps = {
     children: React.ReactNode;
 };
 
+/** 延迟撤销合成层：停手瞬间立刻撤 will-change 会触发整层重新栅格化（「停手顿一下」），延迟再撤。 */
+const worldPromoteTimer = new WeakMap<HTMLDivElement, number>();
+
 function applyWorldTransform(worldEl: HTMLDivElement | null, transform: ViewportTransform, promote = false) {
     if (!worldEl) return;
     worldEl.style.transform = `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`;
-    const willChange = promote ? "transform" : "";
-    if (worldEl.style.willChange !== willChange) worldEl.style.willChange = willChange;
+    const pending = worldPromoteTimer.get(worldEl);
+    if (promote) {
+        if (pending) {
+            window.clearTimeout(pending);
+            worldPromoteTimer.delete(worldEl);
+        }
+        if (worldEl.style.willChange !== "transform") worldEl.style.willChange = "transform";
+        // 手势期标记：CSS 临时关闭节点内毛玻璃/滤镜/过渡，让每帧只做纯 transform 合成。
+        // 100+ 节点时，缩放触发的重新栅格化里数百个 backdrop-filter 是最重的开销。
+        worldEl.dataset.canvasGesturing = "1";
+    } else {
+        // 立即恢复毛玻璃等滤镜，但延后撤合成层，避免「恢复滤镜 + 撤层」挤在同一帧。
+        delete worldEl.dataset.canvasGesturing;
+        if (!pending && worldEl.style.willChange === "transform") {
+            worldPromoteTimer.set(
+                worldEl,
+                window.setTimeout(() => {
+                    worldPromoteTimer.delete(worldEl);
+                    if (worldEl.dataset.canvasGesturing !== "1") worldEl.style.willChange = "";
+                }, 250),
+            );
+        }
+    }
 }
 
 /** 缓存每个 grid 层上次的 backgroundImage / backgroundSize，平移每帧只改 position，避免重复写字符串触发样式重算。 */
@@ -160,6 +184,11 @@ export function AtelierCanvas({ containerRef, viewport, tool, backgroundMode = "
             if (frameRef.current) cancelAnimationFrame(frameRef.current);
             if (panFrameRef.current) cancelAnimationFrame(panFrameRef.current);
             if (zoomCommitTimerRef.current) window.clearTimeout(zoomCommitTimerRef.current);
+            const world = worldLayerRef.current;
+            if (world) {
+                const pending = worldPromoteTimer.get(world);
+                if (pending) window.clearTimeout(pending);
+            }
         },
         [],
     );
