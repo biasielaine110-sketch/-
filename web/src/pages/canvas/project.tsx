@@ -1385,7 +1385,9 @@ function AtelierCanvasPage() {
                                       ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowZhiguai].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowZhiguai].height }
                                     : node.type === CanvasNodeType.ProduceWorkflowCaptain && (node.height === 740 || node.height === 1110)
                                       ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowCaptain].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowCaptain].height }
-                                      : node.type === CanvasNodeType.ReverseVideo && (node.height === 645 || node.height === 560)
+                                      : node.type === CanvasNodeType.ProduceWorkflowOldx3d && (node.height === 740 || node.height === 1110)
+                                        ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowOldx3d].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowOldx3d].height }
+                                        : node.type === CanvasNodeType.ReverseVideo && (node.height === 645 || node.height === 560)
                                         ? { ...node, width: NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].width, height: NODE_DEFAULT_SIZE[CanvasNodeType.ReverseVideo].height }
                                         : node;
                     if (sized.type !== CanvasNodeType.Video && sized.type !== CanvasNodeType.Mochiani) return sized;
@@ -5392,6 +5394,13 @@ function AtelierCanvasPage() {
             if (!isModifierShortcut && !event.altKey && event.shiftKey && key.toLowerCase() === "c") {
                 event.preventDefault();
                 createNode(CanvasNodeType.ProduceWorkflowCaptain);
+                return;
+            }
+
+            // Shift+O = 出片工作流-oldx3d（碎云分镜 × OLDX 3D 两阶段链路）。O 未被占用。
+            if (!isModifierShortcut && !event.altKey && event.shiftKey && key.toLowerCase() === "o") {
+                event.preventDefault();
+                createNode(CanvasNodeType.ProduceWorkflowOldx3d);
                 return;
             }
 
@@ -19196,7 +19205,7 @@ function AtelierCanvasPage() {
     useEffect(() => {
         if (produceWorkflowBusyIds.size) return;
         const readyWorkflows = nodes.filter((node) => {
-            if (node.type !== CanvasNodeType.ProduceWorkflow && node.type !== CanvasNodeType.ProduceWorkflowFull && node.type !== CanvasNodeType.ProduceWorkflowCaptain) return false;
+            if (node.type !== CanvasNodeType.ProduceWorkflow && node.type !== CanvasNodeType.ProduceWorkflowFull && node.type !== CanvasNodeType.ProduceWorkflowCaptain && node.type !== CanvasNodeType.ProduceWorkflowOldx3d) return false;
             const state = readProduceWorkflow(node.metadata);
             if (state.assetsConfirmed || !state.assetNodeIds?.length) return false;
             if (state.stage !== "error" && state.stage !== "generating_assets") return false;
@@ -19800,7 +19809,7 @@ function AtelierCanvasPage() {
                     />
                 );
             }
-            if (contentNode.type === CanvasNodeType.ProduceWorkflow || contentNode.type === CanvasNodeType.ProduceWorkflowFull || contentNode.type === CanvasNodeType.ProduceWorkflowCaptain) {
+            if (contentNode.type === CanvasNodeType.ProduceWorkflow || contentNode.type === CanvasNodeType.ProduceWorkflowFull || contentNode.type === CanvasNodeType.ProduceWorkflowCaptain || contentNode.type === CanvasNodeType.ProduceWorkflowOldx3d) {
                 return (
                     <CanvasProduceWorkflowNodeContent
                         node={contentNode}
@@ -19809,7 +19818,7 @@ function AtelierCanvasPage() {
                         onConfigChange={handleConfigNodeChange}
                         onRun={handleProduceWorkflowRun}
                         onPause={handleProduceWorkflowPause}
-                        panelTitle={contentNode.type === CanvasNodeType.ProduceWorkflowCaptain ? "出片工作流-船长" : contentNode.type === CanvasNodeType.ProduceWorkflowFull ? "出片工作流-完整版" : "出片工作流"}
+                        panelTitle={contentNode.type === CanvasNodeType.ProduceWorkflowCaptain ? "出片工作流-船长" : contentNode.type === CanvasNodeType.ProduceWorkflowOldx3d ? "出片工作流-oldx3d" : contentNode.type === CanvasNodeType.ProduceWorkflowFull ? "出片工作流-完整版" : "出片工作流"}
                     />
                 );
             }

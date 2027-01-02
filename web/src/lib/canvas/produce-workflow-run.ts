@@ -101,6 +101,13 @@ import {
     ensureCaptainDramaSkillsInstalled,
     missingCaptainDramaSkills,
 } from "@/lib/canvas/captain-drama-skills";
+import {
+    ensureOldx3dStoryboardSkillsInstalled,
+    missingOldx3dStoryboardSkills,
+    OLDX3D_ASSET_SKILL_IDS,
+    OLDX3D_SCRIPT_SKILL_IDS,
+    OLDX3D_SHOT_SKILL_IDS,
+} from "@/lib/canvas/oldx3d-storyboard-skills";
 import { videoMergeClipFromNode } from "@/lib/canvas/video-merge";
 import type { AiTextMessage } from "@/services/api/image";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasVideoMergeClip } from "@/types/canvas";
@@ -728,12 +735,13 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
         return;
     }
     const workflow = deps.getNodes().find((node) => node.id === nodeId);
-    if (!workflow || (workflow.type !== CanvasNodeType.ProduceWorkflow && workflow.type !== CanvasNodeType.ProduceWorkflowFull && workflow.type !== CanvasNodeType.ProduceWorkflowCaptain)) return;
+    if (!workflow || (workflow.type !== CanvasNodeType.ProduceWorkflow && workflow.type !== CanvasNodeType.ProduceWorkflowFull && workflow.type !== CanvasNodeType.ProduceWorkflowCaptain && workflow.type !== CanvasNodeType.ProduceWorkflowOldx3d)) return;
     const fullSkills = workflow.type === CanvasNodeType.ProduceWorkflowFull;
     const captainSkills = workflow.type === CanvasNodeType.ProduceWorkflowCaptain;
-    const scriptSkillIds = captainSkills ? CAPTAIN_SCRIPT_SKILL_IDS : fullSkills ? PRODUCE_FULL_SCRIPT_SKILL_IDS : PRODUCE_SCRIPT_SKILL_IDS;
-    const assetSkillIds = captainSkills ? CAPTAIN_ASSET_SKILL_IDS : fullSkills ? PRODUCE_FULL_ASSET_SKILL_IDS : PRODUCE_ASSET_SKILL_IDS;
-    const shotSkillIds = captainSkills ? CAPTAIN_SHOT_SKILL_IDS : fullSkills ? PRODUCE_FULL_SHOT_SKILL_IDS : PRODUCE_SHOT_SKILL_IDS;
+    const oldx3dSkills = workflow.type === CanvasNodeType.ProduceWorkflowOldx3d;
+    const scriptSkillIds = oldx3dSkills ? OLDX3D_SCRIPT_SKILL_IDS : captainSkills ? CAPTAIN_SCRIPT_SKILL_IDS : fullSkills ? PRODUCE_FULL_SCRIPT_SKILL_IDS : PRODUCE_SCRIPT_SKILL_IDS;
+    const assetSkillIds = oldx3dSkills ? OLDX3D_ASSET_SKILL_IDS : captainSkills ? CAPTAIN_ASSET_SKILL_IDS : fullSkills ? PRODUCE_FULL_ASSET_SKILL_IDS : PRODUCE_ASSET_SKILL_IDS;
+    const shotSkillIds = oldx3dSkills ? OLDX3D_SHOT_SKILL_IDS : captainSkills ? CAPTAIN_SHOT_SKILL_IDS : fullSkills ? PRODUCE_FULL_SHOT_SKILL_IDS : PRODUCE_SHOT_SKILL_IDS;
     const state = readProduceWorkflow(workflow.metadata);
     const inputs = collectProduceWorkflowInputs(nodeId, deps.getNodes(), deps.getConnections());
     const brief = (state.brief || "").trim();
@@ -749,12 +757,13 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
     };
 
     const requireSkills = (ids: readonly string[]) => {
-        if (captainSkills) ensureCaptainDramaSkillsInstalled();
+        if (oldx3dSkills) ensureOldx3dStoryboardSkillsInstalled();
+        else if (captainSkills) ensureCaptainDramaSkillsInstalled();
         else if (fullSkills) ensureProduceWorkflowFullSkillsInstalled();
         else ensureProduceWorkflowSkillsInstalled();
-        const missing = captainSkills ? missingCaptainDramaSkills(ids) : fullSkills ? missingProduceWorkflowFullSkills(ids) : missingProduceWorkflowSkills(ids);
+        const missing = oldx3dSkills ? missingOldx3dStoryboardSkills(ids) : captainSkills ? missingCaptainDramaSkills(ids) : fullSkills ? missingProduceWorkflowFullSkills(ids) : missingProduceWorkflowSkills(ids);
         if (!missing.length) return true;
-        fail(`${captainSkills ? "船长出片技能" : fullSkills ? "完整版出片技能" : "出片技能"}未就绪：${missing.join("、")}。请刷新页面后再试。`);
+        fail(`${oldx3dSkills ? "OLDX3D 出片技能" : captainSkills ? "船长出片技能" : fullSkills ? "完整版出片技能" : "出片技能"}未就绪：${missing.join("、")}。请刷新页面后再试。`);
         return false;
     };
 
@@ -777,16 +786,20 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
                 stage: "writing_script",
                 error: "",
                 statusText: optimizing
-                    ? captainSkills
-                        ? "正在按原稿梳理逻辑并优化剧本，并调用船长编剧技能…"
+                    ? oldx3dSkills
+                        ? "正在按原稿梳理逻辑并优化剧本，并调用碎云分镜 × OLDX 3D 组合技能…"
+                        : captainSkills
+                          ? "正在按原稿梳理逻辑并优化剧本，并调用船长编剧技能…"
+                          : fullSkills
+                            ? "正在按原稿梳理逻辑并优化剧本，并调用完整版编剧与短剧技能…"
+                            : "正在按原稿梳理逻辑并优化剧本，并调用编剧与短剧技能…"
+                    : oldx3dSkills
+                      ? "正在用对话节点写剧本，并调用碎云分镜 × OLDX 3D 组合技能…"
+                      : captainSkills
+                        ? "正在用对话节点写剧本，并调用船长编剧与开发技能…"
                         : fullSkills
-                          ? "正在按原稿梳理逻辑并优化剧本，并调用完整版编剧与短剧技能…"
-                          : "正在按原稿梳理逻辑并优化剧本，并调用编剧与短剧技能…"
-                    : captainSkills
-                      ? "正在用对话节点写剧本，并调用船长编剧与开发技能…"
-                      : fullSkills
-                        ? "正在用对话节点写剧本，并调用完整版编剧与短剧技能…"
-                        : "正在用对话节点写剧本，并调用编剧与短剧技能…",
+                          ? "正在用对话节点写剧本，并调用完整版编剧与短剧技能…"
+                          : "正在用对话节点写剧本，并调用编剧与短剧技能…",
             });
             const placed = upsertChatNode({
                 existingId: state.scriptNodeId,
@@ -869,20 +882,21 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             if (!deps.ensureReady("text")) return;
             if (!requireSkills(assetSkillIds)) return;
-            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: captainSkills ? "正在用资产对话整理提示词，并调用船长资产技能…" : fullSkills ? "正在用资产对话整理提示词，并调用完整版短剧写作技能…" : "正在用资产对话整理提示词，并调用短剧写作技能…" });
+            deps.patchWorkflow(nodeId, { stage: "planning_assets", error: "", statusText: oldx3dSkills ? "正在用资产对话整理提示词，并调用 OLDX 3D 高密 TAG 扩写技能…" : captainSkills ? "正在用资产对话整理提示词，并调用船长资产技能…" : fullSkills ? "正在用资产对话整理提示词，并调用完整版短剧写作技能…" : "正在用资产对话整理提示词，并调用短剧写作技能…" });
             // 原版和完整版的资产整理只要按 buildProduceAssetMessages 输出完整 JSON；不挂「本步只写剧本」类技能，
             // 否则技能 systemHint 与「只输出资产 JSON」冲突，模型易跑偏成正文导致解析不出资产、一键生图停在这一步。
             // 船长资产技能本身要求输出设定与设定图提示词，画布交付仍以本步 JSON 为准，所以挂上船长资产技能。
+            // OLDX3D 组合技能同理：画布交付以本步 JSON 为准，技能只提供七层高密中文 TAG 方法论。
             const chat = upsertChatNode({
                 existingId: state.assetChatNodeId,
-                title: captainSkills ? "船长资产对话" : "出片资产对话",
+                title: oldx3dSkills ? "OLDX3D 资产对话" : captainSkills ? "船长资产对话" : "出片资产对话",
                 anchor: nodeById(deps.getNodes(), state.scriptNodeId) || workflow,
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),
                 linkFromIds: state.scriptNodeId ? [state.scriptNodeId] : [],
                 textModel: deps.textModel,
                 imageModel: deps.imageModel,
-                skillIds: captainSkills ? [...assetSkillIds] : [],
+                skillIds: oldx3dSkills || captainSkills ? [...assetSkillIds] : [],
             });
             deps.commitGraph(chat.nodes, chat.connections);
             deps.patchWorkflow(nodeId, { assetChatNodeId: chat.nodeId });
@@ -1293,7 +1307,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             }
             const multiEpisode = episodes.length > 1;
             const shotJobs = multiEpisode ? episodes : [{ no: 1, title: "", script }];
-            const shotSkillLabel = captainSkills ? "船长" : fullSkills ? "完整版" : "";
+            const shotSkillLabel = oldx3dSkills ? "OLDX3D" : captainSkills ? "船长" : fullSkills ? "完整版" : "";
             deps.patchWorkflow(nodeId, {
                 stage: "planning_shots",
                 error: "",
@@ -1303,7 +1317,7 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
             });
             const chat = upsertChatNode({
                 existingId: readProduceWorkflow(deps.getNodes().find((node) => node.id === nodeId)?.metadata).shotChatNodeId,
-                title: captainSkills ? "船长分镜对话" : "出片分镜对话",
+                title: oldx3dSkills ? "OLDX3D 分镜对话" : captainSkills ? "船长分镜对话" : "出片分镜对话",
                 anchor: nodeById(deps.getNodes(), state.assetPlanNodeId) || workflow,
                 nodes: deps.getNodes(),
                 connections: deps.getConnections(),

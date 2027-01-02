@@ -15,6 +15,7 @@ import { primeLocalNetworkAccess } from "@/lib/local-network-access";
 import { router } from "@/router";
 import { installHappyWanDirectorSkillsWhenReady } from "@/lib/canvas/happywan-director-skills";
 import { installCaptainDramaSkillsWhenReady } from "@/lib/canvas/captain-drama-skills";
+import { installOldx3dStoryboardSkillsWhenReady } from "@/lib/canvas/oldx3d-storyboard-skills";
 import { installManjuLaoliSkillsWhenReady } from "@/lib/canvas/manju-laoli-skills";
 import { installProduceWorkflowFullSkillsWhenReady } from "@/lib/canvas/produce-workflow-full-skills";
 import { installProduceWorkflowSkillsWhenReady } from "@/lib/canvas/produce-workflow-skills";
@@ -46,6 +47,7 @@ installHappyWanDirectorSkillsWhenReady();
 installManjuLaoliSkillsWhenReady();
 installZhiguaiDramaSkillsWhenReady();
 installCaptainDramaSkillsWhenReady();
+installOldx3dStoryboardSkillsWhenReady();
 installStandaloneDirectorSkillsWhenReady();
 installExternalDocSkillsWhenReady();
 

@@ -8,6 +8,7 @@ import { PRODUCE_FULL_SCRIPT_SKILL_IDS, PRODUCE_FULL_SHOT_SKILL_IDS } from "@/li
 import { PRODUCE_SCRIPT_SKILL_IDS, PRODUCE_SHOT_SKILL_IDS } from "@/lib/canvas/produce-workflow-skills";
 import { LAOLI_ASSET_SKILL_IDS, LAOLI_COMBAT_SKILL_IDS, LAOLI_SCRIPT_SKILL_IDS, LAOLI_SHOT_SKILL_IDS } from "@/lib/canvas/manju-laoli-skills";
 import { CAPTAIN_ASSET_SKILL_IDS, CAPTAIN_REVIEW_SKILL_IDS, CAPTAIN_SCRIPT_SKILL_IDS, CAPTAIN_SHOT_SKILL_IDS } from "@/lib/canvas/captain-drama-skills";
+import { OLDX3D_SCRIPT_SKILL_IDS } from "@/lib/canvas/oldx3d-storyboard-skills";
 import { ZHIGUAI_ASSET_SKILL_IDS, ZHIGUAI_REVIEW_SKILL_IDS, ZHIGUAI_SCRIPT_SKILL_IDS, ZHIGUAI_SHOT_SKILL_IDS } from "@/lib/canvas/zhiguai-drama-skills";
 
 const PRODUCE_SKILL_GROUPS: readonly (readonly string[])[] = [
@@ -29,6 +30,7 @@ const PRODUCE_SKILL_GROUPS: readonly (readonly string[])[] = [
     CAPTAIN_ASSET_SKILL_IDS,
     CAPTAIN_SHOT_SKILL_IDS,
     CAPTAIN_REVIEW_SKILL_IDS,
+    OLDX3D_SCRIPT_SKILL_IDS,
 ];
 
 /** 漫剧老李总控同时属于剧本、资产和分镜。点它时，这三组一起开关。 */

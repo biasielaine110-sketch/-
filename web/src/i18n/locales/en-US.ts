@@ -652,6 +652,7 @@ export default {
             produceWorkflowFull: "Production workflow Full",
             produceWorkflowZhiguai: "Production workflow Zhiguai",
             produceWorkflowCaptain: "Production workflow Captain",
+            produceWorkflowOldx3d: "Production workflow OLDX 3D",
         },
         videoMerge: {
             summary: "{{count}} clips · {{duration}}",
@@ -2582,6 +2583,7 @@ export default {
             createProduceWorkflowFull: "Create a full produce-workflow node",
             createProduceWorkflowZhiguai: "Create a Zhiguai produce-workflow node",
             createProduceWorkflowCaptain: "Create a Captain produce-workflow node",
+            createProduceWorkflowOldx3d: "Create an OLDX 3D produce-workflow node",
             focusNode: "Focus the selected node; with nothing selected, return to canvas center",
             selectNodeToFocus: "Keep only one node selected, then press F to focus; with nothing selected, F returns to canvas center",
             resetNodeSize: "Images: downscale pixels to 99% and overwrite; videos: scale to 60% (creates a new video node)",

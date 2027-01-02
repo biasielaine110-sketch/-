@@ -784,7 +784,7 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Script && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.ReverseVideo && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Mochiani && props.renderNodeContent) return props.renderNodeContent(props.node);
-    if ((props.node.type === CanvasNodeType.ProduceWorkflow || props.node.type === CanvasNodeType.ProduceWorkflowHappywan || props.node.type === CanvasNodeType.ProduceWorkflowLaoli || props.node.type === CanvasNodeType.ProduceWorkflowFull || props.node.type === CanvasNodeType.ProduceWorkflowZhiguai || props.node.type === CanvasNodeType.ProduceWorkflowCaptain) && props.renderNodeContent) return props.renderNodeContent(props.node);
+    if ((props.node.type === CanvasNodeType.ProduceWorkflow || props.node.type === CanvasNodeType.ProduceWorkflowHappywan || props.node.type === CanvasNodeType.ProduceWorkflowLaoli || props.node.type === CanvasNodeType.ProduceWorkflowFull || props.node.type === CanvasNodeType.ProduceWorkflowZhiguai || props.node.type === CanvasNodeType.ProduceWorkflowCaptain || props.node.type === CanvasNodeType.ProduceWorkflowOldx3d) && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.node.type === CanvasNodeType.Chat) return <ChatNodeContent {...props} />;
     if (
         props.isBatchRoot ||
@@ -882,6 +882,7 @@ const nodeContentRenderers = {
     [CanvasNodeType.ProduceWorkflowFull]: EmptyProduceWorkflowFullContent,
     [CanvasNodeType.ProduceWorkflowZhiguai]: EmptyProduceWorkflowZhiguaiContent,
     [CanvasNodeType.ProduceWorkflowCaptain]: EmptyProduceWorkflowCaptainContent,
+    [CanvasNodeType.ProduceWorkflowOldx3d]: EmptyProduceWorkflowOldx3dContent,
 } satisfies Record<CanvasNodeType, (props: NodeContentRendererProps) => ReactNode>;
 
 function EmptyMochianiContent({ theme }: NodeContentRendererProps) {
@@ -950,6 +951,16 @@ function EmptyProduceWorkflowCaptainContent({ theme }: NodeContentRendererProps)
         <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
             <Workflow className="size-7 opacity-35" />
             <span className="text-sm">{t("canvas.nodeTypes.produceWorkflowCaptain")}</span>
+        </div>
+    );
+}
+
+function EmptyProduceWorkflowOldx3dContent({ theme }: NodeContentRendererProps) {
+    const { t } = useTranslation();
+    return (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center" style={{ color: theme.node.placeholder }}>
+            <Workflow className="size-7 opacity-35" />
+            <span className="text-sm">{t("canvas.nodeTypes.produceWorkflowOldx3d")}</span>
         </div>
     );
 }

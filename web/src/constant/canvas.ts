@@ -43,6 +43,7 @@ export const NODE_DEFAULT_SIZE = {
     [CanvasNodeType.ProduceWorkflowFull]: { width: 560, height: 1110, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowFull"); } },
     [CanvasNodeType.ProduceWorkflowZhiguai]: { width: 560, height: 1860, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowZhiguai"); } },
     [CanvasNodeType.ProduceWorkflowCaptain]: { width: 560, height: 1380, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowCaptain"); } },
+    [CanvasNodeType.ProduceWorkflowOldx3d]: { width: 560, height: 1380, get title() { return i18n.t("canvas.nodeTypes.produceWorkflowOldx3d"); } },
 } satisfies Record<CanvasNodeType, { width: number; height: number; title: string }>;
 
 export const NODE_SPECS = {
@@ -140,6 +141,10 @@ export const NODE_SPECS = {
     },
     [CanvasNodeType.ProduceWorkflowCaptain]: {
         width: 560, height: 1380, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowCaptain].title; },
+        metadata: { status: "idle", produceWorkflow: { stage: "idle", brief: "" } },
+    },
+    [CanvasNodeType.ProduceWorkflowOldx3d]: {
+        width: 560, height: 1380, get title() { return NODE_DEFAULT_SIZE[CanvasNodeType.ProduceWorkflowOldx3d].title; },
         metadata: { status: "idle", produceWorkflow: { stage: "idle", brief: "" } },
     },
 } satisfies Record<CanvasNodeType, CanvasNodeSpec>;

@@ -178,7 +178,7 @@ export function applyProduceChatReply(input: {
 
 function findPlanChatOwner(chatNodeId: string, nodes: CanvasNodeData[]): PlanChatOwner | null {
     for (const node of nodes) {
-        if (node.type === CanvasNodeType.ProduceWorkflow || node.type === CanvasNodeType.ProduceWorkflowFull || node.type === CanvasNodeType.ProduceWorkflowCaptain) {
+        if (node.type === CanvasNodeType.ProduceWorkflow || node.type === CanvasNodeType.ProduceWorkflowFull || node.type === CanvasNodeType.ProduceWorkflowCaptain || node.type === CanvasNodeType.ProduceWorkflowOldx3d) {
             const state = readProduceWorkflow(node.metadata);
             if (state.scriptNodeId === chatNodeId) return { workflow: node, kind: "script" };
             if (state.assetChatNodeId === chatNodeId) return { workflow: node, kind: "assets" };

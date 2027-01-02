@@ -31,6 +31,7 @@ export enum CanvasNodeType {
     ProduceWorkflowFull = "produce-workflow-full",
     ProduceWorkflowZhiguai = "produce-workflow-zhiguai",
     ProduceWorkflowCaptain = "produce-workflow-captain",
+    ProduceWorkflowOldx3d = "produce-workflow-oldx3d",
 }
 
 // Node types are open strings: built-ins use CanvasNodeType and plugins use "<pluginId>:<name>".
@@ -931,7 +932,7 @@ export type CanvasNodeMetadata = {
      * `cast` 存的是**名字**不是 ID —— 名字是用户写的，ID 只在桥那边按作品素材库现解析，
      * 换个作品还能用同一份节点。`voiceover` 就是「角色名：台词」的原文。
      */
-    /** 独立出片工作流节点的进度与产物 id。ProduceWorkflow、ProduceWorkflowFull 和 ProduceWorkflowCaptain 都读这一份，别的节点不读。 */
+    /** 独立出片工作流节点的进度与产物 id。ProduceWorkflow、ProduceWorkflowFull、ProduceWorkflowCaptain 和 ProduceWorkflowOldx3d 都读这一份，别的节点不读。 */
     produceWorkflow?: {
         brief?: string;
         stage?: string;
