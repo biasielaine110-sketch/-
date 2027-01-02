@@ -1375,16 +1375,14 @@ class StudioProject:
                 "size": "auto",
                 "llm_model": "gemini-2.5-flash",
             },
-            # 分环节多通道（对话 / 生图 / 视频 / 音频各自可独立指定渠道，类似开源画布）。
-            # 每个环节缺省时自动回退到 api 默认通道，保持单通道旧项目完全兼容。
+            # 历史遗留结构：旧存盘可能带 channels / manual_channels；仅保留兼容读取，
+            # 选型/渠道唯一来源 = 画布 billing.json 的 modelPreferences，不再被任何环节读取。
             "channels": {
                 "llm": {},
                 "image": {},
                 "video": {},
                 "audio": {},
             },
-            # 手动渠道（工作台本机自建：渠道名 + Base URL + API Key，不依赖开源画布 billing.json）。
-            # 与画布渠道合并进统一目录，可被分环节渠道直接选用；全局配置继承，跨集免重填。
             "manual_channels": [],
             # 9 项开场锁（网页内直接填写，src=user，过 check_locks.py 机检）；
             # confirmed=True 表示用户已在网页确认并一键生成/保存过主档。
@@ -1434,9 +1432,8 @@ class StudioProject:
                             default_state["api"][ak] = gapi[ak]
                 gchs = gcfg.get("channels") or {}
                 if isinstance(gchs, dict):
-                    for k, v in gchs.items():
-                        if k in default_state["channels"] and isinstance(v, dict) and not (default_state["channels"][k].get("channel_id") or "").strip():
-                            default_state["channels"][k].update(v)
+                    # 历史遗留：旧全局配置里的分环节绑定不再导入（选型唯一来源是画布偏好）
+                    pass
                 gjy = (gcfg.get("jianying_drafts_root") or "").strip()
                 if not (default_state["jianying"].get("drafts_root") or "").strip() and gjy:
                     default_state["jianying"]["drafts_root"] = gjy
@@ -1445,18 +1442,13 @@ class StudioProject:
                     default_state["manual_channels"] = gmc
         except Exception:
             pass
-        # 对接开源画布：分环节多渠道（对话/生图/视频/音频各自可绑定画布里不同渠道）。
-        # channels 只存 channel_id + model，base_url/api_key 由服务端实时从 billing.json 解析，
-        # 画布里改渠道/换 Key 立即生效且不落工作台；未配置的环节首次自动按画布偏好初始化。
+        # 对接开源画布：唯一选型真相源 = 画布 modelPreferences（运行时由 _resolve_pref_channel
+        # 实时解析）。工作台不再保存/读取任何本地分环节模型绑定；api 默认通道仅作兜底
+        # （老代码/老前端仍读 api），其模型键同样按画布偏好初始化。
         try:
             _cat = self._canvas_catalog(default_state.get("manual_channels"))
             _md = self._canvas_default_channels()
-            _chs = default_state.setdefault("channels", {})
-            for _kind, _def in _md.items():
-                _cur = _chs.get(_kind) or {}
-                if not (_cur.get("channel_id") or "").strip() and not (_cur.get("base_url") or "").strip():
-                    _chs[_kind] = dict(_def)
-            # api 默认通道仅作兜底（老代码/老前端仍读 api），同样指向画布「猛蹬」渠道的实时凭据
+            # api 默认通道仅作兜底（老代码/老前端仍读 api），指向画布「猛蹬」渠道的实时凭据
             _meng = _cat.get("MNOdmfxkMs0Uk1bN0Netc")
             if _meng:
                 _bu = _meng["base_url"].rstrip("/")
@@ -1466,9 +1458,9 @@ class StudioProject:
                     "provider": "relay_images",
                     "base_url": _bu,
                     "api_key": _meng["api_key"],
-                    "model": (_chs.get("image") or {}).get("model") or "gpt-image-2",
-                    "video_model": (_chs.get("video") or {}).get("model") or "seedance2.5-af-720p",
-                    "llm_model": (_chs.get("llm") or {}).get("model") or "deepseek-v4.1-flash",
+                    "model": ((_md.get("image") or {}).get("model")) or "gpt-image-2",
+                    "video_model": ((_md.get("video") or {}).get("model")) or "seedance2.5-af-720p",
+                    "llm_model": ((_md.get("llm") or {}).get("model")) or "deepseek-v4.1-flash",
                 })
         except Exception:
             pass
@@ -1508,23 +1500,9 @@ class StudioProject:
             default_state["current_ep"] = _match.get("id", "EP01")
             default_state["script_text"] = _match.get("script_text", default_state.get("script_text", ""))
             default_state["core_plot"] = _match.get("core_plot", default_state.get("core_plot", ""))
-        # 分环节渠道里选的模型即各处默认使用模型：channels[kind].model → api 对应模型键。
-        # 保证顶部内联选择器、API 弹窗、状态 pill、分段视频模型、成本预估等所有读 api 的
-        # 调用点与分环节路由（_channel）使用同一模型，杜绝两处模型分叉。
-        self._sync_api_models_from_channels(default_state)
+        # 各环节「使用模型」唯一来源 = 画布 modelPreferences（运行时 _resolve_pref_channel /
+        # _mask_state_for_client 实时解析并覆盖 api 对应键），工作台不再从本地绑定同步。
         return default_state
-
-    @staticmethod
-    def _sync_api_models_from_channels(state: dict):
-        """把分环节渠道选定的模型同步为各环节的「使用模型」（api 对应键）。"""
-        chs = state.get("channels") or {}
-        api = state.setdefault("api", {})
-        for kind, key in (("image", "model"), ("video", "video_model"),
-                          ("llm", "llm_model"), ("audio", "audio_model")):
-            m = str(((chs.get(kind) or {}).get("model") or "")).strip()
-            if m:
-                api[key] = m
-        return api
 
     def save_state(self):
         """线程安全 + 临时文件原子替换落盘，彻底杜绝并发任务写坏 studio_state.json。"""
@@ -1551,15 +1529,7 @@ class StudioProject:
                     k: api.get(k, "")
                     for k in ("provider", "base_url", "model", "video_model", "api_key", "size", "video_ref_mode", "llm_model")
                 }
-            # 分环节渠道绑定（只存 channel_id + model，不含密钥；密钥始终由画布实时解析）
-            chs = self.state.get("channels") or {}
-            if chs:
-                # 只存 channel_id + model（UI 绑定选择）；base_url/api_key 等凭据由服务端
-                # 实时从画布 billing.json 解析，绝不落盘到工作台全局配置。
-                cur["channels"] = {
-                    k: {f: v.get(f, "") for f in ("channel_id", "model") if v.get(f)}
-                    for k, v in chs.items() if isinstance(v, dict)
-                }
+            # 分环节渠道绑定已彻底移除：模型选型唯一来源是画布 modelPreferences，不落工作台任何配置
             jy_root = ((self.state.get("jianying") or {}).get("drafts_root") or "").strip()
             if jy_root:
                 cur["jianying_drafts_root"] = jy_root
@@ -2305,11 +2275,10 @@ class StudioProject:
 
         唯一真相源是开源画布 modelPreferences（textModel/imageModel/videoModel/audioModel），
         由 _resolve_pref_channel 解析出渠道+模型+实时凭据（含模型级独立 API 覆盖），密钥只在
-        服务端内存解析、绝不落盘。偏好未命中时回退到旧 channels[kind] / api 单通道配置以兼容
-        历史项目。返回的 base_url 已归一化。
+        服务端内存解析、绝不落盘。工作台不再保存任何本地模型/渠道选择；偏好未命中时仅回退到
+        api 单通道配置（同样在初始化时按画布偏好生成）以兜底兼容。返回的 base_url 已归一化。
         """
         default_api = self.state.get("api") or {}
-        ch = ((self.state.get("channels") or {}).get(kind) or {})
         model_fallback_key = {
             "llm": "llm_model",
             "image": "model",
@@ -2318,20 +2287,7 @@ class StudioProject:
         }.get(kind, "model")
         merged = dict(default_api)
         merged["model"] = (default_api.get(model_fallback_key) or "").strip()
-        # 旧分环节绑定兜底（仅当偏好未命中时）
-        cid = (ch.get("channel_id") or "").strip()
-        cat = self._catalog()
-        if cid and cid in cat and cat[cid].get("has_key", True):
-            c = cat[cid]
-            merged["base_url"] = c["base_url"]
-            merged["api_key"] = c["api_key"]
-            merged["channel_id"] = cid
-            merged["channel_name"] = c["name"]
-            merged["provider"] = "gemini" if c.get("api_format") == "gemini" else "relay_images"
-        for k, v in ch.items():
-            if v not in ("", None):
-                merged[k] = v
-        # ★ 偏好配置 = 默认模型选择：覆盖上面的一切
+        # ★ 偏好配置 = 唯一选型来源：覆盖上面的一切（工作台无任何本地模型选择）
         pref = self._resolve_pref_channel(kind)
         if pref:
             for k, v in pref.items():
@@ -5003,7 +4959,7 @@ class StudioProject:
         if not api_key or not base_url:
             raise ValueError("请先配置模型拉取地址（Base URL）与 API Key")
         if not model:
-            raise ValueError("请先在设置里「拉取模型」并选择一个视频模型（生视频模型下拉）")
+            raise ValueError("画布偏好未配置可用的视频模型，请到开源画布「配置与用户偏好」设置默认视频模型")
 
         prompt = sanitize_video_prompt(prompt)
         payload = {"model": model, "prompt": prompt}
@@ -7059,7 +7015,6 @@ header.studio-hdr{
 
 
 /* ===== V9.3.3: 像素级对齐参考工作室（纯黑底 + 双层极简顶栏 + 默认全宽无挤占 + 抽屉式精修小助手） ===== */
-#onboardCard{display:none !important}
 header.studio-hdr{background:#060709;border-bottom:1px solid rgba(255,255,255,.075)}
 .hdr-row-1{height:50px;padding:0 24px;border-bottom:1px solid rgba(255,255,255,.06)}
 .hdr-row-2{min-height:56px;padding:6px 24px}
@@ -7555,30 +7510,6 @@ textarea,input,select{
     </div>
   </div>
 
-  <!-- 首次使用 10 秒极速接入引导卡（填完 Key 保存后自动收起） -->
-  <div id="onboardCard" class="onboard-card" style="display:none">
-    <div class="head" style="margin:0">
-      <div>
-        <strong style="font-size:15px;color:var(--text)">首次使用 · 贴入 API Key 即可一键出图/生视频</strong>
-        <div style="font-size:12px;color:var(--text-3);margin-top:2px">已默认选好推荐接口地址，无需配置复杂协议；保存后自动拉取最新实时模型列表。</div>
-      </div>
-      <button class="btn sm ghost" onclick="document.getElementById('onboardCard').style.display='none'">稍后再配</button>
-    </div>
-    <div class="row" style="gap:10px;flex-wrap:wrap">
-      <label style="flex:1.5;min-width:280px;margin:0"><svg class="ic" style="width:13px;height:13px;vertical-align:-2px" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> 星桥一站式 API Key（sen.tk66.cn · 一套密钥通吃生图 / 生视频 / 语言模型改剧本）
-        <input id="obMediaKey" type="password" placeholder="粘贴星桥 sen.tk66.cn 的 sk-... 密钥（新开剧集自动记住，无需重填）">
-      </label>
-      <button class="btn accent" style="align-self:flex-end;height:38px" onclick="saveOnboardKeys()">保存并拉取模型</button>
-    </div>
-    <div class="rec-api-bar">
-      <span>星桥一站式通道（生图 · 生视频 · 语言模型全通）：</span>
-      <div class="row" style="gap:14px">
-        <a href="https://sen.tk66.cn" target="_blank" rel="noopener">前往星桥获取 Key · sen.tk66.cn ↗</a>
-        <a href="javascript:void(0)" onclick="openApiModal()" style="color:var(--text-3)">自定义接口地址</a>
-      </div>
-    </div>
-  </div>
-
   <!-- 礼宾式下一步引导条 -->
   <div class="coach" id="coachBar">
     <div class="coach-l">
@@ -7743,11 +7674,10 @@ textarea,input,select{
         </div>
       </div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
-        <div class="row" style="gap:5px;padding:3px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)">
-          <span style="font-size:12px;color:var(--text-3);white-space:nowrap">生图模型</span>
-          <select id="inlineImgModel" style="width:auto;max-width:210px;padding:3px 6px;font-size:12px;border:none;background:#16161a;color:#f4f4f5" onchange="quickSwitchModel('image', this.value)"></select>
-          <button class="btn sm ghost" style="padding:2px 6px;font-size:11px" title="从模型接口拉取最新模型列表" onclick="quickPullModels()">拉取</button>
-        </div>
+      <div class="row" style="gap:5px;padding:3px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)" title="生图模型由开源画布「配置与用户偏好」统一决定，工作台只读跟随">
+        <span style="font-size:12px;color:var(--text-3);white-space:nowrap">生图模型</span>
+        <span id="inlineImgModelTxt" style="font-size:12px;color:var(--text);max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">跟随画布偏好</span>
+      </div>
         <input id="assetSearch" class="search-in" placeholder="搜角色 / 场景 / 日夜 / 形态 / 图号…" oninput="renderAssets()">
         <span id="assetStats" class="pill gold mono">0 / 0</span>
       </div>
@@ -7776,10 +7706,9 @@ textarea,input,select{
     <div class="bar-between" style="margin-bottom:12px;flex-wrap:wrap;gap:8px">
       <div class="row" id="feedEpTabs" style="gap:6px;flex-wrap:wrap"></div>
       <div class="row" style="gap:6px;flex-wrap:wrap">
-        <div class="row" style="gap:5px;padding:3px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)">
-          <span style="font-size:12px;color:var(--text-3);white-space:nowrap">默认视频模型</span>
-          <select id="inlineVidModel" style="width:auto;max-width:210px;padding:3px 6px;font-size:12px;border:none;background:#16161a;color:#f4f4f5" onchange="quickSwitchModel('video', this.value)"></select>
-          <button class="btn sm ghost" style="padding:2px 6px;font-size:11px" title="从模型接口拉取最新模型列表" onclick="quickPullModels()">拉取</button>
+        <div class="row" style="gap:5px;padding:3px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)" title="视频模型由开源画布「配置与用户偏好」统一决定，工作台只读跟随">
+          <span style="font-size:12px;color:var(--text-3);white-space:nowrap">视频模型</span>
+          <span id="inlineVidModelTxt" style="font-size:12px;color:var(--text);max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">跟随画布偏好</span>
         </div>
         <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-2);margin:0;cursor:pointer;padding:3px 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border)" title="当你的模型接口暂未配置私有 media_id 上传接口时，勾选此项可先跳过参考图直接纯文生视频">
           <input id="vidTextOnly" type="checkbox" style="width:13px;height:13px;accent-color:var(--accent)"><span>暂不传图(纯文生)</span>
@@ -8863,15 +8792,10 @@ async function saveSegEdit(){
   }catch(e){ toast('保存失败：'+e.message); }
 }
 function segDurCap(segNo){
-  // [V9.5.21] 按本段视频模型取单段上限（2.6=45 / 2.5=30 / 2.0=15），与 Skill LIMITS 同源；
-  // 段级下拉 segmdl_<段号> 已覆盖时以段级为准（旧版只看全局模型，段级换 2.5 仍能填 45）
+  // [V9.5.21] 按视频模型取单段上限（2.6=45 / 2.5=30 / 2.0=15），与 Skill LIMITS 同源；
+  // 模型统一跟随画布偏好（api.video_model 由服务端按 modelPreferences 解析下发），无段级覆盖。
   const st = (BOOT && BOOT.state) || {};
-  let segVm = '';
-  if(segNo !== undefined && segNo !== null){
-    const el = document.getElementById('segmdl_' + segNo);
-    if(el && el.value) segVm = String(el.value);
-  }
-  const vm = String(segVm || st.video_model || (st.api && st.api.video_model) || '');
+  const vm = String(st.video_model || (st.api && st.api.video_model) || '');
   if(/2\.6/.test(vm)) return 45;
   if(/2\.5/.test(vm)) return 30;
   if(/2\.0/.test(vm)) return 15;
@@ -8964,9 +8888,8 @@ async function confirmSubmitVideo(){
 }
 async function genVideoSeg(segNo){
   const st = BOOT.state.api || {};
-  const segVm = ((document.getElementById('segmdl_'+segNo)||{}).value || '').trim();
-  const vm = segVm || (st.video_model || '').trim();
-  if(!vm){ openApiModal(); return toast('请先配置图/视频 API Key 并选择一个视频模型'); }
+  const vm = (st.video_model || '').trim();
+  if(!vm){ openApiModal(); return toast('画布偏好未配置可用视频模型，请到画布「配置与用户偏好」设置'); }
   const seg = (BOOT?.data?.segments||[]).find(x=>x.no===segNo);
   if(!seg || !seg.raw){ return toast('该段投喂原文为空，无法生视频'); }
   const textOnly = !!(document.getElementById('vidTextOnly') && document.getElementById('vidTextOnly').checked);
@@ -9516,81 +9439,14 @@ async function exportHighlightJianying(){
 }
 
 
-function buildLiveModelList(liveList, curVal){
-  const seen = new Set();
-  const ordered = [];
-  const push = v => { const s=(v||'').trim(); if(s && !seen.has(s)){ seen.add(s); ordered.push(s); } };
-  if(curVal) push(curVal);
-  (liveList||[]).forEach(push);
-  return ordered;
-}
-function buildVideoModelOptions(curVal){
-  const live = (BOOT?.state?.cached_models?.video) || [];
-  const list = buildLiveModelList(live, curVal);
-  if(!list.length) return '<option value="">请先点顶部「拉取」执行模型拉取获取视频模型</option>';
-  return list.map(m => `<option value="${esc(m)}" ${m===curVal?'selected':''}>${esc(m)}</option>`).join('');
-}
+// 模型选型唯一来源 = 开源画布「配置与用户偏好」（modelPreferences）：这里只读展示当前生效模型
+// （服务端按偏好实时解析后经 api.* 脱敏下发），工作台不再提供任何模型下拉/切换/拉取入口。
 function renderInlineModelPickers(){
   const a = BOOT?.state?.api || {};
-  const cm = BOOT?.state?.cached_models || {};
-  const imgSel = document.getElementById('inlineImgModel');
-  if(imgSel){
-    const curImg = (a.model || '').trim();
-    const list = buildLiveModelList(cm.image, curImg);
-    if(!list.length){
-      imgSel.innerHTML = '<option value="">请先配置模型拉取并点「拉取」</option>';
-    } else {
-      imgSel.innerHTML = list.map(m => `<option value="${esc(m)}" ${m===curImg?'selected':''}>${esc(m)}</option>`).join('');
-    }
-  }
-  const vidSel = document.getElementById('inlineVidModel');
-  if(vidSel){
-    const curVid = (a.video_model || '').trim();
-    const list = buildLiveModelList(cm.video, curVid);
-    if(!list.length){
-      vidSel.innerHTML = '<option value="">请先点「拉取」执行模型拉取同步视频模型</option>';
-    } else {
-      vidSel.innerHTML = (curVid ? '' : '<option value="">选择已拉取的视频模型…</option>') +
-        list.map(m => `<option value="${esc(m)}" ${m===curVid?'selected':''}>${esc(m)}</option>`).join('');
-    }
-  }
-}
-async function quickSwitchModel(kind, val){
-  if(!val) return;
-  const patch = {};
-  if(kind === 'image'){
-    patch.model = val;
-    if(/banana|gemini/i.test(val)) patch.provider = 'relay_chat';
-    else if(/tt-image|seedream|flux|jimeng|gpt-image/i.test(val)) patch.provider = 'relay_images';
-  } else {
-    patch.video_model = val;
-  }
-  BOOT.state.api = Object.assign({}, BOOT.state.api || {}, patch);
-  await api('/api/save_api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
-  renderCoach();
-  if(kind === 'video') renderFeed();
-  toast(`已切换${kind==='image'?'生图':'默认视频'}模型为：${val}`);
-}
-async function quickPullModels(){
-  const a = BOOT?.state?.api || {};
-  if(!hasApiKey()){ openApiModal(); return toast('请先填入模型拉取地址与 API Key，再拉取实时模型'); }
-  toast('正在从模型接口拉取最新模型列表…');
-  try{
-    const r = await api('/api/list_models',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:a.provider||'relay_images', base_url:a.base_url||'', api_key:a.api_key||''})});
-    const imgs = (r.image_models && r.image_models.length) ? r.image_models : (r.all_models || []);
-    const vids = (r.video_models && r.video_models.length) ? r.video_models : (r.all_models || []);
-    BOOT.state.cached_models = { image: imgs, video: vids, all: r.all_models || [] };
-    const patch = {};
-    if(!(BOOT.state.api?.model||'').trim() && imgs.length) patch.model = imgs[0];
-    if(!(BOOT.state.api?.video_model||'').trim() && vids.length) patch.video_model = vids[0];
-    if(Object.keys(patch).length){
-      BOOT.state.api = Object.assign({}, BOOT.state.api || {}, patch);
-      await api('/api/save_api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
-      renderCoach();
-    }
-    renderInlineModelPickers(); renderFeed();
-    toast(`已同步 ${(r.all_models||[]).length} 个模型（生图 ${(r.image_models||[]).length} / 视频 ${(r.video_models||[]).length}）`);
-  }catch(e){ toast('拉取失败：'+e.message); }
+  const imgEl = document.getElementById('inlineImgModelTxt');
+  if(imgEl) imgEl.textContent = (a.model || '').trim() || '（画布偏好未配置生图模型）';
+  const vidEl = document.getElementById('inlineVidModelTxt');
+  if(vidEl) vidEl.textContent = (a.video_model || '').trim() || '（画布偏好未配置视频模型）';
 }
 
 
@@ -10446,11 +10302,11 @@ async function refresh(){
       let host = '直连 Gemini';
       try{ if(a.base_url) host = new URL(a.base_url).host; }catch(e){ host = a.base_url || '模型接口'; }
       _pillTxt.textContent = `${host} · 图:${a.model||'未选'} · 视:${a.video_model||'未选'}`;
-      pill.title = `偏好默认模型：${_pillTxt.textContent}（点此配置渠道与模型）`;
+      pill.title = `偏好默认模型（只读跟随画布）：${_pillTxt.textContent}（点击查看渠道与模型）`;
       pill.style.borderColor = 'rgba(52,211,153,.45)';
       pill.style.color = '#6ee7b7';
     } else {
-      _pillTxt.textContent = '未配置模型拉取（点此接入）';
+      _pillTxt.textContent = '画布偏好未配置可用模型（点击查看）';
       pill.style.borderColor = '';
       pill.style.color = '';
     }
@@ -10786,13 +10642,6 @@ function collectApiForm(){
     llm_model: get('LlmModel', 'gemini-2.5-flash'),
   });
 }
-const CANVAS_CHANNELS = { channels: [], defaults: {}, kind_cap: {}, selected: {} };
-const CHANNEL_KINDS = [
-  {k:'llm', label:'对话', cap:'text', icon:'💬'},
-  {k:'image', label:'生图', cap:'image', icon:'🖼'},
-  {k:'video', label:'视频', cap:'video', icon:'🎬'},
-  {k:'audio', label:'音频', cap:'audio', icon:'🔊'},
-];
 // === 9 项开场锁：网页内直接填写 + 一键生成主档 ===
 const LOCKS_META = { specs: [], defaults: {}, style_cards: [], recommended_style: [], current: {}, has_script: false };
 let LOCTS_LOADED = false;
@@ -11116,164 +10965,8 @@ function openApiModal(){
   // 统一入口：直接打开与开源画布同构的「配置与用户偏好」面板（旧的星桥/分环节/手动渠道已移除）
   openCanvasConfigModal();
 }
-async function loadCanvasChannels(){
-  const box = document.getElementById('canvasChannelsBody');
-  if(!box) return;
-  try{
-    const r = await api('/api/canvas_channels');
-    CANVAS_CHANNELS.channels = r.channels || [];
-    CANVAS_CHANNELS.defaults = r.defaults || {};
-    CANVAS_CHANNELS.kind_cap = r.kind_cap || {};
-    CANVAS_CHANNELS.selected = r.selected || {};
-    renderCanvasChannelRows();
-  }catch(e){
-    box.innerHTML = `<div style="color:var(--warn);font-size:11px">读取开源画布渠道失败：${esc(e.message)}</div>`;
-  }
-}
-function chModelList(c, cap){
-  // 全部模型都列出（含停用/脚本），按「启用优先 → 普通模型优先」排序，供用户读全画布配置
-  const am = (c && c.all_models && c.all_models[cap]) || (c && c.models && c.models[cap] && c.models[cap].map(m=>({name:m,enabled:true,script:false}))) || [];
-  return am.slice().sort((a,b)=>(b.enabled?1:0)-(a.enabled?1:0) || (a.script?1:0)-(b.script?1:0));
-}
-function chModelTag(m){ return m.enabled===false ? '（停用）' : (m.script ? '（脚本）' : ''); }
-function renderCanvasChannelRows(){
-  const box = document.getElementById('canvasChannelsBody');
-  if(!box) return;
-  const chans = CANVAS_CHANNELS.channels;
-  const selected = CANVAS_CHANNELS.selected || {};
-  const defaults = CANVAS_CHANNELS.defaults || {};
-  const selCh = (kind, cid) => chans; // 列出画布全部渠道（含无模型/刚新建的渠道，如「好记星」）
-  box.innerHTML = CHANNEL_KINDS.map(({k,label,cap,icon}) => {
-    const cur = selected[k] || {};
-    const cid = cur.channel_id || (defaults[k]||{}).channel_id || '';
-    const model = cur.model || (defaults[k]||{}).model || '';
-    const opts = selCh(k, cid).map(c => {
-      const tag = (c.manual ? '【手动】' : '') + (c.has_key===false ? '【缺Key】' : (c.disabled ? '【停用】' : ''))
-        + (chModelList(c, cap).length ? '' : '【无模型·可手填/拉取】');
-      return `<option value="${esc(c.id)}" ${c.id===cid?'selected':''}>${tag}${esc(c.name)} · ${esc(c.base_url)}</option>`;
-    }).join('');
-    const c = chans.find(x=>x.id===cid);
-    const models = chModelList(c, cap);
-    const mOpts = models.map(m => `<option value="${esc(m.name)}" ${m.name===model?'selected':''}>${esc(m.name)}${chModelTag(m)}</option>`).join('');
-    const modelCtl = models.length
-      ? `<select id="chModel_${k}" style="flex:1;min-width:0">${mOpts}</select>`
-      : `<input id="chModel_${k}" style="flex:1;min-width:0" value="${esc(model)}" placeholder="手填模型名或点右侧拉取">`;
-    return `<div class="row" style="gap:6px;align-items:center">
-      <span style="width:52px;flex:none;color:var(--text-2)">${icon} ${label}</span>
-      <select id="chSel_${k}" style="flex:1.4;min-width:0" onchange="onCanvasChannelChange('${k}')">${opts || '<option value="">（画布无渠道）</option>'}</select>
-      ${modelCtl}
-      <button class="btn ghost sm" type="button" title="从该渠道 /v1/models 拉取模型并同步进画布目录" onclick="pullChannelModels('${k}')">拉取模型</button>
-    </div>`;
-  }).join('');
-}
-function onCanvasChannelChange(kind){
-  const cid = (document.getElementById('chSel_'+kind)||{}).value || '';
-  const cap = (CHANNEL_KINDS.find(x=>x.k===kind)||{}).cap;
-  const c = CANVAS_CHANNELS.channels.find(x=>x.id===cid);
-  const models = chModelList(c, cap);
-  const old = document.getElementById('chModel_'+kind);
-  const curModel = old ? (old.value || '') : '';
-  const ctl = models.length
-    ? `<select id="chModel_${kind}" style="flex:1;min-width:0">${models.map(m=>`<option value="${esc(m.name)}">${esc(m.name)}${chModelTag(m)}</option>`).join('')}</select>`
-    : `<input id="chModel_${kind}" style="flex:1;min-width:0" value="${esc(curModel)}" placeholder="手填模型名或点右侧拉取">`;
-  if(old){ old.outerHTML = ctl; }
-}
-async function syncCanvasCatalog(){
-  toast('正在把开源画布全部渠道与模型同步嵌入工作台…');
-  try{
-    const r = await api('/api/sync_canvas_catalog', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-    await loadCanvasChannels();
-    toast(`已嵌入画布 ${r.channels} 个渠道 / ${r.models} 个模型（${r.synced_at}）`);
-  }catch(e){ toast('同步画布渠道失败：'+e.message); }
-}
-async function pullChannelModels(kind){
-  const cid = (document.getElementById('chSel_'+kind)||{}).value || '';
-  const c = CANVAS_CHANNELS.channels.find(x=>x.id===cid);
-  if(!c){ toast('请先选择一个渠道'); return; }
-  toast(`正在从「${c.name}」拉取模型列表…`);
-  try{
-    const r = await api('/api/pull_channel_models', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ channel_id: cid })
-    });
-    await loadCanvasChannels();
-    toast(`已从「${c.name}」同步 ${r.count||0} 个模型，重选渠道即可使用`);
-  }catch(e){ toast('拉取模型失败：'+e.message+'（可直接在模型框手填模型名）'); }
-}
-function openManualChannelModal(){
-  document.getElementById('manualChannelModal').style.display = 'flex';
-  resetManualChannelForm();
-  renderManualChannelList();
-}
-function closeManualChannelModal(){ document.getElementById('manualChannelModal').style.display = 'none'; }
-function resetManualChannelForm(){
-  ['mcId','mcName','mcBase','mcKey'].forEach(id=>{const el=document.getElementById(id); if(el) el.value='';});
-  const f=document.getElementById('mcFormat'); if(f) f.value='openai';
-  const t=document.getElementById('manualChannelFormTitle'); if(t) t.textContent='新增手动渠道';
-}
-async function renderManualChannelList(){
-  const box=document.getElementById('manualChannelList'); if(!box) return;
-  try{
-    const r=await api('/api/manual_channels');
-    const list=(r&&r.channels)||[];
-    if(!list.length){ box.innerHTML='<div style="color:var(--text-3)">还没有手动渠道，在下方填写即可新增。</div>'; return; }
-    box.innerHTML=list.map(c=>`<div class="row" style="gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)">
-      <div style="flex:1;min-width:0">
-        <div style="font-weight:600;color:var(--text)">${esc(c.name)} ${c.has_key?'<span class="pill ok" style="font-size:10px">已填Key</span>':'<span class="pill" style="font-size:10px;color:var(--warn)">无Key</span>'}</div>
-        <div style="font-size:11px;color:var(--text-3);word-break:break-all">${esc(c.base_url)} · ${esc(c.api_format||'openai')} · ${esc(c.api_key_masked||'')} · ${(c.models||[]).length} 模型</div>
-      </div>
-      <button class="btn ghost sm" type="button" onclick='editManualChannel(${JSON.stringify(c).replace(/'/g,"&#39;")})'>编辑</button>
-      <button class="btn ghost sm" type="button" onclick="deleteManualChannel('${esc(c.id)}')">删除</button>
-    </div>`).join('');
-  }catch(e){ box.innerHTML='<div style="color:var(--warn)">读取手动渠道失败：'+esc(e.message)+'</div>'; }
-}
-function editManualChannel(c){
-  document.getElementById('mcId').value=c.id||'';
-  document.getElementById('mcName').value=c.name||'';
-  document.getElementById('mcBase').value=c.base_url||'';
-  document.getElementById('mcKey').value='';
-  document.getElementById('mcFormat').value=c.api_format||'openai';
-  document.getElementById('manualChannelFormTitle').textContent='编辑渠道：'+(c.name||'');
-}
-async function saveManualChannel(){
-  const body={
-    id:document.getElementById('mcId').value||'',
-    name:document.getElementById('mcName').value||'',
-    base_url:document.getElementById('mcBase').value||'',
-    api_key:document.getElementById('mcKey').value||'',
-    api_format:(document.getElementById('mcFormat')||{}).value||'openai',
-  };
-  if(!body.name.trim()||!body.base_url.trim()){ toast('请填写渠道名称和接口地址'); return; }
-  try{
-    await api('/api/save_manual_channel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    resetManualChannelForm();
-    await renderManualChannelList();
-    await loadCanvasChannels();
-    toast('手动渠道已保存，可在上方分环节渠道下拉里选用');
-  }catch(e){ toast('保存手动渠道失败：'+e.message); }
-}
-async function deleteManualChannel(id){
-  if(!confirm('删除这个手动渠道？')) return;
-  try{
-    await api('/api/delete_manual_channel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})});
-    await renderManualChannelList();
-    await loadCanvasChannels();
-    toast('手动渠道已删除');
-  }catch(e){ toast('删除失败：'+e.message); }
-}
-async function saveChannelsModal(){
-  const payload = { channels: {} };
-  for(const {k} of CHANNEL_KINDS){
-    const cid = (document.getElementById('chSel_'+k)||{}).value || '';
-    const model = (document.getElementById('chModel_'+k)||{}).value || '';
-    payload.channels[k] = { channel_id: cid, model: model };
-  }
-  try{
-    await api('/api/save_channels',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-    toast('分环节渠道已保存，所选模型已设为各处默认使用模型');
-    await refresh();
-  }catch(e){ toast('保存分环节渠道失败：'+e.message); }
-}
+// 分环节渠道绑定 / 内联模型切换 / 手动渠道 / 拉取模型等模型选择入口已全部移除：
+// 模型选型唯一来源 = 开源画布 modelPreferences，服务端 _resolve_pref_channel 实时解析。
 
 /* ── 配置与用户偏好 → 渠道（与开源画布同源同构，读写 billing.json） ── */
 const CFG_CHANNELS = [];
@@ -11635,50 +11328,6 @@ function renderCfgPrefs(){
     </div>`;
   }).join('');
 }
-async function saveCanvasConfig(){
-  const prefs = {};
-  ['textModel','imageModel','videoModel','audioModel'].forEach(k=>{
-    const el = document.getElementById('cfgPref_'+k);
-    if(el) prefs[k] = el.value || '';
-  });
-  const hasPrefs = document.getElementById('cfgPrefsList').children.length>0;
-  try{
-    const r = await api('/api/save_canvas_channels', {
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ channels: CFG_CHANNELS, modelPreferences: hasPrefs ? prefs : undefined })
-    });
-    toast(`已保存 ${r.count||CFG_CHANNELS.length} 个渠道到开源画布配置`);
-    await loadCanvasConfig();
-    await loadCanvasChannels();
-  }catch(e){ toast('保存渠道配置失败：'+e.message); }
-}
-async function exportCanvasConfigFile(){
-  try{
-    const r = await api('/api/export_canvas_config');
-    const blob = new Blob([JSON.stringify(r,null,2)],{type:'application/json;charset=utf-8'});
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'infinite-canvas-config.json';
-    a.click();
-    setTimeout(()=>URL.revokeObjectURL(a.href),3000);
-    toast('已导出完整配置（含 API Key，请妥善保管）');
-  }catch(e){ toast('导出失败：'+e.message); }
-}
-async function importCanvasConfigFile(ev){
-  const f = ev.target.files && ev.target.files[0];
-  if(!f) return;
-  try{
-    const cfg = JSON.parse(await f.text());
-    const r = await api('/api/import_canvas_config', {
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ config: cfg })
-    });
-    toast(`已导入 ${r.count||0} 个渠道`);
-    await loadCanvasConfig();
-    await loadCanvasChannels();
-  }catch(e){ toast('导入配置失败：'+e.message); }
-  finally{ ev.target.value=''; }
-}
 function closeApiModal(){ closeCanvasConfigModal(); }
 function useOfficialRelay(scope){
   const p = 'mApi';
@@ -11826,9 +11475,6 @@ async function saveApiModal(){
   BOOT.state.api = Object.assign({}, BOOT.state.api || {}, payload);
   closeApiModal();
   await refresh();
-  if(hasApiKey() && !((BOOT.state.cached_models||{}).image||[]).length){
-    quickPullModels();
-  }
   if(PENDING_GEN_ACTION){
     const fn = PENDING_GEN_ACTION; PENDING_GEN_ACTION = null;
     toast('API 已保存，正在自动继续生图…');
@@ -12392,11 +12038,11 @@ function renderFeed(){
               })()}
               <button class="btn accent sm" onclick="genVideoSeg(${s.no})">一键生视频</button>
               <details class="seg-more">
-                <summary title="单段模型、时长、故事板参考、复制提示词与下载素材包">⋯ 更多</summary>
+                <summary title="本段时长、故事板参考、复制提示词与下载素材包（视频模型统一跟随画布偏好）">⋯ 更多</summary>
                 <div class="seg-more-pop">
                   <div class="seg-more-row">
                     <span>视频模型</span>
-                    <select id="segmdl_${s.no}" onchange="syncSegDurCap(${s.no})" style="width:146px;padding:3px 6px;font-size:11px" title="为本段单独选择视频模型（默认跟随顶部；切换后本段时长上限随之收口）">${buildVideoModelOptions((BOOT?.state?.api?.video_model||''))}</select>
+                    <span style="font-size:11px;color:var(--text-2);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="统一使用画布「配置与用户偏好」的默认视频模型，工作台不单独选模型">${esc((BOOT?.state?.api?.video_model||'').trim() || '跟随画布偏好')}</span>
                   </div>
                   <div class="seg-more-row">
                     <span>本段时长</span>
@@ -12822,29 +12468,7 @@ function pickModalLiveModel(v, kind){
   const isVideo = /(video|-i2v|i2v-|t2v|img2video|image2video|seedance|kling|veo\b|sora|minimax|hailuo|vidu|luma|pika|runway|magi|视频)/i.test(v);
   pickTypedModel(isVideo ? 'vid' : 'img', v);
 }
-async function saveOnboardKeys(){
-  const obEl = document.getElementById('obMediaKey');
-  if(!obEl){ openCanvasConfigModal(); return; }
-  const mk = (obEl.value || '').trim();
-  if(!mk) return toast('请先粘贴星桥（sen.tk66.cn）API Key');
-  const a = BOOT?.state?.api || {};
-  const payload = Object.assign({}, a, {
-    provider: a.provider || 'relay_images',
-    base_url: a.base_url || 'https://sen.tk66.cn/v1',
-    llm_model: a.llm_model || 'gemini-2.5-flash',
-    api_key: mk,
-  });
-  await api('/api/save_api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-  BOOT.state.api = payload;
-  const ob = document.getElementById('onboardCard');
-  if(ob) ob.style.display = 'none';
-  await refresh();
-  toast('密钥已保存，正在自动拉取实时模型列表…');
-  if(mk) quickPullModels();
-}
 function updateLiveJobBarAndOnboard(){
-  const ob = document.getElementById('onboardCard');
-  if(ob){ ob.style.display = 'none'; }
   const bar = document.getElementById('liveJobBar');
   const msg = document.getElementById('liveJobMsg');
   if(!bar || !msg) return;
@@ -16381,40 +16005,11 @@ def make_handler(project: StudioProject):
                     if "***" in str(body.get("api_key") or ""):
                         body.pop("api_key", None)
                     project.state["api"].update(body)
-                    # 反向同步：若在内联模型选择器 / API 弹窗改了某环节模型，回写到对应 channels[kind].model，
-                    # 保证 _channel(kind) 实际生效的模型与界面所选一致（分环节渠道仍是唯一真相源）
-                    _chs = project.state.setdefault("channels", {})
-                    for _ak, _kind in (("model", "image"), ("video_model", "video"),
-                                       ("llm_model", "llm"), ("audio_model", "audio")):
-                        if _ak in body and str(body.get(_ak) or "").strip():
-                            _chs.setdefault(_kind, {})["model"] = str(body[_ak]).strip()
+                    # 模型选型唯一来源 = 画布 modelPreferences；此处只保留 size / video_ref_mode
+                    # 等非选型参数的兜底，不再回写任何模型绑定。
                     project.save_state()
                     project._save_global_prefs()
                     self._send_json({"ok": True})
-                elif u.path == "/api/save_channels":
-                    # 分环节渠道绑定：{channels: {llm:{channel_id,model}, image:{...}, ...}}
-                    incoming = body.get("channels") if isinstance(body.get("channels"), dict) else body
-                    chs = project.state.setdefault("channels", {})
-                    allowed = ("channel_id", "model", "base_url", "api_key", "provider", "size", "video_ref_mode")
-                    for kind in ("llm", "image", "video", "audio"):
-                        if kind not in incoming:
-                            continue
-                        item = incoming.get(kind) or {}
-                        if not isinstance(item, dict):
-                            continue
-                        cur = dict(chs.get(kind) or {})
-                        for k in allowed:
-                            if k in item:
-                                v = item[k]
-                                if k == "api_key" and ("***" in str(v or "") or not str(v or "").strip()):
-                                    continue
-                                cur[k] = v
-                        chs[kind] = cur
-                    # 分环节渠道选定的模型 = 各处默认使用模型，同步到 api 对应模型键
-                    project._sync_api_models_from_channels(project.state)
-                    project.save_state()
-                    project._save_global_prefs()
-                    self._send_json({"ok": True, "channels": chs, "api": project.state["api"]})
                 elif u.path == "/api/pull_channel_models":
                     # 从画布某渠道实时拉取 /v1/models，按能力分类写回画布 billing.json（画布与工作台共享）
                     import os as _os, time as _time
