@@ -757,8 +757,10 @@ export async function runProduceWorkflowAction(nodeId: string, action: ProduceWo
     };
 
     const requireSkills = (ids: readonly string[]) => {
-        if (oldx3dSkills) ensureOldx3dStoryboardSkillsInstalled();
-        else if (captainSkills) ensureCaptainDramaSkillsInstalled();
+        if (oldx3dSkills) {
+            ensureOldx3dStoryboardSkillsInstalled();
+            ensureCaptainDramaSkillsInstalled();
+        } else if (captainSkills) ensureCaptainDramaSkillsInstalled();
         else if (fullSkills) ensureProduceWorkflowFullSkillsInstalled();
         else ensureProduceWorkflowSkillsInstalled();
         const missing = oldx3dSkills ? missingOldx3dStoryboardSkills(ids) : captainSkills ? missingCaptainDramaSkills(ids) : fullSkills ? missingProduceWorkflowFullSkills(ids) : missingProduceWorkflowSkills(ids);
