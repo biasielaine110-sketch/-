@@ -1554,8 +1554,10 @@ class StudioProject:
             # 分环节渠道绑定（只存 channel_id + model，不含密钥；密钥始终由画布实时解析）
             chs = self.state.get("channels") or {}
             if chs:
+                # 只存 channel_id + model（UI 绑定选择）；base_url/api_key 等凭据由服务端
+                # 实时从画布 billing.json 解析，绝不落盘到工作台全局配置。
                 cur["channels"] = {
-                    k: {f: v.get(f, "") for f in ("channel_id", "model", "base_url", "api_key", "provider", "size", "video_ref_mode") if v.get(f)}
+                    k: {f: v.get(f, "") for f in ("channel_id", "model") if v.get(f)}
                     for k, v in chs.items() if isinstance(v, dict)
                 }
             jy_root = ((self.state.get("jianying") or {}).get("drafts_root") or "").strip()
@@ -7482,7 +7484,7 @@ textarea,input,select{
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span id="cfgToggleLbl" style="display:none">交付与设置</span>
       </button>
-      <button id="relayStatusPill" class="ref-api-pill" onclick="openCanvasConfigModal()" title="渠道与模型配置（与开源画布同源，偏好设置即默认模型）">
+      <button id="relayStatusPill" class="ref-api-pill" onclick="openCanvasConfigModal()" title="渠道与模型（只读跟随开源画布，设置请在画布完成）">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
         <span class="api-pill-txt">渠道与模型</span>
       </button>
@@ -8159,12 +8161,12 @@ textarea,input,select{
       </div>
 
       <div class="card">
-        <div class="head"><strong style="font-size:15px">渠道与模型配置</strong><span class="pill gold">与开源画布同源同构</span></div>
+        <div class="head"><strong style="font-size:15px">渠道与模型配置</strong><span class="pill gold">统一使用画布配置</span></div>
         <div style="font-size:13.5px;color:var(--text-2);line-height:1.6">
-          完全采用开源画布的 <strong style="color:var(--accent)">渠道与模型</strong> 体系：对话 / 生图 / 视频 / 音频的默认模型由「偏好设置」直接决定（等同默认模型选择），与画布读写同一份 <b>billing.json</b>，改动两边即时生效，方便两项目融合合并。
+          直接使用开源画布的 <strong style="color:var(--accent)">渠道与模型</strong>，不单独维护第二套：渠道增删、Key、启停与默认模型统一在画布「配置与用户偏好 → 渠道」中设置，本工作台只读跟随同一份 <b>billing.json</b>。
         </div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
-          <button class="btn accent" onclick="openCanvasConfigModal()">配置与用户偏好（渠道 · 模型 · 偏好）</button>
+          <button class="btn accent" onclick="openCanvasConfigModal()">查看渠道与模型（只读）</button>
         </div>
       </div>
     </div>
@@ -8202,11 +8204,11 @@ textarea,input,select{
   </div>
 
   <div class="eco-card" id="ecoSlotRelay">
-    <span class="eco-badge">与开源画布同源 · 偏好即默认</span>
-    <div style="font-weight:700;font-size:13.5px;color:var(--text);margin-bottom:4px">渠道与模型配置</div>
-    <div style="font-size:12px;color:var(--text-2);line-height:1.5;margin-bottom:8px">直接复用开源画布全部渠道、模型与次层级（画布名 / 模型族 / 价格 / 视频规格 / 脚本 / 独立 API）；在「偏好设置」选默认模型即生效。</div>
+    <span class="eco-badge">统一画布配置 · 只读跟随</span>
+    <div style="font-weight:700;font-size:13.5px;color:var(--text);margin-bottom:4px">渠道与模型</div>
+    <div style="font-size:12px;color:var(--text-2);line-height:1.5;margin-bottom:8px">与开源画布共用同一份渠道、模型与默认模型（billing.json），不单独另存一套；设置请在画布「配置与用户偏好」完成。</div>
     <div class="row" style="gap:6px">
-      <button class="btn accent sm" style="flex:1" onclick="openCanvasConfigModal()">打开渠道与模型配置</button>
+      <button class="btn accent sm" style="flex:1" onclick="openCanvasConfigModal()">查看渠道与模型（只读）</button>
     </div>
   </div>
 
@@ -8390,14 +8392,10 @@ textarea,input,select{
     <div class="modal-box" style="width:min(1040px,97vw);max-height:93vh;overflow:hidden;margin:auto;display:flex;flex-direction:column">
       <div class="head" style="margin:0;padding:14px 18px;border-bottom:1px solid var(--border);align-items:flex-start">
         <div>
-          <strong style="font-size:16px;color:var(--text)">配置与用户偏好</strong>
-          <div style="font-size:11px;color:var(--text-3);margin-top:3px">渠道聚合、默认模型、同步与本地存储 · 与开源画布同一份 <b>billing.json</b>，改动两边即时生效</div>
-          <div style="font-size:11px;color:var(--warn);margin-top:3px">JSON 文件包含 API Key，请妥善保存。</div>
+          <strong style="font-size:16px;color:var(--text)">渠道与模型（只读跟随画布）</strong>
+          <div style="font-size:11px;color:var(--text-3);margin-top:3px">统一使用开源画布的渠道与模型，本页只读展示、不做编辑；新增/修改渠道、模型与默认模型，请到开源画布「配置与用户偏好 → 渠道」操作，改完本页点「刷新」即可看到。</div>
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap">
-          <input type="file" id="cfgImportFile" accept=".json,application/json" style="display:none" onchange="importCanvasConfigFile(event)">
-          <button class="btn ghost sm" type="button" onclick="document.getElementById('cfgImportFile').click()">导入配置</button>
-          <button class="btn ghost sm" type="button" onclick="exportCanvasConfigFile()">导出配置</button>
           <button class="btn ghost sm" type="button" onclick="closeCanvasConfigModal()">✕</button>
         </div>
       </div>
@@ -8408,22 +8406,16 @@ textarea,input,select{
       <div style="overflow-y:auto;padding:14px 18px;flex:1;display:flex;flex-direction:column;gap:10px;font-size:12px">
         <div id="cfgTabChannelsBody" style="display:flex;flex-direction:column;gap:10px">
           <div style="color:var(--text-3);line-height:1.7">
-            每个渠道选择一个协议并拉取模型，为每个模型指定能力（生图/视频/文本/音频），并可自定义调用脚本。关闭渠道后其模型不会出现在选择列表中。<br>
-            拖动渠道可调整顺序；选择模型时会按此顺序排列。
+            以下为开源画布当前的渠道列表（实时读取同一份 <b>billing.json</b>）。渠道的新增、编辑、Key 填写、启停与排序统一在画布「配置与用户偏好 → 渠道」中完成，本页不再单独维护一套。
           </div>
-          <div class="row" style="gap:8px;justify-content:space-between;align-items:center">
-            <button class="btn accent sm" type="button" onclick="cfgAddChannel()">＋ 新增渠道</button>
-            <div class="row" style="gap:6px">
-              <button class="btn ghost sm" type="button" onclick="loadCanvasConfig()">重新读取</button>
-              <button class="btn accent sm" type="button" onclick="saveCanvasConfig()">保存全部渠道</button>
-            </div>
+          <div class="row" style="gap:8px;justify-content:flex-end;align-items:center">
+            <button class="btn ghost sm" type="button" onclick="loadCanvasConfig()">刷新</button>
           </div>
           <div id="cfgChannelList" style="display:flex;flex-direction:column;gap:6px"></div>
         </div>
         <div id="cfgTabPrefsBody" style="display:none;flex-direction:column;gap:10px">
-          <div style="color:var(--text-3);line-height:1.7">各能力的默认模型（对应画布 modelPreferences，格式 <code>渠道ID::模型名</code>）。留空则由工作台按偏好关键字自动挑选。</div>
+          <div style="color:var(--text-3);line-height:1.7">各能力的默认模型（画布 modelPreferences）。如需修改，请到画布「配置与用户偏好」中调整，此处只读展示。</div>
           <div id="cfgPrefsList" style="display:flex;flex-direction:column;gap:8px"></div>
-          <div class="row" style="justify-content:flex-end"><button class="btn accent sm" type="button" onclick="saveCanvasConfig()">保存偏好设置</button></div>
         </div>
       </div>
     </div>
@@ -11395,24 +11387,18 @@ async function loadCanvasConfig(){
 function cfgFormatLabel(c){ return (c.apiFormat||'openai').toUpperCase(); }
 function renderCfgChannels(){
   const box = document.getElementById('cfgChannelList'); if(!box) return;
-  if(!CFG_CHANNELS.length){ box.innerHTML='<div style="color:var(--text-3)">还没有渠道，点「＋ 新增渠道」添加。</div>'; return; }
-  box.innerHTML = CFG_CHANNELS.map((c,i)=>{
+  if(!CFG_CHANNELS.length){ box.innerHTML='<div style="color:var(--text-3)">画布还没有渠道，请到开源画布「配置与用户偏好 → 渠道」中添加。</div>'; return; }
+  box.innerHTML = CFG_CHANNELS.map((c)=>{
     const en = c._enabled !== false;
     const capCnt = {};
     (c.models||[]).forEach(m=>{ capCnt[m.capability||'text']=(capCnt[m.capability||'text']||0)+1; });
     const modelSummary = Object.entries(capCnt).map(([k,v])=>`${CAP_LABELS[k]||k}${v}`).join(' ');
-    return `<div class="row" draggable="true" ondragstart="CFG_DRAG_IDX=${i}" ondragover="event.preventDefault()" ondrop="cfgDropChannel(${i})"
-      style="gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);cursor:grab">
-      <span style="color:var(--text-3);font-size:14px;cursor:grab" title="拖动调整顺序">⠿</span>
+    return `<div class="row"
+      style="gap:8px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2)">
       <div style="flex:1;min-width:0">
-        <div style="font-weight:600;font-size:13px;color:var(--text);${en?'':'text-decoration:line-through;opacity:.55'}">${esc(c.name||'未命名渠道')}</div>
+        <div style="font-weight:600;font-size:13px;color:var(--text);${en?'':'text-decoration:line-through;opacity:.55'}">${esc(c.name||'未命名渠道')}${en?'':' <span style="font-size:10px;color:var(--text-3)">（停用）</span>'}</div>
         <div style="font-size:11px;color:var(--text-3);word-break:break-all">${esc(cfgFormatLabel(c))} · ${(c.models||[]).length} 个模型${modelSummary?' ('+esc(modelSummary)+')':''} · ${esc(c.baseUrl||'未填 Base URL')}</div>
       </div>
-      <label style="display:flex;align-items:center;gap:5px;margin:0;cursor:pointer;font-size:11px;color:var(--text-2)">
-        <input type="checkbox" ${en?'checked':''} onchange="cfgToggleChannel(${i},this.checked)"> ${en?'开':'关'}
-      </label>
-      <button class="btn ghost sm" type="button" onclick="cfgEditChannel(${i})">编辑</button>
-      <button class="btn ghost sm" type="button" style="color:var(--warn)" onclick="cfgDeleteChannel(${i})">删除</button>
     </div>`;
   }).join('');
 }
@@ -11639,12 +11625,15 @@ function renderCfgPrefs(){
     });
   });
   const fields = [['textModel','文本/对话'],['imageModel','生图'],['videoModel','视频'],['audioModel','音频']];
-  box.innerHTML = fields.map(([key,label])=>`<div class="row" style="gap:8px;align-items:center">
-    <span style="width:80px;flex:none;color:var(--text-2)">${label}</span>
-    <select id="cfgPref_${key}" style="flex:1;min-width:0">
-      ${opts.filter(o=>!o.cap||o.cap===key.replace('Model','')).map(o=>`<option value="${esc(o.value)}" ${(CFG_PREFS[key]||'')===o.value?'selected':''}>${esc(o.label)}</option>`).join('')}
-    </select>
-  </div>`).join('');
+  box.innerHTML = fields.map(([key,label])=>{
+    const cur = CFG_PREFS[key]||'';
+    const hit = opts.find(o=>o.value===cur);
+    const shown = hit ? hit.label : (cur ? esc(cur) : '（自动挑选）');
+    return `<div class="row" style="gap:8px;align-items:center">
+      <span style="width:80px;flex:none;color:var(--text-2)">${label}</span>
+      <span style="flex:1;min-width:0;color:var(--text);word-break:break-all">${shown}</span>
+    </div>`;
+  }).join('');
 }
 async function saveCanvasConfig(){
   const prefs = {};
